@@ -158,3 +158,75 @@ run "rbac" {
     error_message = "Role은 쿠버네티스 그룹 nmm-team(env 층 접근 항목)에 묶는다"
   }
 }
+
+run "observability" {
+  command = apply
+
+  assert {
+    condition = (
+      yamldecode(helm_release.monitoring.values[0]).prometheus.prometheusSpec.retention == "7d" &&
+      yamldecode(helm_release.monitoring.values[0]).prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.resources.requests.storage == "50Gi" &&
+      yamldecode(helm_release.monitoring.values[0]).prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.storageClassName == "gp3" &&
+      yamldecode(kubectl_manifest.gp3.yaml_body).parameters.type == "gp3"
+    )
+    error_message = "Prometheus 보관 7일, EBS gp3 50GB"
+  }
+  assert {
+    condition     = yamldecode(helm_release.monitoring.values[0]).prometheus.prometheusSpec.enableRemoteWriteReceiver == true
+    error_message = "k6 결과를 원격 쓰기로 받는다"
+  }
+  assert {
+    condition     = yamldecode(helm_release.monitoring.values[0]).prometheus.prometheusSpec.resources.limits.memory != null
+    error_message = "Prometheus 메모리 상한 (시스템 노드를 잡아먹지 않게)"
+  }
+  assert {
+    condition     = one([for r in yamldecode(helm_release.monitoring.values[0]).alertmanager.config.receivers : r.sns_configs[0].topic_arn if r.name == "sns"]) == "arn:aws:sns:ap-northeast-2:111111111111:nmm-alerts"
+    error_message = "Alertmanager는 SNS 주제 nmm-alerts로 보낸다"
+  }
+  assert {
+    condition = (
+      strcontains(yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules[0].expr, "kube_node_labels{label_nmm_pool!=\"\"}") &&
+      yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules[0].for == "2h" &&
+      yamldecode(helm_release.monitoring.values[0])["kube-state-metrics"].metricLabelsAllowlist == ["nodes=[nmm/pool]"]
+    )
+    error_message = "앱·부하 발생기 노드가 2시간 넘게 남으면 알림 (노드 라벨 nmm/pool을 지표로)"
+  }
+  assert {
+    condition     = strcontains(join("", helm_release.monitoring.values), "CriticalAddonsOnly")
+    error_message = "관측 도구도 시스템 노드에"
+  }
+  assert {
+    condition     = yamldecode(kubectl_manifest.dashboard.yaml_body).metadata.labels.grafana_dashboard == "1" && yamldecode(kubectl_manifest.dashboard.yaml_body).data["loadtest.json"] == file("dashboards/loadtest.json")
+    error_message = "대시보드 ConfigMap이 dashboards/loadtest.json을 담는다"
+  }
+  assert {
+    condition     = toset([for a in aws_eks_pod_identity_association.monitoring : "${a.namespace}/${a.service_account}"]) == toset(["monitoring/grafana", "monitoring/alertmanager"])
+    error_message = "Grafana(CloudWatch 읽기), Alertmanager(SNS 발행)는 Pod Identity"
+  }
+  assert {
+    condition = (
+      yamldecode(kubectl_manifest.service_monitor["api"].yaml_body).spec.endpoints[0].port == "http" &&
+      yamldecode(kubectl_manifest.service_monitor["realtime"].yaml_body).spec.endpoints[0].path == "/metrics" &&
+      yamldecode(kubectl_manifest.worker_monitor.yaml_body).spec.podMetricsEndpoints[0].port == "metrics"
+    )
+    error_message = "api·realtime은 Service 포트 http, worker-match는 파드 포트 metrics(9100)"
+  }
+}
+
+run "scaling" {
+  command = apply
+
+  assert {
+    condition     = alltrue([for r in [helm_release.metrics_server, helm_release.keda, helm_release.k6_operator, helm_release.monitoring] : r.version != "" && r.version != null && strcontains(join("", r.values), "CriticalAddonsOnly")])
+    error_message = "차트 버전 고정, 시스템 노드에"
+  }
+  assert {
+    condition = (
+      yamldecode(kubectl_manifest.worker_scaler.yaml_body).spec.minReplicaCount == 1 &&
+      yamldecode(kubectl_manifest.worker_scaler.yaml_body).spec.maxReplicaCount == 1 &&
+      strcontains(yamldecode(kubectl_manifest.worker_scaler.yaml_body).spec.triggers[0].metadata.query, "nmm_pool_waiting") &&
+      yamldecode(kubectl_manifest.worker_scaler.yaml_body).spec.triggers[0].metadata.serverAddress == "http://prometheus-operated.monitoring:9090"
+    )
+    error_message = "worker-match는 대기 인원으로 늘리는 자리만 두고 지금은 1대 (지역 나누기 전까지)"
+  }
+}

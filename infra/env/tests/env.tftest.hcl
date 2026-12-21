@@ -79,3 +79,58 @@ run "security_groups" {
     error_message = "데이터는 5432, 6379를 앱에서만 받는다"
   }
 }
+
+run "data_stores" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_db_instance.main.engine == "postgres" && aws_db_instance.main.engine_version == "16" &&
+      aws_db_instance.main.instance_class == "db.t4g.micro" && aws_db_instance.main.allocated_storage == 20 &&
+      aws_db_instance.main.storage_type == "gp3"
+    )
+    error_message = "RDS는 PostgreSQL 16, db.t4g.micro, 20GB gp3"
+  }
+  assert {
+    condition     = aws_db_instance.main.multi_az == false && aws_db_instance.main.publicly_accessible == false
+    error_message = "단일 AZ, 인터넷에 공개하지 않음"
+  }
+  assert {
+    condition     = aws_db_instance.main.backup_retention_period == 7 && aws_db_instance.main.skip_final_snapshot == false
+    error_message = "백업 7일, 지울 때 마지막 스냅샷을 남김"
+  }
+  assert {
+    condition     = aws_db_instance.main.db_name == "nmm" && aws_db_instance.main.username == "nmm"
+    error_message = "DB 이름과 사용자는 nmm"
+  }
+  assert {
+    condition     = startswith(aws_db_instance.main.final_snapshot_identifier, "nmm-db-final-") && aws_db_instance.main.final_snapshot_identifier != "nmm-db-final-"
+    error_message = "마지막 스냅샷 이름에 무작위 접미사 (두 번째 destroy 충돌 방지)"
+  }
+  assert {
+    condition     = random_password.db.length == 32 && random_password.db.special == true && random_password.db.override_special == "-_"
+    error_message = "비밀번호에 주소를 깨는 특수문자(@ / : #)가 들어가지 않게"
+  }
+  assert {
+    condition     = aws_secretsmanager_secret.db.name == "nmm/db" && aws_secretsmanager_secret.db.recovery_window_in_days == 0
+    error_message = "비밀 nmm/db는 지우면 바로 사라져야 다시 만들 수 있다"
+  }
+  assert {
+    condition     = jsondecode(aws_secretsmanager_secret_version.db.secret_string).username == "nmm"
+    error_message = "비밀 JSON에 username"
+  }
+  assert {
+    condition = (
+      aws_elasticache_replication_group.main.engine == "redis" &&
+      aws_elasticache_replication_group.main.node_type == "cache.t4g.micro" &&
+      aws_elasticache_replication_group.main.num_cache_clusters == 1 &&
+      aws_elasticache_replication_group.main.transit_encryption_enabled == true &&
+      aws_elasticache_replication_group.main.automatic_failover_enabled == false
+    )
+    error_message = "Redis는 cache.t4g.micro 1대, 전송 암호화"
+  }
+  assert {
+    condition     = toset(aws_db_subnet_group.main.subnet_ids) == toset([aws_subnet.data["a"].id, aws_subnet.data["c"].id])
+    error_message = "RDS는 데이터 서브넷에"
+  }
+}

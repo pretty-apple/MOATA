@@ -104,8 +104,26 @@ run "karpenter" {
     error_message = "부하 발생기 노드에는 k6만 올라간다"
   }
   assert {
+    condition     = one([for r in yamldecode(kubectl_manifest.nodepool["loadgen"].yaml_body).spec.template.spec.requirements : r.values if r.key == "karpenter.k8s.aws/instance-category"]) == ["c", "m", "r"]
+    error_message = "부하 발생기는 c·m·r: WebSocket이 많은 단계는 연결마다 메모리를 먹어 r이 싸다"
+  }
+  assert {
+    condition     = !contains(keys(yamldecode(kubectl_manifest.nodeclass["loadgen"].yaml_body).spec), "userData")
+    error_message = "포트 범위는 파드 네트워크 네임스페이스 값이라 노드 userData가 아니라 TestRun sysctl로 넓힌다"
+  }
+  assert {
     condition     = aws_sqs_queue.karpenter.name == "nmm-karpenter" && length(aws_cloudwatch_event_rule.karpenter) == 4 && alltrue([for t in aws_cloudwatch_event_target.karpenter : t.arn == aws_sqs_queue.karpenter.arn])
     error_message = "Spot 중단 알림: SQS 큐 + EventBridge 규칙 4개"
+  }
+}
+
+run "teardown" {
+  command = apply
+
+  assert {
+    # wait 없이 지우면 Karpenter가 EC2·인스턴스 프로파일을 치우기 전에 릴리스가 지워진다
+    condition     = alltrue(concat([for r in values(kubectl_manifest.nodeclass) : r.wait], [for r in values(kubectl_manifest.nodepool) : r.wait], [for r in values(kubectl_manifest.tgb) : r.wait], [kubectl_manifest.worker_scaler.wait]))
+    error_message = "finalizer가 있는 객체는 지울 때 끝날 때까지 기다린다 (wait = true)"
   }
 }
 
@@ -185,11 +203,11 @@ run "observability" {
   }
   assert {
     condition = (
-      strcontains(yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules[0].expr, "kube_node_labels{label_nmm_pool!=\"\"}") &&
+      strcontains(yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules[0].expr, "kube_node_labels{label_nmm_pool=\"loadgen\"}") &&
       yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules[0].for == "2h" &&
       yamldecode(helm_release.monitoring.values[0])["kube-state-metrics"].metricLabelsAllowlist == ["nodes=[nmm/pool]"]
     )
-    error_message = "앱·부하 발생기 노드가 2시간 넘게 남으면 알림 (노드 라벨 nmm/pool을 지표로)"
+    error_message = "부하 발생기 노드가 2시간 넘게 남으면 알림 (앱 노드는 평소에도 있으므로 제외)"
   }
   assert {
     condition     = strcontains(join("", helm_release.monitoring.values), "CriticalAddonsOnly")
@@ -219,6 +237,17 @@ run "scaling" {
   assert {
     condition     = alltrue([for r in [helm_release.metrics_server, helm_release.keda, helm_release.k6_operator, helm_release.monitoring] : r.version != "" && r.version != null && strcontains(join("", r.values), "CriticalAddonsOnly")])
     error_message = "차트 버전 고정, 시스템 노드에"
+  }
+  assert {
+    # toleration은 "올라가도 된다"일 뿐이라, 노드 선택이 없으면 Karpenter 앱 노드로 샌다
+    condition = alltrue([for r in [helm_release.lb_controller, helm_release.external_secrets, helm_release.karpenter, helm_release.metrics_server, helm_release.keda, helm_release.k6_operator, helm_release.monitoring] :
+      length(regexall("eks.amazonaws.com/nodegroup", join("", r.values))) == length(regexall("CriticalAddonsOnly", join("", r.values)))
+    ])
+    error_message = "toleration을 준 곳마다 시스템 노드 그룹 선택(nodeSelector)도 준다"
+  }
+  assert {
+    condition     = yamldecode(helm_release.monitoring.values[0]).prometheus.prometheusSpec.nodeSelector["eks.amazonaws.com/nodegroup"] == "nmm-system"
+    error_message = "Prometheus(EBS가 한 AZ에 묶임)는 시스템 노드에 고정"
   }
   assert {
     condition = (

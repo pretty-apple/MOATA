@@ -17,6 +17,8 @@ locals {
 
   # 공통 도구는 모두 시스템 노드(CriticalAddonsOnly taint)에 올린다
   system_tolerations = [{ key = "CriticalAddonsOnly", operator = "Exists" }]
+  # toleration은 시스템 노드에 "올라가도 된다"일 뿐: 고정하려면 노드 그룹 선택이 같이 있어야 한다
+  system_node_selector = { "eks.amazonaws.com/nodegroup" = "nmm-system" }
 
   pod_assume = jsonencode({
     Version   = "2012-10-17"

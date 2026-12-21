@@ -43,6 +43,7 @@ resource "kubectl_manifest" "tgb" {
       targetType     = "ip"
     }
   })
+  wait       = true # finalizer가 풀릴 때까지 (컨트롤러가 지워지기 전에)
   depends_on = [helm_release.lb_controller, kubectl_manifest.namespace]
 }
 

@@ -22,8 +22,9 @@ resource "helm_release" "external_secrets" {
   values = [yamlencode({
     serviceAccount = { name = "external-secrets" }
     tolerations    = local.system_tolerations
-    webhook        = { tolerations = local.system_tolerations }
-    certController = { tolerations = local.system_tolerations }
+    nodeSelector   = local.system_node_selector
+    webhook        = { tolerations = local.system_tolerations, nodeSelector = local.system_node_selector }
+    certController = { tolerations = local.system_tolerations, nodeSelector = local.system_node_selector }
   })]
 
   depends_on = [aws_eks_pod_identity_association.this]

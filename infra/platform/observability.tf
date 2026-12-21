@@ -61,11 +61,13 @@ resource "helm_release" "monitoring" {
 
     prometheusOperator = {
       tolerations       = local.system_tolerations
-      admissionWebhooks = { patch = { tolerations = local.system_tolerations } }
+      nodeSelector      = local.system_node_selector
+      admissionWebhooks = { patch = { tolerations = local.system_tolerations, nodeSelector = local.system_node_selector } }
     }
     prometheus = {
       prometheusSpec = {
         tolerations                             = local.system_tolerations
+        nodeSelector                            = local.system_node_selector
         retention                               = "7d"
         enableRemoteWriteReceiver               = true # k6가 결과를 밀어 넣는다
         serviceMonitorSelectorNilUsesHelmValues = false
@@ -80,11 +82,12 @@ resource "helm_release" "monitoring" {
     }
     "kube-state-metrics" = {
       tolerations           = local.system_tolerations
+      nodeSelector          = local.system_node_selector
       metricLabelsAllowlist = ["nodes=[nmm/pool]"] # kube_node_labels에 label_nmm_pool이 생긴다
     }
     alertmanager = {
       serviceAccount   = { name = "alertmanager" }
-      alertmanagerSpec = { tolerations = local.system_tolerations }
+      alertmanagerSpec = { tolerations = local.system_tolerations, nodeSelector = local.system_node_selector }
       config = {
         # 차트 기본 규칙은 Alertmanager 화면에서만 보고, 메일은 nmm 규칙만
         route = {
@@ -104,16 +107,17 @@ resource "helm_release" "monitoring" {
           name = "nmm"
           rules = [{
             alert       = "NmmExtraNodes"
-            expr        = "count(kube_node_labels{label_nmm_pool!=\"\"}) > 0"
+            expr        = "count(kube_node_labels{label_nmm_pool=\"loadgen\"}) > 0"
             for         = "2h"
             labels      = { severity = "warning" }
-            annotations = { summary = "앱·부하 발생기 노드가 2시간 넘게 남아 있어요. 부하 테스트 뒤 줄지 않았는지 보세요." }
+            annotations = { summary = "부하 발생기 노드가 2시간 넘게 남아 있어요. 끝난 TestRun을 지웠는지 보세요 (kubectl -n loadtest get testrun)." }
           }]
         }]
       }
     }
     grafana = {
       tolerations    = local.system_tolerations
+      nodeSelector   = local.system_node_selector
       serviceAccount = { name = "grafana" }
       # 관리자 비밀번호는 차트가 무작위로 만든다: kubectl -n monitoring get secret kube-prometheus-stack-grafana
       additionalDataSources = [{

@@ -76,6 +76,8 @@ kubectl get nodes                  # 시스템 노드 2대 Ready
 ```
 
 - `admin_principal_arn`은 apply하는 바로 그 사람의 Arn이어야 한다(클러스터를 만든 사람에게 자동으로 관리자를 주지 않는다)
+  - IAM 사용자면 `get-caller-identity`의 `arn:aws:iam::…:user/…` 그대로
+  - IAM Identity Center(SSO)면 `get-caller-identity`가 주는 `assumed-role/…` 말고 **역할 ARN**을 넣는다: `aws iam list-roles --path-prefix /aws-reserved/sso.amazonaws.com/ --query "Roles[].Arn"`. 권한 세트를 다시 할당하면 역할 이름 끝이 바뀌므로 그때는 env를 다시 apply
 - 알람 메일(SNS)은 받은 메일의 **Confirm subscription**을 눌러야 온다
 
 ### 5. platform (클러스터 안 도구)
@@ -110,7 +112,7 @@ foreach ($d in "api","realtime","worker-predict","worker-match") { kubectl -n nm
 ```powershell
 curl.exe https://api.<도메인>/api/health          # {"ok":true}
 $env:API_URL="https://api.<도메인>/api"; $env:WS_URL="wss://api.<도메인>/ws"; python services/simulator.py   # 한 바퀴 통과
-kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}"   # base64, Grafana 관리자 비밀번호
+kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}"   # base64, Grafana 관리자 비밀번호 (팀원은 못 읽으니 인프라 담당이 전한다)
 kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   # http://localhost:3000 → "nmm 부하 테스트"
 ```
 
@@ -146,7 +148,7 @@ aws elbv2 modify-capacity-reservation --load-balancer-arn $ALB --reset-capacity-
 # load_profile = "normal" 로 되돌리고 terraform -chdir=infra/env apply
 ```
 
-테스트가 끝나고 `TestRun`을 지우면 10분 뒤 Karpenter가 노드를 줄인다. 2시간 넘게 남아 있으면 알람 메일(`NmmExtraNodes`)이 온다.
+테스트가 끝나고 `TestRun`을 지우면 10분 뒤 Karpenter가 노드를 줄인다. 부하 발생기 노드가 2시간 넘게 남아 있으면 알람 메일(`NmmExtraNodes`)이 온다.
 
 ## 끝낼 때 (순서가 중요)
 
@@ -156,8 +158,8 @@ Karpenter가 만든 EC2는 Terraform 밖에 있다. 순서를 건너뛰면 EC2�
 kubectl -n loadtest delete testrun --all
 kubectl delete -k k8s/
 kubectl get nodes -w                                     # 시스템 노드 2대만 남을 때까지 (몇 분)
-kubectl -n monitoring delete pvc --all                   # Prometheus 저장소 → EBS도 지워진다
-terraform -chdir=infra/platform destroy                  # NodePool·EC2NodeClass가 Karpenter보다 먼저 지워진다
+terraform -chdir=infra/platform destroy                  # NodePool·EC2NodeClass가 끝까지 지워진 뒤 Karpenter를 지운다
+kubectl get pv -w                                        # 비면(No resources) 다음: Prometheus EBS를 EBS CSI가 지우는 중
 terraform -chdir=infra/env destroy
 aws ec2 describe-instances --filters Name=tag-key,Values=karpenter.sh/nodepool Name=instance-state-name,Values=running,pending --query "Reservations[].Instances[].InstanceId"   # [] 이어야 한다
 aws ec2 describe-volumes --filters Name=status,Values=available --query "Volumes[].VolumeId"                                                                          # 남은 EBS

@@ -91,37 +91,23 @@ resource "helm_release" "karpenter" {
     }
     serviceAccount = { name = "karpenter" }
     tolerations    = local.system_tolerations
+    nodeSelector   = local.system_node_selector
   })]
 
   depends_on = [aws_eks_pod_identity_association.this]
 }
 
 locals {
-  # AL2023 노드에서 바깥으로 여는 포트 범위를 넓힌다 (부하 발생기: 노드 IP 하나당 연결 수 한계를 올림)
-  loadgen_user_data = <<-EOT
-    MIME-Version: 1.0
-    Content-Type: multipart/mixed; boundary="//"
-
-    --//
-    Content-Type: text/x-shellscript; charset="us-ascii"
-
-    #!/bin/bash
-    sysctl -w net.ipv4.ip_local_port_range="1024 65535"
-    --//--
-  EOT
-
   node_classes = {
     app = {
       subnets        = { "karpenter.sh/discovery" = local.env.cluster_name } # 앱 서브넷 (NAT)
       security_group = local.env.node_sg_id
       public_ip      = false
-      user_data      = null
     }
     loadgen = {
       subnets        = { "nmm/loadgen" = "true" } # 퍼블릭 서브넷: 공인 IP로 바로 나가 NAT 요금·한도를 피한다
       security_group = local.env.loadgen_sg_id
-      public_ip      = true
-      user_data      = local.loadgen_user_data
+      public_ip      = true # 포트 범위는 파드마다 다른 값이라 TestRun의 sysctl로 넓힌다 (loadtest/runs)
     }
   }
 
@@ -134,7 +120,7 @@ locals {
     }
     loadgen = {
       capacity   = ["spot"]
-      categories = ["c"]
+      categories = ["c", "m", "r"] # WebSocket 단계는 연결마다 메모리를 먹어 r이 싸다
       cpu_limit  = "64"
       taints     = [{ key = "nmm/loadgen", value = "true", effect = "NoSchedule" }] # k6만
     }
@@ -147,17 +133,18 @@ resource "kubectl_manifest" "nodeclass" {
     apiVersion = "karpenter.k8s.aws/v1"
     kind       = "EC2NodeClass"
     metadata   = { name = each.key }
-    spec = merge({
+    spec = {
       role                       = local.env.node_role_name
       amiSelectorTerms           = [{ alias = "al2023@latest" }]
       subnetSelectorTerms        = [{ tags = each.value.subnets }]
       securityGroupSelectorTerms = [{ id = each.value.security_group }, { id = local.env.cluster_sg_id }]
       associatePublicIPAddress   = each.value.public_ip
       tags                       = { Project = "nmm", Env = "demo", ManagedBy = "karpenter" }
-    }, each.value.user_data == null ? {} : { userData = each.value.user_data })
+    }
   })
 
-  # destroy 때 이것들이 Karpenter보다 먼저 지워져야 Karpenter가 만든 EC2·인스턴스 프로파일을 치운다
+  # destroy 때 이것들이 Karpenter보다 먼저, 그리고 끝까지(finalizer) 지워져야 Karpenter가 만든 EC2·인스턴스 프로파일을 치운다
+  wait       = true
   depends_on = [helm_release.karpenter]
 }
 
@@ -190,5 +177,6 @@ resource "kubectl_manifest" "nodepool" {
     }
   })
 
+  wait       = true
   depends_on = [helm_release.karpenter, kubectl_manifest.nodeclass]
 }

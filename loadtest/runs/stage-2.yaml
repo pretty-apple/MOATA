@@ -17,6 +17,8 @@ spec:
     metadata:
       annotations:
         karpenter.sh/do-not-disrupt: 'true'
+      labels:
+        nmm/run: stage-2
     nodeSelector:
       nmm/pool: loadgen
     tolerations:
@@ -41,3 +43,14 @@ spec:
       value: '417'
     - name: DURATION
       value: 10m
+    topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          nmm/run: stage-2
+    securityContext:
+      sysctls:
+      - name: net.ipv4.ip_local_port_range
+        value: 1024 65535

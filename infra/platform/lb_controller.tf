@@ -33,6 +33,7 @@ resource "helm_release" "lb_controller" {
     vpcId          = local.env.vpc_id
     serviceAccount = { name = "aws-load-balancer-controller" }
     tolerations    = local.system_tolerations
+    nodeSelector   = local.system_node_selector
   })]
 
   depends_on = [aws_eks_pod_identity_association.this]

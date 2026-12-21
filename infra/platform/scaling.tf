@@ -7,7 +7,7 @@ resource "helm_release" "metrics_server" {
   chart      = "metrics-server"
   version    = "3.14.0" # 2026-12-21 기준 최신
 
-  values = [yamlencode({ tolerations = local.system_tolerations })]
+  values = [yamlencode({ tolerations = local.system_tolerations, nodeSelector = local.system_node_selector })]
 }
 
 resource "helm_release" "keda" {
@@ -18,7 +18,7 @@ resource "helm_release" "keda" {
   chart            = "keda"
   version          = "2.21.2" # 2026-12-21 기준 최신
 
-  values = [yamlencode({ tolerations = local.system_tolerations })]
+  values = [yamlencode({ tolerations = local.system_tolerations, nodeSelector = local.system_node_selector })]
 }
 
 # shortcut: 매칭 워커는 대기 풀 전체를 한 번에 보므로 2대가 되면 같은 사람을 두 조에 넣는다. 지역별로 나누면 maxReplicaCount를 올린다
@@ -41,5 +41,6 @@ resource "kubectl_manifest" "worker_scaler" {
       }]
     }
   })
+  wait       = true # finalizer가 풀릴 때까지 (컨트롤러가 지워지기 전에)
   depends_on = [helm_release.keda, helm_release.monitoring]
 }

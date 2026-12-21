@@ -7,5 +7,5 @@ resource "helm_release" "k6_operator" {
   chart            = "k6-operator"
   version          = "4.8.0" # 2026-12-21 기준 최신
 
-  values = [yamlencode({ tolerations = local.system_tolerations })]
+  values = [yamlencode({ tolerations = local.system_tolerations, nodeSelector = local.system_node_selector })]
 }

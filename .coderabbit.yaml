@@ -1,0 +1,168 @@
+# CodeRabbit 설정 — 인파 집중 시 택시 동승·분산 배차 플랫폼
+# 스택: FastAPI(REST+WebSocket) · 배차/예측 워커(OR-Tools, OSRM) · PostgreSQL+PostGIS · Redis
+#       Flutter 승객/기사 앱 · AWS ECS Fargate · GitHub Actions
+# 스키마: https://coderabbit.ai/integrations/schema.v2.json
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: ko-KR
+tone_instructions: "한국어로, 문제와 이유와 고치는 방법을 짧고 구체적으로 적어줘. 칭찬이나 군더더기는 빼줘."
+
+reviews:
+  profile: assertive            # 좌석 중복 배정·요금·개인정보를 다루므로 깐깐하게
+  request_changes_workflow: false
+  high_level_summary: true
+  sequence_diagrams: true       # 배정 → 동의 → 확정 흐름 확인용
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+
+  path_filters:
+    # 자동 생성·빌드 산출물·잠금 파일은 리뷰 제외
+    - "!**/*.lock"
+    - "!**/pubspec.lock"
+    - "!**/*.g.dart"
+    - "!**/*.freezed.dart"
+    - "!**/*.mocks.dart"
+    - "!**/generated/**"
+    - "!**/build/**"
+    - "!**/.dart_tool/**"
+    - "!**/ios/Pods/**"
+    - "!**/*.min.js"
+    # 학습된 모델·데이터 파일
+    - "!**/*.pkl"
+    - "!**/*.joblib"
+    - "!**/*.onnx"
+    - "!**/*.parquet"
+
+  path_instructions:
+    # ---------- 백엔드 공통 ----------
+    - path: "**/*.py"
+      instructions: |
+        Python 3 · FastAPI 기준으로 리뷰해줘.
+        - async 함수 안에서 블로킹 호출(동기 DB 드라이버, requests, time.sleep, 무거운 계산)이 있는지 확인해줘.
+        - Pydantic 모델로 입력을 검증하는지, 좌표·시각·인원 수 같은 값의 범위 검사가 있는지 봐줘.
+        - 시각은 timezone-aware(KST/UTC 명시)로 다루는지 확인해줘. naive datetime 비교는 지적해줘.
+        - 예외를 삼키거나(except: pass) 너무 넓게 잡는 코드를 지적해줘.
+        - 위치·전화번호·본인인증 정보 같은 개인정보가 로그나 에러 메시지에 찍히지 않는지 확인해줘.
+
+    - path: "**/{api,routers,routes,endpoints}/**/*.py"
+      instructions: |
+        REST API 핸들러다.
+        - 인증(Supabase Auth JWT)과 권한 검사가 빠진 엔드포인트가 없는지 봐줘. 승객이 다른 승객의 조·위치·요금을 조회/수정할 수 없어야 한다.
+        - 기사 전용 API와 승객 전용 API의 역할 검사를 확인해줘.
+        - 응답 모델에 불필요한 개인정보(동승자 전화번호, 정확한 집 주소 등)가 노출되지 않는지 봐줘.
+
+    - path: "**/*{websocket,ws,realtime}*/**/*.py"
+      instructions: |
+        WebSocket 실시간 서버다.
+        - 연결 시 토큰 인증을 하는지, 구독 채널이 본인의 조·구역으로 제한되는지 확인해줘.
+        - 연결 해제·재연결 시 구독/리소스 정리가 되는지, 느린 클라이언트로 메모리가 쌓이지 않는지 봐줘.
+        - 위치 메시지 수신 빈도 제한(rate limit)과 좌표 값 검증이 있는지 확인해줘.
+
+    # ---------- 배차·동승 매칭 ----------
+    - path: "**/{dispatch,matching,assignment,allocation,optimizer,workers}/**/*.py"
+      instructions: |
+        배차·동승 매칭·승차 구역/시각 배정 로직이다. 서비스의 핵심이니 정확성을 가장 엄격하게 봐줘.
+        - 좌석 중복 배정: 임시 확보(Redis)와 확정(Postgres 트랜잭션·행 잠금)이 원자적으로 처리되는지, 경쟁 상태(race condition)가 없는지 확인해줘.
+        - 임시 확보에 만료(TTL)가 있고, 기한 내 미확정 시 좌석이 반드시 풀리는지 봐줘.
+        - 확정은 "승객 전원 동의 + 기사 수락"이 모두 됐을 때만 일어나야 한다.
+        - 재배정(구역 폐쇄·공연 지연·취소)은 영향받은 조만 다시 계산하고, 유효한 확정과 이미 탑승한 승객은 건드리지 않아야 한다.
+        - 일행(팀)은 쪼개지지 않아야 하고, 조 인원은 3~4명·차량 정원·동성 조건(중형택시)을 지켜야 한다.
+        - 각 승객의 우회 한도·도보 한도·출발 가능 시각 제약을 어기는 배정이 나올 수 있는지 봐줘.
+        - OR-Tools 솔버에 시간 제한이 있는지, 해를 못 찾았을 때의 처리(fallback)가 있는지 확인해줘.
+        - 워커가 1분 주기로 돈다. 한 주기가 길어져 다음 주기와 겹칠 때 중복 실행을 막는지 봐줘.
+
+    - path: "**/{fare,fares,pricing,payment,payments}/**/*.py"
+      instructions: |
+        요금 분할 로직이다.
+        - 금액을 float로 계산하지 말고 정수(원) 또는 Decimal로 다루는지 확인해줘.
+        - 각자의 단독 요금에 비례해 나누고, 반올림 후 합계가 총요금과 정확히 맞는지(남는 원 처리) 봐줘.
+        - "각 승객은 단독보다 적게 내고, 기사는 단독 1명보다 많이 받는다"는 조건이 코드나 테스트로 보장되는지 확인해줘.
+
+    # ---------- 혼잡 예측 ----------
+    - path: "**/{prediction,forecast,ml,models_ml}/**/*.py"
+      instructions: |
+        5·10분 뒤 구역별 대기 시간과 남은 수용량 예측 로직이다.
+        - 예측값이 음수이거나 수용량을 넘는 등 비정상일 때 보정·클리핑이 있는지 봐줘.
+        - 학습 데이터에 미래 정보가 섞이는 누수(data leakage)가 없는지 확인해줘.
+        - 모델·데이터가 없거나 오래됐을 때 서비스가 멈추지 않고 기본값으로 동작하는지 봐줘.
+
+    # ---------- 데이터 ----------
+    - path: "**/{migrations,alembic}/**"
+      instructions: |
+        DB 마이그레이션이다.
+        - 운영 데이터가 있는 테이블에 잠금을 오래 거는 작업(대형 테이블 컬럼 추가+기본값, 인덱스를 CONCURRENTLY 없이 생성)을 지적해줘.
+        - downgrade가 있는지, 데이터 손실이 생기는 변경인지 확인해줘.
+        - PostGIS 좌표 컬럼에 SRID와 공간 인덱스(GiST)가 있는지 봐줘.
+
+    - path: "**/*.sql"
+      instructions: |
+        SQL이다. 문자열 포매팅으로 만든 쿼리(SQL 인젝션)를 지적하고, 공간 쿼리에 인덱스를 탈 수 있는 형태(ST_DWithin 등)를 쓰는지 봐줘.
+
+    # ---------- Flutter 앱 ----------
+    - path: "**/*.dart"
+      instructions: |
+        Flutter 승객 앱·기사 앱이다.
+        - StreamSubscription·WebSocket·AnimationController·지도 컨트롤러를 dispose에서 정리하는지 확인해줘.
+        - async 작업 후 BuildContext를 쓸 때 mounted 검사가 있는지 봐줘.
+        - build 메서드 안에서 무거운 계산이나 네트워크 호출을 하지 않는지 확인해줘.
+        - API 키·토큰을 코드에 하드코딩하지 않았는지 봐줘.
+        - 사용자에게 보이는 문구가 하드코딩되어 있으면 알려줘(다국어/문구 관리를 위해).
+
+    - path: "**/{driver,driver_app}/**/*.dart"
+      instructions: |
+        기사 앱이다.
+        - 백그라운드 위치 수집: 권한 요청 흐름, 배터리 소모(전송 주기·정확도 설정), 근무 종료 시 수집 중단이 제대로 되는지 봐줘.
+        - 네트워크가 끊겼을 때 위치 전송이 재시도되고, 배정 수락이 중복 전송되지 않는지 확인해줘.
+
+    # ---------- 인프라 ----------
+    - path: ".github/workflows/**"
+      instructions: |
+        GitHub Actions다. secrets가 로그에 찍히거나 PR(포크) 코드가 secrets와 함께 실행되는 구조가 없는지 확인해줘.
+        서드파티 액션은 버전·SHA로 고정했는지 봐줘. permissions는 필요한 최소 권한인지 확인해줘.
+
+    - path: "**/{Dockerfile,*.Dockerfile}"
+      instructions: |
+        컨테이너 이미지다. root가 아닌 사용자로 실행하는지, 이미지 크기를 줄였는지(멀티 스테이지), 비밀값이 이미지에 들어가지 않는지 봐줘.
+
+    - path: "**/{infra,terraform,ecs,deploy}/**"
+      instructions: |
+        AWS 인프라(ECS Fargate·ALB·RDS·ElastiCache) 설정이다.
+        - 비밀값은 Secrets Manager로 주입하고 평문으로 두지 않는지 확인해줘.
+        - RDS·Redis가 퍼블릭에 열려 있지 않은지, 보안 그룹이 과하게 열려 있지 않은지 봐줘.
+
+    # ---------- 테스트 ----------
+    - path: "**/{test,tests}/**"
+      instructions: |
+        테스트다. 배차·요금·재배정은 경계 사례(정원 초과, 동시 수락, 만료 직전 동의, 일행 분리 금지)를 다루는지 봐주고, 빠진 경우를 제안해줘.
+
+  tools:
+    ruff:
+      enabled: true
+    gitleaks:
+      enabled: true
+    hadolint:
+      enabled: true
+    actionlint:
+      enabled: true
+    yamllint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    markdownlint:
+      enabled: true
+
+chat:
+  auto_reply: true
+
+knowledge_base:
+  jira:
+    usage: auto
+    project_keys:
+      - NMM

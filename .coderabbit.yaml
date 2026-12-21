@@ -19,8 +19,9 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    base_branches:
-      - main
+    base_branches:              # 정규식이라 ^$로 정확히 일치시킴 (develop, maintenance 등 제외)
+      - "^main$"
+      - "^dev$"
 
   path_filters:
     # 자동 생성·빌드 산출물·잠금 파일은 리뷰 제외

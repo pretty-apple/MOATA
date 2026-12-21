@@ -1,0 +1,56 @@
+# ===== Dependencies =====
+node_modules/
+.pnpm-store/
+.yarn/*
+!.yarn/releases
+!.yarn/plugins
+
+# ===== Build output =====
+dist/
+build/
+out/
+.next/
+*.tsbuildinfo
+
+# ===== Environment variables =====
+# 실제 값은 커밋 금지. 변수 목록은 .env.example에 적어 주세요.
+.env
+.env.*
+!.env.example
+
+# ===== Logs =====
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ===== Test / Coverage =====
+coverage/
+.nyc_output/
+
+# ===== Prisma =====
+# 로컬 SQLite DB 파일 (migrations 폴더는 커밋해야 합니다)
+prisma/*.db
+prisma/*.db-journal
+
+# ===== Cache =====
+.cache/
+.eslintcache
+.npm/
+
+# ===== IDE / Editor =====
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+*.swp
+*.swo
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+
+# ===== Claude Code (개인 로컬 설정) =====
+.claude/settings.local.json

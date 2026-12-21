@@ -38,7 +38,7 @@ async def lifespan(app):
 app = FastAPI(title="nmm realtime", lifespan=lifespan)
 
 
-@app.get("/health")
+@app.get("/ws-health")  # ALB가 /ws* 만 realtime으로 보낸다
 async def health():
     if relay_task is None or relay_task.done():
         raise HTTPException(503, "Redis 구독이 끊겼어요")

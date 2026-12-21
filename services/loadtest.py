@@ -14,7 +14,7 @@ import time
 import httpx
 import websockets
 
-API = os.getenv("API_URL", "http://localhost:8000")
+API = os.getenv("API_URL", "http://localhost:8000/api")
 WS = os.getenv("WS_URL", "ws://localhost:8001/ws")
 TOTAL = int(os.getenv("LOAD_TOTAL", "50000"))
 SECONDS = int(os.getenv("LOAD_SECONDS", "600"))

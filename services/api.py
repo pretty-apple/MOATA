@@ -4,26 +4,34 @@ import time
 import uuid
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
-from common import DATABASE_URL, EVENTS, POOL, get_redis, group_key, hold_key, req_key
+from common import EVENTS, database_url, POOL, get_redis, group_key, hold_key, req_key
 
 r = get_redis()
 # 요청마다 Postgres 연결을 새로 열면 확정이 몰릴 때 느려지고 연결 한도(100)에 걸린다. 미리 열어 두고 돌려 쓴다.
-db = AsyncConnectionPool(DATABASE_URL, min_size=2, max_size=10, open=False)
+db = AsyncConnectionPool(database_url(), min_size=2, max_size=10, open=False)
 
 
 @asynccontextmanager
 async def lifespan(app):
     await db.open()
+    await ensure_schema()
     yield
     await db.close()
 
 
 app = FastAPI(title="nmm api", lifespan=lifespan)
+
+
+async def ensure_schema():
+    """RDS에는 compose의 init 스크립트가 없으므로 시작할 때 스키마를 맞춘다 (여러 번 실행해도 같음)."""
+    async with db.connection() as conn:
+        await conn.execute((Path(__file__).parent / "schema.sql").read_text(encoding="utf-8"))
 
 
 class RideRequest(BaseModel):
@@ -34,7 +42,7 @@ class RideRequest(BaseModel):
     dest_lng: float = Field(ge=124, le=132)
 
 
-@app.get("/health")
+@app.get("/api/health")  # ALB가 경로 앞부분을 떼지 않으므로 모든 경로를 /api 아래에 둔다
 async def health():
     await r.ping()
     async with db.connection() as conn:
@@ -42,7 +50,7 @@ async def health():
     return {"ok": True}
 
 
-@app.post("/requests", status_code=201)
+@app.post("/api/requests", status_code=201)
 async def create_request(req: RideRequest):
     rid = uuid.uuid4().hex[:8]
     await r.hset(req_key(rid), mapping={**req.model_dump(), "created": time.time()})
@@ -50,7 +58,7 @@ async def create_request(req: RideRequest):
     return {"request_id": rid}
 
 
-@app.post("/groups/{gid}/confirm")
+@app.post("/api/groups/{gid}/confirm")
 async def confirm_group(gid: str):
     group = await r.hgetall(group_key(gid))
     if not group:
@@ -70,3 +78,4 @@ async def confirm_group(gid: str):
     await r.delete(group_key(gid), *[hold_key(m) for m in members], *[req_key(m) for m in members])
     await r.publish(EVENTS, json.dumps({"type": "group.confirmed", "group_id": gid}))
     return {"confirmed": gid, "members": members}
+

@@ -7,7 +7,7 @@ import random
 import httpx
 import websockets
 
-API = os.getenv("API_URL", "http://localhost:8000")
+API = os.getenv("API_URL", "http://localhost:8000/api")
 WS = os.getenv("WS_URL", "ws://localhost:8001/ws")
 N = int(os.getenv("SIM_N", "12"))
 WAIT = int(os.getenv("MATCH_INTERVAL", "30")) * 3

@@ -39,7 +39,7 @@ simulator ─POST /groups/{id}/confirm─▶ api ─▶ Postgres trips (확정)
 | 동승 매칭 워커 | `services/worker_match.py`, `matching.py` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
 | 배정·확정 관리 | `api.py`의 confirm | 별도 서버 없이 api 안에 |
 | ElastiCache Redis | `redis` | 같은 키 구조 |
-| RDS PostgreSQL + PostGIS | `postgres` + `db/init.sql` | `trips` 테이블 하나 |
+| RDS PostgreSQL + PostGIS | `postgres` + `services/schema.sql` | `trips` 테이블 하나 |
 | OSRM | `osrm` (profile) | 지도 데이터 준비 후 |
 | 가상 기사·승객 시뮬레이터 | `services/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |

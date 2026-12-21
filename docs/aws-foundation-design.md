@@ -103,7 +103,7 @@ A를 고르되 **Terraform으로 전부 코드화**한다. 프로젝트가 끝�
 - 마스터 비밀번호는 Terraform `random_password`로 만들어 Secrets Manager 비밀 `nmm/db`(`{"username","password"}`)에 넣고 RDS에 준다. 사람이 비밀번호를 보거나 적지 않는다.
   - RDS 자체 관리(`manage_master_user_password`)는 쓰지 않는다. 기본으로 비밀번호를 주기적으로 바꾸는데, ECS는 작업이 시작될 때만 비밀을 읽으므로 이미 떠 있는 작업이 바뀐 뒤 새 연결을 못 맺는다.
   - 대가: 비밀번호가 Terraform 상태 파일에도 들어간다. 상태 버킷은 암호화하고 퍼블릭 접근을 막는다.
-- PostGIS는 첫 마이그레이션에서 `create extension postgis`로 켠다(로컬 `db/init.sql`과 같은 내용).
+- PostGIS와 테이블은 api가 시작할 때 `services/schema.sql`을 실행해 만든다(로컬 compose와 같은 파일).
 - 퍼블릭 접근은 끈다.
 
 **ElastiCache Redis**

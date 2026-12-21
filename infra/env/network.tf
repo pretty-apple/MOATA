@@ -25,7 +25,8 @@ resource "aws_subnet" "public" {
   availability_zone       = each.value
   cidr_block              = local.subnets.public[each.key]
   map_public_ip_on_launch = true
-  tags                    = { Name = "nmm-public-${each.key}" }
+  # elb: ALB를 둘 곳, nmm/loadgen: Karpenter 부하 발생기 노드를 둘 곳(공인 IP로 바로 나가 NAT를 거치지 않음)
+  tags = { Name = "nmm-public-${each.key}", "kubernetes.io/role/elb" = "1", "nmm/loadgen" = "true" }
 }
 
 resource "aws_subnet" "app" {
@@ -33,7 +34,7 @@ resource "aws_subnet" "app" {
   vpc_id            = aws_vpc.main.id
   availability_zone = each.value
   cidr_block        = local.subnets.app[each.key]
-  tags              = { Name = "nmm-app-${each.key}" }
+  tags              = { Name = "nmm-app-${each.key}", "karpenter.sh/discovery" = "nmm" }
 }
 
 resource "aws_subnet" "data" {

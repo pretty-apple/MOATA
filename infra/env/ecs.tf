@@ -99,7 +99,7 @@ resource "aws_ecs_service" "api" {
 
   network_configuration {
     subnets          = [for s in aws_subnet.app : s.id]
-    security_groups  = [aws_security_group.app.id]
+    security_groups  = [aws_security_group.node.id]
     assign_public_ip = false
   }
 

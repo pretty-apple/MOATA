@@ -93,17 +93,65 @@ run "security_groups" {
     error_message = "ALB는 80, 443을 인터넷에서 받는다"
   }
   assert {
-    condition     = toset([for r in aws_vpc_security_group_ingress_rule.app_from_alb : r.from_port]) == toset([8000, 8001]) && alltrue([for r in aws_vpc_security_group_ingress_rule.app_from_alb : r.referenced_security_group_id == aws_security_group.alb.id && r.security_group_id == aws_security_group.app.id])
-    error_message = "앱은 8000, 8001을 ALB에서만 받는다"
+    condition     = toset([for r in aws_vpc_security_group_ingress_rule.node_from_alb : r.from_port]) == toset([8000, 8001]) && alltrue([for r in aws_vpc_security_group_ingress_rule.node_from_alb : r.referenced_security_group_id == aws_security_group.alb.id && r.security_group_id == aws_security_group.node.id])
+    error_message = "노드는 8000, 8001을 ALB에서 받는다"
   }
   assert {
-    condition     = aws_vpc_security_group_ingress_rule.app_self.from_port == 5000 && aws_vpc_security_group_ingress_rule.app_self.referenced_security_group_id == aws_security_group.app.id
-    error_message = "앱끼리 5000"
+    condition     = aws_vpc_security_group_ingress_rule.node_self.ip_protocol == "-1" && aws_vpc_security_group_ingress_rule.node_self.referenced_security_group_id == aws_security_group.node.id
+    error_message = "노드끼리(파드끼리)는 모든 포트"
   }
   assert {
-    condition     = toset([for r in aws_vpc_security_group_ingress_rule.data_from_app : r.from_port]) == toset([5432, 6379]) && alltrue([for r in aws_vpc_security_group_ingress_rule.data_from_app : r.referenced_security_group_id == aws_security_group.app.id && r.security_group_id == aws_security_group.data.id])
-    error_message = "데이터는 5432, 6379를 앱에서만 받는다"
+    condition     = toset([for r in aws_vpc_security_group_ingress_rule.node_from_loadgen : "${r.ip_protocol}/${r.from_port}"]) == toset(["tcp/53", "udp/53", "tcp/9090"]) && alltrue([for r in aws_vpc_security_group_ingress_rule.node_from_loadgen : r.referenced_security_group_id == aws_security_group.loadgen.id && r.security_group_id == aws_security_group.node.id])
+    error_message = "부하 발생기 → 노드는 CoreDNS(53)와 Prometheus 원격 쓰기(9090)만"
   }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.loadgen_from_node.from_port == 6565 && aws_vpc_security_group_ingress_rule.loadgen_from_node.referenced_security_group_id == aws_security_group.node.id
+    error_message = "k6 시작 신호 6565는 노드(k6-operator)에서"
+  }
+  assert {
+    condition     = length([for r in [aws_vpc_security_group_ingress_rule.loadgen_from_node] : r if r.cidr_ipv4 != null]) == 0 && aws_security_group.loadgen.name == "nmm-sg-loadgen"
+    error_message = "부하 발생기는 퍼블릭 서브넷에 있어도 인터넷에서 들어오는 규칙이 없다"
+  }
+  assert {
+    condition     = toset([for r in aws_vpc_security_group_ingress_rule.data_from_node : r.from_port]) == toset([5432, 6379]) && alltrue([for r in aws_vpc_security_group_ingress_rule.data_from_node : r.referenced_security_group_id == aws_security_group.node.id && r.security_group_id == aws_security_group.data.id])
+    error_message = "데이터는 5432, 6379를 노드에서만 받는다"
+  }
+}
+
+run "subnet_tags" {
+  command = apply
+
+  assert {
+    condition     = alltrue([for s in aws_subnet.app : s.tags["karpenter.sh/discovery"] == "nmm"])
+    error_message = "Karpenter 앱 노드는 앱 서브넷을 태그로 찾는다"
+  }
+  assert {
+    condition     = alltrue([for s in aws_subnet.public : s.tags["kubernetes.io/role/elb"] == "1" && s.tags["nmm/loadgen"] == "true"])
+    error_message = "퍼블릭 서브넷: ALB용 태그와 부하 발생기용 태그"
+  }
+}
+
+run "load_profile" {
+  command = apply
+
+  variables {
+    load_profile = "load"
+  }
+
+  assert {
+    condition     = aws_db_instance.main.instance_class == "db.m7g.large" && aws_elasticache_replication_group.main.node_type == "cache.r7g.large"
+    error_message = "load일 때 RDS db.m7g.large, Redis cache.r7g.large"
+  }
+}
+
+run "bad_profile" {
+  command = plan
+
+  variables {
+    load_profile = "big"
+  }
+
+  expect_failures = [var.load_profile]
 }
 
 run "data_stores" {

@@ -8,3 +8,13 @@ variable "alert_email" {
   type        = string
   sensitive   = true
 }
+
+variable "load_profile" {
+  description = "데이터 저장소 크기: normal(평소) 또는 load(큰 부하 테스트)"
+  type        = string
+  default     = "normal"
+  validation {
+    condition     = contains(["normal", "load"], var.load_profile)
+    error_message = "load_profile은 normal 또는 load"
+  }
+}

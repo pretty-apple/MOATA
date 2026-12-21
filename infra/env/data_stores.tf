@@ -1,3 +1,11 @@
+# 평소엔 가장 작게, 큰 부하 테스트 주간에만 load로 올린다 (apply 한 번, 몇 분 끊김)
+locals {
+  sizes = {
+    normal = { db = "db.t4g.micro", cache = "cache.t4g.micro" }
+    load   = { db = "db.m7g.large", cache = "cache.r7g.large" }
+  }
+}
+
 # 비밀번호는 Terraform이 만들어 nmm/db에 넣는다. RDS가 직접 관리하게 하면 자동 교체 때 떠 있는 작업이 옛 비밀번호를 들고 있다.
 # 대가: 비밀번호가 Terraform 상태 파일에 남는다 (상태 버킷은 암호화·비공개).
 resource "random_password" "db" {
@@ -30,7 +38,7 @@ resource "aws_db_instance" "main" {
   identifier                = "nmm-db"
   engine                    = "postgres"
   engine_version            = "16"
-  instance_class            = "db.t4g.micro"
+  instance_class            = local.sizes[var.load_profile].db
   allocated_storage         = 20
   storage_type              = "gp3"
   storage_encrypted         = true
@@ -58,7 +66,7 @@ resource "aws_elasticache_replication_group" "main" {
   description                = "nmm waiting pool and events"
   engine                     = "redis"
   engine_version             = "7.1"
-  node_type                  = "cache.t4g.micro"
+  node_type                  = local.sizes[var.load_profile].cache
   num_cache_clusters         = 1
   automatic_failover_enabled = false
   transit_encryption_enabled = true # 앱은 rediss:// 로 붙는다

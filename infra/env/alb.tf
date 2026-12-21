@@ -43,7 +43,7 @@ resource "aws_lb_target_group" "api" {
   name        = "nmm-tg-api"
   port        = 8000
   protocol    = "HTTP"
-  target_type = "ip" # Fargate 작업은 IP로 붙는다
+  target_type = "ip" # 파드 IP로 바로 붙는다 (TargetGroupBinding, platform 층)
   vpc_id      = aws_vpc.main.id
 
   deregistration_delay = 30
@@ -54,6 +54,40 @@ resource "aws_lb_target_group" "api" {
     healthy_threshold   = 2
     unhealthy_threshold = 3
     interval            = 15
+  }
+}
+
+resource "aws_lb_target_group" "realtime" {
+  name        = "nmm-tg-realtime"
+  port        = 8001
+  protocol    = "HTTP"
+  target_type = "ip"
+  vpc_id      = aws_vpc.main.id
+
+  deregistration_delay = 60 # 파드가 내려갈 때 WebSocket에 다시 붙을 시간 (파드 종료 유예와 같게)
+
+  health_check {
+    path                = "/ws-health"
+    matcher             = "200"
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+    interval            = 15
+  }
+}
+
+resource "aws_lb_listener_rule" "realtime" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 10
+
+  condition {
+    path_pattern {
+      values = ["/ws*"]
+    }
+  }
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.realtime.arn
   }
 }
 

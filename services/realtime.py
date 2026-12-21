@@ -8,6 +8,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 
+import metrics
+
 from common import EVENTS, get_redis
 
 clients: set[WebSocket] = set()
@@ -23,6 +25,7 @@ async def relay():
             for ws in list(clients):
                 try:
                     await ws.send_text(msg["data"])
+                    metrics.ws_events_sent.inc()
                 except Exception:
                     clients.discard(ws)
 
@@ -33,9 +36,17 @@ async def lifespan(app):
     relay_task = asyncio.create_task(relay())
     yield
     relay_task.cancel()
+    # 파드가 내려갈 때 앱이 다른 파드로 다시 붙게 알린다 (1012 = 서비스 재시작)
+    for ws in list(clients):
+        try:
+            await ws.close(code=1012)
+        except Exception:
+            pass
 
 
 app = FastAPI(title="nmm realtime", lifespan=lifespan)
+app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
+metrics.ws_connections.set_function(lambda: len(clients))
 
 
 @app.get("/ws-health")  # ALB가 /ws* 만 realtime으로 보낸다

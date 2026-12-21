@@ -9,6 +9,9 @@ import os
 import time
 import uuid
 
+from prometheus_client import start_http_server
+
+import metrics
 from common import EVENTS, HOLD_SECONDS, POOL, get_redis, group_key, hold_key, req_key
 from matching import form_groups
 
@@ -28,6 +31,7 @@ async def tick(r):
                if not held and fields]  # 이미 다른 조에 확보된 사람은 뺀다
     by_id = {q["id"]: q for q in waiting}
 
+    formed = 0
     for members in form_groups(waiting):
         gid = uuid.uuid4().hex[:8]
         pipe = r.pipeline(transaction=False)
@@ -47,15 +51,26 @@ async def tick(r):
         pipe.publish(EVENTS, json.dumps(
             {"type": "group.proposed", "group_id": gid, "members": members, "expires_in": HOLD_SECONDS}))
         await pipe.execute()
+        formed += 1
+    return len(waiting), formed
+
+
+def record_tick(waiting: int, groups: int, seconds: float) -> None:
+    metrics.pool_waiting.set(waiting)  # KEDA가 이 값으로 워커 수를 정한다
+    metrics.match_groups.inc(groups)
+    metrics.match_tick_seconds.observe(seconds)
 
 
 async def main():
     r = get_redis()
+    start_http_server(9100)
     print(f"매칭 워커 시작 ({INTERVAL}초마다)", flush=True)
     while True:
         t0 = time.perf_counter()
-        await tick(r)
-        print(f"tick {time.perf_counter() - t0:.2f}s", flush=True)  # 부하 테스트 때 병목 확인용
+        waiting, groups = await tick(r)
+        seconds = time.perf_counter() - t0
+        record_tick(waiting, groups, seconds)
+        print(f"tick {seconds:.2f}s 대기 {waiting} 조 {groups}", flush=True)  # 부하 테스트 때 병목 확인용
         await asyncio.sleep(INTERVAL)
 
 

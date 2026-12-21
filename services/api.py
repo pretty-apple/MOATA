@@ -6,10 +6,11 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
+import metrics
 from common import EVENTS, database_url, POOL, get_redis, group_key, hold_key, req_key
 
 r = get_redis()
@@ -26,11 +27,25 @@ async def lifespan(app):
 
 
 app = FastAPI(title="nmm api", lifespan=lifespan)
+app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
+
+
+@app.middleware("http")
+async def record(request: Request, call_next):
+    t0 = time.perf_counter()
+    res = await call_next(request)
+    route = request.scope.get("route")
+    path = route.path if route else "other"  # /api/groups/{gid}/confirm 처럼 템플릿으로 묶어야 지표가 폭증하지 않는다
+    if path != "/metrics":
+        metrics.http_requests.labels(path, res.status_code).inc()
+        metrics.http_seconds.labels(path).observe(time.perf_counter() - t0)
+    return res
 
 
 async def ensure_schema():
     """RDS에는 compose의 init 스크립트가 없으므로 시작할 때 스키마를 맞춘다 (여러 번 실행해도 같음)."""
-    async with db.connection() as conn:
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute("select pg_advisory_xact_lock(42)")  # api 파드 여럿이 동시에 떠도 한 번에 하나만
         await conn.execute((Path(__file__).parent / "schema.sql").read_text(encoding="utf-8"))
 
 

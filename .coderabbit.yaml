@@ -21,6 +21,7 @@ reviews:
     drafts: false
     base_branches:
       - main
+      - dev
 
   path_filters:
     # 자동 생성·빌드 산출물·잠금 파일은 리뷰 제외

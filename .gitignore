@@ -54,3 +54,22 @@ Thumbs.db
 
 # ===== Claude Code (개인 로컬 설정) =====
 .claude/settings.local.json
+
+# ===== Python =====
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# ===== OSRM 지도 데이터 =====
+osrm/*
+!osrm/.gitkeep
+
+# ===== Terraform =====
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+
+# ===== 계획 실행 작업 공간 =====
+.superpowers/

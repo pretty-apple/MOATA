@@ -1,0 +1,27 @@
+variable "github_repo" {
+  description = "배포를 허용할 GitHub 저장소 (owner/name)"
+  type        = string
+}
+
+variable "domain_name" {
+  description = "산 도메인 (예: example.com). api.<도메인>으로 서비스한다"
+  type        = string
+}
+
+variable "create_hosted_zone" {
+  description = "Route 53에서 도메인을 샀으면 false (영역이 이미 있음). 다른 곳에서 샀으면 true"
+  type        = bool
+  default     = false
+}
+
+variable "alert_email" {
+  description = "예산 알림을 받을 메일"
+  type        = string
+  sensitive   = true
+}
+
+variable "monthly_budget_usd" {
+  description = "월 예산 (달러)"
+  type        = number
+  default     = 400
+}

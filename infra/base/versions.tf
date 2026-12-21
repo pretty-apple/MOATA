@@ -8,7 +8,7 @@ terraform {
     }
   }
 
-  # 값은 init 때 넣는다: terraform init -backend-config=../backend.hcl -backend-config="key=base/terraform.tfstate"
+  # 값은 init 때 넣는다 (infra/README.md 2단계)
   backend "s3" {}
 }
 

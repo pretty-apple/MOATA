@@ -24,7 +24,7 @@ simulator ─POST /requests─▶ api ─▶ Redis 대기 풀(GEO)
                                        │ SET hold:{id} NX EX 60  (임시 확보)
                                        ▼
                     Redis Pub/Sub "events" ─▶ realtime ─WebSocket─▶ simulator
-simulator ─POST /groups/{id}/confirm─▶ api ─▶ Postgres trips (확정)
+simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres trips (확정)
 ```
 
 확정이 60초 안에 안 오면 hold 키가 사라지고, 그 사람은 대기 풀에 남아 있어 다음 차례에 다시 묶인다.
@@ -44,7 +44,7 @@ simulator ─POST /groups/{id}/confirm─▶ api ─▶ Postgres trips (확정)
 | 가상 기사·승객 시뮬레이터 | `services/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |
 | 승객·기사 앱 (Flutter) | `apps/` | 비어 있음 |
-| AWS (VPC·ECS·RDS…) | `infra/` | 비어 있음, 계정 정한 뒤 |
+| AWS (VPC·ECS·RDS…) | `infra/` | Terraform 코드. 실행 순서는 [infra/README.md](infra/README.md) |
 
 ## 부하 테스트
 
@@ -77,4 +77,4 @@ $env:LOAD_TOTAL=10000; $env:LOAD_SECONDS=120; docker compose --profile load run 
 - 예측: 공공데이터(공연·날씨·택시 수요)로 학습한 모델을 S3에서 읽기
 - 기사 쪽: 기사 위치 GEO, 배차 수락 흐름
 - 인증: Supabase Auth 토큰 검사
-- 2단계: `infra/`에 Terraform 또는 CDK (계정·리전 정한 다음)
+- 2단계: AWS 바닥층 — 코드는 `infra/`, 실행 순서는 [infra/README.md](infra/README.md)

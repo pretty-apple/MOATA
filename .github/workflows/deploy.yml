@@ -1,0 +1,67 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write # GitHub가 AWS에 "나 main 브랜치야"를 증명하는 토큰
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r services/requirements.txt
+      - run: pytest -q # Redis·Postgres 없이 도는 테스트만 있다
+        working-directory: services
+
+  deploy:
+    needs: test
+    # AWS를 아직 만들지 않았으면 배포를 건너뛴다 (저장소 변수가 비어 있음)
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-northeast-2
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: 이미지 빌드·push
+        id: image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/nmm-services:${{ github.sha }}
+        run: |
+          docker build -t "$IMAGE" services
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: 지금 작업 정의 받기
+        run: aws ecs describe-task-definition --task-definition nmm-api --query taskDefinition > task-def.json
+
+      - id: render
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-def.json
+          container-name: api
+          image: ${{ steps.image.outputs.image }}
+
+      - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render.outputs.task-definition }}
+          service: nmm-api
+          cluster: nmm
+          wait-for-service-stability: true

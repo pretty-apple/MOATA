@@ -1,4 +1,30 @@
-mock_provider "aws" {}
+mock_provider "aws" {
+  # 가짜 AWS가 만드는 ARN은 형식이 틀려 검사에 걸리므로 진짜 모양을 준다
+  mock_resource "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:ap-northeast-2:111111111111:nmm-alerts" }
+  }
+  mock_resource "aws_secretsmanager_secret" {
+    defaults = { arn = "arn:aws:secretsmanager:ap-northeast-2:111111111111:secret:nmm/db-abc" }
+  }
+  mock_resource "aws_lb" {
+    defaults = { arn = "arn:aws:elasticloadbalancing:ap-northeast-2:111111111111:loadbalancer/app/nmm-alb/1" }
+  }
+  mock_resource "aws_lb_listener" {
+    defaults = { arn = "arn:aws:elasticloadbalancing:ap-northeast-2:111111111111:listener/app/nmm-alb/1/2" }
+  }
+  mock_resource "aws_lb_target_group" {
+    defaults = { arn = "arn:aws:elasticloadbalancing:ap-northeast-2:111111111111:targetgroup/nmm-tg-api/3" }
+  }
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111111111111:role/nmm-ecs-test" }
+  }
+  mock_resource "aws_ecs_cluster" {
+    defaults = { arn = "arn:aws:ecs:ap-northeast-2:111111111111:cluster/nmm" }
+  }
+  mock_resource "aws_ecs_task_definition" {
+    defaults = { arn = "arn:aws:ecs:ap-northeast-2:111111111111:task-definition/nmm-api:1" }
+  }
+}
 mock_provider "random" {}
 
 override_data {
@@ -132,5 +158,109 @@ run "data_stores" {
   assert {
     condition     = toset(aws_db_subnet_group.main.subnet_ids) == toset([aws_subnet.data["a"].id, aws_subnet.data["c"].id])
     error_message = "RDS는 데이터 서브넷에"
+  }
+}
+
+run "runtime" {
+  command = apply
+
+  assert {
+    condition     = aws_lb.main.idle_timeout == 300 && aws_lb.main.internal == false
+    error_message = "ALB는 공개, 유휴 300초 (WebSocket이 끊기지 않게)"
+  }
+  assert {
+    condition     = toset(aws_lb.main.subnets) == toset([aws_subnet.public["a"].id, aws_subnet.public["c"].id])
+    error_message = "ALB는 퍼블릭 서브넷에"
+  }
+  assert {
+    condition = (
+      aws_lb_listener.http.default_action[0].type == "redirect" &&
+      aws_lb_listener.http.default_action[0].redirect[0].port == "443" &&
+      aws_lb_listener.http.default_action[0].redirect[0].status_code == "HTTP_301"
+    )
+    error_message = "80은 443으로 돌린다"
+  }
+  assert {
+    condition = (
+      aws_lb_listener.https.certificate_arn == "arn:aws:acm:ap-northeast-2:111111111111:certificate/x" &&
+      aws_lb_listener.https.default_action[0].type == "fixed-response" &&
+      aws_lb_listener.https.default_action[0].fixed_response[0].status_code == "404"
+    )
+    error_message = "443은 base 인증서, 모르는 경로는 404"
+  }
+  assert {
+    condition     = toset(one(aws_lb_listener_rule.api.condition).path_pattern[0].values) == toset(["/api/*", "/webhooks/*", "/admin*"])
+    error_message = "api 경로 규칙"
+  }
+  assert {
+    condition     = aws_lb_listener_rule.api.action[0].target_group_arn == aws_lb_target_group.api.arn
+    error_message = "api 규칙은 nmm-tg-api로"
+  }
+  assert {
+    condition = (
+      aws_lb_target_group.api.name == "nmm-tg-api" && aws_lb_target_group.api.port == 8000 &&
+      aws_lb_target_group.api.target_type == "ip" && aws_lb_target_group.api.health_check[0].path == "/api/health"
+    )
+    error_message = "대상 그룹 nmm-tg-api: ip, 8000, /api/health"
+  }
+  assert {
+    condition     = aws_ecs_cluster.main.name == "nmm" && one([for s in aws_ecs_cluster.main.setting : s.value if s.name == "containerInsights"]) == "disabled"
+    error_message = "클러스터 nmm, Container Insights 끔"
+  }
+  assert {
+    condition     = aws_ecs_task_definition.api.cpu == "256" && aws_ecs_task_definition.api.memory == "512" && toset(aws_ecs_task_definition.api.requires_compatibilities) == toset(["FARGATE"])
+    error_message = "api 작업은 0.25 vCPU, 0.5GB, Fargate"
+  }
+  assert {
+    condition     = one([for s in jsondecode(aws_ecs_task_definition.api.container_definitions)[0].secrets : s.valueFrom if s.name == "DB_PASSWORD"]) == "${aws_secretsmanager_secret.db.arn}:password::"
+    error_message = "DB_PASSWORD는 nmm/db 비밀의 password 키에서"
+  }
+  assert {
+    condition = alltrue([
+      for k, v in { DB_USER = "nmm", DB_NAME = "nmm", DB_HOST = aws_db_instance.main.address } :
+      one([for e in jsondecode(aws_ecs_task_definition.api.container_definitions)[0].environment : e.value if e.name == k]) == v
+    ])
+    error_message = "DB_HOST, DB_USER, DB_NAME 환경 변수"
+  }
+  assert {
+    condition     = startswith(one([for e in jsondecode(aws_ecs_task_definition.api.container_definitions)[0].environment : e.value if e.name == "REDIS_URL"]), "rediss://")
+    error_message = "Redis는 TLS(rediss://)로"
+  }
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.api.container_definitions)[0].name == "api" && aws_ecs_task_definition.api.family == "nmm-api"
+    error_message = "배포 워크플로가 쓰는 이름: 패밀리 nmm-api, 컨테이너 api"
+  }
+  assert {
+    condition = (
+      aws_ecs_service.api.name == "nmm-api" && aws_ecs_service.api.desired_count == 1 &&
+      aws_ecs_service.api.launch_type == "FARGATE" &&
+      aws_ecs_service.api.network_configuration[0].assign_public_ip == false &&
+      toset(aws_ecs_service.api.network_configuration[0].subnets) == toset([aws_subnet.app["a"].id, aws_subnet.app["c"].id])
+    )
+    error_message = "서비스 nmm-api: 1개, 앱 서브넷, 공개 IP 없음"
+  }
+  assert {
+    condition     = aws_iam_role.ecs_exec.name == "nmm-ecs-exec" && aws_iam_role.ecs_task_api.name == "nmm-ecs-task-api"
+    error_message = "역할 이름은 base 배포 역할의 PassRole(nmm-ecs-*)과 맞아야 한다"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_group.api.name == "/nmm/api" && aws_cloudwatch_log_group.api.retention_in_days == 7
+    error_message = "로그 /nmm/api, 7일"
+  }
+  assert {
+    condition     = aws_route53_record.api.name == "api.example.com" && aws_route53_record.api.type == "A" && length(aws_route53_record.api.alias) == 1
+    error_message = "api.<도메인> → ALB 별칭"
+  }
+  assert {
+    condition     = toset([for a in aws_cloudwatch_metric_alarm.api : a.metric_name]) == toset(["HTTPCode_Target_5XX_Count", "HealthyHostCount"])
+    error_message = "알람 두 개: 5xx, 건강한 대상 수"
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.api["errors_5xx"].threshold == 10 && aws_cloudwatch_metric_alarm.api["errors_5xx"].period == 300
+    error_message = "5xx가 5분에 10번 이상"
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.api["no_healthy"].threshold == 1 && aws_cloudwatch_metric_alarm.api["no_healthy"].comparison_operator == "LessThanThreshold"
+    error_message = "건강한 대상이 1 미만"
   }
 }

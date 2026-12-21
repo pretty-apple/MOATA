@@ -11,7 +11,7 @@ DEPLOYS = {"api", "realtime", "worker-predict", "worker-match"}
 
 @pytest.fixture(scope="module")
 def objs():
-    out = subprocess.run(["kubectl", "kustomize", str(Path(__file__).parent)], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["kubectl", "kustomize", str(Path(__file__).parent)], capture_output=True, text=True, encoding="utf-8", check=True).stdout
     return [o for o in yaml.safe_load_all(out) if o]
 
 

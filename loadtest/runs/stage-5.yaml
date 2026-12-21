@@ -1,0 +1,47 @@
+# 5단계: WebSocket 20만 + 기사 위치 초당 3만. load + ALB 용량 예약, 부하 발생기 60 vCPU(한도 64)
+# 실행: kubectl apply -f loadtest/runs/stage-5.yaml / 끝나면: kubectl -n loadtest delete testrun stage-5
+apiVersion: k6.io/v1alpha1
+kind: TestRun
+metadata:
+  name: stage-5
+  namespace: loadtest
+spec:
+  parallelism: 10
+  script:
+    configMap:
+      name: nmm-k6-scripts
+      file: main.js
+  arguments: --out experimental-prometheus-rw --tag testid=stage-5
+  runner:
+    image: grafana/k6:2.4.0
+    metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: 'true'
+    nodeSelector:
+      nmm/pool: loadgen
+    tolerations:
+    - key: nmm/loadgen
+      operator: Exists
+      effect: NoSchedule
+    resources:
+      requests:
+        cpu: '6'
+        memory: 10Gi
+      limits:
+        memory: 10Gi
+    envFrom:
+    - configMapRef:
+        name: nmm-k6-target
+    env:
+    - name: K6_PROMETHEUS_RW_SERVER_URL
+      value: http://prometheus-operated.monitoring:9090/api/v1/write
+    - name: K6_PROMETHEUS_RW_TREND_STATS
+      value: p(50),p(95),p(99)
+    - name: RIDER_RATE
+      value: '500'
+    - name: WS_VUS
+      value: '200000'
+    - name: DRIVER_RATE
+      value: '30000'
+    - name: DURATION
+      value: 15m

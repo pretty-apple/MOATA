@@ -1,0 +1,43 @@
+# 1단계: 10분 5만 명 신청 (시나리오)
+# 실행: kubectl apply -f loadtest/runs/stage-1.yaml / 끝나면: kubectl -n loadtest delete testrun stage-1
+apiVersion: k6.io/v1alpha1
+kind: TestRun
+metadata:
+  name: stage-1
+  namespace: loadtest
+spec:
+  parallelism: 2
+  script:
+    configMap:
+      name: nmm-k6-scripts
+      file: main.js
+  arguments: --out experimental-prometheus-rw --tag testid=stage-1
+  runner:
+    image: grafana/k6:2.4.0
+    metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: 'true'
+    nodeSelector:
+      nmm/pool: loadgen
+    tolerations:
+    - key: nmm/loadgen
+      operator: Exists
+      effect: NoSchedule
+    resources:
+      requests:
+        cpu: '1'
+        memory: 1Gi
+      limits:
+        memory: 1Gi
+    envFrom:
+    - configMapRef:
+        name: nmm-k6-target
+    env:
+    - name: K6_PROMETHEUS_RW_SERVER_URL
+      value: http://prometheus-operated.monitoring:9090/api/v1/write
+    - name: K6_PROMETHEUS_RW_TREND_STATS
+      value: p(50),p(95),p(99)
+    - name: RIDER_RATE
+      value: '84'
+    - name: DURATION
+      value: 10m

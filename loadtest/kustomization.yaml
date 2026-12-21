@@ -1,0 +1,19 @@
+# k6 스크립트와 대상 주소를 loadtest 네임스페이스의 ConfigMap으로 올린다 (TestRun은 따로 하나씩 apply).
+#   1) target.env의 BASE_URL을 실제 도메인으로
+#   2) kubectl apply -k loadtest/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: loadtest
+generatorOptions:
+  disableNameSuffixHash: true # TestRun이 이름으로 찾는다
+configMapGenerator:
+  - name: nmm-k6-scripts
+    files:
+      - scenarios/main.js
+      - scenarios/common.js
+      - scenarios/rider_rush.js
+      - scenarios/ws_hold.js
+      - scenarios/driver_location.js
+  - name: nmm-k6-target
+    envs:
+      - target.env

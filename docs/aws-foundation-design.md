@@ -1,232 +1,300 @@
-# AWS 바닥층 설계 — 같이타 (택시 동승·분산 배차)
+# AWS 바닥층 설계 — 같이타 (택시 동승·분산 배차), EKS · 부하 테스트판
 
-작성 2026-12-21 · 상태: 초안 (승인 전) · 범위: 계정, 네트워크, 데이터, 실행 터, 배포 길
+작성 2026-12-21 · 상태: 초안 (빌더 검토 반영, 승인 전) · 이전판: ECS Fargate 설계 (git 기록 `feat/aws-foundation` 브랜치 20a0824까지)
 
 ## 1. 왜 만드나
 
-목업(승객 앱, 기사 앱, 운영자 백오피스)과 v3 아키텍처를 AWS에서 돌릴 **공통 토대**를 깐다.
-바닥층은 서비스 개수나 매칭 알고리즘과 상관없이 같으므로, 아키텍처가 다 확정되기 전에 먼저 깔고
-그 위에 서비스(api, realtime, 워커…)를 하나씩 얹는다.
+목업(승객 앱, 기사 앱, 운영자 백오피스)과 v3 아키텍처를 AWS에서 **한 달 동안 켜 두고, 대형 플랫폼처럼 부하 테스트를 반복**할 토대를 깐다.
+실행 터는 **쿠버네티스(EKS)** 로 한다. 이유는 두 가지다.
+
+- 부하에 맞춰 **파드와 노드가 함께 늘고 줄어드는 것**을 실제로 겪어 보고, 그 과정을 숫자로 남긴다.
+- 업계 표준인 쿠버네티스 운영 경험을 팀 포트폴리오에 남긴다.
+
+ECS로도 같은 부하는 버틴다(병목은 Redis·매칭 설계 쪽). EKS는 위 두 가지를 위해 고른 것이다.
 
 ## 2. 목표 · 비목표 · 반목표
 
 - **목표**
-  - 한 달 동안 팀이 언제든 붙을 수 있는 데모 환경 하나
-  - 앱 → ALB → api → Redis/RDS가 HTTPS로 이어지는 걸어 다니는 뼈대
+  - 한 달 동안 팀이 언제든 붙는 EKS 환경 하나
+  - 앱 → ALB → api·realtime(파드) → Redis/RDS가 HTTPS·WSS로 이어짐
   - `main`에 올리면 자동 배포
-  - 부하 테스트(10분 5만 명)를 이 환경에서 돌릴 수 있음
+  - **부하 테스트를 버튼 하나로 반복**: 부하 발생기도 클러스터 안에서 띄우고, 결과를 대시보드로 본다
+  - 부하에 따라 파드(HPA·KEDA)와 노드(Karpenter)가 자동으로 늘고, 끝나면 줄어든다
+  - 부하 단계 목표 (§5.12): 1단계 시나리오(10분 5만 명) → 5단계 대형(동시 접속 20만, 기사 위치 초당 3만 건)까지 올려 **어디서 무너지는지** 찾는다. 50만은 20만을 통과한 뒤 한도를 올릴지 다시 정한다
 - **비목표**
-  - 고가용성(Multi-AZ RDS, NAT 2개, Aurora)
-  - 개발/운영 환경 분리
-  - 쿠버네티스
-  - 결제·알림·AI 전화 같은 위층 기능 (이 문서 밖, 바닥 위에 나중에 얹음)
+  - 고가용성(Multi-AZ RDS, NAT 2개, Aurora), 개발/운영 분리
+  - Argo CD, 서비스 메시, 중앙 로그 수집(Loki·CloudWatch Logs) — 파드 로그는 `kubectl logs`로 본다
+  - 5단계 목표를 반드시 통과하는 것. 앱의 확장 구조(매칭 지역 분할, 대상 지정 전송)는 앱 담당 몫이고, 바닥은 그걸 **재는 도구**를 준다
+  - 결제·알림·AI 전화 같은 위층 기능
 - **반목표** (동작은 해도 이러면 실패)
-  - 콘솔에서 손으로 만든 자원이 남아 **지울 수 없거나 다시 만들 수 없음**
-  - 프로젝트가 끝났는데 요금이 계속 나감
-  - 비밀번호, 키가 git이나 로그에 노출됨
+  - 콘솔에서 손으로 만든 자원이 남아 지우거나 다시 만들 수 없음
+  - 부하 테스트 뒤 **노드가 줄지 않고** 요금이 계속 나감
+  - 프로젝트가 끝났는데 Karpenter가 만든 EC2나 EBS가 남음
+  - 비밀번호, 키가 git·로그·매니페스트에 노출됨
   - DB나 Redis가 인터넷에서 보임
+  - 부하 발생기 트래픽이 NAT를 지나 데이터 요금이 폭주함
 
 ## 3. 제약
 
 | 항목 | 값 |
 |---|---|
-| 기간 | 1개월 |
-| 예산 | $1,100 (현금인지 크레딧인지 확인 필요, 크레딧이면 만료일·제외 항목 확인) |
+| 기간 | 1개월 (계속 켜 둠) |
+| 예산 | $1,100 (현금인지 크레딧인지 확인 필요). 월 예산 알림 $800 |
 | 리전 | 서울 `ap-northeast-2` |
 | 인프라 인원 | 1명 (PM 겸임) |
-| 이미 해 본 것 | `nmm-skeleton`: ECR, ECS Express, GitHub OIDC 배포 역할, 로그 7일, S3 게이트웨이 엔드포인트, Budget |
-| 로컬 기준 코드 | `nmm-platform/` (docker-compose: api, realtime, worker-match, worker-predict, redis, postgres+PostGIS, osrm) |
+| 코드 저장소 | `pretty-apple/MOATA` (공개). 배포는 `main` push에서만 |
+| 로컬 기준 | docker-compose (api, realtime, worker-match, worker-predict, redis, postgres+PostGIS, osrm) |
 
 ## 4. 접근 방식
 
+**실행 터**
+
 | 방식 | 장점 | 단점 | 결과 |
 |---|---|---|---|
-| A. 한 달 계속 켜 두기 | 팀이 언제든 붙음, 운영 감각을 익힘 | 쉬는 시간에도 요금 (월 약 $180~300) | **선택** |
-| B. 테스트·데모 때만 만들고 지우기 | 가장 쌈 | 매번 10~20분 기다림, 팀원이 혼자 못 붙음 | 탈락 (예산이 충분) |
+| ECS Fargate | 운영할 게 거의 없음 | 노드 자동 확장·KEDA·클러스터 안 부하 발생기 같은 경험이 없음 | 이전판. 기록으로 남김 |
+| **EKS + 관리형 노드 그룹 + Karpenter** | 표준 쿠버네티스, 노드가 부하 따라 1분 안에 늘고 줄어듦, Spot 사용 | 노드·애드온 버전을 챙겨야 함, 월 +$140 | **선택** |
+| EKS Fargate | 노드 관리 없음 | DaemonSet 안 됨, 파드 기동 약 1분이라 몰릴 때 늦음, Spot 없음 | 탈락 |
 
-A를 고르되 **Terraform으로 전부 코드화**한다. 프로젝트가 끝나면 `terraform destroy` 한 줄로 지울 수 있어야 한다(반목표 1, 2).
+**데이터 저장소 크기**: 평소에는 작게 두고 부하 테스트 날만 크게 바꾼다(`load_profile` 변수, §5.5). 한 달 내내 크게 두면 월 약 +$250.
+
+**코드화**: 전부 Terraform + 매니페스트(kustomize). 끝나면 정해진 순서(§5.13)로 지운다.
 
 ## 5. 설계
 
 ### 5.1 계정과 공통 규칙
 
-- **루트 계정은 쓰지 않는다.** MFA를 걸고 금고에 넣는다. 사람은 IAM Identity Center 사용자(또는 MFA 걸린 IAM 사용자)로 들어온다.
-- **이름**: `nmm-<역할>` (예: `nmm-vpc`, `nmm-api`)
-- **태그**: 모든 자원에 `Project=nmm`, `Env=demo`, `ManagedBy=terraform`. 비용을 태그로 본다.
-- **예산**: 월 $400. 알림은 50%, 80%, 100%에서 메일로. 알림은 브레이크가 아니다.
-- **비용 확인**: 매주 한 번 Cost Explorer를 본다.
+- 루트 계정은 쓰지 않는다. 사람은 IAM Identity Center 사용자(또는 MFA 걸린 IAM 사용자)로 들어온다.
+- 이름 `nmm-<역할>`. 태그 `Project=nmm`, `Env=demo`, `ManagedBy=terraform` (Karpenter가 만든 노드에도 같은 태그).
+- 예산 월 $800, 알림 50/80/100%. 부하 테스트 주간에는 매일 Cost Explorer를 본다.
 
 ### 5.2 Terraform 구조와 상태 저장
 
-- Terraform 상태 파일은 **S3 버킷**(`nmm-tfstate-<계정ID>`, 버전 관리 켬, 퍼블릭 차단)에 둔다. 잠금은 S3 잠금 파일(`use_lockfile`, Terraform 1.10 이상)을 쓴다.
-- 층을 둘로 나눠 각각 따로 `apply`/`destroy`한다.
+상태는 S3 버킷 `nmm-tfstate-<계정ID>`(버전 관리, 퍼블릭 차단, `use_lockfile`). 버킷은 처음 한 번 CLI로 만든다.
+층을 셋으로 나눈다. 클러스터가 있어야 쿠버네티스·Helm 공급자를 쓸 수 있어서, 클러스터 안 설치물은 별도 층으로 뺀다.
 
 | 층 | 내용 | 지우는 시점 |
 |---|---|---|
-| `infra/base` (항상 두는 층) | 상태 버킷, GitHub OIDC 공급자와 배포 역할, ECR, Route 53 호스팅 영역과 ACM 인증서, Budget | 프로젝트가 완전히 끝날 때 |
-| `infra/env` (켜고 끄는 층) | VPC, NAT, ALB, RDS, Redis, ECS 클러스터와 서비스, 로그 그룹, Secrets | 쉬는 기간·종료 시 |
+| `infra/base` | GitHub OIDC·배포 역할, ECR, Route 53·ACM, Budget | 프로젝트 완전 종료 |
+| `infra/env` | VPC·NAT·엔드포인트, 보안 그룹, RDS, Redis, 비밀, **EKS 클러스터·시스템 노드 그룹**, ALB·대상 그룹·DNS·알람 | 종료 시 |
+| `infra/platform` | 클러스터 안 공통 도구(Helm): AWS Load Balancer Controller, Karpenter와 NodePool·Spot 중단 알림 큐(SQS·EventBridge), External Secrets, metrics-server, KEDA, kube-prometheus-stack, k6-operator. 그리고 **앱이 쓰는 클러스터 객체**: 네임스페이스 `nmm`(ALB 준비 게이트 라벨 포함), TargetGroupBinding 2개, ExternalSecret, ScaledObject, ServiceMonitor | 종료 시 (env보다 먼저) |
 
-- 상태 버킷은 Terraform이 자기 자신을 담을 수 없으므로 **처음 한 번만 손(CLI)으로 만든다**. 명령은 `infra/README.md`에 남긴다.
-- **Terraform은 사람(인프라 담당)이 `plan`을 보고 `apply`한다.** CI는 앱 배포만 한다.
+- 앱 매니페스트(Deployment, Service, HPA, PDB)는 `k8s/`(kustomize)에 두고 CI가 배포한다. CRD 객체는 대상 그룹 ARN 같은 Terraform 값이 필요하고 배포 역할 권한으로는 만들 수 없어서 platform 층에 둔다.
+- platform 층 첫 apply: CRD를 설치하는 Helm과 그 CRD를 쓰는 객체가 같은 apply에 있으면 plan이 실패한다. 객체는 `kubectl_manifest`(alekc/kubectl 공급자)로 만들어 plan 때 CRD를 요구하지 않게 한다.
+- Terraform은 사람이 `plan`을 보고 `apply`한다.
 
 ### 5.3 네트워크
 
-가용 영역 2개 (`ap-northeast-2a`, `ap-northeast-2c`).
+이전판과 같다: VPC `10.0.0.0/16`, AZ 2a·2c, 퍼블릭 `10.0.0.0/24`·`10.0.1.0/24`, 앱 `10.0.16.0/20`·`10.0.32.0/20`, 데이터 `10.0.100.0/24`·`10.0.101.0/24`, NAT 1개(2a), S3 게이트웨이 엔드포인트. 바뀌는 점:
 
-| 서브넷 | AZ a | AZ c | 들어가는 것 | 인터넷 경로 |
-|---|---|---|---|---|
-| 퍼블릭 | `10.0.0.0/24` | `10.0.1.0/24` | ALB, NAT | 인터넷 게이트웨이 |
-| 앱 (프라이빗) | `10.0.16.0/20` | `10.0.32.0/20` | ECS 작업 | NAT (a에 1개) |
-| 데이터 (프라이빗) | `10.0.100.0/24` | `10.0.101.0/24` | RDS, Redis | 없음 |
-
-- VPC는 `10.0.0.0/16`.
-- 앱 서브넷을 `/20`(IP 4,091개)으로 넉넉히 잡는다. Fargate는 작업마다 IP를 하나 쓰므로, 부하 테스트 때 작업이 늘어나도 부족하지 않다.
-- **NAT는 AZ a에 1개만** 둔다. AZ a가 죽으면 AZ c의 작업도 외부(Supabase, 카카오 등)로 못 나간다. 한 달 데모라 받아들인다.
-- **S3 게이트웨이 엔드포인트**(무료)를 앱 라우팅 테이블에 붙인다. 모델과 이미지 레이어를 받을 때 NAT 요금을 아낀다.
-- ECR, CloudWatch용 인터페이스 엔드포인트는 **만들지 않는다**. 엔드포인트마다 시간당 요금이 나오는데, 데모 트래픽에서는 NAT보다 비싸다.
+- 파드는 VPC IP를 하나씩 받는다(VPC CNI). 앱 서브넷 `/20` 두 개(약 8,000 IP)면 파드 수천 개까지 된다.
+- 서브넷 태그: 앱 서브넷 `karpenter.sh/discovery=nmm`, 퍼블릭 서브넷 `kubernetes.io/role/elb=1`.
+- **부하 발생기 노드는 퍼블릭 서브넷**에 공인 IP로 띄운다. 프라이빗에 두면 ALB(공개 주소)로 가는 트래픽이 전부 NAT를 지나 GB당 요금이 붙는다. 이 노드에는 들어오는 규칙이 없는 전용 보안 그룹을 붙인다.
+- ECR 인터페이스 엔드포인트는 여전히 만들지 않는다(이미지 층은 S3 엔드포인트로 받음).
 
 ### 5.4 보안 그룹
 
 | 이름 | 들어오는 것 | 붙는 곳 |
 |---|---|---|
-| `nmm-sg-alb` | 443, 80 ← 인터넷 (80은 443으로 돌려보냄) | ALB |
-| `nmm-sg-app` | 8000(api), 8001(realtime) ← `nmm-sg-alb` / 5000(OSRM) ← `nmm-sg-app` 자신 | 모든 ECS 작업 |
-| `nmm-sg-data` | 5432, 6379 ← `nmm-sg-app` | RDS, Redis |
+| `nmm-sg-alb` | 443, 80 ← 인터넷 | ALB |
+| `nmm-sg-node` | 8000, 8001 ← `nmm-sg-alb` / 모든 포트 ← `nmm-sg-node` 자신 / 53(TCP·UDP, CoreDNS)·9090(Prometheus 원격 쓰기) ← `nmm-sg-loadgen` | 시스템·앱 노드 (EKS 클러스터 보안 그룹도 함께 붙음) |
+| `nmm-sg-loadgen` | **인터넷에서는 없음.** 6565(k6 시작 신호) ← `nmm-sg-node` / 모든 포트 ← 클러스터 보안 그룹(kubelet 10250 등 컨트롤 플레인) | 부하 발생기 노드 (클러스터 보안 그룹도 함께 붙음) |
+| `nmm-sg-data` | 5432, 6379 ← `nmm-sg-node` | RDS, Redis |
 
-나가는 방향은 모두 허용한다(기본값). 워커는 들어오는 연결이 없지만 같은 `nmm-sg-app`을 써서 단순하게 간다.
+- 파드는 노드 보안 그룹을 그대로 쓴다(파드별 보안 그룹은 쓰지 않음, 단순화).
+- 이전판의 `nmm-sg-app`은 `nmm-sg-node`로 바뀐다.
 
 ### 5.5 데이터
 
-**RDS PostgreSQL**
-- PostgreSQL 16, `db.t4g.micro`, 저장소 20GB gp3, 단일 AZ, 데이터 서브넷
-- 자동 백업 7일. 지울 때 마지막 스냅샷을 남긴다(`skip_final_snapshot = false`).
-- 마스터 비밀번호는 Terraform `random_password`로 만들어 Secrets Manager 비밀 `nmm/db`(`{"username","password"}`)에 넣고 RDS에 준다. 사람이 비밀번호를 보거나 적지 않는다.
-  - RDS 자체 관리(`manage_master_user_password`)는 쓰지 않는다. 기본으로 비밀번호를 주기적으로 바꾸는데, ECS는 작업이 시작될 때만 비밀을 읽으므로 이미 떠 있는 작업이 바뀐 뒤 새 연결을 못 맺는다.
-  - 대가: 비밀번호가 Terraform 상태 파일에도 들어간다. 상태 버킷은 암호화하고 퍼블릭 접근을 막는다.
-- PostGIS와 테이블은 api가 시작할 때 `services/schema.sql`을 실행해 만든다(로컬 compose와 같은 파일).
-- 퍼블릭 접근은 끈다.
+이전판 규칙 그대로(비밀번호는 Terraform `random_password` → `nmm/db`, 특수문자 `-_`만, 삭제 대기 0일, 마지막 스냅샷 이름에 무작위 접미사, 스키마는 api 시작 시 `schema.sql`, Redis는 `rediss://`, 영속성 없음). 바뀌는 점은 크기다.
 
-**ElastiCache Redis**
-- Redis 7, `cache.t4g.micro`, 노드 1개, 데이터 서브넷
-- 전송 중 암호화를 켠다. 앱은 `rediss://`로 붙는다.
-- 영속성은 없다. 재시작하면 대기 풀이 사라지는 걸 받아들인다. 확정은 RDS에 있다.
+| `load_profile` | RDS | Redis | 쓰는 때 |
+|---|---|---|---|
+| `normal` (기본) | `db.t4g.micro` | `cache.t4g.micro` | 평소, 1~2단계 테스트 |
+| `load` | `db.m7g.large` | `cache.r7g.large` | 3단계 이상 테스트 날 |
 
-### 5.6 실행 터
+- t4g 계열은 CPU 크레딧을 다 쓰면 느려져서, 몇 시간 이어지는 부하 테스트 결과가 왜곡된다. 그래서 큰 테스트는 `load`로 바꾼다.
+- 바꾸는 데 RDS·Redis 각각 10~20분, 그동안 끊긴다. 테스트 전날 바꾸고 끝나면 되돌린다.
+- api 시작 시 스키마 실행은 파드 여러 개가 동시에 뜨면 부딪힐 수 있어 `pg_advisory_xact_lock`으로 한 번에 하나만 실행한다(§5.11).
 
-**ECR**
-- 저장소 `nmm-services` 1개. api, realtime, 워커가 같은 이미지를 쓰고 명령만 다르다.
-- 태그는 git 커밋 해시. 최근 10개만 남기는 수명 주기 규칙을 건다.
+### 5.6 실행 터 (EKS)
 
-**ECS**
-- 클러스터 `nmm`, Fargate 전용. Container Insights는 끈다(비용).
-- 실행 역할(`nmm-ecs-exec`) 하나를 모든 서비스가 같이 쓴다. ECR에서 받기, 로그 쓰기, 필요한 비밀 읽기만 허용한다.
-- 작업 역할은 서비스별로 둔다. 지금은 권한 없음. 예측 워커만 나중에 S3 모델 읽기를 받는다.
-- 로그 그룹 `/nmm/<서비스>`, 보관 7일.
-- **이 바닥층에서 띄우는 서비스는 `api` 하나**(0.25 vCPU, 0.5GB, 작업 1개). 나머지는 바닥 확인 뒤 위층에서 얹는다.
+**클러스터**
+- EKS `nmm`, 쿠버네티스는 **만드는 시점 EKS 최신 버전**(한 달 내내 표준 지원 안에 있어야 함. 연장 지원으로 넘어가면 컨트롤 플레인 요금이 시간당 $0.10 → $0.60, 월 $438), 컨트롤 플레인 엔드포인트는 퍼블릭+프라이빗(퍼블릭은 팀 IP로 제한하지 않음 — 팀 IP가 고정이 아님, 접근은 IAM으로 막음).
+- 접근은 **EKS 접근 항목**. `aws-auth` ConfigMap은 쓰지 않는다.
 
-**ALB**
-- 퍼블릭 서브넷 2개, 대상 유형 `ip`(Fargate)
-- 리스너: 443(HTTPS, ACM 인증서), 80 → 443 리다이렉트
-- **유휴 시간 제한 300초**(기본 60초). WebSocket이 끊기지 않게 하려는 것이다. 앱은 30초마다 ping을 보낸다.
-
-| 경로 | 대상 | 헬스체크 |
+| 누구 | 할 수 있는 것 | 방법 |
 |---|---|---|
-| `/ws*` | `nmm-tg-realtime` (8001) | `/ws-health` |
-| `/api/*`, `/webhooks/*`, `/admin*` | `nmm-tg-api` (8000) | `/api/health` |
-| 그 외 | 404 고정 응답 | — |
+| 인프라 담당 | 전부 | `AmazonEKSClusterAdminPolicy` |
+| 배포 역할 `nmm-github-deploy` | `nmm`에서 Deployment·Service·HPA·PDB 편집 | `AmazonEKSEditPolicy`, 네임스페이스 `nmm` |
+| 팀원 4명 (IAM 역할 `nmm-team` 하나를 같이 맡음) | `nmm` 보기·로그, Grafana `port-forward`, 네임스페이스 `loadtest`에서 k6 `TestRun` 만들기·지우기 | `AmazonEKSViewPolicy`(`nmm`) + 쿠버네티스 그룹 `nmm-team`에 묶은 Role(포트 포워드, TestRun) — Role은 platform 층 |
 
-- **ALB는 경로 앞부분을 떼지 않는다.** `/api/requests`가 그대로 api에 간다. 그래서 api의 경로를 `/api`로 시작하게 바꿔야 한다(§5.11).
-- realtime 대상 그룹은 위층에서 서비스와 함께 만든다. 바닥층에서는 규칙 자리만 정해 둔다.
+- 팀원은 앱을 클러스터에서 직접 바꾸지 못한다. 앱 변경은 `main` 배포로만.
+- 팀원 AWS 로그인(IAM Identity Center 사용자 → `nmm-team` 역할)은 계정이 정해지면 인프라 담당이 만든다.
+- 파드가 AWS를 부를 때는 **EKS Pod Identity**: External Secrets(`nmm/*` 읽기), Karpenter, LB 컨트롤러, EBS CSI, Grafana(CloudWatch 읽기), Alertmanager(SNS 발행).
+- 애드온: VPC CNI, CoreDNS, kube-proxy, Pod Identity 에이전트, EBS CSI 드라이버(Prometheus 저장소용).
 
-**도메인과 인증서**
-- 도메인 하나를 산다. **구매(결제)는 사람이 콘솔에서** 한다.
-  - Route 53에서 사면 호스팅 영역이 저절로 하나 생긴다. Terraform에서 새로 만들지 말고 그 영역을 데이터 소스로 읽어 쓴다(`create_hosted_zone = false`). 새로 만들면 영역이 둘이 되고, 도메인이 가리키는 네임서버와 어긋나 인증서 검증이 멈춘다.
-  - 외부 업체에서 사면 Terraform이 호스팅 영역을 만들고, 그 네임서버 4개를 업체 화면에 손으로 적는다.
-- `api.<도메인>` → ALB (별칭 레코드)
-- ACM 인증서는 DNS 검증으로 받는다.
+**노드**
+
+| 묶음 | 만드는 것 | 종류 | 개수 | 올라가는 것 |
+|---|---|---|---|---|
+| 시스템 | 관리형 노드 그룹 (Terraform) | `m6i.large` 온디맨드 (t3는 CPU 크레딧이 떨어지면 느려짐) | 2 (AZ마다 1) | Karpenter, LB 컨트롤러, External Secrets, KEDA, metrics-server, Prometheus·Grafana |
+| 앱 | Karpenter NodePool `app` | `c`·`m` 계열 x86, Spot 우선 + 온디맨드 대체 | 0~ (한도 vCPU 96) | api, realtime, 워커 |
+| 부하 발생기 | Karpenter NodePool `loadgen` | `c` 계열 x86 Spot, 퍼블릭 서브넷 | 0~ (한도 vCPU 64) | k6 파드만 (taint로 격리) |
+
+- 시스템 노드에는 `CriticalAddonsOnly` taint를 걸어 앱이 올라가지 않게 한다. platform 층의 모든 차트에 이 taint 허용(toleration)과 시스템 노드 선택을 넣는다.
+- 앱·부하 발생기 NodePool은 통합 정책 `WhenEmptyOrUnderutilized`, `consolidateAfter` 10분. 테스트가 끝나 파드가 줄면 흩어진 파드를 모아 노드를 줄인다. 테스트 중에는 부하가 이어져 재배치가 거의 없고, k6 파드에는 `karpenter.sh/do-not-disrupt`를 붙여 테스트 도중 옮겨지지 않게 한다. 한도(vCPU)가 비용 상한이다.
+- **새 계정의 EC2 vCPU 할당량(온디맨드·Spot)은 이 합계보다 낮을 수 있다.** 계정이 정해지면 바로 상향 신청한다(며칠 걸림).
+- x86만 쓴다. GitHub 빌드가 x86이고, 다중 아키텍처 빌드는 이번 범위 밖이다.
+
+**앱 워크로드** (`k8s/`, 네임스페이스 `nmm`, 이미지 하나·명령만 다름)
+
+| 이름 | 종류 | 처음 개수 | 확장 | 비고 |
+|---|---|---|---|---|
+| `api` | Deployment | 2 | HPA: CPU 60%, 2~40 | `/api/health` 준비 검사 |
+| `realtime` | Deployment | 2 | HPA: CPU 60%, 2~40 | 종료 유예 60초(WebSocket이 다른 파드로 옮겨갈 시간) |
+| `worker-predict` | Deployment | 1 | 없음 | |
+| `worker-match` | Deployment | 1 | KEDA (Prometheus 지표 `nmm_pool_waiting`), 1~1 지금은 고정 | 지역 분할이 생기면 최대값을 올린다. 배포 전략 `Recreate`(동시에 2개 금지) |
+
+- 모든 파드: 요청량(requests) 필수(HPA·Karpenter 계산 근거), PodDisruptionBudget(api·realtime 최소 1), `topologySpreadConstraints`로 AZ에 고르게.
+- uvicorn 접근 로그는 끈다(부하 때 로그가 CPU를 먹음). 오류만 남긴다.
+
+**ALB와 연결**
+- ALB·리스너·대상 그룹·DNS·알람은 **Terraform이 만든다**(이전판과 같음). 파드를 대상 그룹에 붙이는 건 LB 컨트롤러의 `TargetGroupBinding`(platform 층, env 출력에서 대상 그룹 ARN을 읽음)이 한다. CI와 공개 저장소에는 ARN이 나오지 않는다. 그래서 컨트롤러가 ALB를 몰래 만들지 않고, `terraform destroy`로 다 지워진다.
+- 대상 그룹: `nmm-tg-api`(8000, `/api/health`), `nmm-tg-realtime`(8001, `/ws-health`), 둘 다 대상 유형 `ip`.
+
+| 경로 | 대상 |
+|---|---|
+| `/ws*` | `nmm-tg-realtime` |
+| `/api/*`, `/webhooks/*`, `/admin*` | `nmm-tg-api` |
+| 그 외 | 404 |
+
+- 유휴 시간 300초, 80 → 443.
+- 큰 테스트(4단계 이상) 전에는 **ALB 용량 예약(LCU 예약)** 을 테스트 시간에만 건다. 갑자기 몰리면 ALB가 늘어나는 동안 503이 날 수 있다. 요금이 붙으므로 테스트 뒤 해제한다.
+
+**도메인·인증서**: 이전판과 같다(`api.<도메인>` → ALB, ACM DNS 검증, Route 53에서 샀으면 기존 영역을 읽음). 추가로 `grafana.<도메인>`은 만들지 않는다 — Grafana는 `kubectl port-forward`로 본다(공개하지 않음).
 
 ### 5.7 비밀
 
-- 지금 필요한 비밀은 RDS 마스터 비밀번호 하나이고, RDS가 관리한다.
-- 나머지는 **기능이 생길 때 하나씩** 만든다: Supabase JWT 검증 정보, 카카오 REST 키, PG 키, FCM 키.
-- 작업 정의에서 `secrets`로 환경 변수에 주입한다. `.env` 파일이나 이미지 안에 넣지 않는다.
+- 원본은 Secrets Manager(`nmm/db`, 나중에 카카오 REST 키 등). **External Secrets Operator**가 읽어 쿠버네티스 Secret `nmm-db`로 만든다. 매니페스트·git에는 비밀값이 없다.
+- External Secrets는 Pod Identity로 `nmm/*` 비밀만 읽는다.
+- 비밀이 바뀌면 1시간 안에 Secret이 갱신된다. 파드는 재시작해야 새 값을 읽는다(비밀번호를 자동 교체하지 않으므로 문제없음).
 
 ### 5.8 배포 길
 
 ```
 main에 push
-  → GitHub Actions: 테스트(pytest)
-  → OIDC로 nmm-github-deploy 역할 얻기 (main 브랜치만 허용)
-  → 이미지 빌드, ECR에 push (태그 = 커밋 해시)
-  → 작업 정의의 이미지 태그만 바꿔 새 버전 등록
-  → ECS 서비스 갱신, 안정될 때까지 대기
+  → GitHub Actions: pytest
+  → OIDC로 nmm-github-deploy 역할 (main만)
+  → 이미지 빌드(x86), ECR push: 태그 = 커밋 해시, 그리고 bootstrap 태그도 옮김
+  → aws eks update-kubeconfig
+  → kubectl apply -k k8s/ (이미지 태그만 커밋 해시로)
+  → kubectl rollout status (api, realtime, 워커) 대기
 ```
 
-- 배포 역할 권한: ECR push(`nmm-services`만), 작업 정의 등록, `nmm` 클러스터의 서비스 갱신, 실행·작업 역할 `PassRole`.
-- **Terraform과 CI가 같은 서비스를 건드리는 충돌**을 막는다. Terraform의 `aws_ecs_service`에 `lifecycle { ignore_changes = [task_definition] }`를 건다. 안 걸면 다음 `terraform apply`가 CI가 배포한 이미지를 처음 버전으로 되돌린다.
-  - 처음 이미지는 Terraform이 넣고(`nmm-services:bootstrap`), 그 뒤로는 CI만 바꾼다.
-- 장기 액세스 키는 만들지 않는다.
-- 롤링 배포의 기본값(최소 100%, 최대 200%)을 쓴다. **매칭 워커는 위층에서 최소 0%, 최대 100%로 둔다**(배포 중 2개가 되지 않게).
+- 배포 역할 권한: ECR push(`nmm-services`), `eks:DescribeCluster`, 클러스터 안에서는 EKS 접근 정책 `AmazonEKSEditPolicy`를 네임스페이스 `nmm`에만. 이 정책으로 되는 Deployment·Service·HPA·PDB만 `k8s/`에 둔다. 이전판의 ECS·PassRole 권한은 없앤다.
+- 매니페스트가 기준이므로 Terraform과 CI가 같은 것을 건드리는 충돌은 없다(Terraform은 클러스터 안 앱을 모른다).
+- `vars.AWS_DEPLOY_ROLE_ARN`이 비어 있으면 배포 단계는 건너뛴다(AWS를 만들기 전 main 병합 보호).
 
 ### 5.9 관측
 
-- 알람 2개 (위층 서비스가 붙으면 추가)
-  - ALB 5xx 응답이 5분 동안 10건 이상
-  - ALB 대상 중 정상인 것이 0개
-- 알림은 SNS → 인프라 담당 메일.
+- **kube-prometheus-stack**(Prometheus + Grafana + Alertmanager)을 시스템 노드에. Prometheus 보관 7일, EBS gp3 50GB.
+- 앱은 `/metrics`(Prometheus 형식)를 연다. 최소 지표:
+  - api: 요청 수·지연(엔드포인트별), 오류 수
+  - realtime: 현재 WebSocket 연결 수, 보낸 이벤트 수
+  - worker-match: 한 번 도는 시간, 만든 조 수, **대기 인원 `nmm_pool_waiting`**
+  - Redis·RDS: CloudWatch 지표를 Grafana의 CloudWatch 데이터 소스로 같이 본다
+- 대시보드 하나 "부하 테스트": 초당 요청, p50/p95/p99, 오류율, WebSocket 연결 수, 파드 수, 노드 수(종류별), Redis CPU·명령 수, RDS CPU·연결 수, 대기 인원.
+- k6 결과도 Prometheus로 보내(원격 쓰기) 같은 대시보드에 겹쳐 본다.
+- 알람: 이전판 2개(ALB 5xx, 정상 대상 0) + Alertmanager 규칙 "노드가 2시간 넘게 시스템 2대보다 많음"(부하 테스트 뒤 줄지 않은 경우). Alertmanager는 기존 SNS 주제 `nmm-alerts`로 보낸다(메일 서버 설정 불필요).
+- Prometheus 부담을 줄이려고 k6는 요청별 태그를 줄여(시나리오·상태 코드만) 보낸다. Prometheus 보관은 7일, 메모리 상한을 둔다.
 
-### 5.10 비용 (추정, 계산기로 확인 필요)
+### 5.10 부하 테스트 도구
 
-| 항목 | 월 |
-|---|---|
-| NAT 1개 + 공인 IP | 약 $50 |
-| ALB | 약 $20 |
-| RDS `db.t4g.micro` + 20GB | 약 $22 |
-| Redis `cache.t4g.micro` | 약 $18 |
-| Fargate (바닥: api 1개) | 약 $10 |
-| 로그, ECR, 비밀, Route 53 | 약 $5 |
-| 도메인 (1년) | 약 $15 (한 번) |
-| **바닥층 합계** | **약 $140** |
-| 위층 서비스 전부 + 부하 테스트 | +$100~160 |
+- **k6 + k6-operator**. `TestRun` 하나에 `parallelism: N`을 주면 부하 발생기 파드 N개가 `loadgen` 노드에 퍼져 같이 쏜다.
+- 스크립트는 `loadtest/` 폴더(JavaScript). 기존 `services/loadtest.py`는 로컬·소규모용으로 남긴다.
+- 시나리오 세 가지:
+  1. **승객 몰림**: 합승 신청 → WebSocket으로 제안 받기 → 확정 (기존 loadtest.py와 같은 흐름)
+  2. **기사 위치**: 기사 N명이 3초마다 위치 전송 (기사 API가 생기면 활성화, 그전엔 자리만)
+  3. **연결 유지**: WebSocket만 대량으로 열고 유지 (연결 한도 측정)
+- 부하 발생기 파드에서 나가는 트래픽은 노드의 공인 IP 하나로 나간다. 그래서 **연결 수의 한계는 파드 수가 아니라 노드 수**다(노드 IP 하나 × ALB 주소 하나당 약 2.8만 연결, 리눅스 기본 포트 범위). 노드에서 포트 범위를 넓히고, 큰 단계는 노드 수를 늘린다.
+- k6는 WebSocket 연결 하나를 가상 사용자 하나로 연다. 연결당 메모리가 수백 KB~1MB라, 연결 수가 곧 부하 발생기 메모리다.
+- k6 `TestRun`은 네임스페이스 `loadtest`에 만든다(팀원이 실행 가능, §5.6).
+- 실행: `kubectl apply -n loadtest -f loadtest/run-<단계>.yaml` → Grafana에서 보기 → 끝나면 `TestRun` 삭제 → 노드는 통합으로 자동 축소.
 
 ### 5.11 바닥에 맞추려고 앱 코드에서 바꿀 것
 
+이미 한 것(이전판): `/api` 경로, `/ws-health`, `DB_*` 조립·URL 인코딩, `rediss://`, 시작 시 스키마.
+이번에 추가:
+
 | 바꿀 것 | 이유 |
 |---|---|
-| api 경로 전체에 `/api` 앞부분 (`/api/requests`, `/api/health` …) | ALB가 경로를 떼지 않음 (§5.6) |
-| realtime에 `/ws-health` 추가 | ALB가 `/ws*`만 realtime으로 보냄 |
-| DB 주소를 `DB_HOST`, `DB_USER`, `DB_PASSWORD`로 받아 조립 (`DATABASE_URL`이 있으면 그것 우선) | 비밀번호는 Secrets Manager에서 따로 주입됨 (§5.5) |
-| Redis 주소 `rediss://` | 전송 중 암호화 (§5.5) |
-| 시뮬레이터·부하 테스트의 주소를 `https://api.<도메인>/api`, `wss://api.<도메인>/ws`로 | 노트북에서 AWS로 붙을 때 |
+| `/metrics` (prometheus-client) — api, realtime, worker-match | 관측·KEDA (§5.9) |
+| 스키마 실행 앞에 `pg_advisory_xact_lock` | 파드 여러 개 동시 시작 (§5.5) |
+| uvicorn `--no-access-log` | 부하 때 로그 비용 |
+| SIGTERM 시 WebSocket을 닫는 처리 | 파드 교체 때 앱이 다시 붙게 |
 
-로컬 compose도 같은 경로로 바꿔서, 로컬과 AWS의 주소 모양을 맞춘다.
+이번 범위 밖(앱 담당, 대형 단계 통과에 필요): Redis 키 지역 분할, 매칭 워커 지역 분할, realtime 대상 지정 전송.
 
-### 5.12 끝낼 때
+### 5.12 부하 단계와 비용
 
-1. `infra/env`에서 `terraform destroy` (RDS 마지막 스냅샷이 남는다)
-2. 다음 날 Cost Explorer에서 요금이 0에 가까운지 확인
-3. 프로젝트가 완전히 끝나면 `infra/base`도 지운다. 상태 버킷과 RDS 스냅샷은 마지막에 손으로 지운다.
+| 단계 | 부하 | `load_profile` | 예상 노드 | 1회 비용(대략) |
+|---|---|---|---|---|
+| 1 | 10분 5만 명 신청 (시나리오) | normal | 앱 2~3, 발생기 1~2 | $1 미만 |
+| 2 | 1단계 × 5 | normal | 앱 4~6, 발생기 3 | 약 $2 |
+| 3 | 동시 WebSocket 5만 + 신청 초당 500 | load | 앱 8, 발생기 5 | 약 $5 |
+| 4 | 동시 WebSocket 10만 + 기사 위치 초당 1만 | load + ALB 예약 | 앱 12, 발생기 6 | 약 $10 |
+| 5 | 동시 WebSocket 20만 + 기사 위치 초당 3만 | load + ALB 예약 | 앱 16, 발생기 10 (한도 안) | 약 $15 |
+
+50만(이전 5단계)은 부하 발생기 메모리 수백 GB와 큰 vCPU 할당량이 필요해 이번 범위에서 뺐다. 20만을 통과하면 r 계열·한도 상향(1회 약 $60~100)을 다시 정한다.
+
+**월 비용 (추정, 계산기로 확인 필요)**
+
+| 항목 | 월 |
+|---|---|
+| EKS 컨트롤 플레인 | 약 $73 |
+| 시스템 노드 `m6i.large` × 2 | 약 $175 |
+| NAT + 공인 IP | 약 $50 |
+| ALB | 약 $20 |
+| RDS·Redis (normal) | 약 $40 |
+| EBS(Prometheus), ECR, 비밀, Route 53 | 약 $10 |
+| 평소 앱 노드 (Spot 1~2대) | 약 $30 |
+| **켜 두기만 해도** | **약 $400** |
+| `load` 프로필 (테스트 날 10일 × 24시간 가정) | +약 $110 |
+| 부하 테스트 실행 (단계별 여러 번) | +약 $150~250 |
+| **한 달 합계** | **약 $680~780** ($1,100 안) |
+
+### 5.13 끝낼 때 (순서가 중요)
+
+1. 부하 테스트 `TestRun` 모두 삭제, 앱 매니페스트 삭제(`kubectl delete -k k8s/`) → Karpenter가 노드를 지울 때까지 대기(`kubectl get nodes`에 시스템 2대만)
+2. Prometheus 저장소(PVC) 삭제 → EBS 볼륨이 사라졌는지 확인
+3. `infra/platform` destroy. 이 층 안에서도 NodePool·EC2NodeClass가 Karpenter Helm 릴리스보다 **먼저** 지워지게 의존 관계를 건다. 거꾸로면 Karpenter가 만든 EC2·인스턴스 프로파일·시작 템플릿이 남고 삭제가 finalizer에서 멈춘다.
+4. `infra/env` destroy → 다음 날 Cost Explorer → 마지막에 `infra/base`
+5. 남은 것 확인: EC2(태그 `karpenter.sh/nodepool`), EBS, 로드밸런서, 상태 버킷·RDS 스냅샷(손으로)
+
+1번을 건너뛰면 Karpenter가 만든 EC2가 Terraform 밖에 남아 VPC 삭제가 실패하고 요금이 계속 나간다.
 
 ## 6. 만드는 순서
 
-1. 상태 버킷 손으로 만들기
-2. `infra/base`: OIDC, 배포 역할, ECR, 호스팅 영역, 인증서, Budget
-3. `infra/env` 네트워크: VPC, 서브넷, NAT, 엔드포인트, 보안 그룹
-4. `infra/env` 데이터: RDS, Redis
-5. `infra/env` 실행 터: ECS 클러스터, ALB, api 서비스 1개
-6. GitHub Actions 배포 연결
-7. **확인**: 노트북에서 `https://api.<도메인>/api/health`가 `{"ok": true}` (api → Redis·RDS까지 확인하는 엔드포인트)
-8. 확인: 노트북에서 시뮬레이터를 이 주소로 돌려 신청 → 확정 한 바퀴
+0. 계정이 정해지면 바로 EC2 vCPU 할당량(온디맨드·Spot) 상향 신청
+1. 상태 버킷 → `infra/base` (이전판 그대로)
+2. `infra/env`: 네트워크·데이터(이전판) + EKS 클러스터·시스템 노드 그룹 + ALB·대상 그룹 2개·DNS·알람
+3. `infra/platform`: LB 컨트롤러 → External Secrets → Karpenter와 NodePool → metrics-server·KEDA → kube-prometheus-stack → k6-operator
+4. 앱 코드 추가분(§5.11) → `k8s/` 매니페스트 → GitHub Actions 배포
+5. **확인**: `https://api.<도메인>/api/health`가 `{"ok": true}`, `wss://api.<도메인>/ws` 연결, Grafana 대시보드에 숫자가 보임
+6. 1단계 부하 테스트를 클러스터 안에서 돌려 기존 노트북 결과와 비교, 끝나고 노드가 시스템 2대로 돌아오는지 확인
 
 ## 7. 만드는 사람에게 맡기는 것
 
-- Terraform 파일·모듈 나누는 방식 (공식 `terraform-aws-modules/vpc`를 써도 되고 직접 써도 됨)
-- 정확한 Terraform·provider 버전 (provider 5.x 이상, Terraform 1.10 이상)
-- 알람 기준값 조정
+- Terraform 모듈 사용 여부(`terraform-aws-modules/eks`·`vpc`를 써도 됨, 네트워크는 이미 직접 쓴 것을 유지)
+- Helm 차트·애드온의 정확한 버전(설치 시점 최신 안정판, 버전은 고정해서 적음)
+- HPA·KEDA 기준값, NodePool 인스턴스 종류 목록, 알람 기준값
+- 대시보드 배치
 
 ## 8. 아직 정하지 않은 것
 
-- [ ] AWS 계정: 누구 계정인지, $1,100이 현금인지 크레딧인지
+- [ ] AWS 계정: 누구 계정인지, $1,100이 현금인지 크레딧인지 (크레딧이면 EKS·Spot이 포함되는지)
+- [x] 이전 ECS판은 AWS에 apply된 적 없음 → `ecs.tf`를 그냥 EKS로 바꾼다
 - [ ] 도메인 이름
-- [x] 코드 저장소: `pretty-apple/MOATA` (공개). 배포는 `main` push에서만
-- [ ] 백오피스 `/admin` 접근을 IP로 막을지 (팀 IP가 고정이 아니면 로그인·역할 검사로만 막음)
+- [x] 코드 저장소: `pretty-apple/MOATA`
+- [ ] 백오피스 `/admin` 접근을 IP로 막을지
+- [ ] 4·5단계에 필요한 앱 쪽 확장 작업(지역 분할 등)을 언제 누가 할지 — 없으면 3단계 근처에서 무너지는 것을 확인하는 데서 끝남

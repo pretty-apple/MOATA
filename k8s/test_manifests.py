@@ -1,0 +1,94 @@
+"""k8s/를 kustomize로 펼쳐서 CI/CD 계약(docs/cicd-handoff.md)과 설계 §5.6을 지키는지 본다.
+실행: python -I -m pytest -q k8s  (kubectl 필요)"""
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+DEPLOYS = {"api", "realtime", "worker-predict", "worker-match"}
+
+
+@pytest.fixture(scope="module")
+def objs():
+    out = subprocess.run(["kubectl", "kustomize", str(Path(__file__).parent)], capture_output=True, text=True, check=True).stdout
+    return [o for o in yaml.safe_load_all(out) if o]
+
+
+def by_kind(objs, kind):
+    return {o["metadata"]["name"]: o for o in objs if o["kind"] == kind}
+
+
+def pods(objs):
+    return {n: d["spec"]["template"]["spec"] for n, d in by_kind(objs, "Deployment").items()}
+
+
+def test_names(objs):
+    assert set(by_kind(objs, "Deployment")) == DEPLOYS
+    assert all(o["metadata"]["namespace"] == "nmm" for o in objs)
+    for spec in pods(objs).values():
+        assert [c["name"] for c in spec["containers"]] == ["app"]
+        assert spec["containers"][0]["image"] == "nmm-services"  # CI가 kustomize edit set image로 바꾼다
+
+
+def test_only_ci_kinds(objs):
+    # 배포 역할(AmazonEKSEditPolicy, nmm 네임스페이스)로 만들 수 있는 것만
+    assert {o["kind"] for o in objs} <= {"Deployment", "Service", "HorizontalPodAutoscaler", "PodDisruptionBudget"}
+
+
+def test_resources(objs):
+    for spec in pods(objs).values():
+        req = spec["containers"][0]["resources"]["requests"]
+        assert req["cpu"] and req["memory"]
+
+
+def test_placement(objs):
+    for spec in pods(objs).values():
+        assert spec["nodeSelector"] == {"nmm/pool": "app"}
+        assert "tolerations" not in spec  # 시스템·부하 발생기 노드에 올라가지 않는다
+
+
+def test_scaling(objs):
+    hpas = by_kind(objs, "HorizontalPodAutoscaler")
+    assert set(hpas) == {"api", "realtime"}
+    for h in hpas.values():
+        s = h["spec"]
+        assert (s["minReplicas"], s["maxReplicas"]) == (2, 40)
+        assert s["metrics"][0]["resource"]["target"]["averageUtilization"] == 60
+    assert {n: p["spec"]["minAvailable"] for n, p in by_kind(objs, "PodDisruptionBudget").items()} == {"api": 1, "realtime": 1}
+    for name in ("api", "realtime"):
+        d = by_kind(objs, "Deployment")[name]
+        assert "replicas" not in d["spec"]  # 적으면 배포할 때마다 HPA가 늘린 개수를 되돌린다
+        assert d["spec"]["template"]["spec"]["topologySpreadConstraints"][0]["topologyKey"] == "topology.kubernetes.io/zone"
+
+
+def test_realtime(objs):
+    spec = pods(objs)["realtime"]
+    assert spec["terminationGracePeriodSeconds"] == 60
+    assert spec["containers"][0]["readinessProbe"]["httpGet"]["path"] == "/ws-health"
+
+
+def test_worker_match(objs):
+    d = by_kind(objs, "Deployment")["worker-match"]
+    assert d["spec"]["strategy"]["type"] == "Recreate"
+    assert d["spec"]["replicas"] == 1
+    assert {"name": "metrics", "containerPort": 9100} in d["spec"]["template"]["spec"]["containers"][0]["ports"]
+    assert d["spec"]["template"]["metadata"]["labels"]["app"] == "worker-match"  # PodMonitor가 찾는다
+
+
+def test_services(objs):
+    svcs = by_kind(objs, "Service")
+    assert {n: (s["metadata"]["labels"]["app"], s["spec"]["ports"][0]["name"], s["spec"]["ports"][0]["port"]) for n, s in svcs.items()} == {
+        "api": ("api", "http", 8000), "realtime": ("realtime", "http", 8001)}  # TargetGroupBinding·ServiceMonitor가 찾는다
+
+
+def test_no_access_log(objs):
+    for name in ("api", "realtime"):
+        assert "--no-access-log" in pods(objs)[name]["containers"][0]["command"]
+
+
+def test_secret_env(objs):
+    c = pods(objs)["api"]["containers"][0]
+    refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c["env"]}
+    assert refs == {"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"}
+    assert c["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]

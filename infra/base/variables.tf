@@ -23,5 +23,11 @@ variable "alert_email" {
 variable "monthly_budget_usd" {
   description = "월 예산 (달러)"
   type        = number
-  default     = 400
+  default     = 800
+}
+
+variable "team_member_arns" {
+  description = "nmm-team 역할을 맡을 IAM 주체 ARN. 비우면 이 계정에서 MFA로 로그인한 누구나"
+  type        = list(string)
+  default     = []
 }

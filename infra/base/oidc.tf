@@ -26,8 +26,9 @@ resource "aws_iam_role" "deploy" {
 }
 
 locals {
-  account_id = data.aws_caller_identity.current.account_id
-  region     = "ap-northeast-2"
+  account_id  = data.aws_caller_identity.current.account_id
+  region      = "ap-northeast-2"
+  cluster_arn = "arn:aws:eks:${local.region}:${local.account_id}:cluster/nmm"
 }
 
 resource "aws_iam_role_policy" "deploy" {
@@ -38,8 +39,8 @@ resource "aws_iam_role_policy" "deploy" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["ecr:GetAuthorizationToken", "ecs:RegisterTaskDefinition", "ecs:DescribeTaskDefinition"]
-        Resource = "*" # 이 셋은 자원 단위로 좁힐 수 없다
+        Action   = "ecr:GetAuthorizationToken"
+        Resource = "*" # 자원 단위로 좁힐 수 없다
       },
       {
         Effect = "Allow"
@@ -50,14 +51,10 @@ resource "aws_iam_role_policy" "deploy" {
         Resource = aws_ecr_repository.services.arn
       },
       {
+        # kubeconfig를 만들 때만 필요하다. 클러스터 안 권한은 env 층의 접근 항목이 준다
         Effect   = "Allow"
-        Action   = ["ecs:UpdateService", "ecs:DescribeServices"]
-        Resource = "arn:aws:ecs:${local.region}:${local.account_id}:service/nmm/*"
-      },
-      {
-        Effect   = "Allow"
-        Action   = "iam:PassRole"
-        Resource = "arn:aws:iam::${local.account_id}:role/nmm-ecs-*"
+        Action   = "eks:DescribeCluster"
+        Resource = local.cluster_arn
       },
     ]
   })

@@ -15,8 +15,13 @@ output "domain_name" {
 }
 
 output "deploy_role_arn" {
-  description = "GitHub 저장소 변수 AWS_DEPLOY_ROLE_ARN에 넣는다"
+  description = "CI/CD 담당에게 넘긴다 (저장소 변수 AWS_DEPLOY_ROLE_ARN)"
   value       = aws_iam_role.deploy.arn
+}
+
+output "team_role_arn" {
+  description = "팀원이 aws configure의 role_arn으로 쓴다"
+  value       = aws_iam_role.team.arn
 }
 
 output "name_servers" {

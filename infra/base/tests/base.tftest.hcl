@@ -64,14 +64,39 @@ run "deploy_role" {
     condition     = aws_iam_role.deploy.name == "nmm-github-deploy"
     error_message = "역할 이름은 nmm-github-deploy"
   }
+  assert {
+    condition     = length([for a in flatten([for st in jsondecode(aws_iam_role_policy.deploy.policy).Statement : flatten([st.Action])]) : a if startswith(a, "ecs:") || a == "iam:PassRole"]) == 0
+    error_message = "EKS판 배포 역할에는 ECS·PassRole 권한이 없다"
+  }
+  assert {
+    condition     = anytrue([for st in jsondecode(aws_iam_role_policy.deploy.policy).Statement : contains(flatten([st.Action]), "eks:DescribeCluster") && st.Resource == "arn:aws:eks:ap-northeast-2:111111111111:cluster/nmm"])
+    error_message = "배포 역할은 클러스터 nmm만 조회 (kubeconfig용)"
+  }
+}
+
+run "team_role" {
+  command = apply
+
+  assert {
+    condition     = aws_iam_role.team.name == "nmm-team"
+    error_message = "팀 역할 이름은 nmm-team"
+  }
+  assert {
+    condition     = jsondecode(aws_iam_role.team.assume_role_policy).Statement[0].Condition.Bool["aws:MultiFactorAuthPresent"] == "true"
+    error_message = "팀 역할은 MFA 로그인한 사람만 맡는다"
+  }
+  assert {
+    condition     = flatten([for st in jsondecode(aws_iam_role_policy.team.policy).Statement : flatten([st.Action])]) == ["eks:DescribeCluster"]
+    error_message = "팀 역할의 AWS 권한은 클러스터 조회뿐 (클러스터 안 권한은 접근 항목이 준다)"
+  }
 }
 
 run "budget" {
   command = apply
 
   assert {
-    condition     = aws_budgets_budget.monthly.limit_amount == "400"
-    error_message = "월 예산 400달러"
+    condition     = aws_budgets_budget.monthly.limit_amount == "800"
+    error_message = "월 예산 800달러 (설계 §3)"
   }
   assert {
     condition     = toset([for n in aws_budgets_budget.monthly.notification : n.threshold]) == toset([50, 80, 100])

@@ -179,21 +179,31 @@ ECS로도 같은 부하는 버틴다(병목은 Redis·매칭 설계 쪽). EKS는
 - External Secrets는 Pod Identity로 `nmm/*` 비밀만 읽는다.
 - 비밀이 바뀌면 1시간 안에 Secret이 갱신된다. 파드는 재시작해야 새 값을 읽는다(비밀번호를 자동 교체하지 않으므로 문제없음).
 
-### 5.8 배포 길
+### 5.8 배포 길 — CI/CD는 다른 팀원이 맡는다
 
-```
-main에 push
-  → GitHub Actions: pytest
-  → OIDC로 nmm-github-deploy 역할 (main만)
-  → 이미지 빌드(x86), ECR push: 태그 = 커밋 해시, 그리고 bootstrap 태그도 옮김
-  → aws eks update-kubeconfig
-  → kubectl apply -k k8s/ (이미지 태그만 커밋 해시로)
-  → kubectl rollout status (api, realtime, 워커) 대기
-```
+GitHub Actions 워크플로는 **CI/CD 담당이 쓴다.** 인프라는 그 사람이 쓸 값·권한·규칙을 만들고 `docs/cicd-handoff.md` 한 장으로 넘긴다. 이전판의 `.github/workflows/deploy.yml`(ECS용)은 지운다.
 
-- 배포 역할 권한: ECR push(`nmm-services`), `eks:DescribeCluster`, 클러스터 안에서는 EKS 접근 정책 `AmazonEKSEditPolicy`를 네임스페이스 `nmm`에만. 이 정책으로 되는 Deployment·Service·HPA·PDB만 `k8s/`에 둔다. 이전판의 ECS·PassRole 권한은 없앤다.
-- 매니페스트가 기준이므로 Terraform과 CI가 같은 것을 건드리는 충돌은 없다(Terraform은 클러스터 안 앱을 모른다).
-- `vars.AWS_DEPLOY_ROLE_ARN`이 비어 있으면 배포 단계는 건너뛴다(AWS를 만들기 전 main 병합 보호).
+**인프라가 넘기는 것**
+
+| 항목 | 값 | 어디서 |
+|---|---|---|
+| 리전 | `ap-northeast-2` | 고정 |
+| 배포 역할 | `nmm-github-deploy`의 ARN (GitHub OIDC, `pretty-apple/MOATA`의 `main`만) | `terraform -chdir=infra/base output deploy_role_arn` |
+| ECR 저장소 | `nmm-services` (주소는 `amazon-ecr-login`이 돌려주는 레지스트리 + 이름) | 고정 |
+| EKS 클러스터 | `nmm` | 고정 |
+| 네임스페이스 | `nmm` | 고정 |
+| 배포 대상 | Deployment `api`, `realtime`, `worker-predict`, `worker-match` (컨테이너 이름 `app`) | `k8s/` |
+| 이미지 자리표시자 | kustomize 이미지 이름 `nmm-services` → CI가 실제 주소:커밋 해시로 바꿈 | `k8s/kustomization.yaml` |
+| 확인 주소 | `https://api.<도메인>/api/health` → `{"ok":true}` | |
+
+**배포 역할이 할 수 있는 것**: ECR `nmm-services`에 push, `eks:DescribeCluster`(클러스터 `nmm`), 클러스터 안에서는 네임스페이스 `nmm`의 Deployment·Service·HPA·PDB·ConfigMap 편집(`AmazonEKSEditPolicy`). 네임스페이스·CRD 객체·다른 네임스페이스·비밀은 못 건드린다(그건 platform 층).
+
+**CI가 지킬 규칙**
+- 이미지는 `--platform linux/amd64`로 빌드한다(노드가 x86). 태그는 커밋 해시.
+- `kustomize edit set image nmm-services=<레지스트리>/nmm-services:<해시>` → `kubectl apply -k k8s/` → 네 Deployment `rollout status`.
+- `k8s/`의 이미지 외 내용(요청량, 개수, 노드 배치)은 인프라와 합의 없이 바꾸지 않는다.
+- `main` 말고 다른 브랜치나 PR에서 AWS를 써야 하면 인프라에 요청한다(OIDC 신뢰 조건을 바꿔야 함).
+- 공개 저장소다: 계정 ID·ARN은 워크플로에 적지 않고 저장소 변수로 둔다.
 
 ### 5.9 관측
 
@@ -279,7 +289,7 @@ main에 push
 1. 상태 버킷 → `infra/base` (이전판 그대로)
 2. `infra/env`: 네트워크·데이터(이전판) + EKS 클러스터·시스템 노드 그룹 + ALB·대상 그룹 2개·DNS·알람
 3. `infra/platform`: LB 컨트롤러 → External Secrets → Karpenter와 NodePool → metrics-server·KEDA → kube-prometheus-stack → k6-operator
-4. 앱 코드 추가분(§5.11) → `k8s/` 매니페스트 → GitHub Actions 배포
+4. 앱 코드 추가분(§5.11) → `k8s/` 매니페스트 → 첫 배포는 인프라 담당이 손으로(§5.8과 같은 명령) → `docs/cicd-handoff.md`를 CI/CD 담당에게
 5. **확인**: `https://api.<도메인>/api/health`가 `{"ok": true}`, `wss://api.<도메인>/ws` 연결, Grafana 대시보드에 숫자가 보임
 6. 1단계 부하 테스트를 클러스터 안에서 돌려 기존 노트북 결과와 비교, 끝나고 노드가 시스템 2대로 돌아오는지 확인
 

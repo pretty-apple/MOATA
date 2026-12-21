@@ -196,7 +196,7 @@ GitHub Actions 워크플로는 **CI/CD 담당이 쓴다.** 인프라는 그 사�
 | 이미지 자리표시자 | kustomize 이미지 이름 `nmm-services` → CI가 실제 주소:커밋 해시로 바꿈 | `k8s/kustomization.yaml` |
 | 확인 주소 | `https://api.<도메인>/api/health` → `{"ok":true}` | |
 
-**배포 역할이 할 수 있는 것**: ECR `nmm-services`에 push, `eks:DescribeCluster`(클러스터 `nmm`), 클러스터 안에서는 네임스페이스 `nmm`의 Deployment·Service·HPA·PDB·ConfigMap 편집(`AmazonEKSEditPolicy`). 네임스페이스·CRD 객체·다른 네임스페이스·비밀은 못 건드린다(그건 platform 층).
+**배포 역할이 할 수 있는 것**: ECR `nmm-services`에 push, `eks:DescribeCluster`(클러스터 `nmm`), 클러스터 안에서는 네임스페이스 `nmm`의 Deployment·Service·HPA·PDB·ConfigMap 편집(`AmazonEKSEditPolicy`). 네임스페이스·CRD 객체·다른 네임스페이스는 못 건드린다(그건 platform 층). `nmm`의 Secret은 edit 역할상 가능하지만 건드리지 않는 규칙으로 둔다.
 
 **CI가 지킬 규칙**
 - 이미지는 `--platform linux/amd64`로 빌드한다(노드가 x86). 태그는 커밋 해시.

@@ -1,6 +1,6 @@
 # CodeRabbit 설정 — 인파 집중 시 택시 동승·분산 배차 플랫폼
 # 스택: FastAPI(REST+WebSocket) · 배차/예측 워커(OR-Tools, OSRM) · PostgreSQL+PostGIS · Redis
-#       Flutter 승객/기사 앱 · AWS ECS Fargate · GitHub Actions
+#       Flutter 승객/기사 앱 · AWS EKS(Karpenter) · GitHub Actions
 # 스키마: https://coderabbit.ai/integrations/schema.v2.json
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 
@@ -131,9 +131,9 @@ reviews:
       instructions: |
         컨테이너 이미지다. root가 아닌 사용자로 실행하는지, 이미지 크기를 줄였는지(멀티 스테이지), 비밀값이 이미지에 들어가지 않는지 봐줘.
 
-    - path: "**/{infra,terraform,ecs,deploy}/**"
+    - path: "**/{infra,terraform,k8s,loadtest,deploy}/**"
       instructions: |
-        AWS 인프라(ECS Fargate·ALB·RDS·ElastiCache) 설정이다.
+        AWS 인프라(EKS·ALB·RDS·ElastiCache)와 쿠버네티스 매니페스트·k6 부하 테스트다.
         - 비밀값은 Secrets Manager로 주입하고 평문으로 두지 않는지 확인해줘.
         - RDS·Redis가 퍼블릭에 열려 있지 않은지, 보안 그룹이 과하게 열려 있지 않은지 봐줘.
 

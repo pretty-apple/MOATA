@@ -1,33 +1,40 @@
-# AWS 바닥층 실행 순서
+# AWS 바닥층 실행 순서 (EKS · 부하 테스트판)
 
-설계: [`docs/aws-foundation-design.md`](../docs/aws-foundation-design.md)
+설계: [`docs/aws-foundation-design.md`](../docs/aws-foundation-design.md) · CI/CD 담당에게: [`docs/cicd-handoff.md`](../docs/cicd-handoff.md)
 
-- `base/`: 항상 두는 층. 배포 역할(OIDC), ECR, 도메인·인증서, 예산
-- `env/`: 켜고 끄는 층. VPC, NAT, ALB, RDS, Redis, ECS(api), 알람
+| 층 | 내용 | 끄는 때 |
+|---|---|---|
+| `base/` | 배포 역할(OIDC), 팀 역할, ECR, 도메인·인증서, 예산 | 프로젝트가 끝날 때 |
+| `env/` | VPC, NAT, ALB·대상 그룹, RDS, Redis, EKS 클러스터·시스템 노드, 접근 항목, 알람 | 안 쓰는 기간 |
+| `platform/` | 클러스터 안: LB 컨트롤러, Karpenter·NodePool, External Secrets, Prometheus·Grafana, KEDA, k6-operator, 앱용 클러스터 객체 | env보다 먼저 |
 
-Terraform은 **사람이 노트북에서** 돌린다. GitHub Actions는 앱 이미지만 배포한다.
+Terraform은 **인프라 담당이 노트북에서** 돌린다. 앱 배포는 CI/CD 담당의 GitHub Actions 몫이다.
 명령은 PowerShell 기준이고 **모두 저장소 루트(MOATA)에서** 실행한다. `<계정ID>`, `<도메인>`은 실제 값으로 바꾼다.
+필요한 도구: AWS CLI v2, Terraform ≥ 1.10, kubectl, Docker.
 
 ## 코드만 확인 (AWS 없이)
 
 ```powershell
-terraform -chdir=infra/base init -backend=false; terraform -chdir=infra/base test
-terraform -chdir=infra/env init -backend=false; terraform -chdir=infra/env test
+foreach ($l in "base","env","platform") { terraform -chdir=infra/$l init -backend=false; terraform -chdir=infra/$l test }
+python -m pytest -q k8s loadtest
 ```
 
-가짜 AWS로 값(CIDR, 포트, 이름, 비밀번호 규칙)만 확인한다. 실제로 만들어지는지는 아래 순서로 apply해야 안다.
+가짜 AWS·가짜 클러스터로 값(CIDR, 포트, 이름, 권한 범위, 노드 배치)만 확인한다. 실제로 설치되는지는 아래 순서로 apply해야 안다.
 
 ## 처음 만들기
 
-### 0. 계정 준비 (사람)
+### 0. 계정 준비 (사람, 며칠 전에)
 
-- 루트 계정에 MFA. 루트로는 작업하지 않는다
-- 사람용 사용자: IAM Identity Center 또는 MFA 걸린 IAM 사용자
-- `aws configure sso` 또는 `aws configure`로 CLI 로그인 → `aws sts get-caller-identity`로 계정 ID 확인
+- 루트 계정에 MFA. 루트로는 작업하지 않는다. 사람용 사용자는 IAM Identity Center 또는 MFA 걸린 IAM 사용자
+- `aws configure sso`(또는 `aws configure`) → `aws sts get-caller-identity`로 계정 ID와 내 `Arn` 확인 (env의 `admin_principal_arn`)
+- **EC2 vCPU 할당량 상향 신청** (승인까지 며칠): Service Quotas → EC2 → "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances"와 "All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests"를 각각 **200**으로. 새 계정 기본값은 부하 테스트 4·5단계에 모자란다
+- Spot을 처음 쓰는 계정이면 Spot 서비스 연결 역할을 만든다(이미 있으면 오류가 나고 그대로 두면 된다):
+
+```powershell
+aws iam create-service-linked-role --aws-service-name spot.amazonaws.com
+```
 
 ### 1. 상태 버킷 (손으로 한 번)
-
-Terraform 상태를 담을 버킷. Terraform이 자기 상태 버킷을 만들 수는 없어서 CLI로 만든다.
 
 ```powershell
 $B = "nmm-tfstate-<계정ID>"
@@ -36,81 +43,132 @@ aws s3api put-bucket-versioning --bucket $B --versioning-configuration Status=En
 aws s3api put-public-access-block --bucket $B --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
 ```
 
-암호화는 S3가 기본으로 켠다(SSE-S3).
-
-확인: `aws s3api get-bucket-versioning --bucket $B` → `"Status": "Enabled"`
+암호화는 S3가 기본으로 켠다. 확인: `aws s3api get-bucket-versioning --bucket $B` → `"Status": "Enabled"`
 
 ### 2. 도메인 (사람)
 
-- Route 53에서 사면: 호스팅 영역이 저절로 생긴다 → `create_hosted_zone = false`
-- 다른 업체에서 사면: `create_hosted_zone = true` → 3단계 뒤에 네임서버를 업체에 입력
+- Route 53에서 사면 → `create_hosted_zone = false`
+- 다른 업체에서 사면 → `create_hosted_zone = true`, 3단계 뒤에 네임서버를 업체에 입력
 
 ### 3. base
 
 ```powershell
 Copy-Item infra/base/terraform.tfvars.example infra/base/terraform.tfvars   # 값 채우기
 terraform -chdir=infra/base init -backend-config="bucket=$B" -backend-config="key=base/terraform.tfstate" -backend-config="region=ap-northeast-2" -backend-config="use_lockfile=true"
-terraform -chdir=infra/base plan    # 만들 목록을 눈으로 확인
+terraform -chdir=infra/base plan
 terraform -chdir=infra/base apply
 ```
 
-- 다른 업체 도메인이면 `terraform -chdir=infra/base output name_servers`의 4개를 업체 관리 화면에 넣는다. 인증서 검증(`aws_acm_certificate_validation`)이 그때까지 기다린다(최대 수십 분)
-- 예산 알림 메일은 따로 확인할 필요 없음
+다른 업체 도메인이면 `terraform -chdir=infra/base output name_servers`의 4개를 업체에 넣는다. 인증서 검증이 그때까지 기다린다.
 
-### 4. 부트스트랩 이미지 push
+### 4. env (EKS 클러스터)
 
-env의 api 작업은 처음에 `nmm-services:bootstrap` 이미지로 뜬다. **없으면 api가 계속 재시작한다.**
+쿠버네티스 버전은 **한 달 내내 표준 지원인 최신 버전**으로 고른다. 연장 지원으로 넘어가면 클러스터 요금이 시간당 $0.10 → $0.60이다.
+
+```powershell
+aws eks describe-cluster-versions --region ap-northeast-2 --query "clusterVersions[?status=='STANDARD_SUPPORT'].[clusterVersion,endOfStandardSupportDate]" --output table
+Copy-Item infra/env/terraform.tfvars.example infra/env/terraform.tfvars   # state_bucket, alert_email, kubernetes_version, admin_principal_arn
+terraform -chdir=infra/env init -backend-config="bucket=$B" -backend-config="key=env/terraform.tfstate" -backend-config="region=ap-northeast-2" -backend-config="use_lockfile=true"
+terraform -chdir=infra/env plan
+terraform -chdir=infra/env apply   # EKS·RDS 때문에 15~20분
+aws eks update-kubeconfig --name nmm --region ap-northeast-2
+kubectl get nodes                  # 시스템 노드 2대 Ready
+```
+
+- `admin_principal_arn`은 apply하는 바로 그 사람의 Arn이어야 한다(클러스터를 만든 사람에게 자동으로 관리자를 주지 않는다)
+- 알람 메일(SNS)은 받은 메일의 **Confirm subscription**을 눌러야 온다
+
+### 5. platform (클러스터 안 도구)
+
+```powershell
+Copy-Item infra/platform/terraform.tfvars.example infra/platform/terraform.tfvars   # state_bucket
+terraform -chdir=infra/platform init -backend-config="bucket=$B" -backend-config="key=platform/terraform.tfstate" -backend-config="region=ap-northeast-2" -backend-config="use_lockfile=true"
+terraform -chdir=infra/platform apply   # 10분 안팎
+kubectl get pods -A                     # 모두 Running
+kubectl get nodepools,ec2nodeclasses    # app, loadgen
+```
+
+처음 apply에서 "no matches for kind ..."(CRD가 아직 등록 안 됨)로 실패하면 **한 번 더 apply** 한다. Helm이 CRD를 설치한 뒤 API 서버가 알아보기까지 몇 초 걸릴 때가 있다.
+
+### 6. 첫 배포 (인프라 담당이 손으로 한 번)
 
 ```powershell
 $ECR = terraform -chdir=infra/base output -raw ecr_repository_url
+$IMG = "${ECR}:$(git rev-parse --short HEAD)"
 aws ecr get-login-password --region ap-northeast-2 | docker login --username AWS --password-stdin $ECR.Split("/")[0]
-docker build -t "${ECR}:bootstrap" services
-docker push "${ECR}:bootstrap"
+docker build --platform linux/amd64 -t $IMG services
+docker push $IMG
+kubectl apply -k k8s/
+foreach ($d in "api","realtime","worker-predict","worker-match") { kubectl -n nmm set image deployment/$d app=$IMG }
+foreach ($d in "api","realtime","worker-predict","worker-match") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
 ```
 
-확인: `aws ecr describe-images --repository-name nmm-services --image-ids imageTag=bootstrap`이 결과를 돌려준다
+이후 배포는 CI/CD 담당이 한다. 넘길 값: `terraform -chdir=infra/base output -raw deploy_role_arn`과 도메인 → [`docs/cicd-handoff.md`](../docs/cicd-handoff.md)
 
-### 5. env
-
-```powershell
-Copy-Item infra/env/terraform.tfvars.example infra/env/terraform.tfvars   # state_bucket, alert_email
-terraform -chdir=infra/env init -backend-config="bucket=$B" -backend-config="key=env/terraform.tfstate" -backend-config="region=ap-northeast-2" -backend-config="use_lockfile=true"
-terraform -chdir=infra/env plan
-terraform -chdir=infra/env apply   # RDS 때문에 10~15분
-```
-
-알람 메일(SNS)은 받은 메일의 **Confirm subscription**을 눌러야 온다.
-
-### 6. 확인
+### 7. 확인
 
 ```powershell
 curl.exe https://api.<도메인>/api/health          # {"ok":true}
-$env:API_URL="https://api.<도메인>/api"; $env:WS_URL="wss://api.<도메인>/ws"; python services/simulator.py
+$env:API_URL="https://api.<도메인>/api"; $env:WS_URL="wss://api.<도메인>/ws"; python services/simulator.py   # 한 바퀴 통과
+kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}"   # base64, Grafana 관리자 비밀번호
+kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   # http://localhost:3000 → "nmm 부하 테스트"
 ```
 
-지금은 api만 떠 있어서 `/ws`(realtime)는 404다. 시뮬레이터 한 바퀴는 realtime 서비스를 올린 뒤에 된다.
+### 8. 팀원 접근 (보기·로그·Grafana·부하 테스트)
 
-### 7. GitHub 배포 연결
+팀원은 자기 IAM 사용자(MFA)로 `nmm-team` 역할을 맡는다. 팀원의 `~/.aws/config`:
+
+```ini
+[profile nmm]
+role_arn = <terraform -chdir=infra/base output -raw team_role_arn>
+source_profile = default
+mfa_serial = <팀원 자기 MFA 장치 ARN>
+region = ap-northeast-2
+```
 
 ```powershell
-gh variable set AWS_DEPLOY_ROLE_ARN --repo pretty-apple/MOATA --body (terraform -chdir=infra/base output -raw deploy_role_arn)
+aws eks update-kubeconfig --name nmm --region ap-northeast-2 --profile nmm
+kubectl -n nmm get pods; kubectl -n nmm logs deploy/api --tail 50
 ```
 
-이후 `main`에 합쳐지면 `.github/workflows/deploy.yml`이 테스트 → 이미지 push → api 교체까지 한다. 변수가 비어 있으면 배포 단계는 건너뛴다.
+## 부하 테스트
 
-## 끝낼 때
+방법은 [`loadtest/README.md`](../loadtest/README.md). 큰 단계 전후로 인프라 담당이 할 것:
 
 ```powershell
-terraform -chdir=infra/env destroy    # 돈이 나가는 건 거의 다 여기
+# 3단계 이상 전: infra/env/terraform.tfvars의 load_profile = "load" 로 바꾸고
+terraform -chdir=infra/env apply        # RDS·Redis 크기 변경, 몇 분 끊긴다
+# 4·5단계 전: ALB 용량 예약 (LCU 단위, 비용이 붙으니 끝나면 바로 푼다)
+$ALB = aws elbv2 describe-load-balancers --names nmm-alb --query "LoadBalancers[0].LoadBalancerArn" --output text
+aws elbv2 modify-capacity-reservation --load-balancer-arn $ALB --minimum-load-balancer-capacity CapacityUnits=100
+# 끝나면
+aws elbv2 modify-capacity-reservation --load-balancer-arn $ALB --reset-capacity-reservation
+# load_profile = "normal" 로 되돌리고 terraform -chdir=infra/env apply
 ```
 
-- 다시 켤 때는 5단계 apply만 하면 된다. 배포할 때마다 `bootstrap` 태그가 최신 main 이미지로 옮겨지므로 마지막 배포 상태로 뜬다
+테스트가 끝나고 `TestRun`을 지우면 10분 뒤 Karpenter가 노드를 줄인다. 2시간 넘게 남아 있으면 알람 메일(`NmmExtraNodes`)이 온다.
+
+## 끝낼 때 (순서가 중요)
+
+Karpenter가 만든 EC2는 Terraform 밖에 있다. 순서를 건너뛰면 EC2가 남아 VPC 삭제가 실패하고 요금이 계속 나간다.
+
+```powershell
+kubectl -n loadtest delete testrun --all
+kubectl delete -k k8s/
+kubectl get nodes -w                                     # 시스템 노드 2대만 남을 때까지 (몇 분)
+kubectl -n monitoring delete pvc --all                   # Prometheus 저장소 → EBS도 지워진다
+terraform -chdir=infra/platform destroy                  # NodePool·EC2NodeClass가 Karpenter보다 먼저 지워진다
+terraform -chdir=infra/env destroy
+aws ec2 describe-instances --filters Name=tag-key,Values=karpenter.sh/nodepool Name=instance-state-name,Values=running,pending --query "Reservations[].Instances[].InstanceId"   # [] 이어야 한다
+aws ec2 describe-volumes --filters Name=status,Values=available --query "Volumes[].VolumeId"                                                                          # 남은 EBS
+```
+
+- 다시 켤 때는 4·5·6단계(env → platform → 배포)
 - 다음 날 Cost Explorer에서 하루 비용이 0에 가까운지 확인
-- 프로젝트가 완전히 끝나면 `terraform -chdir=infra/base destroy`
-- 손으로 지울 것: 상태 버킷(버전까지), RDS 마지막 스냅샷(`nmm-db-final-*`)
+- 프로젝트가 완전히 끝나면 `terraform -chdir=infra/base destroy`. 손으로 지울 것: 상태 버킷(버전까지), RDS 마지막 스냅샷(`nmm-db-final-*`)
 
 ## 알아 둘 것
 
-- DB 비밀번호는 Terraform이 만들어 Secrets Manager `nmm/db`에 넣는다. 상태 파일에도 남으므로 상태 버킷은 비공개·암호화 그대로 둔다
+- DB 비밀번호는 Terraform이 만들어 Secrets Manager `nmm/db`에 넣고, External Secrets가 쿠버네티스 Secret `nmm-db`로 옮긴다. 상태 파일에도 남으므로 상태 버킷은 비공개 그대로 둔다
 - `terraform.tfvars`, `*.tfstate`는 git에 올라가지 않는다 (`.gitignore`)
-- ECS 서비스의 작업 정의는 Terraform이 되돌리지 않는다(`ignore_changes`). 이미지 교체는 GitHub Actions 몫
+- 차트 버전은 `infra/platform/*.tf`에 2026-12-21 기준 최신으로 고정했다. 올릴 때는 한 번에 하나씩

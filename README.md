@@ -44,7 +44,7 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres trips (확�
 | 가상 기사·승객 시뮬레이터 | `services/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |
 | 승객·기사 앱 (Flutter) | `apps/` | 비어 있음 |
-| AWS (VPC·ECS·RDS…) | `infra/` | Terraform 코드. 실행 순서는 [infra/README.md](infra/README.md) |
+| AWS (VPC·EKS·RDS…) | `infra/`, `k8s/` | Terraform 세 층과 앱 매니페스트. 실행 순서는 [infra/README.md](infra/README.md), 배포 담당에게는 [docs/cicd-handoff.md](docs/cicd-handoff.md) |
 
 ## 부하 테스트
 
@@ -54,6 +54,7 @@ $env:LOAD_TOTAL=10000; $env:LOAD_SECONDS=120; docker compose --profile load run 
 ```
 
 제안된 조는 바로 확정한다고 가정한다. 매칭 워커 로그의 `tick`이 매칭 한 번 걸린 시간.
+EKS에서 크게(동시 접속 20만까지) 치는 방법은 [loadtest/README.md](loadtest/README.md).
 
 | 2026-12-21, 노트북 Docker 1대 | 신청 응답 p50 / p95 / p99 | 매칭 tick | 신청→조 제안 p95 |
 |---|---|---|---|
@@ -77,4 +78,4 @@ $env:LOAD_TOTAL=10000; $env:LOAD_SECONDS=120; docker compose --profile load run 
 - 예측: 공공데이터(공연·날씨·택시 수요)로 학습한 모델을 S3에서 읽기
 - 기사 쪽: 기사 위치 GEO, 배차 수락 흐름
 - 인증: Supabase Auth 토큰 검사
-- 2단계: AWS 바닥층 — 코드는 `infra/`, 실행 순서는 [infra/README.md](infra/README.md)
+- 2단계: AWS 바닥층(EKS) — 코드는 `infra/`·`k8s/`·`loadtest/`, 실행 순서는 [infra/README.md](infra/README.md)

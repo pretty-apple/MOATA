@@ -18,7 +18,7 @@ docker compose down                                        # 끄기 (데이터 �
 ## 한 바퀴 흐름
 
 ```
-simulator ─POST /requests─▶ api ─▶ Redis 대기 풀(GEO)
+simulator ─POST /api/requests─▶ api ─▶ Redis 대기 풀(GEO)
                                        │ 30초마다
                               worker-match: 방향별 3~4명 조 편성
                                        │ SET hold:{id} NX EX 60  (임시 확보)

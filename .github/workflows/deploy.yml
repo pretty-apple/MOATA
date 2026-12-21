@@ -47,6 +47,9 @@ jobs:
         run: |
           docker build -t "$IMAGE" services
           docker push "$IMAGE"
+          # env를 지웠다 다시 만들면 bootstrap 태그로 뜬다. 늘 최신 main을 가리키게 한다
+          docker tag "$IMAGE" "${{ steps.ecr.outputs.registry }}/nmm-services:bootstrap"
+          docker push "${{ steps.ecr.outputs.registry }}/nmm-services:bootstrap"
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
 
       - name: 지금 작업 정의 받기

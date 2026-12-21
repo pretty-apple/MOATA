@@ -40,8 +40,12 @@ run "ecr" {
     error_message = "base를 지울 수 있게 force_delete = true"
   }
   assert {
-    condition     = jsondecode(aws_ecr_lifecycle_policy.services.policy).rules[0].selection.countNumber == 10
-    error_message = "이미지는 최근 10개만 남긴다"
+    condition     = jsondecode(aws_ecr_lifecycle_policy.services.policy).rules[0].selection.tagPrefixList == ["bootstrap"]
+    error_message = "bootstrap 이미지는 10개 정리에서 빠져야 env를 다시 만들 수 있다"
+  }
+  assert {
+    condition     = jsondecode(aws_ecr_lifecycle_policy.services.policy).rules[1].selection.tagStatus == "any" && jsondecode(aws_ecr_lifecycle_policy.services.policy).rules[1].selection.countNumber == 10
+    error_message = "나머지 이미지는 최근 10개만 남긴다"
   }
 }
 

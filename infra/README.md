@@ -6,7 +6,7 @@
 - `env/`: 켜고 끄는 층. VPC, NAT, ALB, RDS, Redis, ECS(api), 알람
 
 Terraform은 **사람이 노트북에서** 돌린다. GitHub Actions는 앱 이미지만 배포한다.
-명령은 PowerShell 기준. `<계정ID>`, `<도메인>`은 실제 값으로 바꾼다.
+명령은 PowerShell 기준이고 **모두 저장소 루트(MOATA)에서** 실행한다. `<계정ID>`, `<도메인>`은 실제 값으로 바꾼다.
 
 ## 코드만 확인 (AWS 없이)
 
@@ -34,8 +34,9 @@ $B = "nmm-tfstate-<계정ID>"
 aws s3api create-bucket --bucket $B --region ap-northeast-2 --create-bucket-configuration LocationConstraint=ap-northeast-2
 aws s3api put-bucket-versioning --bucket $B --versioning-configuration Status=Enabled
 aws s3api put-public-access-block --bucket $B --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-aws s3api put-bucket-encryption --bucket $B --server-side-encryption-configuration '{\"Rules\":[{\"ApplyServerSideEncryptionByDefault\":{\"SSEAlgorithm\":\"AES256\"}}]}'
 ```
+
+암호화는 S3가 기본으로 켠다(SSE-S3).
 
 확인: `aws s3api get-bucket-versioning --bucket $B` → `"Status": "Enabled"`
 
@@ -47,14 +48,13 @@ aws s3api put-bucket-encryption --bucket $B --server-side-encryption-configurati
 ### 3. base
 
 ```powershell
-cd infra/base
-Copy-Item terraform.tfvars.example terraform.tfvars   # 값 채우기
-terraform init -backend-config="bucket=$B" -backend-config="key=base/terraform.tfstate" -backend-config="region=ap-northeast-2" -backend-config="use_lockfile=true"
-terraform plan    # 만들 목록을 눈으로 확인
-terraform apply
+Copy-Item infra/base/terraform.tfvars.example infra/base/terraform.tfvars   # 값 채우기
+terraform -chdir=infra/base init -backend-config="bucket=$B" -backend-config="key=base/terraform.tfstate" -backend-config="region=ap-northeast-2" -backend-config="use_lockfile=true"
+terraform -chdir=infra/base plan    # 만들 목록을 눈으로 확인
+terraform -chdir=infra/base apply
 ```
 
-- 다른 업체 도메인이면 `terraform output name_servers`의 4개를 업체 관리 화면에 넣는다. 인증서 검증(`aws_acm_certificate_validation`)이 그때까지 기다린다(최대 수십 분)
+- 다른 업체 도메인이면 `terraform -chdir=infra/base output name_servers`의 4개를 업체 관리 화면에 넣는다. 인증서 검증(`aws_acm_certificate_validation`)이 그때까지 기다린다(최대 수십 분)
 - 예산 알림 메일은 따로 확인할 필요 없음
 
 ### 4. 부트스트랩 이미지 push
@@ -73,11 +73,10 @@ docker push "${ECR}:bootstrap"
 ### 5. env
 
 ```powershell
-cd infra/env
-Copy-Item terraform.tfvars.example terraform.tfvars   # state_bucket, alert_email
-terraform init -backend-config="bucket=$B" -backend-config="key=env/terraform.tfstate" -backend-config="region=ap-northeast-2" -backend-config="use_lockfile=true"
-terraform plan
-terraform apply   # RDS 때문에 10~15분
+Copy-Item infra/env/terraform.tfvars.example infra/env/terraform.tfvars   # state_bucket, alert_email
+terraform -chdir=infra/env init -backend-config="bucket=$B" -backend-config="key=env/terraform.tfstate" -backend-config="region=ap-northeast-2" -backend-config="use_lockfile=true"
+terraform -chdir=infra/env plan
+terraform -chdir=infra/env apply   # RDS 때문에 10~15분
 ```
 
 알람 메일(SNS)은 받은 메일의 **Confirm subscription**을 눌러야 온다.
@@ -105,6 +104,7 @@ gh variable set AWS_DEPLOY_ROLE_ARN --repo pretty-apple/MOATA --body (terraform 
 terraform -chdir=infra/env destroy    # 돈이 나가는 건 거의 다 여기
 ```
 
+- 다시 켤 때는 5단계 apply만 하면 된다. 배포할 때마다 `bootstrap` 태그가 최신 main 이미지로 옮겨지므로 마지막 배포 상태로 뜬다
 - 다음 날 Cost Explorer에서 하루 비용이 0에 가까운지 확인
 - 프로젝트가 완전히 끝나면 `terraform -chdir=infra/base destroy`
 - 손으로 지울 것: 상태 버킷(버전까지), RDS 마지막 스냅샷(`nmm-db-final-*`)

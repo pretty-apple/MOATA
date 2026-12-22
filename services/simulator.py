@@ -7,8 +7,6 @@ import random
 import httpx
 import websockets
 
-from common import loadtest_token
-
 API = os.getenv("API_URL", "http://localhost:8000/api")
 WS = os.getenv("WS_URL", "ws://localhost:8001/ws")
 N = int(os.getenv("SIM_N", "12"))
@@ -21,9 +19,6 @@ DESTS = [(37.4979, 127.0276), (37.5446, 127.0557), (37.5145, 127.1059)]  # 강�
 async def main():
     random.seed(1)
     async with websockets.connect(WS) as ws, httpx.AsyncClient(base_url=API) as http:
-        # 승객 한 명이 N건을 신청하고, 그 사람으로 WebSocket에 붙어 자기 조 제안을 받는다
-        http.headers["Authorization"] = f"Bearer {await loadtest_token(http, 'sim-rider', 'passenger')}"
-        await ws.send(http.headers["Authorization"].removeprefix("Bearer "))
         for _ in range(N):
             dest = random.choice(DESTS)
             body = {"lat": JAMSIL[0] + random.uniform(-0.002, 0.002),

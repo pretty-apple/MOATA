@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-DEPLOYS = {"api", "realtime", "worker-predict", "worker-match", "worker-push"}
+DEPLOYS = {"api", "realtime", "worker-predict", "worker-match"}
 
 
 @pytest.fixture(scope="module")
@@ -90,7 +90,7 @@ def test_no_access_log(objs):
 def test_secret_env(objs):
     # nmm-db: DB 계정, nmm-app: JWT 서명 키·카카오 REST 키·Expo 토큰 (둘 다 platform 층 ExternalSecret)
     app = [{"configMapRef": {"name": "nmm-config"}}, {"secretRef": {"name": "nmm-app"}}]
-    for name, uses_db, env_from in [("api", True, app), ("realtime", False, app), ("worker-push", True, app),
+    for name, uses_db, env_from in [("api", True, app), ("realtime", False, app),
                                      ("worker-match", False, app[:1]), ("worker-predict", False, app[:1])]:
         c = pods(objs)[name]["containers"][0]
         refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", [])}

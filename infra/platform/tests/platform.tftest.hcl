@@ -165,21 +165,16 @@ run "objects" {
     )
     error_message = "ExternalSecret: nmm/app → Secret nmm-app의 JWT_SECRET·KAKAO_REST_KEY·EXPO_ACCESS_TOKEN"
   }
-  assert {
-    condition     = yamldecode(kubectl_manifest.config.yaml_body).data.LOADTEST_AUTH == "0" && yamldecode(kubectl_manifest.config.yaml_body).data.KAKAO_APP_ID == ""
-    error_message = "가짜 로그인(LOADTEST_AUTH)은 기본으로 꺼져 있다"
-  }
 }
 
-run "loadtest_auth_on" {
+run "kakao_app_id" {
   command = apply
   variables {
-    loadtest_auth = true
-    kakao_app_id  = "1234"
+    kakao_app_id = "1234"
   }
   assert {
-    condition     = yamldecode(kubectl_manifest.config.yaml_body).data.LOADTEST_AUTH == "1" && yamldecode(kubectl_manifest.config.yaml_body).data.KAKAO_APP_ID == "1234"
-    error_message = "부하 테스트 주간에만 -var loadtest_auth=true로 켠다"
+    condition     = yamldecode(kubectl_manifest.config.yaml_body).data.KAKAO_APP_ID == "1234"
+    error_message = "카카오 앱 ID는 ConfigMap nmm-config로 들어간다"
   }
 }
 

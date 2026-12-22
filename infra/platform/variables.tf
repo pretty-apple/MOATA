@@ -8,9 +8,3 @@ variable "kakao_app_id" {
   type        = string
   default     = ""
 }
-
-variable "loadtest_auth" {
-  description = "k6용 가짜 로그인(/api/auth/loadtest). 공개 주소에서 누구나 토큰을 만들 수 있게 되므로 부하 테스트 주간에만 켠다"
-  type        = bool
-  default     = false
-}

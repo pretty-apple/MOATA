@@ -6,7 +6,6 @@
 export { riders, confirmer } from './rider_rush.js';
 export { hold } from './ws_hold.js';
 export { drivers } from './driver_location.js';
-export { setup } from './common.js';
 
 const DURATION = __ENV.DURATION || '10m';
 const num = (k) => Number(__ENV[k] || 0);

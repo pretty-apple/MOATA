@@ -1,5 +1,4 @@
 # worker-match: 대기 풀 전체를 한 번에 보므로 동시에 2개가 돌면 안 된다 (Recreate, KEDA 1~1은 platform 층)
-# worker-push: 이벤트 스트림을 소비자 그룹으로 읽어서 여러 개여도 된다
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -68,48 +67,3 @@ spec:
   replicas: 1
   strategy:
     type: Recreate
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: worker-push
-spec:
-  selector:
-    matchLabels:
-      app: worker-push
-  template:
-    metadata:
-      labels:
-        app: worker-push
-    spec:
-      nodeSelector:
-        nmm/pool: app
-      containers:
-      - name: app
-        image: nmm-services
-        command:
-        - python
-        - worker_push.py
-        envFrom:
-        - configMapRef:
-            name: nmm-config
-        - secretRef:
-            name: nmm-app
-        env:
-        - name: DB_USER
-          valueFrom:
-            secretKeyRef:
-              name: nmm-db
-              key: DB_USER
-        - name: DB_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: nmm-db
-              key: DB_PASSWORD
-        resources:
-          requests:
-            cpu: 100m
-            memory: 128Mi
-          limits:
-            memory: 256Mi
-  replicas: 1

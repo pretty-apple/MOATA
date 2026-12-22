@@ -93,12 +93,3 @@ def test_ws_memory_per_connection():
         if vus:
             per_runner = vus / r["spec"]["parallelism"]
             assert mem_bytes(r["spec"]["runner"]["resources"]["limits"]["memory"]) / per_runner >= 0.7 * 2**20, name
-
-
-def test_held_connections_are_not_the_riders():
-    # 같은 사용자면 조 이벤트 하나가 붙잡아 둔 연결 전부(최대 20만)에 간다
-    hold = (HERE / "scenarios" / "ws_hold.js").read_text(encoding="utf-8")
-    riders = (HERE / "scenarios" / "rider_rush.js").read_text(encoding="utf-8")
-    login = (HERE / "scenarios" / "common.js").read_text(encoding="utf-8")
-    assert "tokens.holder" in hold and "tokens.rider" not in hold and "tokens.rider" in riders
-    assert "rider: login('k6-rider'" in login and "holder: login('k6-holder'" in login

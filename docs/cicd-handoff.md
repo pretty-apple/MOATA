@@ -35,9 +35,8 @@ GitHub Actions 워크플로는 CI/CD 담당이 쓴다. 인프라는 아래 값·
 | `realtime` | `app` | HPA 2~40, 종료에 최대 60초 |
 | `worker-predict` | `app` | 1개 |
 | `worker-match` | `app` | 1개, `Recreate` (동시에 2개 금지) |
-| `worker-push` | `app` | 1개 (늘려도 됨: 이벤트를 소비자 그룹으로 나눠 읽음) |
 
-다섯 Deployment 모두 같은 이미지 하나를 쓴다(`services/Dockerfile`, 명령만 다름). 매니페스트의 이미지 이름은 자리표시자 `nmm-services`다.
+네 Deployment 모두 같은 이미지 하나를 쓴다(`services/Dockerfile`, 명령만 다름). 매니페스트의 이미지 이름은 자리표시자 `nmm-services`다.
 
 DB 마이그레이션은 Job `migrate`(`k8s/migrate/`, 같은 이미지로 `alembic upgrade head`)가 **앱보다 먼저** 한 번 돈다. 실패하면 앱을 올리지 않는다.
 
@@ -54,7 +53,7 @@ kubectl -n nmm delete job migrate --ignore-not-found     # Job은 고칠 수 없
 kubectl apply -k k8s/migrate/
 kubectl -n nmm wait --for=condition=complete job/migrate --timeout=5m   # 실패하면 여기서 멈춘다 (로그: kubectl -n nmm logs job/migrate)
 kubectl apply -k k8s/
-for d in api realtime worker-predict worker-match worker-push; do kubectl -n nmm rollout status deployment/$d --timeout=5m; done
+for d in api realtime worker-predict worker-match; do kubectl -n nmm rollout status deployment/$d --timeout=5m; done
 ```
 
 확인: `curl -fsS https://api.<도메인>/api/health` → `{"ok":true}`

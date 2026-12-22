@@ -1,4 +1,5 @@
 # 5단계: WebSocket 20만 + 기사 위치 초당 3만. load + ALB 용량 예약, 러너 10개 × r 계열 xlarge(4 vCPU) 10대 = 40 vCPU (한도 64) (기사 위치는 DRIVER_API를 env에 넣어야 돈다)
+# 주의: realtime이 지금은 모든 이벤트를 모든 연결에 보낸다. 연결 한도만 재려면 먼저 RIDER_RATE를 "0"으로 돌린다
 # 실행: kubectl apply -f loadtest/runs/stage-5.yaml / 끝나면: kubectl -n loadtest delete testrun stage-5
 apiVersion: k6.io/v1alpha1
 kind: TestRun

@@ -19,12 +19,11 @@ resource "kubectl_manifest" "config" {
     kind       = "ConfigMap"
     metadata   = { name = "nmm-config", namespace = "nmm" }
     data = {
-      DB_HOST       = local.env.db_host
-      DB_PORT       = "5432"
-      DB_NAME       = "nmm"
-      REDIS_URL     = local.env.redis_url
-      KAKAO_APP_ID  = var.kakao_app_id
-      LOADTEST_AUTH = var.loadtest_auth ? "1" : "0"
+      DB_HOST      = local.env.db_host
+      DB_PORT      = "5432"
+      DB_NAME      = "nmm"
+      REDIS_URL    = local.env.redis_url
+      KAKAO_APP_ID = var.kakao_app_id
     }
   })
   depends_on = [kubectl_manifest.namespace]

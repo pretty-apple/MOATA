@@ -105,7 +105,7 @@ ECS로도 같은 부하는 버틴다(병목은 Redis·매칭 설계 쪽). EKS는
 
 ### 5.5 데이터
 
-이전판 규칙 그대로(비밀번호는 Terraform `random_password` → `nmm/db`, 특수문자 `-_`만, 삭제 대기 0일, 마지막 스냅샷 이름에 무작위 접미사, 스키마는 api 시작 시 `schema.sql`, Redis는 `rediss://`, 영속성 없음). 바뀌는 점은 크기다.
+이전판 규칙 그대로(비밀번호는 Terraform `random_password` → `nmm/db`, 특수문자 `-_`만, 삭제 대기 0일, 마지막 스냅샷 이름에 무작위 접미사, 스키마는 배포 전 마이그레이션 Job(Alembic, `k8s/migrate/`), Redis는 `rediss://`, 영속성 없음). 바뀌는 점은 크기다.
 
 | `load_profile` | RDS | Redis | 쓰는 때 |
 |---|---|---|---|
@@ -301,6 +301,11 @@ GitHub Actions 워크플로는 **CI/CD 담당이 쓴다.** 인프라는 그 사�
 - 대시보드 배치
 
 ## 8. 아직 정하지 않은 것
+
+기술 스택 결정 (2026-12-22): ① React Native(Expo 개발용 빌드) ② React + Vite, 같은 레포 `web/`, api가 `/admin`으로 서빙 ③ FastAPI ④ FastAPI WebSocket ⑦ Redis Streams ⑧ PostGIS + SQL 직접 + Alembic ⑨ 지도·장소 검색은 카카오, 길찾기·길안내는 직접 구현 ⑩ Expo 푸시 ⑪ 카카오 로그인 + 자체 JWT.
+비밀값은 Secrets Manager `nmm/app`(JWT 서명 키는 Terraform이 만들고, 카카오 REST 키·Expo 토큰은 콘솔에서 채움) → ExternalSecret `nmm-app`. 카카오 앱 ID와 가짜 로그인 스위치는 platform 변수 `kakao_app_id`, `loadtest_auth`.
+
+- [ ] ⑤ 매칭 알고리즘, ⑥ 수요 예측 방식, ⑨ 길찾기 엔진(OSRM·Valhalla)
 
 - [ ] AWS 계정: 누구 계정인지, $1,100이 현금인지 크레딧인지 (크레딧이면 EKS·Spot이 포함되는지)
 - [x] 이전 ECS판은 AWS에 apply된 적 없음 → `ecs.tf`를 그냥 EKS로 바꾼다

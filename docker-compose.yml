@@ -14,15 +14,28 @@ x-app: &app
     WS_URL: ws://realtime:8001/ws
     LOAD_TOTAL: ${LOAD_TOTAL:-50000}
     LOAD_SECONDS: ${LOAD_SECONDS:-600}
+    JWT_SECRET: local-only-jwt-secret-change-me-0123456789  # 로컬 전용. AWS는 Secrets Manager nmm/app
+    LOADTEST_AUTH: "1"    # 시뮬레이터·부하 테스트용 가짜 로그인. 실서비스는 꺼 둔다
+    KAKAO_APP_ID: ${KAKAO_APP_ID:-}      # 카카오 로그인을 로컬에서 써 볼 때만 .env에
+    KAKAO_REST_KEY: ${KAKAO_REST_KEY:-}  # 장소 검색
   depends_on:
     redis: { condition: service_healthy }
     postgres: { condition: service_healthy }
   restart: unless-stopped
 
 services:
+  # DB 구조 맞추기 (Alembic). 끝나야 api가 뜬다
+  migrate:
+    <<: *app
+    command: alembic upgrade head
+    restart: "no"
+
   api:
     <<: *app
     command: uvicorn api:app --host 0.0.0.0 --port 8000
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
     ports: ["127.0.0.1:8000:8000"]
 
   realtime:
@@ -37,6 +50,12 @@ services:
   worker-match:
     <<: *app
     command: python worker_match.py
+
+  worker-push:
+    <<: *app
+    command: python worker_push.py
+    depends_on:
+      migrate: { condition: service_completed_successfully }
 
   simulator:
     <<: *app
@@ -70,7 +89,6 @@ services:
     ports: ["127.0.0.1:5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./services/schema.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U nmm -d nmm"]
       interval: 3s

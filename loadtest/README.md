@@ -12,6 +12,8 @@ EKS의 부하 발생기 노드(Karpenter `loadgen`, Spot)에서 k6를 돌려 `ht
 | `WS_VUS` | 연결 유지 (`ws_hold.js`) | WebSocket N개를 열고 30초마다 ping |
 | `DRIVER_RATE` + `DRIVER_API` | 기사 위치 (`driver_location.js`) | 기사 API가 생기면 켠다. 지금은 `DRIVER_API`가 없어 돌지 않는다 |
 
+러너마다 시작할 때 `/api/auth/loadtest`로 가짜 로그인 토큰을 받는다(승객 1명, 전체 이벤트를 보는 부하 테스트 역할 1명). api에서 `LOADTEST_AUTH`가 꺼져 있으면 바로 실패한다 → [infra/README.md](../infra/README.md) "부하 테스트". 토큰은 30분짜리라 `WS_RAMP`+`DURATION`이 25분을 넘으면 안 된다.
+
 `DURATION`(기본 10m), `WS_RAMP`(기본 5m)로 시간을 바꾼다. 러너가 여럿이면 숫자는 러너끼리 나눠 맡는다.
 
 ## 단계 (`runs/stage-*.yaml`, 설계 §5.12)

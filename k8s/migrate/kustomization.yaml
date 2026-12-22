@@ -1,0 +1,7 @@
+# 배포 전에 따로 돌리는 DB 마이그레이션. 앱(k8s/)과 나눠 둔 이유: 끝난 걸 확인한 뒤에 api를 올려야 해서.
+# CI/CD 순서는 docs/cicd-handoff.md "배포 순서"
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: nmm
+resources:
+  - job.yaml

@@ -90,6 +90,8 @@ kubectl get pods -A                     # 모두 Running
 kubectl get nodepools,ec2nodeclasses    # app, loadgen
 ```
 
+카카오 키·Expo 토큰은 Terraform에 넣지 않는다. 발급받으면 Secrets Manager 콘솔에서 `nmm/app`의 `kakao_rest_key`, `expo_access_token` 칸을 채우고(`jwt_secret`은 그대로), 1시간 안에 Secret `nmm-app`에 들어오면 `kubectl -n nmm rollout restart deployment/api deployment/realtime deployment/worker-push`. 카카오 앱 ID는 `infra/platform/terraform.tfvars`의 `kakao_app_id`.
+
 처음 apply에서 "no matches for kind ..."(CRD가 아직 등록 안 됨)로 실패하면 **한 번 더 apply** 한다. Helm이 CRD를 설치한 뒤 API 서버가 알아보기까지 몇 초 걸릴 때가 있다.
 
 ### 6. 첫 배포 (인프라 담당이 손으로 한 번)
@@ -138,6 +140,9 @@ kubectl -n nmm get pods; kubectl -n nmm logs deploy/api --tail 50
 방법은 [`loadtest/README.md`](../loadtest/README.md). 큰 단계 전후로 인프라 담당이 할 것:
 
 ```powershell
+# 모든 단계 전: k6가 쓰는 가짜 로그인을 켠다 (공개 주소에서 누구나 토큰을 만들 수 있게 되므로 끝나면 바로 끈다)
+terraform -chdir=infra/platform apply -var loadtest_auth=true
+kubectl -n nmm rollout restart deployment/api        # ConfigMap은 다시 떠야 읽는다
 # 3단계 이상 전: infra/env/terraform.tfvars의 load_profile = "load" 로 바꾸고
 terraform -chdir=infra/env apply        # RDS·Redis 크기 변경, 몇 분 끊긴다
 # 4·5단계 전: ALB 용량 예약 (LCU 단위, 비용이 붙으니 끝나면 바로 푼다)
@@ -146,6 +151,8 @@ aws elbv2 modify-capacity-reservation --load-balancer-arn $ALB --minimum-load-ba
 # 끝나면
 aws elbv2 modify-capacity-reservation --load-balancer-arn $ALB --reset-capacity-reservation
 # load_profile = "normal" 로 되돌리고 terraform -chdir=infra/env apply
+terraform -chdir=infra/platform apply   # loadtest_auth 다시 끔
+kubectl -n nmm rollout restart deployment/api
 ```
 
 테스트가 끝나고 `TestRun`을 지우면 10분 뒤 Karpenter가 노드를 줄인다. 부하 발생기 노드가 2시간 넘게 남아 있으면 알람 메일(`NmmExtraNodes`)이 온다.

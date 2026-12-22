@@ -14,6 +14,8 @@ import time
 import httpx
 import websockets
 
+from common import loadtest_token
+
 API = os.getenv("API_URL", "http://localhost:8000/api")
 WS = os.getenv("WS_URL", "ws://localhost:8001/ws")
 TOTAL = int(os.getenv("LOAD_TOTAL", "50000"))
@@ -27,6 +29,7 @@ DESTS = [(37.4979, 127.0276), (37.5446, 127.0557), (37.5145, 127.1059),
 sent_at, latencies, waits, confirm_codes = {}, [], [], {}
 errors = {}
 proposed = confirmed = 0
+watcher = ""  # 모든 조 이벤트를 받고 확정하는 부하 테스트 토큰
 
 
 def pct(values, p):
@@ -53,7 +56,7 @@ async def send_one(http):
 async def confirm(http, gid):
     global confirmed
     try:
-        code = (await http.post(f"/groups/{gid}/confirm")).status_code
+        code = (await http.post(f"/groups/{gid}/confirm", headers={"Authorization": f"Bearer {watcher}"})).status_code
     except Exception as e:
         code = type(e).__name__
     confirm_codes[code] = confirm_codes.get(code, 0) + 1
@@ -64,6 +67,7 @@ async def confirm(http, gid):
 async def listen(http):
     global proposed
     async with websockets.connect(WS, max_size=None) as ws:
+        await ws.send(watcher)
         async for raw in ws:
             event = json.loads(raw)
             if event["type"] == "group.proposed":
@@ -83,7 +87,11 @@ def report(label, start):
 async def main():
     random.seed(7)
     limits = httpx.Limits(max_connections=200, max_keepalive_connections=200)
+    global watcher
     async with httpx.AsyncClient(base_url=API, limits=limits, timeout=30) as http:
+        # shortcut: 접속 토큰은 30분짜리라 LOAD_SECONDS가 25분을 넘으면 중간에 401이 난다
+        watcher = await loadtest_token(http, "load-watcher", "loadtest")
+        http.headers["Authorization"] = f"Bearer {await loadtest_token(http, 'load-rider', 'passenger')}"
         listener = asyncio.create_task(listen(http))
         await asyncio.sleep(1)  # WebSocket 연결 먼저
         start = time.perf_counter()

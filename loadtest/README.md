@@ -12,7 +12,7 @@ EKS의 부하 발생기 노드(Karpenter `loadgen`, Spot)에서 k6를 돌려 `ht
 | `WS_VUS` | 연결 유지 (`ws_hold.js`) | WebSocket N개를 열고 30초마다 ping |
 | `DRIVER_RATE` + `DRIVER_API` | 기사 위치 (`driver_location.js`) | 기사 API가 생기면 켠다. 지금은 `DRIVER_API`가 없어 돌지 않는다 |
 
-러너마다 시작할 때 `/api/auth/loadtest`로 가짜 로그인 토큰을 받는다(승객 1명, 전체 이벤트를 보는 부하 테스트 역할 1명). api에서 `LOADTEST_AUTH`가 꺼져 있으면 바로 실패한다 → [infra/README.md](../infra/README.md) "부하 테스트". 토큰은 30분짜리라 `WS_RAMP`+`DURATION`이 25분을 넘으면 안 된다.
+러너마다 시작할 때 `/api/auth/loadtest`로 가짜 로그인 토큰을 받는다(신청하는 승객, 연결만 유지하는 승객, 전체 이벤트를 보는 부하 테스트 역할 하나씩). api에서 `LOADTEST_AUTH`가 꺼져 있으면 바로 실패한다 → [infra/README.md](../infra/README.md) "부하 테스트". 토큰은 30분짜리라 `WS_RAMP`+`DURATION`이 25분을 넘으면 안 된다.
 
 `DURATION`(기본 10m), `WS_RAMP`(기본 5m)로 시간을 바꾼다. 러너가 여럿이면 숫자는 러너끼리 나눠 맡는다.
 
@@ -28,7 +28,7 @@ EKS의 부하 발생기 노드(Karpenter `loadgen`, Spot)에서 k6를 돌려 `ht
 
 - 러너는 노드마다 하나씩 뜬다(`topologySpreadConstraints`). 노드 공인 IP 하나로 나가는 연결 수에 한계가 있어서다.
 - 러너 메모리는 연결당 0.7MiB 이상으로 잡았다(테스트로 고정). 실제 값은 아직 재 보지 않았으니 3단계에서 러너 메모리를 보고 4·5단계 `resources`를 고친다.
-- **realtime은 지금 모든 이벤트를 모든 연결에 보낸다.** 3~5단계에 신청을 섞으면 연결 한도가 아니라 이 방송량을 재게 된다. 처음에는 `RIDER_RATE`를 `"0"`으로 바꿔 연결만 재고, 사람별 전송을 고친 뒤 섞는다.
+- 붙잡아 둔 연결은 신청하지 않는 승객이라 조 이벤트를 받지 않는다(realtime은 조원과 부하 테스트 역할에게만 보낸다). 그래서 3~5단계는 연결 한도와 신청 처리량을 재고, 한 사람 한 사람에게 가는 전송량은 재지 않는다.
 - 4·5단계의 기사 위치는 기사 API가 생겨 `DRIVER_API`를 env에 넣어야 돈다.
 
 ## 실행 (팀원 권한으로 됨)

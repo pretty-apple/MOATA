@@ -32,7 +32,7 @@ async def tick(r):
 
     formed = 0
     for members in form_groups(waiting):
-        gid = uuid.uuid4().hex[:8]
+        gid = uuid.uuid4().hex
         pipe = r.pipeline(transaction=False)
         for m in members:
             pipe.set(hold_key(m), gid, nx=True, ex=HOLD_SECONDS)

@@ -2,6 +2,7 @@
 import asyncio
 import os
 import time
+import uuid
 
 import httpx
 import jwt
@@ -19,6 +20,13 @@ def live():
     import api
     with TestClient(api.app) as client:
         yield client
+
+
+@pytest.fixture
+def conn():
+    import psycopg
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as c:
+        yield c
 
 
 def bearer(sub, role):
@@ -67,41 +75,99 @@ def test_kakao_token_must_be_for_our_app(monkeypatch):
     assert err.value.status_code == 401
 
 
-@needs_db
-def test_kakao_login_refresh_rotates(monkeypatch, live):
+def test_kakao_outage_is_not_a_login_problem(monkeypatch):
     import kakao
+    monkeypatch.setenv("KAKAO_APP_ID", "1234")
+    monkeypatch.setenv("KAKAO_REST_KEY", "k")
+
+    def status_when(answer):
+        monkeypatch.setattr(kakao, "client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+        for call in (lambda: kakao.user_id("t"), lambda: kakao.places("잠실", None, None)):
+            with pytest.raises(kakao.HTTPException) as err:
+                asyncio.run(call())
+            yield err.value.status_code
+
+    def timeout(req):
+        raise httpx.ReadTimeout("느림", request=req)
+    assert list(status_when(timeout)) == [502, 502]
+    assert list(status_when(lambda req: httpx.Response(503))) == [502, 502]
+    assert next(status_when(lambda req: httpx.Response(401))) == 401  # 진짜 만료만 다시 로그인
+
+
+@needs_db
+def test_kakao_login_refresh_rotates(monkeypatch, live, conn):
+    import kakao
+    uid, push = f"kakao:test-{uuid.uuid4().hex}", f"ExponentPushToken[{uuid.uuid4().hex}]"  # 동시에 돌려도 안 겹치게
 
     async def fake_user_id(token):
-        return "kakao:test-refresh"
+        return uid
     monkeypatch.setattr(kakao, "user_id", fake_user_id)
     client = live
-    first = client.post("/api/auth/kakao", json={"access_token": "t"}).json()
-    assert auth.verify(first["access_token"])["role"] == "passenger"
-    second = client.post("/api/auth/refresh", json={"refresh_token": first["refresh_token"]})
-    assert second.status_code == 200
-    assert client.post("/api/auth/refresh", json={"refresh_token": first["refresh_token"]}).status_code == 401  # 한 번만
-    client.post("/api/auth/logout", json={"refresh_token": second.json()["refresh_token"]})
-    assert client.post("/api/auth/refresh", json={"refresh_token": second.json()["refresh_token"]}).status_code == 401
+    try:
+        first = client.post("/api/auth/kakao", json={"access_token": "t"}).json()
+        assert auth.verify(first["access_token"])["role"] == "passenger"
+        second = client.post("/api/auth/refresh", json={"refresh_token": first["refresh_token"]})
+        assert second.status_code == 200
+        assert client.post("/api/auth/refresh", json={"refresh_token": first["refresh_token"]}).status_code == 401  # 한 번만
 
-    h = bearer("kakao:test-refresh", "passenger")
-    assert client.put("/api/me/push-token", json={"token": "ExponentPushToken[abc]"}, headers=h).status_code == 204
-    assert client.put("/api/me/push-token", json={"token": "not-a-token"}, headers=h).status_code == 422
-    import psycopg
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        assert conn.execute("delete from users where user_id = 'kakao:test-refresh' returning push_token").fetchone() == ("ExponentPushToken[abc]",)
+        h = bearer(uid, "passenger")
+        assert client.put("/api/me/push-token", json={"token": push}, headers=h).status_code == 204
+        assert client.put("/api/me/push-token", json={"token": "not-a-token"}, headers=h).status_code == 422
+        saved = "select push_token from users where user_id = %s"
+        assert conn.execute(saved, (uid,)).fetchone() == (push,)
+
+        client.post("/api/auth/logout", json={"refresh_token": second.json()["refresh_token"]})
+        assert client.post("/api/auth/refresh", json={"refresh_token": second.json()["refresh_token"]}).status_code == 401
+        assert conn.execute(saved, (uid,)).fetchone() == (None,)  # 로그아웃한 폰에는 푸시가 안 간다
+    finally:
+        conn.execute("delete from users where user_id = %s", (uid,))
 
 
 @needs_db
-def test_only_members_confirm(live):
+def test_push_token_moves_to_last_user_of_the_phone(live, conn):
+    a, b, other = (f"kakao:test-{uuid.uuid4().hex}" for _ in range(3))
+    phone, phone2 = (f"ExponentPushToken[{uuid.uuid4().hex}]" for _ in range(2))
+    try:
+        for u in (a, b, other):
+            conn.execute("insert into users (user_id) values (%s)", (u,))
+        for u, token in ((other, phone2), (a, phone), (b, phone)):  # a가 로그아웃 없이 앱을 지워도 b만 받는다
+            assert live.put("/api/me/push-token", json={"token": token}, headers=bearer(u, "passenger")).status_code == 204
+        got = dict(conn.execute("select user_id, push_token from users where user_id = any(%s)", ([a, b, other],)).fetchall())
+        assert got == {a: None, b: phone, other: phone2}
+    finally:
+        conn.execute("delete from users where user_id = any(%s)", ([a, b, other],))
+
+
+@needs_db
+def test_requests_with_same_first_8_chars_both_saved(monkeypatch, live, conn):
+    import api
+    import redis
+    from common import POOL, REDIS_URL, req_key
+    head = uuid.uuid4().hex[:8]
+    ids = [uuid.UUID(head + uuid.uuid4().hex[8:]) for _ in range(2)]
+    left = iter(ids)
+    monkeypatch.setattr(api.uuid, "uuid4", lambda: next(left))
+    body = {"lat": 37.5, "lng": 127.0, "dest_lat": 37.4, "dest_lng": 127.1}
+    try:
+        assert [live.post("/api/requests", json=body, headers=bearer("lt:t", "passenger")).status_code for _ in ids] == [201, 201]
+    finally:
+        made = [head] + [i.hex for i in ids]
+        r = redis.from_url(REDIS_URL)
+        r.zrem(POOL, *made)
+        r.delete(*map(req_key, made))
+        conn.execute("delete from ride_requests where request_id = any(%s)", (made,))
+
+
+@needs_db
+def test_only_members_confirm(live, conn):
     import redis
     from common import REDIS_URL, group_key
+    gid = f"authtest-{uuid.uuid4().hex}"
     r = redis.from_url(REDIS_URL, decode_responses=True)
-    r.hset(group_key("authtest"), mapping={"members": "r1,r2", "users": "kakao:a,kakao:b", "lat": 37.5, "lng": 127.0})
+    r.hset(group_key(gid), mapping={"members": "r1,r2", "users": "kakao:a,kakao:b", "lat": 37.5, "lng": 127.0})
     try:
-        assert live.post("/api/groups/authtest/confirm", headers=bearer("kakao:c", "passenger")).status_code == 403
-        assert live.post("/api/groups/authtest/confirm", headers=bearer("kakao:a", "passenger")).status_code == 200
+        assert live.post(f"/api/groups/{gid}/confirm", headers=bearer("kakao:c", "passenger")).status_code == 403
+        assert live.post(f"/api/groups/{gid}/confirm", headers=bearer("kakao:a", "passenger")).status_code == 200
     finally:
-        r.delete(group_key("authtest"))
-        import psycopg
-        with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-            conn.execute("delete from trips where group_id = 'authtest'")
+        r.delete(group_key(gid))
+        conn.execute("delete from trips where group_id = %s", (gid,))

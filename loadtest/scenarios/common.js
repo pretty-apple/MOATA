@@ -10,5 +10,6 @@ export function setup() {
     if (res.status !== 200) throw new Error(`가짜 로그인 실패 ${res.status}: api의 LOADTEST_AUTH가 꺼져 있나요?`);
     return res.json('access_token');
   };
-  return { rider: login('k6-rider', 'passenger'), watcher: login('k6-watcher', 'loadtest') };
+  // 붙잡아 둘 연결(holder)은 신청하는 승객(rider)과 다른 사람이어야 한다. 같으면 조 이벤트 하나가 모든 연결에 간다
+  return { rider: login('k6-rider', 'passenger'), holder: login('k6-holder', 'passenger'), watcher: login('k6-watcher', 'loadtest') };
 }

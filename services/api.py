@@ -114,7 +114,13 @@ async def refresh(body: Refresh):
 
 @app.post("/api/auth/logout", status_code=204)
 async def logout(body: Refresh):
-    await r.delete(refresh_key(body.refresh_token))
+    key = refresh_key(body.refresh_token)
+    if uid := await r.get(key):
+        # 이 폰에 알림이 더 가지 않게 한다. 토큰보다 먼저 지워야 실패했을 때 다시 로그아웃할 수 있다
+        # shortcut: 푸시 주소는 사용자당 하나라, 폰 두 대를 쓰면 다른 폰 알림도 앱을 다시 켤 때까지 끊긴다. 여러 기기를 지원할 때 기기별 표로 나눈다
+        async with db.connection() as conn:
+            await conn.execute("update users set push_token = null where user_id = %s", (uid,))
+        await r.delete(key)
 
 
 @app.post("/api/auth/loadtest")
@@ -128,7 +134,10 @@ async def login_loadtest(body: LoadtestLogin):
 @app.put("/api/me/push-token", status_code=204)
 async def set_push_token(body: PushToken, user: dict = Depends(auth.current_user)):
     async with db.connection() as conn:
-        await conn.execute("update users set push_token = %s where user_id = %s", (body.token, user["sub"]))
+        # 폰 하나의 알림은 마지막에 로그인한 사람만 받는다: 같은 주소가 남은 다른 사용자에게서는 지운다
+        await conn.execute(
+            "update users set push_token = case when user_id = %(uid)s then %(token)s end where user_id = %(uid)s or push_token = %(token)s",
+            {"uid": user["sub"], "token": body.token})
 
 
 # --- 장소 검색 (⑨ 카카오 로컬). 키를 앱에 넣지 않으려고 api가 대신 부른다 ---
@@ -143,7 +152,7 @@ async def places(q: str = Query(min_length=1, max_length=50), lat: float | None 
 
 @app.post("/api/requests", status_code=201)
 async def create_request(req: RideRequest, user: dict = Depends(auth.current_user)):
-    rid = uuid.uuid4().hex[:8]
+    rid = uuid.uuid4().hex  # 자르면 신청이 쌓일수록 겹쳐서 저장이 실패한다
     # 수요 예측이 쓸 기록. Redis보다 먼저 남겨야 대기 풀에만 있고 기록은 없는 신청이 생기지 않는다
     async with db.connection() as conn:
         await conn.execute(

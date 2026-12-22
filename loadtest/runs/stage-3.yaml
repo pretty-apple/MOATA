@@ -1,5 +1,4 @@
 # 3단계: WebSocket 5만 + 신청 초당 500. load_profile=load
-# 주의: realtime이 지금은 모든 이벤트를 모든 연결에 보낸다. 연결 한도만 재려면 먼저 RIDER_RATE를 "0"으로 돌린다
 # 실행: kubectl apply -f loadtest/runs/stage-3.yaml / 끝나면: kubectl -n loadtest delete testrun stage-3
 apiVersion: k6.io/v1alpha1
 kind: TestRun

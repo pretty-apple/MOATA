@@ -1,0 +1,2 @@
+# 복사해서 terraform.tfvars로 쓴다 (terraform.tfvars는 git에 올라가지 않는다)
+state_bucket = "nmm-tfstate-123456789012"

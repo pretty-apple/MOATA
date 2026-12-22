@@ -1,0 +1,61 @@
+# 5단계: WebSocket 20만 + 기사 위치 초당 3만. load + ALB 용량 예약, 러너 10개 × r 계열 xlarge(4 vCPU) 10대 = 40 vCPU (한도 64) (기사 위치는 DRIVER_API를 env에 넣어야 돈다)
+# 주의: realtime이 지금은 모든 이벤트를 모든 연결에 보낸다. 연결 한도만 재려면 먼저 RIDER_RATE를 "0"으로 돌린다
+# 실행: kubectl apply -f loadtest/runs/stage-5.yaml / 끝나면: kubectl -n loadtest delete testrun stage-5
+apiVersion: k6.io/v1alpha1
+kind: TestRun
+metadata:
+  name: stage-5
+  namespace: loadtest
+spec:
+  parallelism: 10
+  script:
+    configMap:
+      name: nmm-k6-scripts
+      file: main.js
+  arguments: --out experimental-prometheus-rw --tag testid=stage-5
+  runner:
+    image: grafana/k6:2.4.0
+    metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: 'true'
+      labels:
+        nmm/run: stage-5
+    nodeSelector:
+      nmm/pool: loadgen
+    tolerations:
+    - key: nmm/loadgen
+      operator: Exists
+      effect: NoSchedule
+    resources:
+      requests:
+        cpu: '3'
+        memory: 15Gi
+      limits:
+        memory: 15Gi
+    envFrom:
+    - configMapRef:
+        name: nmm-k6-target
+    env:
+    - name: K6_PROMETHEUS_RW_SERVER_URL
+      value: http://prometheus-operated.monitoring:9090/api/v1/write
+    - name: K6_PROMETHEUS_RW_TREND_STATS
+      value: p(50),p(95),p(99)
+    - name: RIDER_RATE
+      value: '500'
+    - name: WS_VUS
+      value: '200000'
+    - name: DRIVER_RATE
+      value: '30000'
+    - name: DURATION
+      value: 15m
+    topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          nmm/run: stage-5
+    securityContext:
+      sysctls:
+      - name: net.ipv4.ip_local_port_range
+        value: 1024 65535

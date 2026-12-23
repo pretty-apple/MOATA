@@ -1,5 +1,5 @@
 variable "github_repo" {
-  description = "배포를 허용할 GitHub 저장소 (owner/name)"
+  description = "배포를 허용할 GitHub 저장소. 2026-07-15 이후 만든 저장소는 owner@소유자ID/name@저장소ID"
   type        = string
 }
 

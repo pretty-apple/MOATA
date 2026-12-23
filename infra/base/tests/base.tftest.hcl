@@ -26,6 +26,8 @@ variables {
   github_repo = "team/nmm-platform"
   domain_name = "example.com"
   alert_email = "a@example.com"
+
+  monthly_budget_usd = 800 # 내 terraform.tfvars 값이 섞이지 않게 고정
 }
 
 run "ecr" {
@@ -101,6 +103,10 @@ run "budget" {
   assert {
     condition     = toset([for n in aws_budgets_budget.monthly.notification : n.threshold]) == toset([50, 80, 100])
     error_message = "알림은 50/80/100%"
+  }
+  assert {
+    condition     = aws_budgets_budget.monthly.cost_types[0].include_credit == false
+    error_message = "크레딧을 빼기 전 금액으로 세야 크레딧만 쓰는 계정에서도 알림이 온다"
   }
 }
 

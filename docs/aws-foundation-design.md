@@ -65,7 +65,7 @@ ECS로도 같은 부하는 버틴다(병목은 Redis·매칭 설계 쪽). EKS는
 
 - 루트 계정은 쓰지 않는다. 사람은 IAM Identity Center 사용자(또는 MFA 걸린 IAM 사용자)로 들어온다.
 - 이름 `nmm-<역할>`. 태그 `Project=nmm`, `Env=demo`, `ManagedBy=terraform` (Karpenter가 만든 노드에도 같은 태그).
-- 예산 월 $800, 알림 50/80/100%. 부하 테스트 주간에는 매일 Cost Explorer를 본다.
+- 예산 월 $800(크레딧을 빼기 전 금액), 알림 50/80/100%. 부하 테스트 주간에는 매일 Cost Explorer를 본다.
 
 ### 5.2 Terraform 구조와 상태 저장
 

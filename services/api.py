@@ -4,7 +4,6 @@ import time
 import uuid
 
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from psycopg_pool import AsyncConnectionPool
@@ -20,8 +19,7 @@ db = AsyncConnectionPool(database_url(), min_size=2, max_size=10, open=False)
 
 @asynccontextmanager
 async def lifespan(app):
-    await db.open()
-    await ensure_schema()
+    await db.open()  # 테이블은 배포 전에 마이그레이션(alembic upgrade head)이 만든다
     yield
     await db.close()
 
@@ -40,13 +38,6 @@ async def record(request: Request, call_next):
         metrics.http_requests.labels(path, res.status_code).inc()
         metrics.http_seconds.labels(path).observe(time.perf_counter() - t0)
     return res
-
-
-async def ensure_schema():
-    """RDS에는 compose의 init 스크립트가 없으므로 시작할 때 스키마를 맞춘다 (여러 번 실행해도 같음)."""
-    async with db.connection() as conn, conn.transaction():
-        await conn.execute("select pg_advisory_xact_lock(42)")  # api 파드 여럿이 동시에 떠도 한 번에 하나만
-        await conn.execute((Path(__file__).parent / "schema.sql").read_text(encoding="utf-8"))
 
 
 class RideRequest(BaseModel):

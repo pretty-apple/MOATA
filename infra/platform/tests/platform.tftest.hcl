@@ -158,6 +158,24 @@ run "objects" {
     )
     error_message = "ExternalSecret: nmm/db의 username·password → Secret nmm-db의 DB_USER·DB_PASSWORD"
   }
+  assert {
+    condition = (
+      yamldecode(kubectl_manifest.app_secret.yaml_body).spec.target.name == "nmm-app" &&
+      toset([for d in yamldecode(kubectl_manifest.app_secret.yaml_body).spec.data : "${d.secretKey}=${d.remoteRef.key}:${d.remoteRef.property}"]) == toset(["JWT_SECRET=nmm/app:jwt_secret", "KAKAO_REST_KEY=nmm/app:kakao_rest_key", "EXPO_ACCESS_TOKEN=nmm/app:expo_access_token"])
+    )
+    error_message = "ExternalSecret: nmm/app → Secret nmm-app의 JWT_SECRET·KAKAO_REST_KEY·EXPO_ACCESS_TOKEN"
+  }
+}
+
+run "kakao_app_id" {
+  command = apply
+  variables {
+    kakao_app_id = "1234"
+  }
+  assert {
+    condition     = yamldecode(kubectl_manifest.config.yaml_body).data.KAKAO_APP_ID == "1234"
+    error_message = "카카오 앱 ID는 ConfigMap nmm-config로 들어간다"
+  }
 }
 
 run "rbac" {

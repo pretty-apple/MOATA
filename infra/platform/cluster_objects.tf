@@ -19,10 +19,11 @@ resource "kubectl_manifest" "config" {
     kind       = "ConfigMap"
     metadata   = { name = "nmm-config", namespace = "nmm" }
     data = {
-      DB_HOST   = local.env.db_host
-      DB_PORT   = "5432"
-      DB_NAME   = "nmm"
-      REDIS_URL = local.env.redis_url
+      DB_HOST      = local.env.db_host
+      DB_PORT      = "5432"
+      DB_NAME      = "nmm"
+      REDIS_URL    = local.env.redis_url
+      KAKAO_APP_ID = var.kakao_app_id
     }
   })
   depends_on = [kubectl_manifest.namespace]
@@ -69,6 +70,25 @@ resource "kubectl_manifest" "db_secret" {
       data = [
         { secretKey = "DB_USER", remoteRef = { key = "nmm/db", property = "username" } },
         { secretKey = "DB_PASSWORD", remoteRef = { key = "nmm/db", property = "password" } },
+      ]
+    }
+  })
+  depends_on = [kubectl_manifest.secret_store]
+}
+
+resource "kubectl_manifest" "app_secret" {
+  yaml_body = yamlencode({
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata   = { name = "nmm-app", namespace = "nmm" }
+    spec = {
+      refreshInterval = "1h" # 콘솔에서 카카오·Expo 키를 채우면 1시간 안에 들어온다 (파드는 다시 띄워야 읽는다)
+      secretStoreRef  = { name = "aws", kind = "SecretStore" }
+      target          = { name = "nmm-app" }
+      data = [
+        { secretKey = "JWT_SECRET", remoteRef = { key = "nmm/app", property = "jwt_secret" } },
+        { secretKey = "KAKAO_REST_KEY", remoteRef = { key = "nmm/app", property = "kakao_rest_key" } },
+        { secretKey = "EXPO_ACCESS_TOKEN", remoteRef = { key = "nmm/app", property = "expo_access_token" } },
       ]
     }
   })

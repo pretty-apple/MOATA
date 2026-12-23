@@ -90,6 +90,8 @@ kubectl get pods -A                     # 모두 Running
 kubectl get nodepools,ec2nodeclasses    # app, loadgen
 ```
 
+카카오 키·Expo 토큰은 Terraform에 넣지 않는다. 발급받으면 Secrets Manager 콘솔에서 `nmm/app`의 `kakao_rest_key`, `expo_access_token` 칸을 채우고(`jwt_secret`은 그대로), 1시간 안에 Secret `nmm-app`에 들어오면 `kubectl -n nmm rollout restart deployment/api deployment/realtime`. 카카오 앱 ID는 `infra/platform/terraform.tfvars`의 `kakao_app_id`.
+
 처음 apply에서 "no matches for kind ..."(CRD가 아직 등록 안 됨)로 실패하면 **한 번 더 apply** 한다. Helm이 CRD를 설치한 뒤 API 서버가 알아보기까지 몇 초 걸릴 때가 있다.
 
 ### 6. 첫 배포 (인프라 담당이 손으로 한 번)

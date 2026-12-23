@@ -28,6 +28,8 @@ spec:
         envFrom:
         - configMapRef:
             name: nmm-config
+        - secretRef:
+            name: nmm-app
         resources:
           requests:
             cpu: 250m

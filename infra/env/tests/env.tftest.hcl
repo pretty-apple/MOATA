@@ -201,6 +201,15 @@ run "data_stores" {
   }
   assert {
     condition = (
+      aws_secretsmanager_secret.app.name == "nmm/app" && aws_secretsmanager_secret.app.recovery_window_in_days == 0 &&
+      toset(keys(jsondecode(aws_secretsmanager_secret_version.app.secret_string))) == toset(["expo_access_token", "jwt_secret", "kakao_rest_key"]) &&
+      random_password.jwt.length == 48 && random_password.jwt.special == false &&
+      jsondecode(aws_secretsmanager_secret_version.app.secret_string).kakao_rest_key == ""
+    )
+    error_message = "비밀 nmm/app: JWT 키만 Terraform이 만들고 카카오·Expo 키는 빈칸 (콘솔에서 채움)"
+  }
+  assert {
+    condition = (
       aws_elasticache_replication_group.main.engine == "redis" &&
       aws_elasticache_replication_group.main.node_type == "cache.t4g.micro" &&
       aws_elasticache_replication_group.main.num_cache_clusters == 1 &&

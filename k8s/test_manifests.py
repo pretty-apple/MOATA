@@ -88,7 +88,23 @@ def test_no_access_log(objs):
 
 
 def test_secret_env(objs):
-    c = pods(objs)["api"]["containers"][0]
-    refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c["env"]}
-    assert refs == {"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"}
+    # nmm-db: DB 계정, nmm-app: JWT 서명 키·카카오 REST 키·Expo 토큰 (둘 다 platform 층 ExternalSecret)
+    app = [{"configMapRef": {"name": "nmm-config"}}, {"secretRef": {"name": "nmm-app"}}]
+    for name, uses_db, env_from in [("api", True, app), ("realtime", False, app),
+                                     ("worker-match", False, app[:1]), ("worker-predict", False, app[:1])]:
+        c = pods(objs)[name]["containers"][0]
+        refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", [])}
+        assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}), name
+        assert c["envFrom"] == env_from, name
+
+
+def test_migrate_job():
+    out = subprocess.run(["kubectl", "kustomize", str(Path(__file__).parent / "migrate")], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    [job] = [o for o in yaml.safe_load_all(out) if o]
+    assert (job["kind"], job["metadata"]["name"], job["metadata"]["namespace"]) == ("Job", "migrate", "nmm")
+    spec = job["spec"]["template"]["spec"]
+    c = spec["containers"][0]
+    assert (c["name"], c["image"], c["command"]) == ("app", "nmm-services", ["alembic", "upgrade", "head"])
+    assert spec["restartPolicy"] == "Never" and spec["nodeSelector"] == {"nmm/pool": "app"}
+    assert {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c["env"]} == {"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"}
     assert c["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]

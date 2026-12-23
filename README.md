@@ -39,11 +39,11 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres trips (확�
 | 동승 매칭 워커 | `services/worker_match.py`, `matching.py` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
 | 배정·확정 관리 | `api.py`의 confirm | 별도 서버 없이 api 안에 |
 | ElastiCache Redis | `redis` | 같은 키 구조 |
-| RDS PostgreSQL + PostGIS | `postgres` + `services/schema.sql` | `trips` 테이블 하나 |
+| RDS PostgreSQL + PostGIS | `postgres` + `services/migrations/` (Alembic) | `trips` 테이블 하나. 구조 변경은 `alembic revision -m "..."` |
 | OSRM | `osrm` (profile) | 지도 데이터 준비 후 |
 | 가상 기사·승객 시뮬레이터 | `services/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |
-| 승객·기사 앱 (Flutter) | `apps/` | 비어 있음 |
+| 승객·기사 앱 (React Native) | `apps/` | 비어 있음 |
 | AWS (VPC·EKS·RDS…) | `infra/`, `k8s/` | Terraform 세 층과 앱 매니페스트. 실행 순서는 [infra/README.md](infra/README.md), 배포 담당에게는 [docs/cicd-handoff.md](docs/cicd-handoff.md) |
 
 ## 부하 테스트
@@ -77,5 +77,5 @@ EKS에서 크게(동시 접속 20만까지) 치는 방법은 [loadtest/README.md
 - 매칭: OR-Tools로 하차 순서·경로 비용까지 보고 조 편성
 - 예측: 공공데이터(공연·날씨·택시 수요)로 학습한 모델을 S3에서 읽기
 - 기사 쪽: 기사 위치 GEO, 배차 수락 흐름
-- 인증: Supabase Auth 토큰 검사
+- 로그인(카카오 + 자체 JWT), Redis Streams, Expo 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스(`web/`): 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
 - 2단계: AWS 바닥층(EKS) — 코드는 `infra/`·`k8s/`·`loadtest/`, 실행 순서는 [infra/README.md](infra/README.md)

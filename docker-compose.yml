@@ -20,9 +20,18 @@ x-app: &app
   restart: unless-stopped
 
 services:
+  # DB 구조 맞추기 (Alembic). 끝나야 api가 뜬다
+  migrate:
+    <<: *app
+    command: alembic upgrade head
+    restart: "no"
+
   api:
     <<: *app
     command: uvicorn api:app --host 0.0.0.0 --port 8000
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
     ports: ["127.0.0.1:8000:8000"]
 
   realtime:
@@ -70,7 +79,6 @@ services:
     ports: ["127.0.0.1:5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./services/schema.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U nmm -d nmm"]
       interval: 3s

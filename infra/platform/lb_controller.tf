@@ -32,8 +32,10 @@ resource "helm_release" "lb_controller" {
     region         = local.region
     vpcId          = local.env.vpc_id
     serviceAccount = { name = "aws-load-balancer-controller" }
-    tolerations    = local.system_tolerations
-    nodeSelector   = local.system_node_selector
+    # LoadBalancer 타입 Service를 안 쓴다. 켜 두면 컨트롤러가 뜨기 전에 만드는 모든 Service가 거절된다
+    enableServiceMutatorWebhook = false
+    tolerations                 = local.system_tolerations
+    nodeSelector                = local.system_node_selector
   })]
 
   depends_on = [aws_eks_pod_identity_association.this]

@@ -58,6 +58,14 @@ run "charts" {
     condition     = toset([for a in aws_eks_pod_identity_association.this : "${a.namespace}/${a.service_account}"]) == toset(["kube-system/aws-load-balancer-controller", "external-secrets/external-secrets", "kube-system/karpenter"])
     error_message = "LB 컨트롤러, External Secrets, Karpenter는 Pod Identity로 AWS를 부른다"
   }
+  assert {
+    condition     = yamldecode(helm_release.lb_controller.values[0]).enableServiceMutatorWebhook == false
+    error_message = "LB 컨트롤러가 뜨기 전에 다른 차트가 Service를 만들어도 거절되지 않아야 한다"
+  }
+  assert {
+    condition     = helm_release.k6_operator.create_namespace == true && yamldecode(helm_release.k6_operator.values[0]).namespace.create == false
+    error_message = "k6-operator 네임스페이스는 Helm만 만든다 (차트도 만들면 충돌)"
+  }
 }
 
 run "karpenter" {

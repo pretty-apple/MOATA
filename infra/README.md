@@ -102,10 +102,17 @@ $IMG = "${ECR}:$(git rev-parse --short HEAD)"
 aws ecr get-login-password --region ap-northeast-2 | docker login --username AWS --password-stdin $ECR.Split("/")[0]
 docker build --platform linux/amd64 -t $IMG services
 docker push $IMG
+# DB 표를 먼저 만든다. 실패하면 앱을 올리지 않는다 (로그: kubectl -n nmm logs job/migrate)
+kubectl -n nmm delete job migrate --ignore-not-found
+(kubectl kustomize k8s/migrate) -replace "image: nmm-services$", "image: $IMG" | kubectl apply -f -
+kubectl -n nmm wait --for=condition=complete job/migrate --timeout=5m
 kubectl apply -k k8s/
 foreach ($d in "api","realtime","worker-predict","worker-match") { kubectl -n nmm set image deployment/$d app=$IMG }
 foreach ($d in "api","realtime","worker-predict","worker-match") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
 ```
+
+- Windows에서 `docker login`이 `The stub received bad data`로 실패하면 토큰이 Windows 자격 증명 저장소에 안 들어가는 것이다. 빈 `DOCKER_CONFIG` 폴더의 `config.json`에 `auths`를 직접 적어 push하고, 끝나면 그 파일을 지운다
+- 배포 직후 `worker-match` ScaledObject가 잠시 `READY=False`인 것은 정상이다 (앱보다 먼저 만들어져서, KEDA가 몇 분 안에 다시 확인한다)
 
 이후 배포는 CI/CD 담당이 한다. 넘길 값: `terraform -chdir=infra/base output -raw deploy_role_arn`과 도메인 → [`docs/cicd-handoff.md`](../docs/cicd-handoff.md)
 

@@ -26,13 +26,10 @@ reviews:
   path_filters:
     # 자동 생성·빌드 산출물·잠금 파일은 리뷰 제외
     - "!**/*.lock"
-    - "!**/pubspec.lock"
-    - "!**/*.g.dart"
-    - "!**/*.freezed.dart"
-    - "!**/*.mocks.dart"
+    - "!**/package-lock.json"
+    - "!**/pnpm-lock.yaml"
     - "!**/generated/**"
     - "!**/build/**"
-    - "!**/.dart_tool/**"
     - "!**/ios/Pods/**"
     - "!**/*.min.js"
     # 학습된 모델·데이터 파일

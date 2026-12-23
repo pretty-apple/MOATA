@@ -1,6 +1,10 @@
 # CI/CD 담당에게 넘기는 것 (EKS 배포)
 
 GitHub Actions 워크플로는 CI/CD 담당이 쓴다. 인프라는 아래 값·권한·규칙만 준다.
+
+- [`ci.yml`](../.github/workflows/ci.yml): `dev`·`main`으로 가는 PR마다 테스트, 이미지 빌드, 매니페스트·Terraform 검사
+- [`deploy.yml`](../.github/workflows/deploy.yml): `main`에 `services/`·`k8s/`·워크플로 변경이 합쳐지면 아래 "배포 순서"대로 배포
+
 설계: [`aws-foundation-design.md`](aws-foundation-design.md) §5.8
 
 ## 저장소 변수 (Settings → Secrets and variables → Actions → Variables)
@@ -16,6 +20,9 @@ GitHub Actions 워크플로는 CI/CD 담당이 쓴다. 인프라는 아래 값·
 | `ECR_REPOSITORY` | `nmm-services` | 고정 (레지스트리 주소는 `aws-actions/amazon-ecr-login`의 출력 `registry`) |
 
 워크플로에 `permissions: id-token: write`가 있어야 역할을 맡을 수 있다.
+
+이 저장소는 2026-07-15 이후에 만들어져서 OIDC `sub`에 ID가 붙는다: `repo:pretty-apple@367692532/MOATA@1505536258:ref:refs/heads/main`.
+그래서 `infra/base/terraform.tfvars`의 `github_repo`는 `pretty-apple@367692532/MOATA@1505536258`이어야 한다. `pretty-apple/MOATA`면 역할을 맡을 때 거부된다.
 
 ## 배포 역할이 할 수 있는 것
 
@@ -59,6 +66,11 @@ for d in api realtime worker-predict worker-match; do kubectl -n nmm rollout sta
 확인: `curl -fsS https://api.<도메인>/api/health` → `{"ok":true}`
 
 `kustomize edit`가 바꾼 `k8s/kustomization.yaml`, `k8s/migrate/kustomization.yaml`은 커밋하지 않는다(러너에서만 바뀜).
+
+## 되돌리기 (롤백)
+
+Actions → Deploy → Run workflow에서 브랜치는 `main`, `rollback_tag`에는 잘 돌던 커밋 해시를 넣는다.
+앱 이미지만 바뀌고 **DB는 되돌리지 않는다.** `k8s/`는 지금 `main`의 것을 쓴다. ECR에 최근 이미지 10개만 남으므로 그보다 오래된 것은 revert PR로 되돌린다.
 
 ## 지킬 것
 

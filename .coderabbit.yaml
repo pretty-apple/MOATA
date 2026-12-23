@@ -1,6 +1,6 @@
 # CodeRabbit 설정 — 인파 집중 시 택시 동승·분산 배차 플랫폼
 # 스택: FastAPI(REST+WebSocket) · 배차/예측 워커(OR-Tools, OSRM) · PostgreSQL+PostGIS · Redis
-#       Flutter 승객/기사 앱 · AWS ECS Fargate · GitHub Actions
+#       React Native(Expo) 승객/기사 앱 · AWS EKS(Karpenter) · GitHub Actions
 # 스키마: https://coderabbit.ai/integrations/schema.v2.json
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 
@@ -55,7 +55,7 @@ reviews:
     - path: "**/{api,routers,routes,endpoints}/**/*.py"
       instructions: |
         REST API 핸들러다.
-        - 인증(Supabase Auth JWT)과 권한 검사가 빠진 엔드포인트가 없는지 봐줘. 승객이 다른 승객의 조·위치·요금을 조회/수정할 수 없어야 한다.
+        - 인증(카카오 로그인 후 발급하는 자체 JWT)과 권한 검사가 빠진 엔드포인트가 없는지 봐줘. 승객이 다른 승객의 조·위치·요금을 조회/수정할 수 없어야 한다.
         - 기사 전용 API와 승객 전용 API의 역할 검사를 확인해줘.
         - 응답 모델에 불필요한 개인정보(동승자 전화번호, 정확한 집 주소 등)가 노출되지 않는지 봐줘.
 
@@ -106,17 +106,17 @@ reviews:
       instructions: |
         SQL이다. 문자열 포매팅으로 만든 쿼리(SQL 인젝션)를 지적하고, 공간 쿼리에 인덱스를 탈 수 있는 형태(ST_DWithin 등)를 쓰는지 봐줘.
 
-    # ---------- Flutter 앱 ----------
-    - path: "**/*.dart"
+    # ---------- React Native 앱 ----------
+    - path: "apps/**/*.{ts,tsx}"
       instructions: |
-        Flutter 승객 앱·기사 앱이다.
-        - StreamSubscription·WebSocket·AnimationController·지도 컨트롤러를 dispose에서 정리하는지 확인해줘.
-        - async 작업 후 BuildContext를 쓸 때 mounted 검사가 있는지 봐줘.
-        - build 메서드 안에서 무거운 계산이나 네트워크 호출을 하지 않는지 확인해줘.
-        - API 키·토큰을 코드에 하드코딩하지 않았는지 봐줘.
+        React Native(Expo) 승객 앱·기사 앱이다.
+        - useEffect에서 만든 WebSocket·위치 구독·타이머를 cleanup에서 정리하는지 확인해줘.
+        - 화면이 사라진 뒤 끝난 비동기 작업이 상태를 바꾸지 않는지 봐줘.
+        - 렌더링 중에 무거운 계산이나 네트워크 호출을 하지 않는지 확인해줘.
+        - API 키·토큰을 코드에 하드코딩하지 않았는지, 로그인 토큰을 SecureStore에 두는지 봐줘.
         - 사용자에게 보이는 문구가 하드코딩되어 있으면 알려줘(다국어/문구 관리를 위해).
 
-    - path: "**/{driver,driver_app}/**/*.dart"
+    - path: "apps/driver/**/*.{ts,tsx}"
       instructions: |
         기사 앱이다.
         - 백그라운드 위치 수집: 권한 요청 흐름, 배터리 소모(전송 주기·정확도 설정), 근무 종료 시 수집 중단이 제대로 되는지 봐줘.
@@ -132,9 +132,9 @@ reviews:
       instructions: |
         컨테이너 이미지다. root가 아닌 사용자로 실행하는지, 이미지 크기를 줄였는지(멀티 스테이지), 비밀값이 이미지에 들어가지 않는지 봐줘.
 
-    - path: "**/{infra,terraform,ecs,deploy}/**"
+    - path: "**/{infra,terraform,k8s,loadtest,deploy}/**"
       instructions: |
-        AWS 인프라(ECS Fargate·ALB·RDS·ElastiCache) 설정이다.
+        AWS 인프라(EKS·ALB·RDS·ElastiCache)와 쿠버네티스 매니페스트·k6 부하 테스트다.
         - 비밀값은 Secrets Manager로 주입하고 평문으로 두지 않는지 확인해줘.
         - RDS·Redis가 퍼블릭에 열려 있지 않은지, 보안 그룹이 과하게 열려 있지 않은지 봐줘.
 

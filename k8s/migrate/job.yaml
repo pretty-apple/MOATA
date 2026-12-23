@@ -1,0 +1,43 @@
+# Job은 만든 뒤 고칠 수 없어서 CI가 지우고 다시 만든다 (kubectl delete job migrate --ignore-not-found)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: migrate
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        nmm/pool: app
+      containers:
+      - name: app
+        image: nmm-services
+        command:
+        - alembic
+        - upgrade
+        - head
+        envFrom:
+        - configMapRef:
+            name: nmm-config
+        env:
+        - name: DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_USER
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_PASSWORD
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 256Mi

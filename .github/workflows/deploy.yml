@@ -1,0 +1,101 @@
+# 순서와 규칙: docs/cicd-handoff.md
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["services/**", "k8s/**", ".github/workflows/**"]
+  workflow_dispatch:
+    inputs:
+      rollback_tag:
+        description: "되돌릴 이미지 태그(커밋 해시). 비우면 main 최신 코드를 배포"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    if: ${{ !inputs.rollback_tag }}
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    # 롤백은 CI를 건너뛴다. 변수 AWS_DEPLOY_ROLE_ARN을 지우면 배포가 꺼진다
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ROLE_ARN
+      && (needs.ci.result == 'success' || inputs.rollback_tag) }}
+    # environment를 넣지 않는다: OIDC sub가 바뀌어 배포 역할을 못 맡는다
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ROLLBACK_TAG: ${{ inputs.rollback_tag }}
+      NAMESPACE: ${{ vars.K8S_NAMESPACE }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 이미지 태그 정하기
+        run: |
+          tag="${ROLLBACK_TAG:-$GITHUB_SHA}"
+          [[ "$tag" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::태그는 커밋 해시여야 합니다"; exit 1; }
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          mask-aws-account-id: true
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: 이미지 주소 정하기
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+        run: echo "IMAGE=$REGISTRY/$REPOSITORY:$TAG" >> "$GITHUB_ENV"
+
+      - name: 이미지 빌드·push
+        if: ${{ !inputs.rollback_tag }}
+        run: |
+          docker build --platform linux/amd64 -t "$IMAGE" services
+          docker push "$IMAGE"
+
+      - name: 롤백할 이미지가 있는지 확인
+        if: ${{ inputs.rollback_tag }}
+        run: docker manifest inspect "$IMAGE" > /dev/null
+
+      - name: 클러스터 연결
+        env:
+          CLUSTER: ${{ vars.EKS_CLUSTER_NAME }}
+        run: aws eks update-kubeconfig --name "$CLUSTER"
+
+      # 롤백 때는 건너뛴다: 옛 이미지에는 새 마이그레이션 파일이 없어 alembic이 실패한다
+      - name: DB 마이그레이션
+        if: ${{ !inputs.rollback_tag }}
+        run: |
+          (cd k8s/migrate && kustomize edit set image "nmm-services=$IMAGE")
+          kubectl -n "$NAMESPACE" delete job migrate --ignore-not-found
+          kubectl apply -k k8s/migrate/
+          kubectl -n "$NAMESPACE" wait --for=condition=complete job/migrate --timeout=5m || {
+            kubectl -n "$NAMESPACE" logs job/migrate --tail=100
+            exit 1
+          }
+
+      - name: 앱 배포
+        run: |
+          (cd k8s && kustomize edit set image "nmm-services=$IMAGE")
+          kubectl apply -k k8s/
+          for d in api realtime worker-predict worker-match; do
+            kubectl -n "$NAMESPACE" rollout status "deployment/$d" --timeout=5m
+          done
+
+      - name: 상태 확인
+        run: curl -fsS --retry 5 --retry-delay 5 --retry-all-errors --max-time 10 https://api.jongeume.store/api/health

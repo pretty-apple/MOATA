@@ -1,0 +1,103 @@
+# 종료 유예 60초: 파드가 내려갈 때 앱이 다른 파드로 다시 붙을 시간 (ALB 대상 그룹 해제 지연과 같다)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: realtime
+spec:
+  selector:
+    matchLabels:
+      app: realtime
+  template:
+    metadata:
+      labels:
+        app: realtime
+    spec:
+      nodeSelector:
+        nmm/pool: app
+      containers:
+      - name: app
+        image: nmm-services
+        command:
+        - uvicorn
+        - realtime:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8001'
+        - --no-access-log
+        envFrom:
+        - configMapRef:
+            name: nmm-config
+        - secretRef:
+            name: nmm-app
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            memory: 512Mi
+        ports:
+        - name: http
+          containerPort: 8001
+        readinessProbe:
+          httpGet:
+            path: /ws-health
+            port: 8001
+          periodSeconds: 5
+        lifecycle:
+          preStop:
+            exec:
+              command:
+              - sleep
+              - '10'
+      terminationGracePeriodSeconds: 60
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app: realtime
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: realtime
+  labels:
+    app: realtime
+spec:
+  selector:
+    app: realtime
+  ports:
+  - name: http
+    port: 8001
+    targetPort: 8001
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: realtime
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: realtime
+  minReplicas: 2
+  maxReplicas: 40
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 60
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: realtime
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: realtime

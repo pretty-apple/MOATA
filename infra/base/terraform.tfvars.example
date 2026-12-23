@@ -1,0 +1,6 @@
+# 복사해서 terraform.tfvars로 쓴다 (terraform.tfvars는 git에 올라가지 않는다)
+github_repo        = "pretty-apple@367692532/MOATA@1505536258" # 배포를 허용할 저장소. 번호까지 필요하다 (docs/cicd-handoff.md)
+domain_name        = "example.com"          # 산 도메인
+create_hosted_zone = false                  # Route 53에서 샀으면 false, 다른 업체면 true
+alert_email        = "you@example.com"      # 예산 알림 받을 메일
+monthly_budget_usd = 800

@@ -1,0 +1,102 @@
+# 1단계 로컬 세팅: v3 아키텍처의 컨테이너를 한 컴퓨터에서 띄운다.
+# 실행: docker compose up --build   /  시뮬레이터 한 바퀴: docker compose --profile sim run --rm simulator
+name: nmm
+
+x-app: &app
+  build: ./services
+  environment:
+    REDIS_URL: redis://redis:6379/0
+    DATABASE_URL: postgresql://nmm:${POSTGRES_PASSWORD:-nmm_local}@postgres:5432/nmm
+    MATCH_INTERVAL: ${MATCH_INTERVAL:-30}
+    PREDICT_INTERVAL: ${PREDICT_INTERVAL:-60}
+    HOLD_SECONDS: ${HOLD_SECONDS:-60}
+    API_URL: http://api:8000/api
+    WS_URL: ws://realtime:8001/ws
+    LOAD_TOTAL: ${LOAD_TOTAL:-50000}
+    LOAD_SECONDS: ${LOAD_SECONDS:-600}
+  depends_on:
+    redis: { condition: service_healthy }
+    postgres: { condition: service_healthy }
+  restart: unless-stopped
+
+services:
+  # DB 구조 맞추기 (Alembic). 끝나야 api가 뜬다
+  migrate:
+    <<: *app
+    command: alembic upgrade head
+    restart: "no"
+
+  api:
+    <<: *app
+    command: uvicorn api:app --host 0.0.0.0 --port 8000
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    ports: ["127.0.0.1:8000:8000"]
+
+  realtime:
+    <<: *app
+    command: uvicorn realtime:app --host 0.0.0.0 --port 8001
+    ports: ["127.0.0.1:8001:8001"]
+
+  worker-predict:
+    <<: *app
+    command: python worker_predict.py
+
+  worker-match:
+    <<: *app
+    command: python worker_match.py
+
+  simulator:
+    <<: *app
+    profiles: ["sim"]
+    command: python simulator.py
+    restart: "no"
+    depends_on: [api, realtime, worker-match]
+
+  # 부하 테스트: docker compose --profile load run --rm loadtest  (기본 10분 5만 명)
+  loadtest:
+    <<: *app
+    profiles: ["load"]
+    command: python loadtest.py
+    restart: "no"
+    depends_on: [api, realtime, worker-match]
+
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 10
+
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: nmm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nmm_local}
+      POSTGRES_DB: nmm
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nmm -d nmm"]
+      interval: 3s
+      retries: 20
+
+  # OSRM은 지도 전처리가 끝나야 뜬다. 데이터 준비는 README의 "OSRM" 참고.
+  osrm-prep:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    profiles: ["osrm"]
+    volumes: ["./osrm:/data"]
+    command: sh -c "osrm-extract -p /opt/car.lua /data/seoul.osm.pbf && osrm-partition /data/seoul.osrm && osrm-customize /data/seoul.osrm"
+
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    profiles: ["osrm"]
+    volumes: ["./osrm:/data"]
+    command: osrm-routed --algorithm mld /data/seoul.osrm
+    ports: ["127.0.0.1:5000:5000"]
+
+volumes:
+  pgdata:

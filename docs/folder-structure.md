@@ -1,6 +1,6 @@
-# 폴더 구조 초안 (`services/`, `apps/`)
+# 폴더 구조 초안 (`services/`, `apps/`, `web/`)
 
-> **상태: 초안.** 팀이 합의하면 확정한다. 아직 이 구조로 옮기지 않았고, 옮겨서 테스트해 본 것도 아니다.
+> **상태: 초안.** 팀이 합의하면 확정한다. 아직 이 구조로 옮기지 않았다. 임시 폴더에서 옮겨 본 결과는 PR #11 리뷰에 있다. 휴대폰·에뮬레이터 실행과 iOS 빌드는 확인하지 않았다.
 
 기능별로 폴더를 나눠서 담당자끼리 같은 파일을 고치는 일을 줄인다.
 
@@ -49,12 +49,14 @@ services/
 - **실행 파일 4개는 제자리에 둔다.** `k8s/`와 `docker-compose.yml`이 `api:app`, `worker_match.py` 같은 이름으로 실행한다. 옮기거나 이름을 바꾸면 배포 설정도 같이 바꿔야 한다.
 - 기능 폴더는 `router.py`(주소) → `service.py`(처리) 순서로 부르고, 입력·응답 모델이 있으면 `schemas.py`에 둔다. 필요 없는 파일은 만들지 않는다.
 - 여러 기능이 같이 쓰는 코드만 `core/`에 둔다.
+- **`/api`는 `APIRouter(prefix="/api")`에 적는다.** `include_router(..., prefix="/api")`에 적으면 요청 지표의 `path`에서 `/api`가 빠져 대시보드에 다르게 나온다.
 
 ### 옮길 때 같이 고칠 것
 
 - 파일들의 `import` 경로 (`migrations/env.py`의 `common` 포함)
 - `docker-compose.yml`의 `simulator`, `loadtest` 실행 경로
 - `tests/`에서 코드를 찾도록 pytest 설정, `test_migrations.py`의 `alembic.ini` 경로
+- `test_config.py`의 `test_routes_have_prefix`: `include_router`로 붙인 주소는 `app.routes`에 바로 나오지 않아 실패한다(FastAPI 0.168.4). `set(api.app.openapi()["paths"])`로 읽게 바꾼다
 
 동작은 바꾸지 않고 옮기기만 하는 PR로 따로 올린다. 여러 명이 기능 개발을 시작하기 전에 한다.
 
@@ -112,4 +114,37 @@ apps/
 
 - `src/app/`에는 화면 연결만 두고, 로직은 `features/`에 둔다.
 - `packages/shared/`에는 두 앱이 **실제로 같이 쓰는 것만** 옮긴다. 처음부터 넣지 않는다.
+- **React 버전을 `apps/package.json`에서 고정한다.** 고정하지 않으면 workspaces와 Expo Router를 같이 쓸 때 React가 19.3.0과 19.3.1 두 개 설치되어 `expo-doctor`가 실패한다. Expo 버전을 올릴 때 같이 올린다.
+
+  ```json
+  "overrides": { "react": "19.3.0", "react-dom": "19.3.0" }
+  ```
+
 - 키와 토큰을 코드에 적지 않는다. 저장소가 공개이고, 앱에 넣은 값은 사용자가 꺼내 볼 수 있다.
+
+## `web/` (관리자 웹, React + Vite)
+
+아직 코드가 없다. 아래는 전부 🔜이다. `apps/` 밖에 따로 둔다.
+
+```text
+web/
+├─ package.json
+├─ vite.config.ts            base: "/admin/"
+├─ index.html
+└─ src/
+   ├─ main.tsx
+   ├─ pages/                 화면
+   ├─ features/              기능별 화면 부품과 로직
+   ├─ components/            공통 UI
+   └─ api/                   서버 호출
+```
+
+### 규칙
+
+- 빌드한 파일은 `api`가 `/admin`으로 보여 준다. ALB는 `/admin*`을 이미 `api`로 보낸다(`infra/env/alb.tf`).
+- 관리자 API는 `services/admin/`에 두고 주소는 `/api/admin/...`으로 한다. 권한은 화면이 아니라 서버에서 검사한다.
+
+### 만들 때 같이 고칠 것
+
+- 이미지 빌드: 지금은 `docker build services`라서 `web/`이 이미지에 들어가지 않는다. `Dockerfile`, `docker-compose.yml`, `ci.yml`, `deploy.yml`을 같이 바꾼다
+- `deploy.yml`의 `paths`에 `web/**` 추가. 없으면 `web/`만 바뀌었을 때 배포되지 않는다

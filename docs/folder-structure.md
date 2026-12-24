@@ -23,7 +23,7 @@ services/
 │  └─ metrics.py          ✅ 모니터링 지표
 │
 ├─ rides/                 동승 신청·확정
-│  ├─ router.py           ✅ /api/requests, /api/groups/{gid}/confirm
+│  ├─ router.py           ✅ 신청·확정 주소
 │  ├─ schemas.py          ✅ RideRequest
 │  └─ service.py          ✅ 신청·확정 처리, SQL
 ├─ matching/              조 편성
@@ -49,7 +49,8 @@ services/
 - **실행 파일 4개는 제자리에 둔다.** `k8s/`와 `docker-compose.yml`이 `api:app`, `worker_match.py` 같은 이름으로 실행한다. 옮기거나 이름을 바꾸면 배포 설정도 같이 바꿔야 한다.
 - 기능 폴더는 `router.py`(주소) → `service.py`(처리) 순서로 부르고, 입력·응답 모델이 있으면 `schemas.py`에 둔다. 필요 없는 파일은 만들지 않는다.
 - 여러 기능이 같이 쓰는 코드만 `core/`에 둔다.
-- **`/api`는 `APIRouter(prefix="/api")`에 적는다.** `include_router(..., prefix="/api")`에 적으면 요청 지표의 `path`에서 `/api`가 빠져 대시보드에 다르게 나온다.
+- **API 주소는 `/api/v1/...`로 하고, `APIRouter(prefix="/api/v1")`에 적는다.** `include_router(..., prefix="/api/v1")`에 적으면 요청 지표의 `path`에서 그 부분이 빠져 대시보드에 다르게 나온다.
+- `/api/health`는 그대로 둔다. ALB, `k8s/`, 배포 워크플로가 이 주소로 상태를 확인한다.
 
 ### 옮길 때 같이 고칠 것
 
@@ -59,6 +60,8 @@ services/
 - `test_config.py`의 `test_routes_have_prefix`: `include_router`로 붙인 주소는 `app.routes`에 바로 나오지 않아 실패한다(FastAPI 0.168.4). `set(api.app.openapi()["paths"])`로 읽게 바꾼다
 
 동작은 바꾸지 않고 옮기기만 하는 PR로 따로 올린다. 여러 명이 기능 개발을 시작하기 전에 한다.
+
+지금 주소(`/api/requests`, `/api/groups/{gid}/confirm`)를 `/api/v1/`로 바꾸는 것은 다른 PR로 한다. `docker-compose.yml`의 `API_URL`, `simulator.py`, `loadtest.py`, `loadtest/scenarios/rider_rush.js`, 테스트, README를 같이 고친다.
 
 ## `apps/` (React Native + Expo)
 
@@ -142,7 +145,7 @@ web/
 ### 규칙
 
 - 빌드한 파일은 `api`가 `/admin`으로 보여 준다. ALB는 `/admin*`을 이미 `api`로 보낸다(`infra/env/alb.tf`).
-- 관리자 API는 `services/admin/`에 두고 주소는 `/api/admin/...`으로 한다. 권한은 화면이 아니라 서버에서 검사한다.
+- 관리자 API는 `services/admin/`에 두고 주소는 `/api/v1/admin/...`으로 한다. 권한은 화면이 아니라 서버에서 검사한다.
 
 ### 만들 때 같이 고칠 것
 

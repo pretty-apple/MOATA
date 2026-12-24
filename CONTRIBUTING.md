@@ -28,7 +28,7 @@ Git Flow를 5인 팀에 맞게 줄인 구조를 제안한다. 기능은 dev에 �
 | 브랜치 | 용도 | 어디서 만드나 | 어디로 합치나 |
 | --- | --- | --- | --- |
 | `main` | 운영에 배포되는 코드 | - | - |
-| `dev` | 기능을 모아 검증하는 통합 브랜치 (스테이징) | main | main |
+| `dev` | 기능을 모아 검증하는 통합 브랜치 (배포되지 않음) | main | main |
 | `feature/{Jira키}-{기능명}` | 기능 개발 (예: `feature/NMM-12-login`) | dev | dev |
 | `fix/{Jira키}-{내용}` | 개발 중 버그 수정 | dev | dev |
 | `hotfix/{Jira키}-{내용}` | 운영 긴급 수정 | main | main, dev 둘 다 |
@@ -58,6 +58,7 @@ type(Jira키): 작업 내용
 | `docs` | 문서 수정 (코드 변경 없음) |
 | `refactor` | 구조 개선 (기능 변화 없음) |
 | `test` | 테스트 관련 코드 추가/수정 |
+| `chore` | 설정, 빌드, CI/CD, 의존성 등 그 외 작업 |
 
 ---
 
@@ -82,38 +83,7 @@ PR은 리뷰어 2명 승인과 자동 테스트(CI) 통과, 두 조건을 모두
 
 ### PR 내용
 
-PR 설명에 세 가지를 적는다: 무엇을 바꿨는지, 어떻게 테스트했는지, 화면 변경이면 스크린샷
-
-```markdown
-## 📌 관련 이슈
-- NMM-34 (Jira 이슈 키)
-
-## ✨ 작업 내용
-<!-- 어떤 변경 사항이 있었는지 주요 내용을 적어주세요. -->
-- [API] 배차 수락 API 추가 (FastAPI)
-- [API] Pydantic 모델을 이용한 요청·응답 검증 적용
-- [앱] 기사 앱 배차 화면(`DriverDispatchScreen`)에 수락 버튼 연결
-
-## 🧪 테스트 방법
-<!-- 어떻게 테스트했는지 적어주세요. -->
-- pytest: `test_accept_dispatch()` 통과
-- `POST /api/v1/dispatches/{dispatch_id}/accept` 성공 응답 확인 완료
-- Expo 개발용 빌드로 iOS·Android에서 배차 수락 동작 확인 완료
-
-## 📸 스크린샷
-<!-- 화면 변경이 있으면 iOS·Android 스크린샷을 첨부해주세요. -->
-
-## 🔍 리뷰 포인트
-<!-- 리뷰어가 집중해서 봐주었으면 하는 부분이 있다면 적어주세요. -->
-- 기사 두 명이 동시에 수락할 때 중복 배차를 충분히 방지할 수 있을까요?
-- DB 트랜잭션 처리가 적절하게 되었는지 확인 부탁드립니다.
-
-## ✅ 체크리스트
-- [ ] 커밋 메시지 컨벤션을 준수했는가?
-- [ ] 로컬에서 빌드 및 테스트가 성공했는가?
-- [ ] CI(빌드, 린트, 유닛 테스트)를 통과했는가?
-- [ ] 불필요한 주석이나 console.log, print를 제거했는가?
-```
+PR을 열면 [PR 템플릿](.github/pull_request_template.md)이 자동으로 채워진다. 항목을 지우지 말고 그대로 채운다. 해당 없는 항목은 "없음"으로 적는다.
 
 ### Merge 방식
 
@@ -124,19 +94,18 @@ PR 설명에 세 가지를 적는다: 무엇을 바꿨는지, 어떻게 테스�
 
 ### dev → main 머지
 
-스테이징에서 회귀 테스트를 통과해야만 main에 머지하고 운영에 배포한다.
+스테이징 서버는 두지 않는다. dev에 모은 기능을 로컬에서 회귀 테스트하고, 통과해야만 main에 머지한다. **main에 머지하면 운영에 자동 배포된다.**
 
-1. feature 브랜치에서 dev으로 PR을 올리고, CI 통과와 리뷰 승인 후 머지한다.
-2. dev 머지와 함께 스테이징 서버에 자동 배포된다.
-3. 검증 담당이 스테이징에서 회귀 테스트를 실행한다.
-4. 통과하면 dev에서 main으로 PR을 만들고, 테스트 결과 기록 링크를 첨부한다.
-5. 검증 담당이 승인하면 main에 머지하고 운영에 배포한다.
-6. 배포 담당이 운영에서 스모크 테스트를 한다.
+1. feature 브랜치에서 dev으로 PR을 올리고, CI 통과와 리뷰 승인 후 머지한다. 이때는 배포되지 않는다.
+2. 검증 담당이 dev 최신 코드를 로컬에서 띄워(`docker compose up --build`) 회귀 테스트를 실행한다.
+3. 통과하면 dev에서 main으로 PR을 만들고, 테스트 결과를 적는다.
+4. 검증 담당이 승인하면 main에 머지한다. GitHub Actions가 운영에 자동 배포한다.
+5. 배포 담당이 Deploy 실행이 성공했는지 보고, 운영에서 스모크 테스트를 한다.
 
 실패하면 이렇게 대응한다.
 
-- 3단계 실패: main 머지를 멈추고, 이슈를 등록한 뒤 fix 브랜치에서 고친다.
-- 6단계 실패: 직전 버전으로 즉시 되돌리고(롤백), hotfix 브랜치에서 고친다.
+- 2단계 실패: main 머지를 멈추고, 이슈를 등록한 뒤 fix 브랜치에서 고친다.
+- 5단계 실패: 직전 버전으로 즉시 되돌리고([롤백 방법](docs/cicd-handoff.md#되돌리기-롤백)), hotfix 브랜치에서 고친다.
 
 ---
 
@@ -154,21 +123,23 @@ PR 설명에 세 가지를 적는다: 무엇을 바꿨는지, 어떻게 테스�
 - [ ] 같은 기능을 중복 구현하지 않았는가?
 - [ ] API 필드·타입·상태값이 명세와 일치하는가?
 - [ ] 공통 파일 변경을 관련 담당자에게 공유했는가?
-- [ ] 불필요한 변경 없이 포매터·린트·테스트를 통과했는가?
+- [ ] 불필요한 변경 없이 포매터를 돌렸고 테스트를 통과했는가?
 
 ---
 
 ## 5. CI 통과 조건
 
-- GitHub Actions로 PR마다 빌드, 린트, 유닛 테스트를 자동 실행한다.
-- CI(빌드, 린트, 유닛 테스트)가 실패하면 머지 버튼이 막히도록 설정한다.
+- GitHub Actions로 PR마다 빌드와 테스트를 자동 실행한다([ci.yml](.github/workflows/ci.yml)).
+- CI가 실패하면 머지할 수 없다.
+- 린트는 CI에 넣지 않는다. Python은 CodeRabbit이 리뷰할 때 Ruff로 검사해 댓글로 알려 준다. 머지를 막지는 않으므로 작성자가 확인하고 고친다.
 
-CI에서 실행하는 검사(제안)
+CI에서 실행하는 검사
 
 | 대상 | 검사 |
 | --- | --- |
-| 앱 | Prettier 검사, ESLint, TypeScript 타입 검사 |
-| 서버 | Ruff 검사, 포맷 검사, pytest |
+| 서버 | pytest(DB 포함), Docker 이미지 빌드 |
+| 배포·인프라 | `k8s/`·`loadtest/` 테스트, Terraform 검사 |
+| 앱 | TypeScript 타입 검사, 유닛 테스트 (앱 코드가 생기면 추가) |
 
 ### 시점별 검사
 
@@ -176,9 +147,9 @@ CI에서 실행하는 검사(제안)
 
 | 시점 | 실행하는 검사 | 방식 | 담당 |
 | --- | --- | --- | --- |
-| push 전 | 린트, 바꾼 부분의 유닛 테스트 | 로컬 | 작성자 |
-| PR 생성·수정 | 빌드, 린트, 전체 유닛 테스트 | CI 자동 | 자동 |
-| dev 머지 후 | 스테이징 배포, 회귀 테스트 | CI 자동 + Playwright MCP | 검증 담당 |
+| push 전 | 포매터·린트, 바꾼 부분의 유닛 테스트 | 로컬 | 작성자 |
+| PR 생성·수정 | 빌드, 전체 유닛 테스트 | CI 자동 | 자동 |
+| main 머지 전 | dev 코드로 회귀 테스트 | 로컬 (Docker Compose) | 검증 담당 |
 | 주 2~3회 (예: 월·수·금) | AI 보안 분석, 전체 회귀 테스트 | 수동 | 검증 담당 |
 | 운영 배포 직후 | 스모크 테스트 (핵심 기능 3개만 빠르게 확인) | 수동 | 배포 담당 |
 
@@ -226,7 +197,7 @@ React Native(Expo 개발용 빌드)와 FastAPI(Python)에서 팀원마다 이름
 | 상수 | UPPER_SNAKE_CASE | `MAX_PASSENGER_COUNT` |
 | 스타일 | camelCase | `styles.pickupCard`, `styles.container` |
 | 파일 | 컴포넌트는 PascalCase.tsx, 일반 모듈은 camelCase.ts | `PickupZoneCard.tsx`, `dispatchApi.ts`, `useTripStatus.ts` |
-| 기능 디렉터리 | kebab-case | `ride-matching/`, `fare-settlement/` |
+| 기능 디렉터리 | kebab-case | `ride-request/`, `shift/` |
 | 테스트 파일 | 대상 파일명.test.ts(x) | `dispatchApi.test.ts` |
 
 **구현 규칙**
@@ -256,7 +227,7 @@ React Native(Expo 개발용 빌드)와 FastAPI(Python)에서 팀원마다 이름
 | Boolean | is_ / has_ / can_ / should_ | `is_available`, `can_cancel` |
 | 상수·Enum 멤버 | UPPER_SNAKE_CASE | `MAX_PASSENGER_COUNT`, `TripStatus.IN_PROGRESS` |
 | 비공개 내부 함수 | _snake_case | `_calculate_detour()` |
-| 모듈·파일·패키지 | snake_case | `ride_matching.py`, `fare_settlement/` |
+| 모듈·파일·패키지 | snake_case | `worker_match.py`, `matching/` |
 | 예외 클래스 | PascalCase + Error | `TripNotFoundError` |
 | 테스트 파일·함수 | test_ 접두사 | `test_dispatch.py`, `test_accept_dispatch()` |
 
@@ -316,7 +287,7 @@ React Native(Expo 개발용 빌드)와 FastAPI(Python)에서 팀원마다 이름
 
 ### 6.6 API 계약 및 데이터 네이밍
 
-- API 경로는 버전 + 복수형 리소스 이름을 기본으로 한다. 예: `GET /api/v1/trips/{trip_id}`, `POST /api/v1/ride-requests`. 실제 경로는 API 명세에서 확정한다.
+- API 경로는 버전 + 복수형 리소스 이름을 기본으로 한다. 예: `GET /api/v1/trips/{trip_id}`, `POST /api/v1/ride-requests`. 실제 경로는 API 명세에서 확정한다. 배포 상태 확인용 `/api/health`는 버전을 붙이지 않는다.
 - 요청·응답 JSON, 쿼리·경로 파라미터는 snake_case로 통일한다. 앱 내부는 camelCase로 사용하고 API 경계에서만 명시적으로 변환한다. 예: `trip_id` → `tripId`.
 - Pydantic 요청·응답 모델 및 OpenAPI 명세를 API 계약의 기준으로 삼는다. 앱의 DTO/타입은 이를 기준으로 작성하고, 가능하면 명세에서 생성한다.
 - Enum의 JSON 값은 대문자 UPPER_SNAKE_CASE로 통일한다. 예: `IN_PROGRESS`; 동일한 값을 양쪽에서 사용한다.
@@ -327,7 +298,7 @@ React Native(Expo 개발용 빌드)와 FastAPI(Python)에서 팀원마다 이름
 
 ### 6.7 파일 충돌 방지
 
-- 기능별 폴더로 분리한다. 예: 승객·기사 앱은 `features/dispatch/`, `features/trip/`; 백엔드는 `app/domains/dispatch/`, `app/domains/trip/`. 실제 구조는 저장소 구조에 맞춰 팀 합의한다.
+- 기능별 폴더로 분리한다. 예: 승객 앱은 `features/ride-request/`, `features/trip/`; 기사 앱은 `features/offer/`, `features/trip/`; 백엔드는 `services/rides/`, `services/dispatch/`. 전체 구조는 [폴더 구조 문서](docs/folder-structure.md)를 따른다.
 - 공통 파일(라우터 등록, 앱 라우팅, API 클라이언트, 공통 타입·Enum, 환경 설정, DB 모델·마이그레이션, 락파일 등)은 담당자를 정하고 수정 전 공유한다.
 - API 클라이언트, 위치 처리, 요금 계산처럼 여러 기능에서 사용하는 로직은 하나의 기준 구현을 유지한다. 기능별로 중복 구현하지 않는다.
 - 승객·기사 앱에서 같은 데이터를 사용할 때 공통 DTO·타입 정의를 재사용한다. 앱별 표현 차이는 별도 UI 모델에서 처리한다.

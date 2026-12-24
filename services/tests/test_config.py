@@ -1,6 +1,6 @@
 import importlib
 
-import common
+from core import config
 
 
 def load(monkeypatch, **env):
@@ -8,7 +8,7 @@ def load(monkeypatch, **env):
         monkeypatch.delenv(k, raising=False)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
-    return importlib.reload(common)
+    return importlib.reload(config)
 
 
 def test_database_url_prefers_full_url(monkeypatch):
@@ -29,7 +29,7 @@ def test_database_url_escapes_password(monkeypatch):
 def test_routes_have_prefix():
     import api
     import realtime
-    api_paths = {r.path for r in api.app.routes}
+    api_paths = set(api.app.openapi()["paths"])
     assert {"/api/health", "/api/requests", "/api/groups/{gid}/confirm"} <= api_paths
     assert "/requests" not in api_paths
     assert {"/ws", "/ws-health"} <= {r.path for r in realtime.app.routes}

@@ -8,8 +8,9 @@ import psycopg
 from psycopg_pool import AsyncConnectionPool
 from redis.exceptions import RedisError
 
-from common import database_url, get_redis
+from core.config import database_url
 from core.outbox import publish_pending
+from core.redis import get_redis
 
 BATCH = 100
 

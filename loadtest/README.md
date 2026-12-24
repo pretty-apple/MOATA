@@ -2,7 +2,7 @@
 
 EKS의 부하 발생기 노드(Karpenter `loadgen`, Spot)에서 k6를 돌려 `https://api.<도메인>`을 친다.
 결과는 Prometheus로 들어가 Grafana 대시보드 "nmm 부하 테스트"에 앱 지표와 겹쳐 보인다.
-로컬·소규모는 `services/loadtest.py`를 그대로 쓴다.
+로컬·소규모는 `services/tools/loadtest.py`를 그대로 쓴다.
 
 ## 시나리오 (`scenarios/`, 진입점 `main.js`)
 

@@ -17,7 +17,7 @@ docker compose down                                        # 끄기 (데이터 �
 
 ## `/api/v1` API를 만들 때
 
-노션 API 명세서의 공통 규칙은 `services/core/`에 있다. 쓰는 법은 각 파일 맨 위에 적었다.
+노션 API 명세서의 공통 규칙은 `services/core/`에 있다. 쓰는 법은 각 파일 맨 위에 적었다. 기능별 폴더를 만드는 법은 [docs/folder-structure.md](docs/folder-structure.md)에 있다.
 
 | 필요한 것 | 쓰는 것 |
 |---|---|
@@ -49,16 +49,16 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres trips (확�
 
 | v3 상자 | 여기 | 상태 |
 |---|---|---|
-| API 서버 (FastAPI) | `services/api.py` | 신청·확정만 |
+| API 서버 (FastAPI) | `services/api.py`, `rides/` | 신청·확정만 |
 | 실시간 서버 (WebSocket) | `services/realtime.py` | `/ws`는 모두에게 보냄, 앱별 stream은 토큰 확인까지만 |
 | 이벤트 발행 워커 (Outbox) | `services/worker_outbox.py` | DB `outbox` 표 → Redis `events:v1` |
-| 혼잡 예측 워커 | `services/worker_predict.py` | 현재 대기 인원을 그대로 씀 (모델 자리만) |
-| 동승 매칭 워커 | `services/worker_match.py`, `matching.py` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
-| 배정·확정 관리 | `api.py`의 confirm | 별도 서버 없이 api 안에 |
+| 혼잡 예측 워커 | `services/worker_predict.py`, `prediction/` | 현재 대기 인원을 그대로 씀 (모델 자리만) |
+| 동승 매칭 워커 | `services/worker_match.py`, `matching/` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
+| 배정·확정 관리 | `rides/`의 confirm | 별도 서버 없이 api 안에 |
 | ElastiCache Redis | `redis` | 같은 키 구조 |
 | RDS PostgreSQL + PostGIS | `postgres` + `services/migrations/` (Alembic) | `trips`, 공통 표 `outbox`·`idempotency_keys`. 구조 변경은 `alembic revision -m "..."` |
 | OSRM | `osrm` (profile) | 지도 데이터 준비 후 |
-| 가상 기사·승객 시뮬레이터 | `services/simulator.py` | 승객만 |
+| 가상 기사·승객 시뮬레이터 | `services/tools/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |
 | 승객·기사 앱 (React Native) | `apps/` | 비어 있음 |
 | AWS (VPC·EKS·RDS…) | `infra/`, `k8s/` | Terraform 세 층과 앱 매니페스트. 실행 순서는 [infra/README.md](infra/README.md), 배포 담당에게는 [docs/cicd-handoff.md](docs/cicd-handoff.md) |

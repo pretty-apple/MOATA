@@ -222,7 +222,7 @@ GitHub Actions 워크플로는 **CI/CD 담당이 쓴다.** 인프라는 그 사�
 ### 5.10 부하 테스트 도구
 
 - **k6 + k6-operator**. `TestRun` 하나에 `parallelism: N`을 주면 부하 발생기 파드 N개가 `loadgen` 노드에 퍼져 같이 쏜다.
-- 스크립트는 `loadtest/` 폴더(JavaScript). 기존 `services/loadtest.py`는 로컬·소규모용으로 남긴다.
+- 스크립트는 `loadtest/` 폴더(JavaScript). 기존 `services/tools/loadtest.py`는 로컬·소규모용으로 남긴다.
 - 시나리오 세 가지:
   1. **승객 몰림**: 합승 신청 → WebSocket으로 제안 받기 → 확정 (기존 loadtest.py와 같은 흐름)
   2. **기사 위치**: 기사 N명이 3초마다 위치 전송 (기사 API가 생기면 활성화, 그전엔 자리만)

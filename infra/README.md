@@ -120,7 +120,7 @@ foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox")
 
 ```powershell
 curl.exe https://api.<도메인>/api/health          # {"ok":true}
-$env:API_URL="https://api.<도메인>/api"; $env:WS_URL="wss://api.<도메인>/ws"; python services/simulator.py   # 한 바퀴 통과
+$env:API_URL="https://api.<도메인>/api"; $env:WS_URL="wss://api.<도메인>/ws"; python services/tools/simulator.py   # 한 바퀴 통과
 kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}"   # base64, Grafana 관리자 비밀번호 (팀원은 못 읽으니 인프라 담당이 전한다)
 kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   # http://localhost:3000 → "nmm 부하 테스트"
 ```

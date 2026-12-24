@@ -6,6 +6,7 @@
         return ok(request, call, "호출 신청을 완료했습니다.")                     # 성공
 """
 import logging
+from datetime import datetime, timezone
 from http import HTTPStatus
 from typing import Any
 
@@ -16,9 +17,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
-from common import utc_z
-
 log = logging.getLogger("uvicorn.error")
+
+
+def utc_z(at: datetime | None = None) -> str:
+    """명세의 시각 표기: UTC, 초까지, 끝에 Z."""
+    return (at or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Envelope[T](BaseModel):

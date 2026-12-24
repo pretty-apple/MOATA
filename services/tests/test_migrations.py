@@ -19,7 +19,7 @@ def test_upgrade_downgrade_upgrade(monkeypatch):
         conn.execute(f"create database {name}")
     url = base.rsplit("/", 1)[0] + "/" + name
     monkeypatch.setenv("DATABASE_URL", url)
-    cfg = Config(str(Path(__file__).parent / "alembic.ini"))
+    cfg = Config(str(Path(__file__).parents[1] / "alembic.ini"))
     try:
         command.upgrade(cfg, "head")
         with psycopg.connect(url) as conn:

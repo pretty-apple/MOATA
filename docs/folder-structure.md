@@ -1,67 +1,63 @@
 # 폴더 구조 초안 (`services/`, `apps/`, `web/`)
 
-> **상태: 초안.** 팀이 합의하면 확정한다. 아직 이 구조로 옮기지 않았다. 임시 폴더에서 옮겨 본 결과는 PR #11 리뷰에 있다. 휴대폰·에뮬레이터 실행과 iOS 빌드는 확인하지 않았다.
+> **상태: 초안.** `services/`는 이 구조로 옮겼다. `apps/`와 `web/`은 아직 코드가 없다. 휴대폰·에뮬레이터 실행과 iOS 빌드는 확인하지 않았다.
 
 기능별로 폴더를 나눠서 담당자끼리 같은 파일을 고치는 일을 줄인다.
 
-- ✅ 지금 있는 코드를 옮긴다
+- ✅ 지금 있다
 - 🔜 그 기능을 개발할 때 만든다. 빈 폴더를 미리 만들지 않는다
 
 ## `services/` (FastAPI)
 
 ```text
 services/
-├─ api.py                 ✅ 실행 파일: 앱 생성, 라우터 연결만
+├─ api.py                 ✅ 실행 파일: 앱 생성, 라우터 연결
 ├─ realtime.py            ✅ 실행 파일: WebSocket 서버
 ├─ worker_match.py        ✅ 실행 파일: 30초마다 매칭 호출
 ├─ worker_predict.py      ✅ 실행 파일: 1분마다 예측 호출
+├─ worker_outbox.py       ✅ 실행 파일: 저장된 이벤트를 Redis로 발행
 │
 ├─ core/                  공통 코드
-│  ├─ config.py           ✅ 환경 변수, DB 주소 (common.py에서)
-│  ├─ redis.py            ✅ Redis 연결, 키 이름 (common.py에서)
-│  ├─ db.py               ✅ DB 연결 풀 (api.py에서)
-│  └─ metrics.py          ✅ 모니터링 지표
+│  ├─ config.py           ✅ 환경 변수, DB 주소
+│  ├─ redis.py            ✅ Redis 연결, 키 이름
+│  ├─ db.py               ✅ DB 연결 풀
+│  ├─ metrics.py          ✅ 모니터링 지표
+│  ├─ http.py             ✅ 응답·오류 형식
+│  ├─ auth.py             ✅ 앱별 토큰 검사
+│  ├─ idempotency.py      ✅ 중복 요청 방지
+│  └─ outbox.py           ✅ 놓치면 안 되는 이벤트 저장·발행
 │
 ├─ rides/                 동승 신청·확정
 │  ├─ router.py           ✅ 신청·확정 주소
 │  ├─ schemas.py          ✅ RideRequest
 │  └─ service.py          ✅ 신청·확정 처리, SQL
 ├─ matching/              조 편성
-│  ├─ rules.py            ✅ 편성 규칙 (matching.py에서)
-│  └─ service.py          ✅ 임시 확보, 조 제안 (worker_match.py에서)
+│  ├─ rules.py            ✅ 편성 규칙
+│  └─ service.py          ✅ 임시 확보, 조 제안
 ├─ prediction/            혼잡 예측
-│  └─ service.py          ✅ predict() (worker_predict.py에서)
+│  └─ service.py          ✅ predict()
 │
-├─ auth/                  🔜 카카오 로그인, JWT
+├─ auth/                  🔜 카카오 로그인
 ├─ dispatch/              🔜 기사 위치, 배차 수락
 ├─ fares/                 🔜 요금 분할
 ├─ places/                🔜 장소 검색, 길찾기
 ├─ notifications/         🔜 Expo 푸시
 ├─ admin/                 🔜 백오피스 API
 │
-├─ migrations/            ✅ 그대로 (Alembic)
+├─ migrations/            ✅ Alembic
 ├─ tools/                 ✅ simulator.py, loadtest.py
 └─ tests/                 ✅ test_*.py
 ```
 
 ### 규칙
 
-- **실행 파일 4개는 제자리에 둔다.** `k8s/`와 `docker-compose.yml`이 `api:app`, `worker_match.py` 같은 이름으로 실행한다. 옮기거나 이름을 바꾸면 배포 설정도 같이 바꿔야 한다.
+- **실행 파일 5개는 제자리에 둔다.** `k8s/`와 `docker-compose.yml`이 `api:app`, `worker_match.py` 같은 이름으로 실행한다. 옮기거나 이름을 바꾸면 배포 설정도 같이 바꿔야 한다.
 - 기능 폴더는 `router.py`(주소) → `service.py`(처리) 순서로 부르고, 입력·응답 모델이 있으면 `schemas.py`에 둔다. 필요 없는 파일은 만들지 않는다.
 - 여러 기능이 같이 쓰는 코드만 `core/`에 둔다.
 - **API 주소는 `/api/v1/...`로 하고, `APIRouter(prefix="/api/v1")`에 적는다.** `include_router(..., prefix="/api/v1")`에 적으면 요청 지표의 `path`에서 그 부분이 빠져 대시보드에 다르게 나온다.
 - `/api/health`는 그대로 둔다. ALB, `k8s/`, 배포 워크플로가 이 주소로 상태를 확인한다.
 
-### 옮길 때 같이 고칠 것
-
-- 파일들의 `import` 경로 (`migrations/env.py`의 `common` 포함)
-- `docker-compose.yml`의 `simulator`, `loadtest` 실행 경로
-- `tests/`에서 코드를 찾도록 pytest 설정, `test_migrations.py`의 `alembic.ini` 경로
-- `test_config.py`의 `test_routes_have_prefix`: `include_router`로 붙인 주소는 `app.routes`에 바로 나오지 않아 실패한다(FastAPI 0.168.4). `set(api.app.openapi()["paths"])`로 읽게 바꾼다
-
-동작은 바꾸지 않고 옮기기만 하는 PR로 따로 올린다. 여러 명이 기능 개발을 시작하기 전에 한다.
-
-지금 주소(`/api/requests`, `/api/groups/{gid}/confirm`)를 `/api/v1/`로 바꾸는 것은 다른 PR로 한다. `docker-compose.yml`의 `API_URL`, `simulator.py`, `loadtest.py`, `loadtest/scenarios/rider_rush.js`, 테스트, README를 같이 고친다.
+지금 주소(`/api/requests`, `/api/groups/{gid}/confirm`)를 `/api/v1/`로 바꾸는 것은 다른 PR로 한다. `docker-compose.yml`의 `API_URL`, `tools/`의 두 파일, `loadtest/scenarios/rider_rush.js`, 테스트, README를 같이 고친다.
 
 ## `apps/` (React Native + Expo)
 

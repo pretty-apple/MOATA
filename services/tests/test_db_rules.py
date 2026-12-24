@@ -221,27 +221,28 @@ def test_ride_from_call_to_payment(url):
 
         member = await add_member(conn, "01044440001")
         driver = await add(conn, "drivers", phone="01044440002", name="김도현", password_hash="x")
-        vehicle = await add(conn, "vehicles", driver_id=driver, plate_number="서울12가3456", taxi_type="STANDARD",
+        vehicle = await add(conn, "vehicles", driver_id=driver, plate_number="서울12가3456", taxi_type="MEDIUM",
                             capacity=4, status="ACTIVE", registration_ref="r")
-        application = await add(conn, "applications", driver_id=driver, vehicle_id=vehicle, request_data="{}")
+        application = await add(conn, "applications", driver_id=driver, vehicle_id=vehicle, type="SIGNUP", request_data="{}")
         registration = await add(conn, "registrations", vehicle_id=vehicle, application_id=application, plate="서울12가3456",
-                                 taxi_type="STANDARD", capacity=4, valid_from=at)
-        other_vehicle = await add(conn, "vehicles", driver_id=driver, plate_number="서울12가9999", taxi_type="STANDARD",
+                                 taxi_type="MEDIUM", capacity=4, valid_from=at)
+        other_vehicle = await add(conn, "vehicles", driver_id=driver, plate_number="서울12가9999", taxi_type="MEDIUM",
                                   capacity=4, status="ACTIVE", registration_ref="r")
         await rejected(fk, "shifts", driver_id=driver, vehicle_id=other_vehicle, registration_id=registration)  # 다른 차의 등록
         on_duty = dict(driver_id=driver, vehicle_id=vehicle, registration_id=registration)
         shift = await add(conn, "shifts", **on_duty)
         await rejected(unique, "shifts", **on_duty)  # 기사마다 진행 중인 근무는 하나
 
-        zone = await add(conn, "zones", name="잠실역", location=point, status="OPEN")
+        venue = await add(conn, "event_venues", name="잠실종합운동장")
+        zone = await add(conn, "zones", event_venue_id=venue, name="잠실역", location=point, status="OPEN")
         bay = await add(conn, "bays", zone_id=zone, bay_no="1", status="OPEN")
         policy = await add(conn, "fare_policies", policy_name="서울", version=1, region="서울", valid_from=at,
                            eligibility="{}", fare_rule="{}", driver_bonus=0)
 
         async def add_call(key):
-            party = await add(conn, "parties", party_status="ACTIVE")
-            person = await add(conn, "party_members", party_id=party, member_id=member, role="REP", invite_status="ACCEPTED", invite_seq=1)
-            call = await add(conn, "calls", party_id=party, policy_id=policy, origin=point, origin_name="잠실역", mode="POOL", request_key=key)
+            party = await add(conn, "parties", party_status="ACTIVE", mode="EXTERNAL_POOL")
+            person = await add(conn, "party_members", party_id=party, member_id=member, role="REPRESENTATIVE", invite_status="ACCEPTED", invite_seq=1)
+            call = await add(conn, "calls", party_id=party, policy_id=policy, origin=point, origin_name="잠실역", mode="EXTERNAL_POOL", payment_type="CARD", request_key=key)
             return person, call
 
         async def add_proposal():
@@ -282,9 +283,13 @@ def test_ride_from_call_to_payment(url):
         await conn.execute("update trip_parties set left_at = now() where trip_id = %s", (trip,))
         await add(conn, "trip_parties", **rejoined)
 
-        stop = await add(conn, "trip_stops", trip_id=trip, sequence=1, kind="PICKUP", location=point, status="ARRIVED")
+        stop = await add(conn, "trip_stops", trip_id=trip, sequence=1, kind="PICKUP", name="잠실역", location=point, status="ARRIVED")
         await rejected(fk, "trip_segments", trip_id=next_trip, from_stop_id=stop, sequence=1, rider_count=1)  # 다른 운행의 정차
         segment = await add(conn, "trip_segments", trip_id=trip, from_stop_id=stop, sequence=1, rider_count=2)
+
+        said = dict(trip_id=trip, call_id=call, body="동문 앞이에요")
+        await rejected(psycopg.errors.CheckViolation, "messages", sender_type="CUSTOMER", **said)  # 누가 보냈는지 있어야 한다
+        await add(conn, "messages", sender_type="CUSTOMER", participant_id=rider, **said)
 
         (order, share, ride), (other_order, other_share, _) = shares
         await rejected(fk, "segment_shares", segment_id=segment, ride_id=ride, share_id=other_share, base_amount=1)  # 남의 분담금
@@ -306,6 +311,55 @@ def test_ride_from_call_to_payment(url):
         await rejected(fk, "refunds", payment_id=payment, **refund)  # 다른 결제의 작업
         await add(conn, "refunds", payment_id=retry, **refund)
 
-        await rejected(psycopg.errors.CheckViolation, "sanctions", source_type="MANUAL", member_id=member, action="LIMIT",
+        await rejected(psycopg.errors.CheckViolation, "sanctions", source_type="MANUAL", member_id=member, action="WARNING",
                        status="ACTIVE", reason="근거 없음")
+        suspend = dict(source_type="AUTO", action="CALL_LIMIT", status="ACTIVE", reason="반복 취소")
+        await rejected(psycopg.errors.CheckViolation, "sanctions", member_id=member, driver_id=driver, **suspend)
+        await add(conn, "sanctions", driver_id=driver, **suspend)  # 기사도 조치 대상이다
+    run(url, go)
+
+
+async def one(conn, sql, *values):
+    return await (await conn.execute(sql, values)).fetchone()
+
+
+def test_spec_flows_that_start_before_the_other_side_is_known(url):
+    """API 명세의 순서대로 넣는다: 서류가 신청보다, 초대가 상대의 회원 정보보다 먼저다."""
+    check = psycopg.errors.CheckViolation
+
+    async def go(conn):
+        driver = await add(conn, "drivers", phone="01055550001", name="김도현", password_hash="x")
+        await add(conn, "documents", driver_id=driver, kind="TAXI_LICENSE", storage_ref="s3")
+        await add(conn, "applications", driver_id=driver, type="SIGNUP", request_data="{}")
+        with pytest.raises(psycopg.errors.UniqueViolation):  # 심사 중에는 또 신청할 수 없다
+            await add(conn, "applications", driver_id=driver, type="SIGNUP", request_data="{}")
+
+        party = await add(conn, "parties", party_status="ACTIVE", mode="PARTY_ONLY")
+        invite = dict(party_id=party, role="MEMBER", invite_status="PENDING", invite_seq=2)
+        with pytest.raises(check):  # 만료 시각 없는 초대
+            await add(conn, "party_members", invite_channel="LINK", **invite)
+        guest = await add(conn, "party_members", invite_channel="LINK", invite_expires_at="2030-01-01T00:00:00Z", **invite)
+        found = await one(conn, "select participant_id from party_members where invitation_id = %s", guest.replace("ptc_", "inv_"))
+        assert found == (guest,)
+        with pytest.raises(check):  # 수락한 사람은 회원이어야 한다
+            await conn.execute("update party_members set invite_status = 'ACCEPTED' where participant_id = %s", (guest,))
+        member = await add_member(conn, "01055550002")
+        await conn.execute("update party_members set invite_status = 'ACCEPTED', member_id = %s where participant_id = %s", (member, guest))
+    run(url, go)
+
+
+def test_solo_reservation_needs_no_pool_conditions(url):
+    async def go(conn):
+        at, point = "2026-12-27T14:30:00Z", "SRID=4326;POINT(127.07 37.51)"
+        policy = await add(conn, "fare_policies", policy_name="예약", version=1, region="서울", valid_from=at, eligibility="{}", fare_rule="{}")
+        calls = []
+        for key, scheduled_at in (("now", None), ("later", at)):
+            party = await add(conn, "parties", party_status="ACTIVE", mode="SOLO")
+            calls.append(await add(conn, "calls", party_id=party, policy_id=policy, origin=point, origin_name="잠실", mode="SOLO",
+                                   payment_type="CARD", scheduled_at=scheduled_at, request_key=key))
+        ids = [(await one(conn, "select reservation_id from calls where call_id = %s", c))[0] for c in calls]
+        assert ids == [None, calls[1].replace("call_", "rsv_")]  # 예약만 예약 ID가 있다
+        await add(conn, "call_conditions", call_id=calls[1], ready_at=at, headcount=1, taxi_type="DELUXE")
+        with pytest.raises(psycopg.errors.NotNullViolation):
+            await add(conn, "call_conditions", call_id=calls[0], ready_at=at, headcount=1)
     run(url, go)

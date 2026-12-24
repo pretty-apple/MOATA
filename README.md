@@ -56,7 +56,7 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres confirmed_g
 | 동승 매칭 워커 | `services/worker_match.py`, `matching/` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
 | 배정·확정 관리 | `rides/`의 confirm | 별도 서버 없이 api 안에 |
 | ElastiCache Redis | `redis` | 같은 키 구조 |
-| RDS PostgreSQL + PostGIS | `postgres` + `services/migrations/` (Alembic) | 임시 조 확정 `confirmed_groups`, 공통 표 `outbox`·`idempotency_keys`, ERD 표 68개(`0003`~`0006`). 구조 변경은 `alembic revision -m "..."` |
+| RDS PostgreSQL + PostGIS | `postgres` + `services/migrations/` (Alembic) | 임시 조 확정 `confirmed_groups`, 공통 표 `outbox`·`idempotency_keys`, ERD와 API 명세 기준 표 76개(`0003`~`0006`). 구조 변경은 `alembic revision -m "..."` |
 | OSRM | `osrm` (profile) | 지도 데이터 준비 후 |
 | 가상 기사·승객 시뮬레이터 | `services/tools/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |

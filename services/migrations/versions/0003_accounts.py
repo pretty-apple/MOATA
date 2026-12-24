@@ -29,6 +29,8 @@ def upgrade():
           joined_at             timestamptz not null default now(),
           updated_at            timestamptz not null default now(),
           withdrawn_at          timestamptz,
+          withdrawal_reason     text,
+          member_no             bigint not null unique generated always as identity,
           check ((status = 'WITHDRAWN') = (withdrawn_at is not null))
         )""")
     # 탈퇴한 줄은 운행·결제 이력 때문에 남으므로, 같은 번호의 재가입을 막지 않게 뺀다
@@ -63,17 +65,22 @@ def upgrade():
     # 근무 상태(ONLINE 등)는 여기가 아니라 근무(Shift) 표에 둔다
     op.execute(f"""
         create table drivers (
-          driver_id       {text_id("drv")},
-          auth_subject    text unique,
-          phone           text not null check (phone ~ '^010[0-9]{{8}}$'),
-          password_hash   text not null,
-          name            text not null check (name <> ''),
-          license_ref     text,
-          approval_status text not null default 'PENDING'
-                          check (approval_status in ('PENDING', 'APPROVED', 'NEEDS_INFO', 'REJECTED')),
-          status          text not null default 'PENDING' check (status in ('PENDING', 'ACTIVE', 'SUSPENDED', 'WITHDRAWN')),
-          approved_at     timestamptz,
-          withdrawn_at    timestamptz,
+          driver_id                        {text_id("drv")},
+          auth_subject                     text unique,
+          phone                            text not null check (phone ~ '^010[0-9]{{8}}$'),
+          password_hash                    text not null,
+          name                             text not null check (name <> ''),
+          license_ref                      text,
+          approval_status                  text not null default 'PENDING'
+                                           check (approval_status in ('PENDING', 'APPROVED', 'NEEDS_INFO', 'REJECTED')),
+          status                           text not null default 'PENDING' check (status in ('PENDING', 'ACTIVE', 'SUSPENDED', 'WITHDRAWN')),
+          approved_at                      timestamptz,
+          withdrawn_at                     timestamptz,
+          affiliation                      text,
+          is_dispatch_notification_enabled boolean not null default true,
+          is_pool_dispatch_enabled         boolean not null default true,
+          dispatch_preferences_updated_at  timestamptz not null default now(),
+          driver_no                        bigint not null unique generated always as identity,
           check ((status = 'WITHDRAWN') = (withdrawn_at is not null))
         )""")
     op.execute("create unique index drivers_phone_key on drivers (phone) where status <> 'WITHDRAWN'")
@@ -90,6 +97,17 @@ def upgrade():
         )""")
     op.execute("create index on sessions (member_id, issued_at desc)")
     op.execute("create index on sessions (driver_id, issued_at desc)")
+    # 로그인한 기기마다 하나다. 보낼 때 sessions를 함께 보아 로그아웃·만료된 기기를 뺀다
+    op.execute(f"""
+        create table push_tokens (
+          push_token_id {text_id("pst")},
+          session_id    text not null unique references sessions,
+          device_id     text not null,
+          platform      text not null check (platform in ('IOS', 'ANDROID')),
+          push_token    text not null unique,
+          app_version   text,
+          registered_at timestamptz not null default now()
+        )""")
     op.execute(f"""
         create table consent_events (
           consent_event_id {text_id("con")},{OWNER},
@@ -102,7 +120,7 @@ def upgrade():
     # auth_subject가 사내 계정이다 (API의 operator_account)
     op.execute(f"""
         create table operators (
-          operator_id   {text_id("opr")},
+          operator_id   {text_id("op")},
           auth_subject  text not null unique,
           password_hash text not null,
           display_name  text not null,
@@ -124,5 +142,5 @@ def upgrade():
 
 def downgrade():
     op.execute("""
-        drop table admin_sessions, operators, consent_events, sessions, drivers,
+        drop table admin_sessions, operators, consent_events, push_tokens, sessions, drivers,
                    verifications, social_accounts, local_accounts, members""")

@@ -4,7 +4,7 @@ from psycopg.errors import UniqueViolation
 
 from accounts import phone
 from accounts.schemas import DriverLogin, DriverSignup, PasswordReset, Withdrawal
-from accounts.sessions import check_signup, count_login, notify_revoked, open_session, revoke_sessions, rotate_session, save_consents
+from accounts.sessions import check_new_password, check_terms, count_login, notify_revoked, open_session, revoke_sessions, rotate_session, save_consents
 from core.auth import unauthorized
 from core.db import db
 from core.http import ApiError, utc_z
@@ -33,7 +33,8 @@ async def _open(column: str, value: str, password: str, device: str | None = Non
 
 
 async def sign_up(body: DriverSignup, key: UUID, request_hash: str) -> dict:
-    check_signup(body.password, body.password_confirm, body.terms, {"SERVICE", "PRIVACY"}, mismatch="INVALID_REQUEST")
+    check_terms(body.terms, {"SERVICE", "PRIVACY"})
+    check_new_password(body.password, body.password_confirm, body.phone, mismatch="INVALID_REQUEST")
     password_hash = await hash_password(body.password)
 
     async def work():
@@ -83,8 +84,7 @@ async def log_out(driver_id: str, session_id: str) -> dict:
 
 
 async def reset_password(body: PasswordReset, key: UUID, request_hash: str) -> dict:
-    if body.password != body.password_confirm:
-        raise ApiError(400, "PASSWORD_MISMATCH", "비밀번호가 일치하지 않습니다.")
+    check_new_password(body.password, body.password_confirm, body.phone)
     revoked = []
 
     async def work():

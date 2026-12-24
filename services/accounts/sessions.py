@@ -14,6 +14,9 @@ log = logging.getLogger("uvicorn.error")
 
 REFRESH_LIFETIME = timedelta(days=30)
 MAX_LOGINS, LOGIN_WINDOW = 10, 300
+COMMON_PASSWORDS = {
+    "12345678", "123456789", "1234567890", "87654321", "password", "password1", "password123", "qwer1234", "1234qwer", "qwerty123", "qwertyuiop",
+    "1q2w3e4r", "1q2w3e4r5t", "asdf1234", "abcd1234", "abc12345", "a1234567", "a12345678", "q1w2e3r4", "12341234", "iloveyou", "asdfasdf", "qwerqwer"}
 OWNER = {"customer": "member_id", "driver": "driver_id"}
 ALIVE = {"customer": "members u where u.status = 'ACTIVE'", "driver": "drivers u where u.status in ('PENDING', 'ACTIVE')"}
 
@@ -82,11 +85,17 @@ async def count_login(app: str, account: str) -> str:
     return key
 
 
-def check_signup(password: str, confirm: str, terms: list[Term], required: set[str], mismatch: str = "PASSWORD_MISMATCH") -> None:
-    if not required <= {t.terms_code for t in terms if t.is_agreed}:
-        raise ApiError(400, "REQUIRED_TERMS_NOT_AGREED", "필수 약관에 동의해 주세요.")
+def check_new_password(password: str, confirm: str, *personal: str, mismatch: str = "PASSWORD_MISMATCH") -> None:
     if password != confirm:
         raise ApiError(400, mismatch, "비밀번호가 일치하지 않습니다.")
+    lowered = password.lower()
+    if lowered in COMMON_PASSWORDS or len(set(lowered)) == 1 or any(p in lowered for p in personal):
+        raise ApiError(400, "WEAK_PASSWORD", "쉽게 알아낼 수 있는 비밀번호입니다. 다른 비밀번호를 써 주세요.")
+
+
+def check_terms(terms: list[Term], required: set[str]) -> None:
+    if not required <= {t.terms_code for t in terms if t.is_agreed}:
+        raise ApiError(400, "REQUIRED_TERMS_NOT_AGREED", "필수 약관에 동의해 주세요.")
 
 
 async def save_consents(conn: AsyncConnection, app: str, user_id: str, terms: list[Term]) -> None:

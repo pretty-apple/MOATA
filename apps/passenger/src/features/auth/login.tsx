@@ -25,6 +25,7 @@ export function Login() {
       <Field label="비밀번호" value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" onSubmitEditing={logIn} />
       <Failure>{error}</Failure>
       <Button title="로그인" busy={busy} disabled={!loginId.trim() || !password} onPress={logIn} />
+      <Button kind="plain" title="아이디·비밀번호 찾기" onPress={() => router.push('/recover')} />
       <Text style={styles.small}>또는</Text>
       <Button kind="kakao" title="카카오로 시작하기" onPress={() => router.push('/kakao')} />
       <Button kind="soft" title="일반 회원가입" onPress={() => { restart(); router.push('/signup'); }} />

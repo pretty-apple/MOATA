@@ -4,7 +4,7 @@ from fastapi import APIRouter, Request
 
 from accounts import customer, driver, kakao, operator, phone
 from accounts.schemas import (CodeIn, CustomerEdit, CustomerLogin, CustomerSignup, DriverLogin, DriverSignup, LOGIN_ID, OperatorLogin,
-                              PasswordReset, PhoneIn, RefreshIn, SocialLink, Withdrawal)
+                              PasswordReset, PhoneIn, PhoneProof, RefreshIn, SocialLink, Withdrawal)
 from core.auth import Admin, Bearer, Customer, Driver, authenticate
 from core.http import ApiError, ok
 from core.idempotency import IdempotencyKey, fingerprint
@@ -64,6 +64,16 @@ async def log_in_customer(request: Request, body: CustomerLogin):
 @router.post("/customer/auth/tokens")
 async def refresh_customer(request: Request, body: RefreshIn):
     return ok(request, await customer.refresh(body.refresh_token), "승객 토큰 갱신을 완료했습니다.")
+
+
+@router.post("/customer/auth/login-id-lookups")
+async def find_login_id(request: Request, body: PhoneProof):
+    return ok(request, await customer.find_login_id(body), "아이디 찾기를 완료했습니다.")
+
+
+@router.post("/customer/auth/password-resets")
+async def reset_password(request: Request, key: IdempotencyKey, body: PasswordReset):
+    return ok(request, await customer.reset_password(body, key, await fingerprint(request)), "비밀번호 재설정을 완료했습니다.")
 
 
 @router.get("/customer/auth/me")

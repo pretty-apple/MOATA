@@ -1,11 +1,13 @@
+from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 
 from psycopg import AsyncConnection
 from psycopg.errors import UniqueViolation
 
 from accounts import kakao, phone
-from accounts.schemas import CustomerEdit, CustomerLogin, CustomerSignup, SocialLink, Withdrawal
-from accounts.sessions import check_signup, count_login, notify_revoked, open_session, revoke_sessions, rotate_session, save_consents
+from accounts.schemas import CustomerEdit, CustomerLogin, CustomerSignup, PasswordReset, PhoneProof, SocialLink, Withdrawal
+from accounts.sessions import (
+    check_new_password, check_terms, count_login, notify_revoked, open_session, revoke_sessions, rotate_session, save_consents)
 from core.auth import unauthorized
 from core.db import db
 from core.http import ApiError, utc_z
@@ -13,6 +15,8 @@ from core.idempotency import once
 from core.passwords import check_password, hash_password
 from core.redis import forget
 
+KOREA = timezone(timedelta(hours=9))
+MIN_AGE = 14
 SIGNUP_CONFLICTS = {
     "members_phone_key": (409, "PHONE_ALREADY_REGISTERED", "이미 가입한 번호입니다. 기존 계정으로 로그인해 주세요."),
     "local_accounts_login_id_key": (409, "LOGIN_ID_ALREADY_EXISTS", "이미 사용 중인 아이디입니다."),
@@ -64,8 +68,17 @@ async def login_id_available(login_id: str) -> bool:
         return not await (await conn.execute("select 1 from local_accounts where login_id = %s", (login_id,))).fetchone()
 
 
+def _check_age(born: date) -> None:
+    today = datetime.now(KOREA).date()
+    if today.year - born.year - ((today.month, today.day) < (born.month, born.day)) < MIN_AGE:
+        raise ApiError(400, "UNDER_MINIMUM_AGE", "만 14세 이상만 가입할 수 있습니다.")
+
+
 async def sign_up(body: CustomerSignup, key: UUID, request_hash: str) -> dict:
-    check_signup(body.password, body.password_confirm, body.terms, {"SERVICE", "PRIVACY", "LOCATION"})
+    check_terms(body.terms, {"SERVICE", "PRIVACY", "LOCATION"})
+    _check_age(body.birth_date)
+    if body.password:
+        check_new_password(body.password, body.password_confirm, body.login_id, body.phone)
     password_hash = await hash_password(body.password) if body.password else None
     created = False
 
@@ -128,10 +141,51 @@ async def log_in(body: CustomerLogin) -> dict:
     if is_driver:
         raise ApiError(403, "NOT_PASSENGER_ACCOUNT", "기사 전용 계정입니다. 승객 계정으로 로그인해 주세요.")
     _check_active(row[2])
-    async with db.connection() as conn:
+    async with db.connection() as conn, conn.transaction():
+        if not await (await conn.execute(
+                "select 1 from local_accounts where member_id = %s and password_hash = %s for share", (row[0], row[1]))).fetchone():
+            raise _wrong_login()
         tokens = await open_session(conn, "customer", row[0], body.device_name)
     await forget(tries)
     return tokens
+
+
+def _no_account() -> ApiError:
+    return ApiError(404, "ACCOUNT_NOT_FOUND", "이 번호로 가입한 계정이 없습니다.")
+
+
+async def find_login_id(body: PhoneProof) -> dict:
+    await phone.check_proof(body.proof, body.phone, "PASSWORD_RESET", None)
+    async with db.connection() as conn:
+        row = await (await conn.execute(
+            "select a.login_id, exists (select 1 from social_accounts s where s.member_id = m.member_id and s.provider = 'KAKAO')"
+            " from members m left join local_accounts a using (member_id) where m.phone = %s", (body.phone,))).fetchone()
+    if not row:
+        raise _no_account()
+    return {"login_id": row[0], "is_kakao_linked": row[1]}
+
+
+async def reset_password(body: PasswordReset, key: UUID, request_hash: str) -> dict:
+    revoked = []
+
+    async def work():
+        row = await (await conn.execute(
+            "select a.member_id, a.login_id, m.status from local_accounts a join members m using (member_id) where m.phone = %s for update of a",
+            (body.phone,))).fetchone()
+        await phone.check_proof(body.proof, body.phone, "PASSWORD_RESET", None)
+        if not row:
+            raise _no_account()
+        _check_active(row[2])
+        check_new_password(body.password, body.password_confirm, row[1], body.phone)
+        await conn.execute("update local_accounts set password_hash = %s where member_id = %s", (await hash_password(body.password), row[0]))
+        revoked.extend(await revoke_sessions(conn, "customer", row[0]))
+        await phone.use_up_proof(body.proof)
+        return {"reset_at": utc_z()}
+
+    async with db.connection() as conn:
+        done = await once(conn, "password-reset:customer", key, request_hash, work)
+    await notify_revoked(revoked)
+    return done
 
 
 async def refresh(token: str) -> dict:

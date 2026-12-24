@@ -1,4 +1,4 @@
-import { Button, Failure, Field, Note, PhoneFields, Screen, useIdempotencyKey, usePhoneCheck, useTask } from '@moata/shared';
+import { Button, digits, Failure, Field, Note, passwordHint, PhoneFields, Screen, useIdempotencyKey, usePhoneCheck, useTask } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 
@@ -10,6 +10,7 @@ export default function PasswordReset() {
   const [confirm, setConfirm] = useState('');
   const [done, setDone] = useState(false);
   const phone = usePhoneCheck(api, 'PASSWORD_RESET');
+  const weak = passwordHint(password, digits(phone.phone));
   const keyFor = useIdempotencyKey();
   const { busy, error, run } = useTask();
 
@@ -31,10 +32,10 @@ export default function PasswordReset() {
   return (
     <Screen
       title="비밀번호 재설정" subtitle="가입한 휴대폰 번호를 인증하고 새 비밀번호를 정해 주세요." onBack={() => router.dismissTo('/')}
-      footer={<Button title="비밀번호 바꾸기" busy={busy} disabled={!phone.ready || password.length < 8 || password !== confirm} onPress={reset} />}>
+      footer={<Button title="비밀번호 바꾸기" busy={busy} disabled={!phone.ready || password.length < 8 || !!weak || password !== confirm} onPress={reset} />}>
       <Field
         label="새 비밀번호" value={password} onChangeText={setPassword} maxLength={64} secureTextEntry autoComplete="new-password"
-        hint={password && password.length < 8 ? '8자 이상 써 주세요.' : ''}
+        hint={weak}
       />
       <Field
         label="새 비밀번호 확인" value={confirm} onChangeText={setConfirm} maxLength={64} secureTextEntry autoComplete="new-password"

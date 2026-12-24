@@ -1,4 +1,4 @@
-import { Button, Check, Failure, Field, PhoneFields, Screen, useIdempotencyKey, usePhoneCheck, useTask, type Tokens } from '@moata/shared';
+import { Button, Check, digits, Failure, Field, passwordHint, PhoneFields, Screen, useIdempotencyKey, usePhoneCheck, useTask, type Tokens } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 
@@ -16,6 +16,7 @@ export default function Signup() {
   const [confirm, setConfirm] = useState('');
   const [agreed, setAgreed] = useState({ SERVICE: false, PRIVACY: false });
   const phone = usePhoneCheck(api, 'SIGNUP');
+  const weak = passwordHint(password, digits(phone.phone));
   const keyFor = useIdempotencyKey();
   const { busy, error, run } = useTask();
 
@@ -34,12 +35,12 @@ export default function Signup() {
       label="회원가입 1 / 3" title="기사 정보를 입력해 주세요" subtitle="다음 단계에서 자격번호, 얼굴 사진, 서류 3장을 등록해요. 승인되면 앱을 쓸 수 있어요."
       progress={1 / 3} onBack={() => router.dismissTo('/')}
       footer={
-        <Button title="인증하고 계속하기" busy={busy} disabled={!name.trim() || !phone.ready || password.length < 8 || password !== confirm || !agreed.SERVICE || !agreed.PRIVACY} onPress={signUp} />
+        <Button title="인증하고 계속하기" busy={busy} disabled={!name.trim() || !phone.ready || password.length < 8 || !!weak || password !== confirm || !agreed.SERVICE || !agreed.PRIVACY} onPress={signUp} />
       }>
       <Field label="이름" value={name} onChangeText={setName} maxLength={50} autoComplete="name" />
       <Field
         label="비밀번호" value={password} onChangeText={setPassword} maxLength={64} secureTextEntry autoComplete="new-password"
-        hint={password && password.length < 8 ? '8자 이상 써 주세요.' : ''}
+        hint={weak}
       />
       <Field
         label="비밀번호 확인" value={confirm} onChangeText={setConfirm} maxLength={64} secureTextEntry autoComplete="new-password"

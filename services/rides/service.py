@@ -24,7 +24,7 @@ async def confirm_group(gid: str):
     members = group["members"].split(",")
     async with db.connection() as conn:
         cur = await conn.execute(
-            "insert into trips (group_id, members, pickup)"
+            "insert into confirmed_groups (group_id, members, pickup)"
             " values (%s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography)"
             " on conflict do nothing returning group_id",
             (gid, members, float(group["lng"]), float(group["lat"])),

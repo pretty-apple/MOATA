@@ -5,10 +5,10 @@ from pydantic import AfterValidator, AwareDatetime, BaseModel, Field
 
 from core.http import text
 
-Kind = Literal["DRIVER_LICENSE", "TAXI_LICENSE", "VEHICLE_REGISTRATION"]
+Kind = Literal["DRIVER_LICENSE", "TAXI_LICENSE", "VEHICLE_REGISTRATION", "DRIVER_PHOTO"]
 ApplicationType = Literal["SIGNUP", "VEHICLE_CHANGE"]
 Decision = Literal["APPROVED", "NEEDS_INFO", "REJECTED"]
-DocumentIds = Annotated[list[text(50)], Field(max_length=3)]
+DocumentIds = Annotated[list[text(50)], Field(max_length=4)]
 
 
 def _plate(value: str) -> str:

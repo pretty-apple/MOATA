@@ -2,6 +2,7 @@ from uuid import UUID
 
 from psycopg.errors import UniqueViolation
 
+from accounts import phone
 from accounts.schemas import DriverLogin, DriverSignup
 from accounts.sessions import check_signup, count_login, notify_revoked, open_session, revoke_sessions, rotate_session, save_consents
 from core.auth import unauthorized
@@ -25,10 +26,11 @@ async def _open(column: str, value: str, password: str, device: str | None = Non
 
 
 async def sign_up(body: DriverSignup, key: UUID, request_hash: str) -> dict:
-    check_signup(body.password, body.password_confirm, body.terms, {"SERVICE"}, mismatch="INVALID_REQUEST")
+    check_signup(body.password, body.password_confirm, body.terms, {"SERVICE", "PRIVACY"}, mismatch="INVALID_REQUEST")
     password_hash = await hash_password(body.password)
 
     async def work():
+        await phone.check_proof(body.proof, body.phone, "SIGNUP", None)
         cur = await conn.execute("insert into drivers (phone, name, password_hash) values (%s, %s, %s) returning driver_id",
                                  (body.phone, body.name, password_hash))
         driver_id = (await cur.fetchone())[0]
@@ -42,6 +44,7 @@ async def sign_up(body: DriverSignup, key: UUID, request_hash: str) -> dict:
             if e.diag.constraint_name != "drivers_phone_key":
                 raise
             raise ApiError(409, "PHONE_ALREADY_REGISTERED", "이미 가입한 번호입니다.") from None
+    await phone.drop_proof(body.proof)
     return await _open("driver_id", driver_id, body.password)
 
 

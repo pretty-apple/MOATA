@@ -1,9 +1,8 @@
-import { Button, Check, Failure, Field, Screen, Theme, color, useTask } from '@moata/shared';
+import { Button, Check, Failure, Field, Screen, Theme, color, useTask, birthInput, isoDate } from '@moata/shared';
 import { Redirect, useRouter } from 'expo-router';
 import { useContext } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { birthInput, isoDate } from '../../features/auth/format';
 import { useCreateAccount, useSignup } from '../../features/auth/signup';
 
 const TERMS = [

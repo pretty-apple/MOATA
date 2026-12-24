@@ -284,7 +284,7 @@ def test_pickup_guide(api, ride):
         "pickup": {"pickup_zone_id": x.trip.zone, "name": "B구역 · 동문", "bay_id": x.trip.bay, "bay_name": "3번 칸", "lat": 37.5154, "lng": 127.0731},
         "sign_text": "동문 파란 안내판", "walk_seconds": None, "walk_polyline": None,
         "vehicle": {"plate_number": x.driver.plate, "model": "쏘나타", "taxi_type": "MEDIUM", "color": "파란색"},
-        "vehicle_location": None, "is_path_blocked": False}
+        "driver": {"name": "김도현", "photo_url": None}, "vehicle_location": None, "is_path_blocked": False}
     assert 80 <= api("GET", f"{path}?lat=37.5164&lng=127.0731", x.people[0].token)["walk_seconds"] <= 110
     for bad in ("lat=37.5", "lng=127", "lat=91&lng=0", "lat=nan&lng=0"):
         api("GET", f"{path}?{bad}", x.people[0].token, 400, "INVALID_REQUEST")
@@ -292,6 +292,24 @@ def test_pickup_guide(api, ride):
     api("GET", "/customer/calls/call_none/pickup-guide", x.people[0].token, 404, "CALL_NOT_FOUND")
     waiting = make_call(api)
     api("GET", f"/customer/calls/{waiting.id}/pickup-guide", waiting.people[0].token, 409, "ASSIGNMENT_NOT_READY")
+
+
+def test_guide_shows_approved_driver_photo(api, ride, tmp_path, monkeypatch):
+    from drivers import files
+    monkeypatch.setattr(files, "FOLDER", tmp_path)
+    monkeypatch.setattr(files, "BUCKET", None)
+    x = ride()
+
+    def photo(name, status, days):
+        at = datetime.now(timezone.utc) - timedelta(days=days)
+        (tmp_path / name).write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode())
+        application = add(api, "applications", driver_id=x.driver.id, type="SIGNUP", request_data="{}", status=status, submitted_at=at, reviewed_at=at)
+        add(api, "documents", driver_id=x.driver.id, application_id=application, kind="DRIVER_PHOTO", storage_ref=name)
+    photo("old.png", "APPROVED", 3)
+    photo("new.png", "APPROVED", 2)
+    photo("bad.png", "REJECTED", 1)
+    driver = api("GET", f"/customer/calls/{x.call.id}/pickup-guide", x.people[1].token)["driver"]
+    assert driver["name"] == "김도현" and api.client.get(driver["photo_url"]).content.endswith(b"new.png")
 
 
 ASK = {"purpose": "FIND_VEHICLE", "message": "B구역 동문에 있는데 차량이 안 보여요. 서울 32바 4829 맞나요?", "is_approved": True}

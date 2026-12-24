@@ -40,7 +40,7 @@ async def upload_document(request: Request, user: Driver):
         raise applications.invalid() from None
     if len(data) > MAX_BYTES:
         raise _too_large()
-    if not files.suffix(data):
+    if files.suffix(data) not in ((".jpg", ".png") if kind == "DRIVER_PHOTO" else (".jpg", ".png", ".pdf")):
         raise ApiError(415, "UNSUPPORTED_FILE_TYPE", "지원하지 않는 파일입니다.")
     return ok(request, await applications.save_document(user, kind, data), "심사 서류 업로드를 완료했습니다.")
 

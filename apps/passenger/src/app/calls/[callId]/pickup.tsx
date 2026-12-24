@@ -1,7 +1,7 @@
-import { Button, Failure, Note, Rows, Screen, useTask } from '@moata/shared';
+import { Button, Failure, Note, Rows, Screen, color, fileUrl, useTask } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator } from 'react-native';
+import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../../../features/auth/api';
 import { AiCall } from '../../../features/pickup/ai-call';
@@ -12,6 +12,7 @@ type Guide = {
   sign_text: string | null;
   walk_seconds: number | null;
   vehicle: { plate_number: string; model: string | null; taxi_type: 'MEDIUM' | 'LARGE' | 'DELUXE'; color: string | null };
+  driver: { name: string; photo_url: string | null };
   vehicle_location: { is_delayed: boolean } | null;
   is_path_blocked: boolean;
 };
@@ -47,6 +48,13 @@ function PickupGuide({ callId }: { callId: string }) {
               ...(guide.walk_seconds === null ? [] : [['걷는 시간', `약 ${Math.ceil(guide.walk_seconds / 60)}분`] as [string, string]]),
             ]}
           />
+          <View style={styles.driver}>
+            {guide.driver.photo_url ? <Image source={{ uri: fileUrl(guide.driver.photo_url) }} accessibilityLabel={`${guide.driver.name} 기사님 사진`} style={styles.photo} /> : null}
+            <View style={styles.driverText}>
+              <Text style={styles.name}>{guide.driver.name} 기사님</Text>
+              <Text style={styles.sub}>{guide.driver.photo_url ? '타기 전에 얼굴을 확인해 주세요.' : '등록된 사진이 없어요.'}</Text>
+            </View>
+          </View>
           <Rows
             items={[
               ['차량 번호', guide.vehicle.plate_number],
@@ -63,3 +71,11 @@ function PickupGuide({ callId }: { callId: string }) {
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  driver: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  photo: { width: 72, height: 72, borderRadius: 36, backgroundColor: color.line },
+  driverText: { flex: 1, minWidth: 0 },
+  name: { fontSize: 17, fontWeight: '700', color: color.ink },
+  sub: { marginTop: 4, fontSize: 13, color: color.sub },
+});

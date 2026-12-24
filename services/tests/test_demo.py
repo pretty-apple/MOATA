@@ -34,6 +34,7 @@ def test_passenger_and_driver_can_try_boarding(api, demo):
     assert assigned["target"] == {"type": "CALL", "id": demo["call_id"]} and len(notices) >= 3
     guide = api("GET", f"/customer/calls/{demo['call_id']}/pickup-guide", demo["passenger_token"])
     assert guide["vehicle"]["plate_number"] and guide["sign_text"]
+    assert api.client.get(guide["driver"]["photo_url"]).content.startswith(b"\x89PNG")
     path = f"/driver/calls/{demo['call_id']}"
     api("POST", f"{path}/messages", demo["driver_token"], 201, json={"body": "동문 앞에 있어요."}, headers=key())
     done = api("POST", f"{path}/boarding", demo["driver_token"],
@@ -48,7 +49,7 @@ def test_operator_has_something_to_see(api, demo):
     waiting = api("GET", "/admin/applications", token, params={"status": "SUBMITTED", "size": 100})["items"]
     assert demo["application_id"] in [a["application_id"] for a in waiting]
     seen = api("GET", f"/admin/applications/{demo['application_id']}", token)
-    assert len(seen["documents"]) == 3
+    assert len(seen["documents"]) == 4
     assert api.client.get(seen["documents"][0]["url"]).content.startswith(b"\x89PNG")
     api("POST", f"/admin/applications/{demo['application_id']}/decisions", token, json={"decision": "APPROVED", "version": 1}, headers=key())
     for history in ("applications", "calls", "cases", "trips", "vehicle-registrations"):

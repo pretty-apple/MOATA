@@ -9,7 +9,7 @@ from core.passwords import hash_now
 from test_accounts import PW, join_driver, key, new_phone  # noqa: F401
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 20
-KINDS = ["DRIVER_LICENSE", "TAXI_LICENSE", "VEHICLE_REGISTRATION"]
+KINDS = ["DRIVER_LICENSE", "DRIVER_PHOTO", "TAXI_LICENSE", "VEHICLE_REGISTRATION"]
 HASH = hash_now(PW)
 numbers = count(1000)
 
@@ -75,7 +75,7 @@ def approved(api, applied, operator):
 
 
 def change(api, me, plate=None, **kw):
-    ids = docs(api, me["access_token"], KINDS[2:])
+    ids = docs(api, me["access_token"], KINDS[3:])
     return apply(api, me["access_token"], **form(plate or new_plate(), ids, type="VEHICLE_CHANGE", taxi_license_no=None, **kw))
 
 
@@ -86,6 +86,8 @@ def test_upload(api, join_driver, folder):  # noqa: F811
     assert len([f for f in folder.rglob("*") if f.is_file()]) == 3
     upload(api, me, "TAXI_LICENSE", 415, "UNSUPPORTED_FILE_TYPE", data=b"<html>", name="a.png")
     upload(api, me, "TAXI_LICENSE", 415, "UNSUPPORTED_FILE_TYPE", data=b"")
+    assert upload(api, me, "DRIVER_PHOTO", data=b"\xff\xd8\xff\xe0abc")["kind"] == "DRIVER_PHOTO"
+    upload(api, me, "DRIVER_PHOTO", 415, "UNSUPPORTED_FILE_TYPE", data=b"%PDF-1.7")
     upload(api, me, "PASSPORT", 400, "INVALID_REQUEST")
     upload(api, None, "TAXI_LICENSE", 401, "UNAUTHORIZED")
     api("POST", "/driver/documents", me, 400, "INVALID_REQUEST", data={"kind": "TAXI_LICENSE"})
@@ -119,10 +121,11 @@ def test_apply_and_read(api, join_driver):  # noqa: F811
 def test_apply_errors(api, join_driver, applied):  # noqa: F811
     me, other = join_driver()["access_token"], applied()
     ids = docs(api, me)
-    apply(api, me, 400, "REQUIRED_DOCUMENT_MISSING", **form(new_plate(), ids[:2]))
+    apply(api, me, 400, "REQUIRED_DOCUMENT_MISSING", **form(new_plate(), ids[:3]))
+    apply(api, me, 400, "REQUIRED_DOCUMENT_MISSING", **form(new_plate(), [ids[0], *ids[2:]]))
     for bad in ({"taxi_license_no": None}, {"plate_number": "서울 1234"}, {"capacity": 0}, {"type": "VEHICLE_CHANGE"},
-                {"document_ids": [*ids[:2], ids[0]]}, {"document_ids": [*ids, "doc_none"]},
-                {"document_ids": [*ids[:2], other["app"]["documents"][2]["document_id"]]},
+                {"document_ids": [*ids[:3], ids[0]]}, {"document_ids": [*ids, "doc_none"]},
+                {"document_ids": [*ids[:3], other["app"]["documents"][3]["document_id"]]},
                 {"document_ids": [*ids, upload(api, me, KINDS[0])["document_id"]]},
                 {"previous_application_id": other["app"]["application_id"]}):
         apply(api, me, 400, "INVALID_REQUEST", **form(new_plate(), ids) | bad)
@@ -184,19 +187,19 @@ def test_decision_errors(api, applied, operator):
 def test_resubmit_keeps_checked_documents(api, applied, operator):
     me, op = applied(), operator()
     token, app = me["access_token"], me["app"]
-    bad = app["documents"][1]["document_id"]
+    bad = app["documents"][2]["document_id"]
     decide(api, op, app, "NEEDS_INFO", reason="자격증이 흐려요.", resubmit_document_ids=[bad])
     now = api("GET", "/driver/applications/current", token)
-    assert (now["status"], now["reason"], [d["result"] for d in now["documents"]]) == ("NEEDS_INFO", "자격증이 흐려요.", ["VERIFIED", "RESUBMIT", "VERIFIED"])
+    assert (now["status"], now["reason"], [d["result"] for d in now["documents"]]) == ("NEEDS_INFO", "자격증이 흐려요.", ["VERIFIED", "VERIFIED", "RESUBMIT", "VERIFIED"])
     assert api.sql("select approval_status from drivers where driver_id = %s", me["driver_id"]) == [("NEEDS_INFO",)]
     plate, last = app["vehicle"]["plate_number"], app["application_id"]
     again = {"previous_application_id": last, "taxi_license_no": None}
     apply(api, token, 400, "REQUIRED_DOCUMENT_MISSING", **form(plate, [], **again))
-    new = docs(api, token, KINDS[1:2])
+    new = docs(api, token, KINDS[2:3])
     apply(api, token, 400, "REQUIRED_DOCUMENT_MISSING", **form(new_plate(), new, **again))
     apply(api, token, 400, "REQUIRED_DOCUMENT_MISSING", **form(plate, new, **again) | {"capacity": 3})
     second = apply(api, token, **form(plate, new, **again))
-    assert [(d["kind"], d["result"]) for d in second["documents"]] == list(zip(KINDS, ["VERIFIED", "PENDING", "VERIFIED"]))
+    assert [(d["kind"], d["result"]) for d in second["documents"]] == list(zip(KINDS, ["VERIFIED", "VERIFIED", "PENDING", "VERIFIED"]))
     assert api.sql("select approval_status from drivers where driver_id = %s", me["driver_id"]) == [("PENDING",)]
     assert api.sql("select status, reason from applications where application_id = %s", last) == [("NEEDS_INFO", "자격증이 흐려요.")]
     seen = api("GET", f"/admin/applications/{second['application_id']}", op["access_token"])
@@ -219,7 +222,7 @@ def test_rejected_needs_every_document_again(api, applied, operator):
     app, token = me["app"], me["access_token"]
     decide(api, operator(), app, "REJECTED", reason="자격이 없어요.")
     again = {"previous_application_id": app["application_id"]}
-    apply(api, token, 400, "REQUIRED_DOCUMENT_MISSING", **form(app["vehicle"]["plate_number"], docs(api, token, KINDS[:2]), **again))
+    apply(api, token, 400, "REQUIRED_DOCUMENT_MISSING", **form(app["vehicle"]["plate_number"], docs(api, token, KINDS[:3]), **again))
     apply(api, token, **form(app["vehicle"]["plate_number"], docs(api, token), **again))
 
 

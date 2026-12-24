@@ -304,7 +304,7 @@ GitHub Actions 워크플로는 **CI/CD 담당이 쓴다.** 인프라는 그 사�
 ## 8. 아직 정하지 않은 것
 
 기술 스택 결정 (2026-12-22): ① React Native(Expo 개발용 빌드) ② React + Vite, 같은 레포 `web/`, api가 `/admin`으로 서빙 ③ FastAPI ④ FastAPI WebSocket ⑦ Redis Streams ⑧ PostGIS + SQL 직접 + Alembic ⑨ 지도·장소 검색은 카카오, 길찾기·길안내는 직접 구현 ⑩ Expo 푸시 ⑪ 카카오 로그인 + 자체 JWT.
-비밀값은 Secrets Manager `nmm/app`(JWT 서명 키는 Terraform이 만들고, 카카오 REST 키·Expo 토큰은 콘솔에서 채움) → ExternalSecret `nmm-app`. 카카오 앱 ID는 platform 변수 `kakao_app_id`. 로그인·푸시·Streams·장소 검색 코드는 아직 없다(개발 단계에서 만든다). 부하 테스트(k6)는 로그인이 생기면 토큰을 받는 단계를 더해야 한다.
+비밀값은 Secrets Manager `nmm/app`(JWT 서명 키는 Terraform이 만들고, 외부 API 키는 콘솔에서 칸을 추가함) → ExternalSecret `nmm-app`(모든 칸을 대문자 이름으로). 카카오 앱 ID는 platform 변수 `kakao_app_id`. 로그인·푸시·Streams·장소 검색 코드는 아직 없다(개발 단계에서 만든다). 부하 테스트(k6)는 로그인이 생기면 토큰을 받는 단계를 더해야 한다.
 
 - [ ] ⑤ 매칭 알고리즘, ⑥ 수요 예측 방식, ⑨ 길찾기 엔진(OSRM·Valhalla)
 

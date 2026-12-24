@@ -1,8 +1,8 @@
 import { ApiError } from '@moata/shared';
 import { getDocumentAsync } from 'expo-document-picker';
 import { CameraType, launchCameraAsync, requestCameraPermissionsAsync } from 'expo-image-picker';
-import { useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useIsFocused } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
 import { api } from '../auth/api';
@@ -15,6 +15,7 @@ export type State = { application: Application | null; vehicle: Registration | n
 const MAX_BYTES = 10 * 1024 * 1024;
 
 export function useApplication() {
+  const focused = useIsFocused();
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState('');
   const load = useCallback(async () => {
@@ -29,7 +30,9 @@ export function useApplication() {
       setError(e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.');
     }
   }, []);
-  useFocusEffect(useCallback(() => void load(), [load]));
+  useEffect(() => {
+    if (focused) void load();
+  }, [focused, load]);
   return { state, error, load };
 }
 

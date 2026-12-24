@@ -64,7 +64,7 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, onLogOut
           ) : (
             <Button title="등록 신청하기" busy={submit.busy} disabled={!ready || upload.busy} onPress={send} />
           )}
-          {onLogOut ? <Button kind="plain" title="나중에 이어서 하기" disabled={submit.busy || upload.busy} onPress={onLogOut} /> : null}
+          {onLogOut ? <Button kind="plain" title="로그아웃" disabled={submit.busy || upload.busy} onPress={onLogOut} /> : null}
         </>
       }>
       {previous?.reason ? <Note title={previous.status === 'REJECTED' ? '반려된 이유' : '보완할 내용'}>{previous.reason}</Note> : null}

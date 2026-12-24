@@ -20,10 +20,10 @@ function Account() {
       await api.request('DELETE', '/driver/auth/sessions/current');
       await api.setTokens(null);
     });
-  if (state && !state.application) return <ApplicationForm {...state} onSent={load} onLogOut={logOut} />;
+  if (state && !state.application && !error) return <ApplicationForm {...state} onSent={load} onLogOut={logOut} />;
   return (
     <Screen
-      label={state?.vehicle ? '기사 계정' : '등록 심사'} title={state ? statusTitle(state) : '심사 상태'}
+      label={state?.vehicle ? '기사 계정' : '등록 심사'} title={state?.application ? statusTitle(state) : '심사 상태'}
       footer={
         <>
           <Failure>{leaving.error}</Failure>
@@ -36,7 +36,7 @@ function Account() {
           <Button kind="soft" title="다시 시도" onPress={load} />
         </>
       ) : null}
-      {state ? <ApplicationStatus {...state} onRefresh={load} /> : error ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
+      {state?.application ? <ApplicationStatus {...state} onRefresh={load} /> : error ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
     </Screen>
   );
 }

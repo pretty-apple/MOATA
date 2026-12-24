@@ -1,4 +1,4 @@
-import { Button, Failure, Note, Rows, Screen, color, fileUrl, useTask } from '@moata/shared';
+import { ApiError, Button, Failure, Note, Rows, Screen, color, fileUrl, useTask } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
@@ -27,7 +27,15 @@ function PickupGuide({ callId }: { callId: string }) {
   const router = useRouter();
   const [guide, setGuide] = useState<Guide | null>(null);
   const { busy, error, run } = useTask();
-  const load = () => run(async () => setGuide(await api.request<Guide>('GET', `/customer/calls/${callId}/pickup-guide`)));
+  const load = () =>
+    run(async () => {
+      try {
+        setGuide(await api.request<Guide>('GET', `/customer/calls/${callId}/pickup-guide`));
+      } catch (e) {
+        if (e instanceof ApiError && [403, 404, 409].includes(e.status)) setGuide(null);
+        throw e;
+      }
+    });
   useFocusEffect(useCallback(() => void load(), [callId]));
 
   return (

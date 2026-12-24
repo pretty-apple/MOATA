@@ -5,6 +5,7 @@ import { ActivityIndicator } from 'react-native';
 
 import { api } from '../../../features/auth/api';
 import { AiCall } from '../../../features/pickup/ai-call';
+import { DriverMessages } from '../../../features/pickup/driver-messages';
 
 type Guide = {
   pickup: { name: string; bay_name: string };
@@ -38,6 +39,7 @@ function PickupGuide({ callId }: { callId: string }) {
       ) : null}
       {guide ? (
         <>
+          <DriverMessages callId={callId} />
           <Rows
             items={[
               ['승차 지점', `${guide.pickup.name} ${guide.pickup.bay_name}`],

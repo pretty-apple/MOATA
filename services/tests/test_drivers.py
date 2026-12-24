@@ -175,6 +175,7 @@ def test_decision_errors(api, applied, operator):
     api.sql("update documents set owner_match = false where document_id = %s", app["documents"][0]["document_id"])
     decide(api, op, app, status=422, error="DOCUMENT_OWNER_MISMATCH")
     decide(api, op, app, "REJECTED", reason="본인 서류가 아니에요.")
+    assert api("GET", f"/admin/applications/{app['application_id']}", op["access_token"])["reason"] == "본인 서류가 아니에요."
     decide(api, op, app, status=409, error="VERSION_CONFLICT")
     decide(api, op, app, version=2, status=409, error="INVALID_APPLICATION_STATUS")
     assert api("GET", "/driver/vehicle-registrations/current", me["access_token"]) is None

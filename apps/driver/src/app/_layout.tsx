@@ -15,6 +15,9 @@ export default function Layout() {
       <StatusBar style="dark" />
       <Stack screenOptions={{ headerShown: false, title: '모아타 기사' }}>
         <Stack.Screen name="index" />
+        <Stack.Protected guard={!!tokens}>
+          <Stack.Screen name="application" />
+        </Stack.Protected>
         <Stack.Protected guard={!tokens}>
           <Stack.Screen name="signup" />
         </Stack.Protected>

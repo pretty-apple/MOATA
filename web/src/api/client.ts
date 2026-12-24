@@ -13,13 +13,13 @@ export class ApiError extends Error {
 export const hasToken = () => sessionStorage.getItem(KEY) !== null
 export const clearToken = () => sessionStorage.removeItem(KEY)
 
-export async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
+export async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown, idempotencyKey?: string): Promise<T> {
   const token = sessionStorage.getItem(KEY)
   let response: Response
   try {
     response = await fetch(`/api/v1/admin${path}`, {
       method,
-      headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+      headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(body !== undefined && { 'Content-Type': 'application/json' }), ...(idempotencyKey && { 'Idempotency-Key': idempotencyKey }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(15_000),
     })
@@ -27,6 +27,7 @@ export async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string
     throw new ApiError(0, '인터넷 연결을 확인하고 다시 시도해 주세요.')
   }
   const envelope = await response.json().catch(() => null)
+  if (response.status === 401 && token && token === sessionStorage.getItem(KEY)) window.dispatchEvent(new Event('moata-expired'))
   if (!response.ok || !envelope) throw new ApiError(response.status, envelope?.message ?? '잠시 후 다시 시도해 주세요.')
   return envelope.data
 }

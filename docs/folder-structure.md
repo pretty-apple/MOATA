@@ -53,7 +53,10 @@ services/
 ├─ fares/                 🔜 요금 분할
 ├─ places/                🔜 장소 검색, 길찾기
 ├─ notifications/         🔜 Expo 푸시
-├─ admin/                 🔜 백오피스 API
+├─ backoffice/            운영자 조회
+│  ├─ router.py           ✅ 기사 검색과 이력, 운행 상세, 작업 이력 주소
+│  ├─ schemas.py          ✅ 조회 조건
+│  └─ service.py          ✅ 조회 SQL
 │
 ├─ migrations/            ✅ Alembic
 ├─ tools/                 ✅ simulator.py, loadtest.py, create_operator.py

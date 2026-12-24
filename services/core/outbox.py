@@ -13,20 +13,34 @@ from core.redis import STREAM_EVENTS
 
 
 async def add_event(conn: AsyncConnection, type: str, scope: str, scope_id: str, data: dict,
-                    state_version: int | None = None) -> None:
+                    state_version: int | None = None, dedupe_key: str | None = None) -> None:
+    """같은 사건이 두 번 저장될 수 있으면 dedupe_key를 준다. 같은 키의 두 번째 이벤트는 저장하지 않는다."""
     await conn.execute(
-        "insert into outbox (type, scope, scope_id, state_version, data) values (%s, %s, %s, %s, %s)",
-        (type, scope, scope_id, state_version, Jsonb(data)))
+        "insert into outbox (event_type, entity_kind, entity_key, state_version, payload, dedupe_key)"
+        " values (%s, %s, %s, %s, %s, coalesce(%s, gen_random_uuid()::text)) on conflict (dedupe_key) do nothing",
+        (type, scope, scope_id, state_version, Jsonb(data), dedupe_key))
 
 
 async def publish_pending(conn: AsyncConnection, r, limit: int = 100) -> int:
-    async with conn.transaction():  # 보내다 실패하면 삭제가 취소되어 다음에 다시 보낸다
+    # shortcut: 보낸 줄을 지우지 않는다(notices가 가리킨다). 표가 커지면 notices와 함께 오래된 것부터 지운다
+    failure, sent = None, []
+    async with conn.transaction():
         cur = await conn.execute(
-            "delete from outbox where id in (select id from outbox order by id limit %s)"
-            " returning id, event_id, type, occurred_at, scope, scope_id, state_version, data", (limit,))
-        rows = sorted(await cur.fetchall(), key=lambda row: row[0])  # returning은 순서를 지켜 주지 않는다
-        for _, event_id, type, occurred_at, scope, scope_id, state_version, data in rows:
-            await r.publish(STREAM_EVENTS, json.dumps({
-                "event_id": event_id, "type": type, "occurred_at": utc_z(occurred_at), "scope": scope,
-                "scope_id": scope_id, "state_version": state_version, "data": data}, ensure_ascii=False))
-    return len(rows)
+            "select outbox_id, event_id, event_type, created_at, entity_kind, entity_key, state_version, payload"
+            " from outbox where published_at is null order by outbox_id limit %s for update", (limit,))
+        rows = await cur.fetchall()
+        for outbox_id, event_id, type, occurred_at, scope, scope_id, state_version, data in rows:
+            try:
+                await r.publish(STREAM_EVENTS, json.dumps({
+                    "event_id": event_id, "type": type, "occurred_at": utc_z(occurred_at), "scope": scope,
+                    "scope_id": scope_id, "state_version": state_version, "data": data}, ensure_ascii=False))
+            except Exception as e:  # 여기서 멈춰야 순서가 지켜진다. 시도 횟수를 저장한 뒤 다시 던진다
+                failure = e
+                await conn.execute("update outbox set attempt_count = attempt_count + 1 where outbox_id = %s", (outbox_id,))
+                break
+            sent.append(outbox_id)
+        await conn.execute(
+            "update outbox set published_at = now(), attempt_count = attempt_count + 1 where outbox_id = any(%s)", (sent,))
+    if failure:
+        raise failure
+    return len(sent)

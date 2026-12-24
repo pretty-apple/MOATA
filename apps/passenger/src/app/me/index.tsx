@@ -69,6 +69,7 @@ export default function MyInfo() {
             ]}
           />
           <Button kind="soft" title={me.phone ? '휴대폰 번호 바꾸기' : '휴대폰 번호 등록하기'} onPress={() => router.push('/me/phone')} />
+          <Button kind="soft" title="알림" onPress={() => router.push('/me/notifications')} />
           <Rows
             items={logins.map((login) => [
               `${new Date(login.issued_at).toLocaleString('ko-KR')}`,

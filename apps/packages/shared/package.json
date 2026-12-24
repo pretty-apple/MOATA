@@ -7,7 +7,9 @@
     "test": "node --test"
   },
   "peerDependencies": {
+    "expo-constants": "*",
     "expo-crypto": "*",
+    "expo-notifications": "*",
     "expo-secure-store": "*",
     "react": "*",
     "react-native": "*",

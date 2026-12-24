@@ -123,7 +123,7 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
   - 도로는 여러 길이 만나는 점과 길의 양 끝에서만 나눈다. 중간 점은 `points`에 둔다.
   - 속도(km/h)는 숫자 `maxspeed`, 없으면 motorway 80, trunk 60, primary·secondary 50, tertiary 40, residential·unclassified 30, 나머지 15. 실제 주행을 고려해 80%를 쓰고, `traffic_signals`마다 2초를 더한다.
   - `motorway`와 `junction=roundabout`은 `oneway=no`가 없으면 일방통행으로 본다. 바로 되돌아가기는 막다른 길에서만 허용한다.
-  - 양쪽 차로가 나뉜 큰길(tertiary 이상)에서 60m 안에 150도 이상 돌아 반대 차로로 가면 교차로 유턴으로 보고 60초 벌점을 준다. 예상 시간에는 더하지 않는다. 지도에 따로 그려진 유턴 연결로(`_link`)는 벌점이 없다. (2026-12-24 결정)
+  - 양쪽 차로가 나뉜 큰길(tertiary 이상)에서 60m 안에 150도 이상 돌아 반대 차로로 가면 교차로 유턴으로 보고 60초 벌점을 준다. 예상 시간에는 더하지 않는다. 지도에 따로 그려진 유턴 연결로(`_link`)와 한 도로가 그대로 굽은 곳은 벌점이 없다. (2026-12-24 결정)
   - 안쪽 길(`service`)은 목적지가 있는 단지만 들어간다. 경로가 없을 때만 단지에 들어갈 때마다 60초 벌점을 주고 다시 찾는다. 벌점은 예상 시간에 더하지 않는다.
   - `heading`과 90도 넘게 다른 도로는 출발 후보에서 뺀다. 남는 도로가 없으면 `heading`을 무시한다.
   - 첫 도로와 마지막 도로는 지나는 비율만큼만 계산한다. `deadline`을 넘으면 `TimeoutError`를 낸다.

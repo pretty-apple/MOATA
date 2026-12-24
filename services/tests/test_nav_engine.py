@@ -178,6 +178,17 @@ def test_uturn_across_divided_road_when_no_better_way(build):
     assert path.seconds == pytest.approx(200 / (40 / 3.6) + 20 / (24 / 3.6), abs=.1)
 
 
+@pytest.mark.parametrize("bend", ["c", "cd"])
+def test_sharp_bend_on_one_road_has_no_penalty(build, bend):
+    nodes = {"w": (-300, 0), "a": (0, 0), "c": (200, 0), "d": (200, 20),
+             "b": (0, 40), "y": (-300, 40), "t": (400, 0), "u": (400, 20)}
+    big = {"highway": "primary", "oneway": "yes"}
+    ways = {1: (f"wa{bend}by", big), 2: ("ab", {"maxspeed": "5"}), 3: ("yw", {}),
+            4: ("ct", {}), 5: ("du", {}), 6: ("tu", {})}
+    path = find_path(build(nodes, ways), at(-100, 0), at(-100, 40))
+    assert way_ids(build(nodes, ways), path) == [1]
+
+
 def test_uturn_link_has_no_penalty(build):
     nodes = {**DIVIDED, "g": (-50, 0), "h": (-50, 20)}
     big = {"highway": "primary", "name": "큰길", "oneway": "yes"}

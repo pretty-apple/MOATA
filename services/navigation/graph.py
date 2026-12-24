@@ -191,8 +191,10 @@ def _uturn_patterns(edges, next_edges, divided, links) -> set[tuple[int, ...]]:
                     turn = _turn_degrees(edges[start], road)
                     if turn >= UTURN_MIN_DEGREES:
                         crossing = trail[1:]
-                        if not crossing or any(edges[i].way_id not in links
-                                               for i in crossing):
+                        uses_link = crossing and all(edges[i].way_id in links
+                                                     for i in crossing)
+                        is_bend = all(edges[i].way_id == road.way_id for i in trail)
+                        if not uses_link and not is_bend:
                             patterns.add((*trail, next_id))
                         continue
                     if turn < STRAIGHT_MAX_DEGREES:

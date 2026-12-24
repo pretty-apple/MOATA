@@ -18,5 +18,5 @@ export default function ApplicationScreen() {
       </Screen>
     );
   if (first.current.application?.status === 'SUBMITTED') return <Redirect href="/" />;
-  return <ApplicationForm {...first.current} />;
+  return <ApplicationForm {...first.current} onBack={() => router.dismissTo('/')} onSent={() => router.dismissTo('/')} />;
 }

@@ -22,7 +22,13 @@
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "차를 찾지 못할 때 기사님께 내 위치를 보내려고 써요."
+        }
+      ]
     ],
     "scheme": "moata-passenger",
     "web": {

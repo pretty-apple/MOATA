@@ -24,6 +24,7 @@ export function Login() {
         <>
           <Button title="로그인" busy={busy} disabled={!number || !password} onPress={logIn} />
           <Button kind="plain" title="기사 회원가입" onPress={() => router.push('/signup')} />
+          <Button kind="plain" title="비밀번호를 잊었어요" onPress={() => router.push('/password')} />
         </>
       }>
       <Note title="기사님, 반가워요">등록된 기사 계정으로 로그인하세요. 처음이라면 기사 회원가입을 선택하세요.</Note>

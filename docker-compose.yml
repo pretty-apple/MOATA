@@ -17,6 +17,7 @@ x-app: &app
     JWT_SECRET: ${JWT_SECRET:-local-only-jwt-secret-not-for-aws-0000}
     SMS_TO_LOG: "1"
     FAKE_AI_CALL: "1"
+    FAKE_SAFE_NUMBER: "1"
     API_URL: http://api:8000/api
     WS_URL: ws://realtime:8001/ws
     LOAD_TOTAL: ${LOAD_TOTAL:-50000}

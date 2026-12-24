@@ -20,14 +20,19 @@ from drivers import files  # noqa: E402
 PASSWORD = "moata-demo-1234"
 OPERATOR = "demo-admin"
 POINT = "SRID=4326;POINT(127.0731 37.5154)"
-KINDS = ("DRIVER_LICENSE", "TAXI_LICENSE", "VEHICLE_REGISTRATION")
+KINDS = ("DRIVER_LICENSE", "DRIVER_PHOTO", "TAXI_LICENSE", "VEHICLE_REGISTRATION")
+
+
+def color(x: int, y: int) -> bytes:
+    is_person = (x - 120) ** 2 + (y - 95) ** 2 < 45 ** 2 or ((x - 120) / 85) ** 2 + ((y - 240) / 85) ** 2 < 1
+    return b"\x1f\x5f\xa8" if is_person else b"\xcf\xe0\xf5"
 
 
 def picture() -> bytes:
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    size = struct.pack(">IIBBBBB", 320, 200, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", size) + chunk(b"IDAT", zlib.compress((b"\0" + b"\x8f\xb0\xff" * 320) * 200)) + chunk(b"IEND", b"")
+    size = struct.pack(">IIBBBBB", 240, 240, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", size) + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + b"".join(color(x, y) for x in range(240)) for y in range(240)))) + chunk(b"IEND", b"")
 
 
 def create(conn: psycopg.Connection) -> dict:
@@ -64,6 +69,9 @@ def create(conn: psycopg.Connection) -> dict:
         registration = add("registrations", vehicle_id=vehicle, application_id=application, plate=car["plate_number"], taxi_type="MEDIUM", capacity=4,
                            valid_from=now - timedelta(days=3))
 
+        add("documents", driver_id=driver, application_id=application, kind="DRIVER_PHOTO", result="VERIFIED",
+            storage_ref=asyncio.run(files.save(driver, picture())))
+
         def ride(at: datetime, status: str, rider: str, **shift_columns) -> dict:
             shift = add("shifts", driver_id=driver, vehicle_id=vehicle, registration_id=registration, online_at=at, **shift_columns)
             proposal = add("proposals", shift_id=shift, pickup_at=at, expires_at=at, status="CONFIRMED", route_plan="{}", entrance="동문")
@@ -85,7 +93,7 @@ def create(conn: psycopg.Connection) -> dict:
             joined = add("trip_parties", trip_id=trip, accepted_proposal_id=proposal, call_id=call, pin_ref=pin_ref, current_rep_id=participants[0])
             for participant in participants:
                 add("trip_passengers", trip_party_id=joined, participant_id=participant, pickup_stop_id=stop, status=rider)
-            return {"proposal": proposal, "call_id": call, "trip_id": trip, "participant_ids": participants, "pin": boarding_pin(pin_ref)}
+            return {"proposal": proposal, "call_id": call, "trip_id": trip, "joined": joined, "participant_ids": participants, "pin": boarding_pin(pin_ref)}
 
         yesterday = now - timedelta(days=1)
         past = ride(yesterday, "COMPLETED", "ALIGHTED", duty_status="OFFLINE", offline_at=yesterday + timedelta(hours=1))
@@ -93,6 +101,20 @@ def create(conn: psycopg.Connection) -> dict:
         zone = add("zones", event_venue_id=add("event_venues", name="잠실종합운동장"), name="동문 승차장", location=POINT, status="OPEN", sign_text="동문 파란 안내판")
         add("reservations", bay_id=add("bays", zone_id=zone, bay_no="3", status="OPEN"), proposal_id=current.pop("proposal"), start_at=now,
             end_at=now + timedelta(hours=1), expires_at=now + timedelta(hours=1), seat_count=2, status="RESERVED")
+        add("zone_metrics", zone_id=zone, bucket_at=now - timedelta(minutes=1), waiting=12, inbound=4, occupied_bays=0, boarded=9)
+        for minutes, waiting in ((5, 10), (10, 7)):
+            add("forecasts", zone_id=zone, as_of=now, horizon_min=minutes, model_ver="demo", waiting_est=waiting, wait_min=waiting / 2, capacity_left_est=3)
+
+        def passenger(joined: str) -> str:
+            return conn.execute("select ride_id from trip_passengers where trip_party_id = %s and participant_id in"
+                                " (select participant_id from party_members where member_id = %s)", (joined, members[0])).fetchone()[0]
+        share_token = uuid.uuid4().hex
+        add("share_links", ride_id=passenger(current.pop("joined")), expires_at=now + timedelta(hours=3), scope=["MY_LOCATION", "VEHICLE"], link_ref=share_token)
+        order = add("orders", trip_party_id=past["joined"], policy_id=policy, base_fare=15000, final_fare=15000, status="BILLED", billed_at=yesterday)
+        share = add("order_shares", order_id=order, ride_id=passenger(past["joined"]), amount=7500, effective_amount=7500, basis="{}")
+        payment = add("payments", order_id=order, share_id=share, attempt_no=1, amount=7500, method="CARD", status="APPROVED", approved_at=yesterday,
+                      payment_type="INITIAL", idempotency_key=uuid.uuid4().hex)
+        add("payment_tasks", payment_id=payment, kind="REFUND", amount=7500, requested_by_type="CUSTOMER", reason="가짜 환불 요청", request_key=uuid.uuid4().hex)
         case = add("cases", member_id=members[0], kind="REPORT", category="DRIVING", original="가짜 신고예요. 급하게 출발했어요.")
         add("case_links", case_id=case, driver_id=driver, trip_id=past["trip_id"], relation="SUBJECT")
 
@@ -110,11 +132,13 @@ def create(conn: psycopg.Connection) -> dict:
                       request_data=Jsonb({**car, "plate_number": f"서울 98바 {n:04}", "taxi_license_no": f"서울-{n:02}-0002"}))
         for kind in KINDS:
             add("documents", driver_id=applicant, application_id=waiting, kind=kind, storage_ref=asyncio.run(files.save(applicant, picture())))
-    return {"login_id": f"demo{n}_1", "driver_phone": phone, "driver_id": driver, "application_id": waiting, **current}
+    return {"login_id": f"demo{n}_1", "driver_phone": phone, "driver_id": driver, "application_id": waiting, "zone_id": zone, "payment_id": payment,
+            "share_token": share_token, **current}
 
 
 if __name__ == "__main__":
-    is_local_db = conninfo_to_dict(database_url()).get("host") in ("postgres", "localhost", "127.0.0.1")
+    target = conninfo_to_dict(database_url())
+    is_local_db = target.get("host") in ("postgres", "localhost", "127.0.0.1") and not (target.get("hostaddr") or os.getenv("PGHOSTADDR"))
     if os.getenv("SMS_TO_LOG") != "1" or os.getenv("DOCUMENTS_BUCKET") or not is_local_db:
         sys.exit("로컬에서만 쓸 수 있어요: docker compose exec api python tools/demo.py")
     with psycopg.connect(database_url()) as connection:
@@ -127,4 +151,5 @@ if __name__ == "__main__":
   로그인한 탭에서 이 주소를 열어요
   http://localhost:8082/calls/{made['call_id']}?tripId={made['trip_id']}&participantIds={','.join(made['participant_ids'])}
   PIN {made['pin']}
-운영자 웹 http://localhost:8000/admin/   계정 {OPERATOR}""")
+운영자 웹 http://localhost:8000/admin/   계정 {OPERATOR}
+보호자 공유 http://localhost:8000/admin/share.html#{made['share_token']}""")

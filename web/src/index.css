@@ -60,6 +60,12 @@ li { padding: 6px 0; }
 dl { margin: 0; }
 dl div { display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.documents { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
+.documents li, .documents a { display: grid; gap: 8px; align-content: start; }
+.documents img { width: 100%; height: 160px; object-fit: contain; border: 1px solid var(--line); border-radius: 10px; background: #f0f4fa; }
+.documents img[hidden] { display: none; }
+.reasons { display: flex; flex-wrap: wrap; gap: 8px; }
+.reasons button { font-size: 14px; }
 textarea { padding: 10px 14px; border: 1px solid #cbd7e7; border-radius: 10px; font: inherit; font-size: 16px; color: var(--ink); }
 .decision { display: grid; gap: 16px; }
 fieldset { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }

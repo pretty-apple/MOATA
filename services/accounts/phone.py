@@ -85,7 +85,7 @@ async def send_code(phone: str, purpose: str, member_id: str | None, ip: str) ->
         p.expire(f"sms:code:{verification_id}", CODE_SECONDS)
         await p.execute()
     try:
-        await send_sms(phone, f"[모아타] 인증번호 {code}")
+        await send_sms(phone, f"[모아타] 인증번호 {code}\n타인에게 절대 알려주지 마세요.")
     except ApiError:
         await forget(f"sms:wait:{phone}", f"sms:code:{verification_id}")
         raise
@@ -120,6 +120,11 @@ async def save_verification(conn: AsyncConnection, verification_id: str, member_
     await conn.execute(
         "insert into verifications (verification_id, member_id, verification_type, provider, result, verified_at)"
         " values (%s, %s, 'SMS', 'SOLAPI', 'VERIFIED', now())", (verification_id, member_id))
+
+
+async def use_up_proof(proof: str) -> None:
+    if not await r.delete(f"sms:proof:{proof}"):
+        raise invalid_proof()
 
 
 async def drop_proof(proof: str) -> None:

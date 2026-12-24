@@ -25,6 +25,7 @@ export default function Layout() {
         <Stack.Protected guard={!tokens}>
           <Stack.Screen name="kakao" />
           <Stack.Screen name="link" />
+          <Stack.Screen name="recover" />
           <Stack.Screen name="signup/index" />
           <Stack.Screen name="signup/profile" />
           <Stack.Screen name="signup/phone" />

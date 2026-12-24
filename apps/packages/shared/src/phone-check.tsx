@@ -1,13 +1,14 @@
-import { ApiError, Button, Failure, Field, Note, Theme, color, useTask } from '@moata/shared';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { api } from './api';
+import { ApiError, type Api } from './api';
 import { digits, phoneInput } from './format';
+import { useTask } from './hooks';
+import { Button, Failure, Field, Note, Theme, color } from './ui';
 
 type Sent = { id: string; phone: string; expiresAt: number; resendAt: number };
 
-export function usePhoneCheck(purpose: 'SIGNUP' | 'PHONE_CHANGE', initialPhone = '') {
+export function usePhoneCheck(api: Api, purpose: 'SIGNUP' | 'PHONE_CHANGE' | 'PASSWORD_RESET', initialPhone = '') {
   const [phone, setPhone] = useState(phoneInput(initialPhone));
   const [code, setCode] = useState('');
   const [sent, setSent] = useState<Sent | null>(null);
@@ -25,7 +26,7 @@ export function usePhoneCheck(purpose: 'SIGNUP' | 'PHONE_CHANGE', initialPhone =
     sending.run(async () => {
       const number = digits(phone);
       const data = await api.request<{ verification_id: string; expires_in_seconds: number; resend_after_seconds: number }>(
-        'POST', '/customer/phone-verifications', { auth: purpose !== 'SIGNUP', body: { phone: number, purpose } });
+        'POST', '/customer/phone-verifications', { auth: purpose === 'PHONE_CHANGE', body: { phone: number, purpose } });
       proved.current = null;
       setCode('');
       setNow(Date.now());

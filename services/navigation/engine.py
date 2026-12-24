@@ -1,0 +1,194 @@
+import heapq
+import math
+import time
+from dataclasses import dataclass
+
+from navigation.graph import (
+    METERS_PER_DEGREE, Edge, Graph, LatLng, cell_of, distance_meters)
+
+MAX_SNAP_METERS = 300
+SERVICE_ENTRY_PENALTY_SECONDS = 60
+
+
+@dataclass(frozen=True)
+class Path:
+    meters: float
+    seconds: float
+    points: list[LatLng]
+    edge_ids: list[int]
+
+
+def find_path(graph: Graph, origin: LatLng, destination: LatLng,
+              heading: int | None = None,
+              deadline: float | None = None) -> Path | None:
+    starts, ends = _snap_both(graph, origin, destination, heading, deadline)
+    if not starts or not ends:
+        return None
+    found = (_search(graph, starts, ends, None, deadline)
+             or _search(graph, starts, ends, SERVICE_ENTRY_PENALTY_SECONDS, deadline))
+    return found and _make_path(graph, found, starts[found[0]], ends[found[-1]])
+
+
+def _check_deadline(deadline: float | None) -> None:
+    if deadline is not None and time.monotonic() > deadline:
+        raise TimeoutError("길찾기 시간이 초과됐다")
+
+
+def _snap_both(graph: Graph, origin: LatLng, destination: LatLng,
+               heading: int | None, deadline: float | None):
+    one_way_ends = graph.leads_in | graph.leads_out
+    starts = _snap(graph, origin, one_way_ends, heading, deadline)
+    ends = _snap(graph, destination, one_way_ends, None, deadline)
+    if _connects_outside_main(graph, starts, ends):
+        return starts, ends
+    return (_snap(graph, origin, graph.leads_in, heading, deadline),
+            _snap(graph, destination, graph.leads_out, None, deadline))
+
+
+def _connects_outside_main(graph: Graph, starts: dict[int, float],
+                           ends: dict[int, float]) -> bool:
+    if any(ends.get(edge_id, -1) >= fraction for edge_id, fraction in starts.items()):
+        return True
+    stack = [edge_id for edge_id in starts if edge_id not in graph.main]
+    seen: set[int] = set()
+    while stack:
+        for next_id in graph.next_edges[stack.pop()]:
+            if next_id in ends:
+                return True
+            if next_id not in seen and next_id not in graph.main:
+                seen.add(next_id)
+                stack.append(next_id)
+    return False
+
+
+def _snap(graph: Graph, point: LatLng, extra: set[int], heading: int | None,
+          deadline: float | None) -> dict[int, float]:
+    _check_deadline(deadline)
+    row, col = cell_of(point)
+    nearby = {edge_id for r in (row - 1, row, row + 1) for c in (col - 1, col, col + 1)
+              for edge_id in graph.cells.get((r, c), ())}
+    found = []
+    for edge_id in nearby:
+        _check_deadline(deadline)
+        if edge_id not in graph.main and edge_id not in extra:
+            continue
+        meters, fraction, bearing = _project(graph.edges[edge_id], point)
+        if meters <= MAX_SNAP_METERS:
+            found.append((meters, edge_id, fraction, bearing))
+    if heading is not None:
+        found = [f for f in found
+                 if abs((f[3] - heading + 180) % 360 - 180) <= 90] or found
+    if not found:
+        return {}
+    nearest = min(found)[0]
+    return {edge_id: fraction for meters, edge_id, fraction, _ in found
+            if meters <= nearest + 0.01}
+
+
+def _project(edge: Edge, point: LatLng) -> tuple[float, float, float]:
+    lng_scale = METERS_PER_DEGREE * math.cos(math.radians(point[0]))
+    local = [((lng - point[1]) * lng_scale, (lat - point[0]) * METERS_PER_DEGREE)
+             for lat, lng in edge.points]
+    best = (math.inf, 0.0, 0.0)
+    along = 0.0
+    for (x, y), (x2, y2) in zip(local, local[1:]):
+        dx, dy = x2 - x, y2 - y
+        length = math.hypot(dx, dy)
+        if length == 0:
+            continue
+        ratio = min(1.0, max(0.0, -(x * dx + y * dy) / length**2))
+        meters = math.hypot(x + dx * ratio, y + dy * ratio)
+        if meters < best[0]:
+            best = meters, along + length * ratio, math.degrees(math.atan2(dx, dy))
+        along += length
+    return best[0], best[1] / along if along else 0.0, best[2]
+
+
+def _search(graph: Graph, starts: dict[int, float], ends: dict[int, float],
+            entry_penalty: float | None, deadline: float | None) -> list[int] | None:
+    edges, next_edges = graph.edges, graph.next_edges
+    end_areas = {edges[i].service_area for i in ends}
+    best: dict[int, float] = {}
+    came_from: dict[int, tuple[int, bool]] = {}
+    done: set[int] = set()
+    queue: list[tuple[float, int, int, bool]] = []
+    ENTER, ARRIVE = 0, 1
+
+    def leave(edge_id: int, cost: float, is_start: bool) -> None:
+        area = edges[edge_id].service_area
+        for next_id in next_edges[edge_id]:
+            next_cost = cost
+            next_area = edges[next_id].service_area
+            if next_area is not None and next_area != area:
+                if entry_penalty is not None:
+                    next_cost += entry_penalty
+                elif next_area not in end_areas:
+                    continue
+            if next_cost < best.get(next_id, math.inf):
+                best[next_id] = next_cost
+                came_from[next_id] = edge_id, is_start
+                heapq.heappush(queue, (next_cost, ENTER, next_id, False))
+
+    for edge_id, fraction in starts.items():
+        seconds = edges[edge_id].seconds
+        if ends.get(edge_id, -1) >= fraction:
+            cost = (ends[edge_id] - fraction) * seconds
+            heapq.heappush(queue, (cost, ARRIVE, edge_id, True))
+        leave(edge_id, (1 - fraction) * seconds, True)
+
+    pops = 0
+    while queue:
+        if pops % 1024 == 0:
+            _check_deadline(deadline)
+        pops += 1
+        cost, kind, edge_id, is_start = heapq.heappop(queue)
+        if kind == ARRIVE:
+            route = [edge_id]
+            while not is_start:
+                edge_id, is_start = came_from[edge_id]
+                route.append(edge_id)
+            return route[::-1]
+        if edge_id in done:
+            continue
+        done.add(edge_id)
+        seconds = edges[edge_id].seconds
+        if edge_id in ends:
+            arrival = cost + ends[edge_id] * seconds
+            heapq.heappush(queue, (arrival, ARRIVE, edge_id, False))
+        leave(edge_id, cost + seconds, False)
+    return None
+
+
+def _make_path(graph: Graph, edge_ids: list[int], start: float, end: float) -> Path:
+    meters = seconds = 0.0
+    points: list[LatLng] = []
+    last = len(edge_ids) - 1
+    for i, edge_id in enumerate(edge_ids):
+        edge = graph.edges[edge_id]
+        begin = start if i == 0 else 0.0
+        finish = end if i == last else 1.0
+        meters += edge.meters * (finish - begin)
+        seconds += edge.seconds * (finish - begin)
+        piece = _cut(edge, begin, finish)
+        points += piece[1:] if points and points[-1] == piece[0] else piece
+    return Path(meters, seconds, points, edge_ids)
+
+
+def _cut(edge: Edge, begin: float, finish: float) -> list[LatLng]:
+    if begin == 0 and finish == 1:
+        return list(edge.points)
+    marks = [0.0]
+    for a, b in zip(edge.points, edge.points[1:]):
+        marks.append(marks[-1] + distance_meters(a, b))
+    low, high = begin * marks[-1], finish * marks[-1]
+
+    def point_at(mark: float) -> LatLng:
+        for i in range(1, len(marks)):
+            if mark <= marks[i] and marks[i] > marks[i - 1]:
+                ratio = (mark - marks[i - 1]) / (marks[i] - marks[i - 1])
+                a, b = edge.points[i - 1], edge.points[i]
+                return a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio
+        return edge.points[-1]
+
+    inside = [p for p, m in zip(edge.points, marks) if low < m < high]
+    return [point_at(low), *inside, point_at(high)]

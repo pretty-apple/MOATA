@@ -1,12 +1,15 @@
 """배차 후보 선택 시험. DB·Redis 없이 unittest만으로도 돈다."""
 
 import copy
+import itertools
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -1189,12 +1192,311 @@ class ReproducibilityTest(SelectionCase):
             first[key], second[key] = second[key], first[key]
         self.assert_selected((result, state), ("K7", "V2", "A-2"))
 
+    def assert_both(self, inputs, *rows):
+        """운영 함수와 기준 함수가 같은 배정을 고른다."""
+        self.assertEqual(selected_rows(select(*inputs)), list(rows))
+        self.assertEqual(exhaustive_best(*inputs), list(rows))
+
+    def test_matches_exhaustive_search(self):
+        """작은 무작위 입력을 가능한 모든 배정과 비교한다."""
+        rng = random.Random(2)
+        sizes = Counter()
+        for number in range(400):
+            inputs = self._random_inputs(rng)
+            expected = exhaustive_best(*inputs)
+            sizes[len(expected)] += 1
+            with self.subTest(number=number):
+                selection = select(*inputs)
+                self.assertEqual(selected_rows(selection), expected)
+                self.assertEqual(
+                    selection["action"] == "PREPARE_PROPOSAL", bool(expected)
+                )
+        # 배정 없음, 한 조, 두 조가 모두 충분히 섞였는지 본다.
+        for count in (0, 1, 2):
+            self.assertGreater(sizes[count], 40, sizes)
+
+    def test_reference_uses_the_earlier_wait_limit(self):
+        for owner in ("latest", "request"):
+            with self.subTest(owner):
+                result, state = contest()
+                rows = {
+                    "latest": state["latest_calls"],
+                    "request": state["request"]["calls"],
+                }[owner]
+                rows[3]["wait_limit_at"] = at("13:17:30")
+                self.assert_both((result, state), ("KB", "V1", "B-1"))
+                rows[3]["wait_limit_at"] = at("13:04:02")
+                self.assert_both((result, state), ("KA", "V1", "B-1"))
+
+    def test_reference_joins_latest_calls_by_id(self):
+        """최신 상태가 어긋난 호출의 후보만 빠지고 다른 후보는 남는다."""
+        ka, kb = ("KA", "V1", "B-1"), ("KB", "V1", "B-1")
+
+        def add_unreferenced(rows):
+            rows.append({**rows[0], "call_id": "C-99"})
+
+        for name, change, expected in (
+            ("unchanged", lambda rows: None, ka),
+            ("missing", lambda rows: rows.pop(0), kb),
+            ("unreferenced", add_unreferenced, ka),
+            ("canceled", lambda rows: rows[0].update(status="CANCELED"), kb),
+            ("version", lambda rows: rows[0].update(version=2), kb),
+            ("route", lambda rows: rows[0].update(party_route_version=2), kb),
+        ):
+            with self.subTest(name):
+                result, state = contest()
+                change(state["latest_calls"])
+                self.assert_both((result, state), expected)
+
+    def test_reference_checks_every_resource_condition(self):
+        chosen = ("K7", "V1", "B-3")
+        for kind, values, is_usable in (
+            ("vehicles", {"eligible": False}, False),
+            ("vehicles", {"taxi_type": "LARGE"}, False),
+            ("vehicles", {"free_seats": 2}, False),
+            ("vehicles", {"pickup_point_id": "POINT-02"}, False),
+            ("vehicles", {"eta": PICKUP_AT}, True),
+            ("vehicles", {"eta": at("13:15:01")}, False),
+            ("bays", {"available": False}, False),
+            ("bays", {"pickup_point_id": "POINT-02"}, False),
+            ("bays", {"free_from": at("13:15:01")}, False),
+            ("bays", {"free_until": at("13:16:00")}, True),
+            ("bays", {"free_until": at("13:15:59")}, False),
+        ):
+            with self.subTest(kind=kind, **values):
+                result, state = normal()
+                state[kind] = [{**state[kind][0], **values}]
+                self.assert_both((result, state), *([chosen] if is_usable else []))
+
+    def test_reference_checks_arrival_for_each_pickup(self):
+        # V2는 KB의 승차보다 1초 늦다. KA는 15초 뒤에 타므로 V2를 쓸 수 있다.
+        early, late = "13:17:00", "13:18:00"
+        result, state = contest(
+            wait_limits=(early, early, late, late),
+            pickups=(at("13:15:15"), PICKUP_AT),
+        )
+        state["vehicles"] = [make_vehicle("V1"), make_vehicle("V2", eta="13:15:01")]
+        state["bays"] = [
+            {**make_bay(bay_id), "free_until": at("13:17:00")}
+            for bay_id in ("B-1", "B-2")
+        ]
+        self.assert_both((result, state), ("KA", "V2", "B-1"), ("KB", "V1", "B-2"))
+
+    def test_call_and_participant_ids_may_be_equal(self):
+        """ID는 종류가 다르면 문자열이 같아도 서로 다른 대상이다."""
+        inputs = json.loads(json.dumps(normal()).replace('"C-1042-P1"', '"C-1042"'))
+        self.assertEqual(inputs[1]["request"]["party_snapshots"][0]["rep_id"], "C-1042")
+        self.assert_both(inputs, ("K7", "V1", "B-3"))
+
+    @staticmethod
+    def _random_inputs(rng):
+        points = tuple(POINT_ZONES)
+        calls = [
+            make_call(
+                f"C-{n}",
+                [
+                    rng.choice(["STOP-1", "STOP-2", "STOP-3"])
+                    for _ in range(rng.choice([1, 1, 2]))
+                ],
+                f"13:03:{rng.randint(10, 14)}",
+                f"13:18:{rng.randint(10, 12)}",
+                points,
+                5000,
+                at(f"13:15:{rng.choice(['00', '00', '15'])}"),
+            )
+            for n in range(5)
+        ]
+        pickups = {
+            call["call_id"]: call["pickup_candidates"][0]["boarding_window"]["from"]
+            for call, _ in calls
+        }
+        is_shared = rng.random() < 0.5
+        if is_shared:  # 서로 다른 일행 C-0과 C-1에 같은 사람이 들어간다.
+            first, second = calls[0][1], calls[1][1]
+            second["rep_id"] = first["rep_id"]
+            second["participants"][0]["participant_id"] = first["rep_id"]
+        stops = {
+            call["call_id"]: {p["dropoff_id"] for p in party["participants"]}
+            for call, party in calls
+        }
+        size = {call["call_id"]: party["headcount"] for call, party in calls}
+        options = [
+            (pair, point)
+            for pair in itertools.combinations(sorted(size), 2)
+            for point in points
+            if size[pair[0]] + size[pair[1]] <= 3
+            and not (is_shared and pair == ("C-0", "C-1"))
+        ]
+        chosen = rng.sample(options, min(6, len(options)))
+        candidates = [
+            make_candidate(
+                calls,
+                f"K{n}",
+                pair,
+                point,
+                rng.sample(
+                    sorted(stops[pair[0]] | stops[pair[1]]),
+                    len(stops[pair[0]] | stops[pair[1]]),
+                ),
+                max(pickups[call_id] for call_id in pair),
+            )
+            for n, (pair, point) in enumerate(chosen)
+        ]
+        # 경계의 1초 앞뒤, 부적격, 닫힌 칸을 섞는다.
+        vehicles = [
+            {
+                **make_vehicle(
+                    f"V{n}",
+                    rng.choice(points),
+                    rng.choice([2, 3, 3]),
+                    rng.choice(
+                        ["13:14:10", "13:14:11", "13:15:00", "13:15:01", "13:15:16"]
+                    ),
+                ),
+                "eligible": rng.random() < 0.9,
+                "taxi_type": rng.choice(["MEDIUM"] * 9 + ["LARGE"]),
+            }
+            for n in range(5)
+        ]
+        bays = [
+            {
+                **make_bay(f"B{n}", rng.choice(points)),
+                "available": rng.random() < 0.9,
+                "free_from": at(rng.choice(["13:14:00", "13:15:00", "13:15:01"])),
+                "free_until": at(rng.choice(["13:15:59", "13:16:00", "13:17:00"])),
+            }
+            for n in range(5)
+        ]
+        result, state = make_inputs(calls, candidates, vehicles, bays)
+        state["required_stop_seconds"] = rng.choice([45, 60])
+        for latest in state["latest_calls"]:  # 앞당김, 늦춤, 드물게 만료
+            latest["wait_limit_at"] = at(
+                rng.choice(
+                    ["13:17:30", "13:18:10", "13:18:11", "13:19:00"] * 4 + ["13:04:02"]
+                )
+            )
+        latest = rng.choice(state["latest_calls"])
+        change = rng.choice(["none"] * 6 + ["missing", "status", "version", "route"])
+        if change == "missing":
+            state["latest_calls"].remove(latest)
+        elif change == "status":
+            latest["status"] = "CANCELED"
+        elif change == "version":
+            latest["version"] += 1
+        elif change == "route":
+            latest["party_route_version"] += 1
+        if rng.random() < 0.3:  # 원 요청에 없는 호출
+            state["latest_calls"].append({**latest, "call_id": "C-99"})
+        return result, state
+
 
 def selected_rows(selection):
     return [
         (row["candidate_id"], row["vehicle_id"], row["bay_id"])
         for row in selection["selected"]
     ]
+
+
+def exhaustive_best(result, state):
+    """설계 3.2절을 그대로 옮긴 느린 기준 구현.
+
+    호출의 최신 상태·버전·마감과 차량·칸 조건은 직접 확인한다.
+    나머지는 이미 유효한 입력으로 가정한다. 입력 형식, 작업 ID·명세·비용 버전과
+    수신 시각, A 결과의 참조, 일행의 버전·준비 시각·자격·인원, 제외 쌍, 공통 지점과
+    승차 시각, 경로와 우회 한도가 여기에 든다. 고른 배정만 돌려주고 동작은 판정하지 않는다.
+    """
+
+    def seconds(text):
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+
+    calls = {c["call_id"]: c for c in state["request"]["calls"]}
+    latest_calls = {c["call_id"]: c for c in state["latest_calls"]}
+    # 최신 상태가 원 요청과 맞는 호출만 남긴다. 마감은 둘 중 이른 쪽이다.
+    wait_limits = {}
+    for call_id, call in calls.items():
+        latest = latest_calls.get(call_id)
+        if (
+            latest is not None
+            and latest["status"] == "REQUESTED"
+            and latest["version"] == call["version"]
+            and latest["party_route_version"] == call["party_route_version"]
+        ):
+            wait_limits[call_id] = min(
+                seconds(call["wait_limit_at"]), seconds(latest["wait_limit_at"])
+            )
+
+    def is_waiting(candidate):
+        return all(
+            ref["call_id"] in wait_limits
+            and seconds(state["now"]) < wait_limits[ref["call_id"]]
+            for ref in candidate["calls"]
+        )
+
+    def can_board(candidate, vehicle):
+        return (
+            vehicle["pickup_point_id"] == candidate["pickup_point_id"]
+            and vehicle["eligible"]
+            and vehicle["taxi_type"] == "MEDIUM"
+            and vehicle["free_seats"] >= candidate["seat_count"]
+            and seconds(vehicle["eta"]) <= seconds(candidate["route_plan"]["pickup_at"])
+        )
+
+    def can_stop(candidate, bay):
+        start = seconds(candidate["route_plan"]["pickup_at"])
+        return (
+            bay["pickup_point_id"] == candidate["pickup_point_id"]
+            and bay["available"]
+            and seconds(bay["free_from"]) <= start
+            and start + state["required_stop_seconds"] <= seconds(bay["free_until"])
+        )
+
+    def rank(candidate):
+        pair = sorted(ref["call_id"] for ref in candidate["calls"])
+        plan = candidate["route_plan"]
+        asked = sorted(seconds(calls[c]["requested_at"]) for c in pair)
+        return (
+            -candidate["seat_count"],
+            min(wait_limits[c] for c in pair),
+            max(t["detour_seconds"] for t in plan["passenger_times"]),
+            sum(seconds(plan["pickup_at"]) - a for a in asked),
+            asked,
+            pair,
+            candidate["pickup_point_id"],
+        )
+
+    ordered = sorted(filter(is_waiting, result["candidates"]), key=rank)
+    best = None
+    for count in range(1, len(ordered) + 1):
+        for group in itertools.combinations(ordered, count):
+            used = [("call", ref["call_id"]) for c in group for ref in c["calls"]]
+            used += [
+                ("participant", row["participant_id"])
+                for c in group
+                for row in c["route_plan"]["passenger_times"]
+            ]
+            if len(set(used)) < len(used):
+                continue
+            for vehicles in itertools.permutations(state["vehicles"], count):
+                if not all(map(can_board, group, vehicles)):
+                    continue
+                for bays in itertools.permutations(state["bays"], count):
+                    if not all(map(can_stop, group, bays)):
+                        continue
+                    key = (
+                        -sum(c["seat_count"] for c in group),
+                        [rank(c) for c in group],
+                        [
+                            (v["eta"], v["vehicle_id"], b["bay_id"])
+                            for v, b in zip(vehicles, bays)
+                        ],
+                    )
+                    rows = [
+                        (c["candidate_id"], v["vehicle_id"], b["bay_id"])
+                        for c, v, b in zip(group, vehicles, bays)
+                    ]
+                    if best is None or key < best[0]:
+                        best = key, rows
+    return best[1] if best else []
 
 
 class CommandTest(unittest.TestCase):

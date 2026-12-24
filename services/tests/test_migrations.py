@@ -19,15 +19,15 @@ def test_upgrade_downgrade_upgrade(monkeypatch):
         conn.execute(f"create database {name}")
     url = base.rsplit("/", 1)[0] + "/" + name
     monkeypatch.setenv("DATABASE_URL", url)
-    cfg = Config(str(Path(__file__).parent / "alembic.ini"))
+    cfg = Config(str(Path(__file__).parents[1] / "alembic.ini"))
     try:
         command.upgrade(cfg, "head")
         with psycopg.connect(url) as conn:
-            conn.execute("insert into trips (group_id, members, pickup) values ('g1', '{a,b}', 'SRID=4326;POINT(127.07 37.51)')")
+            conn.execute("insert into confirmed_groups (group_id, members, pickup) values ('g1', '{a,b}', 'SRID=4326;POINT(127.07 37.51)')")
         command.downgrade(cfg, "base")
         command.upgrade(cfg, "head")  # 내린 뒤 다시 올라가야 한다
         with psycopg.connect(url) as conn:
-            assert conn.execute("select count(*) from trips").fetchone() == (0,)
+            assert conn.execute("select count(*) from confirmed_groups").fetchone() == (0,)
     finally:
         with psycopg.connect(base, autocommit=True) as conn:
             conn.execute(f"drop database {name} with (force)")

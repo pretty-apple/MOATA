@@ -13,7 +13,24 @@ docker compose down                                        # 끄기 (데이터 �
 ```
 
 - API 문서: http://localhost:8000/docs
+- 관리자 웹: http://localhost:8000/admin/ ([web/README.md](web/README.md))
 - 실시간: ws://localhost:8001/ws
+
+## `/api/v1` API를 만들 때
+
+노션 API 명세서의 공통 규칙은 `services/core/`에 있다. 쓰는 법은 각 파일 맨 위에 적었다. 기능별 폴더를 만드는 법은 [docs/folder-structure.md](docs/folder-structure.md)에 있다.
+
+| 필요한 것 | 쓰는 것 |
+|---|---|
+| 주소 | `APIRouter(prefix="/api/v1/customer/...")`. 접두사는 `include_router`가 아니라 여기에 적는다 (지표에 전체 주소가 남게) |
+| 응답·오류 형식 | `core/http.py`의 `ok(...)`, `ApiError(409, "코드", "메시지")` |
+| 로그인한 사용자 | `core/auth.py`의 `user: Customer`, `Driver`, `Admin` |
+| 중복 요청 방지 (`Idempotency-Key`) | `core/idempotency.py`의 `once(...)` |
+| 놓치면 안 되는 이벤트 | 저장하는 트랜잭션 안에서 `core/outbox.py`의 `add_event(...)`. `worker_outbox.py`가 Redis `events:v1`로 보낸다 |
+| 앱별 WebSocket | `/api/v1/customer/stream`, `/api/v1/driver/stream`. 토큰 확인까지만 있고 이벤트 전달은 아직 없다 |
+| 서류 파일 | AWS의 비공개 버킷(환경 변수 `DOCUMENTS_BUCKET`). `api`만 올리고 읽을 수 있다. 업로드 코드와 라이브러리(`boto3`, `python-multipart`)는 그 API를 만들 때 넣는다 |
+
+`/api/requests`, `/api/groups/...`, `/ws`는 처음 만든 시험용이다. `/ws`는 로그인 없이 모든 이벤트를 모두에게 보내므로 실제 사용자 정보를 싣지 않는다.
 
 ## 한 바퀴 흐름
 
@@ -24,7 +41,7 @@ simulator ─POST /api/requests─▶ api ─▶ Redis 대기 풀(GEO)
                                        │ SET hold:{id} NX EX 60  (임시 확보)
                                        ▼
                     Redis Pub/Sub "events" ─▶ realtime ─WebSocket─▶ simulator
-simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres trips (확정)
+simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres confirmed_groups (확정)
 ```
 
 확정이 60초 안에 안 오면 hold 키가 사라지고, 그 사람은 대기 풀에 남아 있어 다음 차례에 다시 묶인다.
@@ -33,17 +50,19 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres trips (확�
 
 | v3 상자 | 여기 | 상태 |
 |---|---|---|
-| API 서버 (FastAPI) | `services/api.py` | 신청·확정만 |
-| 실시간 서버 (WebSocket) | `services/realtime.py` | 모든 이벤트를 모두에게 보냄 |
-| 혼잡 예측 워커 | `services/worker_predict.py` | 현재 대기 인원을 그대로 씀 (모델 자리만) |
-| 동승 매칭 워커 | `services/worker_match.py`, `matching.py` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
-| 배정·확정 관리 | `api.py`의 confirm | 별도 서버 없이 api 안에 |
+| API 서버 (FastAPI) | `services/api.py`, `rides/` | 신청·확정만 |
+| 실시간 서버 (WebSocket) | `services/realtime.py` | `/ws`는 모두에게 보냄, 앱별 stream은 토큰 확인까지만 |
+| 이벤트 발행 워커 (Outbox) | `services/worker_outbox.py` | DB `outbox` 표 → Redis `events:v1` |
+| 혼잡 예측 워커 | `services/worker_predict.py`, `prediction/` | 현재 대기 인원을 그대로 씀 (모델 자리만) |
+| 동승 매칭 워커 | `services/worker_match.py`, `matching/` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
+| 배정·확정 관리 | `rides/`의 confirm | 별도 서버 없이 api 안에 |
 | ElastiCache Redis | `redis` | 같은 키 구조 |
-| RDS PostgreSQL + PostGIS | `postgres` + `services/migrations/` (Alembic) | `trips` 테이블 하나. 구조 변경은 `alembic revision -m "..."` |
+| RDS PostgreSQL + PostGIS | `postgres` + `services/migrations/` (Alembic) | 임시 조 확정 `confirmed_groups`, 공통 표 `outbox`·`idempotency_keys`, ERD와 API 명세 기준 표 76개(`0003`~`0006`). 구조 변경은 `alembic revision -m "..."` |
 | OSRM | `osrm` (profile) | 지도 데이터 준비 후 |
-| 가상 기사·승객 시뮬레이터 | `services/simulator.py` | 승객만 |
+| 가상 기사·승객 시뮬레이터 | `services/tools/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |
-| 승객·기사 앱 (React Native) | `apps/` | 비어 있음 |
+| 승객·기사 앱 (React Native) | `apps/` | 가입·로그인, 승객 내 정보. 실행은 [apps/README.md](apps/README.md) |
+| 관리자 웹 (React + Vite) | `web/` | 로그인, 권한 보기. api가 `/admin/`으로 보여 줌 |
 | AWS (VPC·EKS·RDS…) | `infra/`, `k8s/` | Terraform 세 층과 앱 매니페스트. 실행 순서는 [infra/README.md](infra/README.md), 배포 담당에게는 [docs/cicd-handoff.md](docs/cicd-handoff.md) |
 
 ## 부하 테스트
@@ -77,5 +96,6 @@ EKS에서 크게(동시 접속 20만까지) 치는 방법은 [loadtest/README.md
 - 매칭: OR-Tools로 하차 순서·경로 비용까지 보고 조 편성
 - 예측: 공공데이터(공연·날씨·택시 수요)로 학습한 모델을 S3에서 읽기
 - 기사 쪽: 기사 위치 GEO, 배차 수락 흐름
-- 로그인(카카오 + 자체 JWT), Redis Streams, Expo 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스(`web/`): 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
+- 계정·로그인 API는 있다(`services/accounts/`). 화면은 `apps/`와 `web/`에 있다. 로컬에서 인증번호는 `docker compose logs api`에 찍히고, 운영자 계정은 `docker compose exec api python tools/create_operator.py OP-14 이하늘 ADMIN`으로 만든다
+- Redis Streams, Expo 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스의 나머지 화면: 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
 - 2단계: AWS 바닥층(EKS) — 코드는 `infra/`·`k8s/`·`loadtest/`, 실행 순서는 [infra/README.md](infra/README.md)

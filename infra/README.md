@@ -4,7 +4,7 @@
 
 | 층 | 내용 | 끄는 때 |
 |---|---|---|
-| `base/` | 배포 역할(OIDC), 팀 역할, ECR, 도메인·인증서, 예산 | 프로젝트가 끝날 때 |
+| `base/` | 배포 역할(OIDC), 팀 역할, ECR, 기사 서류 버킷(S3), 도메인·인증서, 예산 | 프로젝트가 끝날 때 |
 | `env/` | VPC, NAT, ALB·대상 그룹, RDS, Redis, EKS 클러스터·시스템 노드, 접근 항목, 알람 | 안 쓰는 기간 |
 | `platform/` | 클러스터 안: LB 컨트롤러, Karpenter·NodePool, External Secrets, Prometheus·Grafana, KEDA, k6-operator, 앱용 클러스터 객체 | env보다 먼저 |
 
@@ -90,7 +90,7 @@ kubectl get pods -A                     # 모두 Running
 kubectl get nodepools,ec2nodeclasses    # app, loadgen
 ```
 
-카카오 키·Expo 토큰은 Terraform에 넣지 않는다. 발급받으면 Secrets Manager 콘솔에서 `nmm/app`의 `kakao_rest_key`, `expo_access_token` 칸을 채우고(`jwt_secret`은 그대로), 1시간 안에 Secret `nmm-app`에 들어오면 `kubectl -n nmm rollout restart deployment/api deployment/realtime`. 카카오 앱 ID는 `infra/platform/terraform.tfvars`의 `kakao_app_id`.
+외부 API 키는 Terraform에 넣지 않는다. Secrets Manager 콘솔에서 `nmm/app`에 로컬 `.env`와 같은 이름(`KAKAO_REST_API_KEY`, `TMAP_APP_KEY` 등)으로 칸을 추가하고 값을 넣는다(`jwt_secret`은 그대로 둔다). 칸 이름은 대문자로 바뀌어 서버에 들어가므로, 대소문자만 다른 같은 이름을 두 개 만들지 않는다. 1시간 안에 Secret `nmm-app`에 들어오면 `kubectl -n nmm rollout restart deployment/api deployment/realtime`. 비밀이 아닌 `OSRM_HOST`는 `infra/platform/terraform.tfvars`의 `osrm_host`(기본값은 공개 데모 서버). 카카오 앱 ID는 `infra/platform/terraform.tfvars`의 `kakao_app_id`.
 
 처음 apply에서 "no matches for kind ..."(CRD가 아직 등록 안 됨)로 실패하면 **한 번 더 apply** 한다. Helm이 CRD를 설치한 뒤 API 서버가 알아보기까지 몇 초 걸릴 때가 있다.
 
@@ -100,15 +100,15 @@ kubectl get nodepools,ec2nodeclasses    # app, loadgen
 $ECR = terraform -chdir=infra/base output -raw ecr_repository_url
 $IMG = "${ECR}:$(git rev-parse --short HEAD)"
 aws ecr get-login-password --region ap-northeast-2 | docker login --username AWS --password-stdin $ECR.Split("/")[0]
-docker build --platform linux/amd64 -t $IMG services
+docker build --platform linux/amd64 -t $IMG -f services/Dockerfile .
 docker push $IMG
 # DB 표를 먼저 만든다. 실패하면 앱을 올리지 않는다 (로그: kubectl -n nmm logs job/migrate)
 kubectl -n nmm delete job migrate --ignore-not-found
 (kubectl kustomize k8s/migrate) -replace "image: nmm-services$", "image: $IMG" | kubectl apply -f -
 kubectl -n nmm wait --for=condition=complete job/migrate --timeout=5m
 kubectl apply -k k8s/
-foreach ($d in "api","realtime","worker-predict","worker-match") { kubectl -n nmm set image deployment/$d app=$IMG }
-foreach ($d in "api","realtime","worker-predict","worker-match") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
+foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox") { kubectl -n nmm set image deployment/$d app=$IMG }
+foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
 ```
 
 - Windows에서 `docker login`이 `The stub received bad data`로 실패하면 토큰이 Windows 자격 증명 저장소에 안 들어가는 것이다. 빈 `DOCKER_CONFIG` 폴더의 `config.json`에 `auths`를 직접 적어 push하고, 끝나면 그 파일을 지운다
@@ -120,7 +120,7 @@ foreach ($d in "api","realtime","worker-predict","worker-match") { kubectl -n nm
 
 ```powershell
 curl.exe https://api.<도메인>/api/health          # {"ok":true}
-$env:API_URL="https://api.<도메인>/api"; $env:WS_URL="wss://api.<도메인>/ws"; python services/simulator.py   # 한 바퀴 통과
+$env:API_URL="https://api.<도메인>/api"; $env:WS_URL="wss://api.<도메인>/ws"; python services/tools/simulator.py   # 한 바퀴 통과
 kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}"   # base64, Grafana 관리자 비밀번호 (팀원은 못 읽으니 인프라 담당이 전한다)
 kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   # http://localhost:3000 → "nmm 부하 테스트"
 ```
@@ -174,9 +174,10 @@ aws ec2 describe-instances --filters Name=tag-key,Values=karpenter.sh/nodepool N
 aws ec2 describe-volumes --filters Name=status,Values=available --query "Volumes[].VolumeId"                                                                          # 남은 EBS
 ```
 
+- 이미 켜져 있는 AWS에 `documents_bucket`(서류 버킷)을 더할 때는 **base → env → platform 순서로 apply한 뒤** `main`에 합친다. 뒤 층이 앞 층의 출력을 읽고, `api` 파드는 platform이 만드는 ServiceAccount `api`가 있어야 뜬다
 - 다시 켤 때는 4·5·6단계(env → platform → 배포)
 - 다음 날 Cost Explorer에서 하루 비용이 0에 가까운지 확인
-- 프로젝트가 완전히 끝나면 `terraform -chdir=infra/base destroy`. 손으로 지울 것: 상태 버킷(버전까지), RDS 마지막 스냅샷(`nmm-db-final-*`)
+- 프로젝트가 완전히 끝나면 `terraform -chdir=infra/base destroy`. 서류 버킷은 파일이 남아 있으면 지워지지 않으니 먼저 비운다. 손으로 지울 것: 상태 버킷(버전까지), RDS 마지막 스냅샷(`nmm-db-final-*`)
 
 ## 알아 둘 것
 

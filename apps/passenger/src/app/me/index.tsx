@@ -1,0 +1,84 @@
+import { Button, Failure, Field, Rows, Screen, useTask, deviceName } from '@moata/shared';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator } from 'react-native';
+
+import { api, type Me } from '../../features/auth/api';
+
+type Login = { session_id: string; device_name: string | null; issued_at: string; is_current: boolean };
+
+export default function MyInfo() {
+  const router = useRouter();
+  const [me, setMe] = useState<Me | null>(null);
+  const [logins, setLogins] = useState<Login[]>([]);
+  const [name, setName] = useState('');
+  const loading = useTask();
+  const saving = useTask();
+  const leaving = useTask();
+
+  const load = () =>
+    loading.run(async () => {
+      const [mine, history] = await Promise.all([
+        api.request<Me>('GET', '/customer/accounts/me'),
+        api.request<{ items: Login[] }>('GET', '/customer/accounts/me/login-history'),
+      ]);
+      setMe(mine);
+      setName(mine.name);
+      setLogins(history.items);
+    });
+  useFocusEffect(useCallback(() => void load(), []));
+
+  const rename = () => saving.run(async () => setMe(await api.request<Me>('PATCH', '/customer/accounts/me', { body: { name: name.trim() } })));
+  const logOut = () =>
+    leaving.run(async () => {
+      await api.request('DELETE', '/customer/auth/sessions/current');
+      await api.setTokens(null);
+    });
+
+  return (
+    <Screen
+      title="내 정보" onBack={() => router.dismissTo('/')}
+      footer={
+        <>
+          <Failure>{leaving.error}</Failure>
+          <Button kind="soft" title="로그아웃" busy={leaving.busy} onPress={logOut} />
+          <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/me/withdraw')} />
+        </>
+      }>
+      {loading.error ? (
+        <>
+          <Failure>{loading.error}</Failure>
+          <Button kind="soft" title="다시 불러오기" onPress={load} />
+        </>
+      ) : null}
+      {me ? (
+        <>
+          <Field
+            label="이름" value={name} onChangeText={setName} maxLength={50}
+            right={<Button small kind="soft" title="저장" busy={saving.busy} disabled={!name.trim() || name.trim() === me.name} onPress={rename} />}
+          />
+          <Failure>{saving.error}</Failure>
+          <Rows
+            items={[
+              ['아이디', me.login_id ?? '-'],
+              ['휴대폰 번호', me.phone],
+              ['생년월일', me.birth_date.replaceAll('-', '. ')],
+              ['성별', me.gender === 'FEMALE' ? '여성' : '남성'],
+              ['카카오 연결', me.is_kakao_linked ? '연결됨' : '연결 안 됨'],
+              ['미결제 금액', `${me.unpaid_amount_krw.toLocaleString('ko-KR')}원`],
+            ]}
+          />
+          <Button kind="soft" title="휴대폰 번호 바꾸기" onPress={() => router.push('/me/phone')} />
+          <Rows
+            items={logins.map((login) => [
+              `${new Date(login.issued_at).toLocaleString('ko-KR')}`,
+              `${login.device_name ?? (login.is_current ? deviceName : '알 수 없는 기기')}${login.is_current ? ' (지금)' : ''}`,
+            ])}
+          />
+        </>
+      ) : loading.busy ? (
+        <ActivityIndicator accessibilityLabel="불러오는 중" />
+      ) : null}
+    </Screen>
+  );
+}

@@ -31,6 +31,7 @@ override_data {
       db_secret_arn    = "arn:aws:secretsmanager:ap-northeast-2:111111111111:secret:nmm/db-abc"
       db_host          = "nmm-db.abc.ap-northeast-2.rds.amazonaws.com"
       redis_url        = "rediss://nmm-redis.abc.cache.amazonaws.com:6379/0"
+      documents_bucket = "nmm-documents-test"
     }
   }
 }
@@ -55,8 +56,8 @@ run "charts" {
     error_message = "Karpenter는 클러스터 nmm, Spot 중단 큐 nmm-karpenter"
   }
   assert {
-    condition     = toset([for a in aws_eks_pod_identity_association.this : "${a.namespace}/${a.service_account}"]) == toset(["kube-system/aws-load-balancer-controller", "external-secrets/external-secrets", "kube-system/karpenter"])
-    error_message = "LB 컨트롤러, External Secrets, Karpenter는 Pod Identity로 AWS를 부른다"
+    condition     = toset([for a in aws_eks_pod_identity_association.this : "${a.namespace}/${a.service_account}"]) == toset(["kube-system/aws-load-balancer-controller", "external-secrets/external-secrets", "kube-system/karpenter", "nmm/api"])
+    error_message = "LB 컨트롤러, External Secrets, Karpenter, api는 Pod Identity로 AWS를 부른다"
   }
   assert {
     condition     = yamldecode(helm_release.lb_controller.values[0]).enableServiceMutatorWebhook == false
@@ -169,9 +170,30 @@ run "objects" {
   assert {
     condition = (
       yamldecode(kubectl_manifest.app_secret.yaml_body).spec.target.name == "nmm-app" &&
-      toset([for d in yamldecode(kubectl_manifest.app_secret.yaml_body).spec.data : "${d.secretKey}=${d.remoteRef.key}:${d.remoteRef.property}"]) == toset(["JWT_SECRET=nmm/app:jwt_secret", "KAKAO_REST_KEY=nmm/app:kakao_rest_key", "EXPO_ACCESS_TOKEN=nmm/app:expo_access_token"])
+      yamldecode(kubectl_manifest.app_secret.yaml_body).spec.dataFrom[0].extract.key == "nmm/app" &&
+      yamldecode(kubectl_manifest.app_secret.yaml_body).spec.dataFrom[0].rewrite[0].transform.template == "{{ .value | upper }}"
     )
-    error_message = "ExternalSecret: nmm/app → Secret nmm-app의 JWT_SECRET·KAKAO_REST_KEY·EXPO_ACCESS_TOKEN"
+    error_message = "ExternalSecret: nmm/app의 모든 칸 → Secret nmm-app의 대문자 이름 (jwt_secret → JWT_SECRET)"
+  }
+}
+
+run "documents" {
+  command = apply
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.api_documents.policy).Statement[0].Resource == "arn:aws:s3:::nmm-documents-test/*" &&
+      toset(jsondecode(aws_iam_role_policy.api_documents.policy).Statement[0].Action) == toset(["s3:GetObject", "s3:PutObject"])
+    )
+    error_message = "api는 서류 버킷의 파일을 올리고 읽기만 한다"
+  }
+  assert {
+    condition = (
+      yamldecode(kubectl_manifest.api_service_account.yaml_body).metadata.name == "api" &&
+      yamldecode(kubectl_manifest.api_service_account.yaml_body).metadata.namespace == "nmm" &&
+      yamldecode(kubectl_manifest.config.yaml_body).data.DOCUMENTS_BUCKET == "nmm-documents-test"
+    )
+    error_message = "ServiceAccount api와 ConfigMap의 DOCUMENTS_BUCKET"
   }
 }
 
@@ -183,6 +205,10 @@ run "kakao_app_id" {
   assert {
     condition     = yamldecode(kubectl_manifest.config.yaml_body).data.KAKAO_APP_ID == "1234"
     error_message = "카카오 앱 ID는 ConfigMap nmm-config로 들어간다"
+  }
+  assert {
+    condition     = yamldecode(kubectl_manifest.config.yaml_body).data.OSRM_HOST == "https://router.project-osrm.org"
+    error_message = "OSRM_HOST는 비밀이 아니라 ConfigMap nmm-config로 들어간다"
   }
 }
 

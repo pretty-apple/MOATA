@@ -21,6 +21,10 @@ jobs:
           POSTGRES_DB: nmm
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U nmm -d nmm" --health-interval 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 3s --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -32,7 +36,8 @@ jobs:
       - run: pytest -q
         working-directory: services
         env:
-          DATABASE_URL: postgresql://nmm:nmm_local@localhost:5432/nmm # 없으면 마이그레이션 테스트를 건너뛴다
+          DATABASE_URL: postgresql://nmm:nmm_local@localhost:5432/nmm
+          REDIS_URL: redis://localhost:6379/0
 
   image:
     if: github.event_name == 'pull_request' # 배포 때는 deploy job이 빌드한다
@@ -40,7 +45,24 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: docker build --platform linux/amd64 services
+      - run: docker build --platform linux/amd64 -f services/Dockerfile .
+
+  apps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
 
   manifests:
     runs-on: ubuntu-latest

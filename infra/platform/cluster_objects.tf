@@ -19,11 +19,13 @@ resource "kubectl_manifest" "config" {
     kind       = "ConfigMap"
     metadata   = { name = "nmm-config", namespace = "nmm" }
     data = {
-      DB_HOST      = local.env.db_host
-      DB_PORT      = "5432"
-      DB_NAME      = "nmm"
-      REDIS_URL    = local.env.redis_url
-      KAKAO_APP_ID = var.kakao_app_id
+      DB_HOST          = local.env.db_host
+      DB_PORT          = "5432"
+      DB_NAME          = "nmm"
+      REDIS_URL        = local.env.redis_url
+      KAKAO_APP_ID     = var.kakao_app_id
+      DOCUMENTS_BUCKET = local.env.documents_bucket
+      OSRM_HOST        = var.osrm_host
     }
   })
   depends_on = [kubectl_manifest.namespace]
@@ -82,14 +84,14 @@ resource "kubectl_manifest" "app_secret" {
     kind       = "ExternalSecret"
     metadata   = { name = "nmm-app", namespace = "nmm" }
     spec = {
-      refreshInterval = "1h" # 콘솔에서 카카오·Expo 키를 채우면 1시간 안에 들어온다 (파드는 다시 띄워야 읽는다)
+      refreshInterval = "1h" # 콘솔에서 외부 API 키를 채우면 1시간 안에 들어온다 (파드는 다시 띄워야 읽는다)
       secretStoreRef  = { name = "aws", kind = "SecretStore" }
       target          = { name = "nmm-app" }
-      data = [
-        { secretKey = "JWT_SECRET", remoteRef = { key = "nmm/app", property = "jwt_secret" } },
-        { secretKey = "KAKAO_REST_KEY", remoteRef = { key = "nmm/app", property = "kakao_rest_key" } },
-        { secretKey = "EXPO_ACCESS_TOKEN", remoteRef = { key = "nmm/app", property = "expo_access_token" } },
-      ]
+      # 칸을 모두 가져와 대문자 이름으로 넣는다. 하나씩 적으면 콘솔에 없는 칸 하나 때문에 전체 갱신이 멈춘다
+      dataFrom = [{
+        extract = { key = "nmm/app" }
+        rewrite = [{ transform = { template = "{{ .value | upper }}" } }]
+      }]
     }
   })
   depends_on = [kubectl_manifest.secret_store]

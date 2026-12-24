@@ -51,6 +51,19 @@ run "ecr" {
   }
 }
 
+run "documents" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_s3_bucket.documents.bucket_prefix == "nmm-documents-" && aws_s3_bucket.documents.force_destroy != true &&
+      aws_s3_bucket_public_access_block.documents.block_public_acls && aws_s3_bucket_public_access_block.documents.block_public_policy &&
+      aws_s3_bucket_public_access_block.documents.ignore_public_acls && aws_s3_bucket_public_access_block.documents.restrict_public_buckets
+    )
+    error_message = "서류 버킷은 비공개, 파일이 남아 있으면 지워지지 않는다"
+  }
+}
+
 run "deploy_role" {
   command = apply
 

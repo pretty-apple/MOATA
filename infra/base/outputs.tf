@@ -28,3 +28,7 @@ output "name_servers" {
   description = "create_hosted_zone = true일 때 도메인 업체에 넣을 네임서버"
   value       = var.create_hosted_zone ? aws_route53_zone.this[0].name_servers : []
 }
+
+output "documents_bucket" {
+  value = aws_s3_bucket.documents.id
+}

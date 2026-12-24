@@ -1,4 +1,4 @@
-// 승객 몰림: 잠실 공연장 앞에서 합승 신청 → WebSocket으로 제안 받기 → 확정 (services/loadtest.py와 같은 흐름)
+// 승객 몰림: 잠실 공연장 앞에서 합승 신청 → WebSocket으로 제안 받기 → 확정 (services/tools/loadtest.py와 같은 흐름)
 import http from 'k6/http';
 import { check } from 'k6';
 import { WebSocket } from 'k6/websockets';

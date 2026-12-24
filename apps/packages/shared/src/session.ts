@@ -1,0 +1,40 @@
+import * as SecureStore from 'expo-secure-store';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Platform } from 'react-native';
+
+import { createApi, type Store } from './api';
+
+const KEY = 'moata-session';
+
+const store: Store = {
+  async read() {
+    try {
+      const saved = Platform.OS === 'web' ? sessionStorage.getItem(KEY) : await SecureStore.getItemAsync(KEY);
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  },
+  async write(tokens) {
+    if (Platform.OS === 'web') {
+      if (tokens) sessionStorage.setItem(KEY, JSON.stringify(tokens));
+      else sessionStorage.removeItem(KEY);
+    } else if (tokens) await SecureStore.setItemAsync(KEY, JSON.stringify(tokens));
+    else await SecureStore.deleteItemAsync(KEY);
+  },
+};
+
+const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? Platform.select({ web: '', android: 'http://10.0.2.2:8000', default: 'http://localhost:8000' });
+
+export function createSession(app: 'customer' | 'driver') {
+  const api = createApi({ app, baseUrl: BASE_URL, store });
+  const loaded = api.load();
+  function useSession() {
+    const [ready, setReady] = useState(false);
+    useEffect(() => void loaded.then(() => setReady(true)), []);
+    return { ready, tokens: useSyncExternalStore(api.subscribe, api.getTokens, () => null) };
+  }
+  return { api, useSession };
+}
+
+export const deviceName = Platform.OS === 'android' ? Platform.constants.Model : Platform.OS === 'ios' ? 'iPhone' : '브라우저';

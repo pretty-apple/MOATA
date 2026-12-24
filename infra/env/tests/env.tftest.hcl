@@ -40,6 +40,7 @@ override_data {
       domain_name        = "example.com"
       deploy_role_arn    = "arn:aws:iam::111111111111:role/nmm-github-deploy"
       team_role_arn      = "arn:aws:iam::111111111111:role/nmm-team"
+      documents_bucket   = "nmm-documents-test"
     }
   }
 }
@@ -308,8 +309,16 @@ run "alb" {
     error_message = "api 경로 규칙"
   }
   assert {
-    condition     = toset(one(aws_lb_listener_rule.realtime.condition).path_pattern[0].values) == toset(["/ws*"]) && aws_lb_listener_rule.realtime.action[0].target_group_arn == aws_lb_target_group.realtime.arn
-    error_message = "/ws* 는 realtime으로"
+    condition     = toset(one(aws_lb_listener_rule.realtime.condition).path_pattern[0].values) == toset(["/ws*", "/api/v1/customer/stream", "/api/v1/driver/stream"]) && aws_lb_listener_rule.realtime.action[0].target_group_arn == aws_lb_target_group.realtime.arn
+    error_message = "/ws* 와 앱별 stream은 realtime으로"
+  }
+  assert {
+    condition     = aws_lb_listener_rule.realtime.priority < aws_lb_listener_rule.api.priority
+    error_message = "/api/v1/*/stream은 /api/* 에도 걸리므로 realtime 규칙이 먼저여야 한다"
+  }
+  assert {
+    condition     = output.documents_bucket == "nmm-documents-test"
+    error_message = "platform 층이 읽는 서류 버킷 이름"
   }
   assert {
     condition     = aws_route53_record.api.name == "api.example.com" && length(aws_route53_record.api.alias) == 1

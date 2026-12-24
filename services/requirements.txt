@@ -7,3 +7,4 @@ websockets>=13
 alembic>=1.13
 pytest>=8
 prometheus-client>=0.21
+PyJWT>=2.10

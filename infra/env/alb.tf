@@ -75,13 +75,14 @@ resource "aws_lb_target_group" "realtime" {
   }
 }
 
+# 앱별 stream은 /api/* 에도 걸린다. 이 규칙의 priority가 api보다 작아야 realtime으로 간다
 resource "aws_lb_listener_rule" "realtime" {
   listener_arn = aws_lb_listener.https.arn
   priority     = 10
 
   condition {
     path_pattern {
-      values = ["/ws*"]
+      values = ["/ws*", "/api/v1/customer/stream", "/api/v1/driver/stream"]
     }
   }
 

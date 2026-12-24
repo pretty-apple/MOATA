@@ -10,6 +10,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field
 
 import metrics
+from core import http
 from common import EVENTS, database_url, POOL, get_redis, group_key, hold_key, req_key
 
 r = get_redis()
@@ -25,6 +26,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="nmm api", lifespan=lifespan)
+http.install(app)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
 
 

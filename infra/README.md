@@ -4,7 +4,7 @@
 
 | 층 | 내용 | 끄는 때 |
 |---|---|---|
-| `base/` | 배포 역할(OIDC), 팀 역할, ECR, 도메인·인증서, 예산 | 프로젝트가 끝날 때 |
+| `base/` | 배포 역할(OIDC), 팀 역할, ECR, 기사 서류 버킷(S3), 도메인·인증서, 예산 | 프로젝트가 끝날 때 |
 | `env/` | VPC, NAT, ALB·대상 그룹, RDS, Redis, EKS 클러스터·시스템 노드, 접근 항목, 알람 | 안 쓰는 기간 |
 | `platform/` | 클러스터 안: LB 컨트롤러, Karpenter·NodePool, External Secrets, Prometheus·Grafana, KEDA, k6-operator, 앱용 클러스터 객체 | env보다 먼저 |
 
@@ -107,8 +107,8 @@ kubectl -n nmm delete job migrate --ignore-not-found
 (kubectl kustomize k8s/migrate) -replace "image: nmm-services$", "image: $IMG" | kubectl apply -f -
 kubectl -n nmm wait --for=condition=complete job/migrate --timeout=5m
 kubectl apply -k k8s/
-foreach ($d in "api","realtime","worker-predict","worker-match") { kubectl -n nmm set image deployment/$d app=$IMG }
-foreach ($d in "api","realtime","worker-predict","worker-match") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
+foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox") { kubectl -n nmm set image deployment/$d app=$IMG }
+foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
 ```
 
 - Windows에서 `docker login`이 `The stub received bad data`로 실패하면 토큰이 Windows 자격 증명 저장소에 안 들어가는 것이다. 빈 `DOCKER_CONFIG` 폴더의 `config.json`에 `auths`를 직접 적어 push하고, 끝나면 그 파일을 지운다
@@ -174,9 +174,10 @@ aws ec2 describe-instances --filters Name=tag-key,Values=karpenter.sh/nodepool N
 aws ec2 describe-volumes --filters Name=status,Values=available --query "Volumes[].VolumeId"                                                                          # 남은 EBS
 ```
 
+- 이미 켜져 있는 AWS에 `documents_bucket`(서류 버킷)을 더할 때는 **base → env → platform 순서로 apply한 뒤** `main`에 합친다. 뒤 층이 앞 층의 출력을 읽고, `api` 파드는 platform이 만드는 ServiceAccount `api`가 있어야 뜬다
 - 다시 켤 때는 4·5·6단계(env → platform → 배포)
 - 다음 날 Cost Explorer에서 하루 비용이 0에 가까운지 확인
-- 프로젝트가 완전히 끝나면 `terraform -chdir=infra/base destroy`. 손으로 지울 것: 상태 버킷(버전까지), RDS 마지막 스냅샷(`nmm-db-final-*`)
+- 프로젝트가 완전히 끝나면 `terraform -chdir=infra/base destroy`. 서류 버킷은 파일이 남아 있으면 지워지지 않으니 먼저 비운다. 손으로 지울 것: 상태 버킷(버전까지), RDS 마지막 스냅샷(`nmm-db-final-*`)
 
 ## 알아 둘 것
 

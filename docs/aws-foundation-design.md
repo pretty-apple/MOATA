@@ -154,6 +154,7 @@ ECS로도 같은 부하는 버틴다(병목은 Redis·매칭 설계 쪽). EKS는
 | `realtime` | Deployment | 2 | HPA: CPU 60%, 2~40 | 종료 유예 60초(WebSocket이 다른 파드로 옮겨갈 시간) |
 | `worker-predict` | Deployment | 1 | 없음 | |
 | `worker-match` | Deployment | 1 | KEDA (Prometheus 지표 `nmm_pool_waiting`), 1~1 지금은 고정 | 지역 분할이 생기면 최대값을 올린다. 배포 전략 `Recreate`(동시에 2개 금지) |
+| `worker-outbox` | Deployment | 1 | 없음 | DB `outbox` 표의 이벤트를 Redis로 보낸다. 순서를 지키려고 1대만, `Recreate` |
 
 - 모든 파드: 요청량(requests) 필수(HPA·Karpenter 계산 근거), PodDisruptionBudget(api·realtime 최소 1), `topologySpreadConstraints`로 AZ에 고르게.
 - uvicorn 접근 로그는 끈다(부하 때 로그가 CPU를 먹음). 오류만 남긴다.
@@ -164,7 +165,7 @@ ECS로도 같은 부하는 버틴다(병목은 Redis·매칭 설계 쪽). EKS는
 
 | 경로 | 대상 |
 |---|---|
-| `/ws*` | `nmm-tg-realtime` |
+| `/ws*`, `/api/v1/customer/stream`, `/api/v1/driver/stream` (`/api/*`보다 먼저) | `nmm-tg-realtime` |
 | `/api/*`, `/webhooks/*`, `/admin*` | `nmm-tg-api` |
 | 그 외 | 404 |
 
@@ -192,7 +193,7 @@ GitHub Actions 워크플로는 **CI/CD 담당이 쓴다.** 인프라는 그 사�
 | ECR 저장소 | `nmm-services` (주소는 `amazon-ecr-login`이 돌려주는 레지스트리 + 이름) | 고정 |
 | EKS 클러스터 | `nmm` | 고정 |
 | 네임스페이스 | `nmm` | 고정 |
-| 배포 대상 | Deployment `api`, `realtime`, `worker-predict`, `worker-match` (컨테이너 이름 `app`) | `k8s/` |
+| 배포 대상 | Deployment `api`, `realtime`, `worker-predict`, `worker-match`, `worker-outbox` (컨테이너 이름 `app`) | `k8s/` |
 | 이미지 자리표시자 | kustomize 이미지 이름 `nmm-services` → CI가 실제 주소:커밋 해시로 바꿈 | `k8s/kustomization.yaml` |
 | 확인 주소 | `https://api.<도메인>/api/health` → `{"ok":true}` | |
 

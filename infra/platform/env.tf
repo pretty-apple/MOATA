@@ -30,6 +30,7 @@ locals {
     lb_controller    = { namespace = "kube-system", service_account = "aws-load-balancer-controller" }
     external_secrets = { namespace = "external-secrets", service_account = "external-secrets" }
     karpenter        = { namespace = "kube-system", service_account = "karpenter" }
+    api              = { namespace = "nmm", service_account = "api" }
   }
 }
 

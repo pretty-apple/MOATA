@@ -15,6 +15,22 @@ docker compose down                                        # 끄기 (데이터 �
 - API 문서: http://localhost:8000/docs
 - 실시간: ws://localhost:8001/ws
 
+## `/api/v1` API를 만들 때
+
+노션 API 명세서의 공통 규칙은 `services/core/`에 있다. 쓰는 법은 각 파일 맨 위에 적었다.
+
+| 필요한 것 | 쓰는 것 |
+|---|---|
+| 주소 | `APIRouter(prefix="/api/v1/customer/...")`. 접두사는 `include_router`가 아니라 여기에 적는다 (지표에 전체 주소가 남게) |
+| 응답·오류 형식 | `core/http.py`의 `ok(...)`, `ApiError(409, "코드", "메시지")` |
+| 로그인한 사용자 | `core/auth.py`의 `user: Customer`, `Driver`, `Admin` |
+| 중복 요청 방지 (`Idempotency-Key`) | `core/idempotency.py`의 `once(...)` |
+| 놓치면 안 되는 이벤트 | 저장하는 트랜잭션 안에서 `core/outbox.py`의 `add_event(...)`. `worker_outbox.py`가 Redis `events:v1`로 보낸다 |
+| 앱별 WebSocket | `/api/v1/customer/stream`, `/api/v1/driver/stream`. 토큰 확인까지만 있고 이벤트 전달은 아직 없다 |
+| 서류 파일 | AWS의 비공개 버킷(환경 변수 `DOCUMENTS_BUCKET`). `api`만 올리고 읽을 수 있다. 업로드 코드와 라이브러리(`boto3`, `python-multipart`)는 그 API를 만들 때 넣는다 |
+
+`/api/requests`, `/api/groups/...`, `/ws`는 처음 만든 시험용이다. `/ws`는 로그인 없이 모든 이벤트를 모두에게 보내므로 실제 사용자 정보를 싣지 않는다.
+
 ## 한 바퀴 흐름
 
 ```
@@ -34,12 +50,13 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres trips (확�
 | v3 상자 | 여기 | 상태 |
 |---|---|---|
 | API 서버 (FastAPI) | `services/api.py` | 신청·확정만 |
-| 실시간 서버 (WebSocket) | `services/realtime.py` | 모든 이벤트를 모두에게 보냄 |
+| 실시간 서버 (WebSocket) | `services/realtime.py` | `/ws`는 모두에게 보냄, 앱별 stream은 토큰 확인까지만 |
+| 이벤트 발행 워커 (Outbox) | `services/worker_outbox.py` | DB `outbox` 표 → Redis `events:v1` |
 | 혼잡 예측 워커 | `services/worker_predict.py` | 현재 대기 인원을 그대로 씀 (모델 자리만) |
 | 동승 매칭 워커 | `services/worker_match.py`, `matching.py` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
 | 배정·확정 관리 | `api.py`의 confirm | 별도 서버 없이 api 안에 |
 | ElastiCache Redis | `redis` | 같은 키 구조 |
-| RDS PostgreSQL + PostGIS | `postgres` + `services/migrations/` (Alembic) | `trips` 테이블 하나. 구조 변경은 `alembic revision -m "..."` |
+| RDS PostgreSQL + PostGIS | `postgres` + `services/migrations/` (Alembic) | `trips`, 공통 표 `outbox`·`idempotency_keys`. 구조 변경은 `alembic revision -m "..."` |
 | OSRM | `osrm` (profile) | 지도 데이터 준비 후 |
 | 가상 기사·승객 시뮬레이터 | `services/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |

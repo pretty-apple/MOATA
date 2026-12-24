@@ -1,12 +1,19 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { ApiError, clearToken, hasToken, request, type Operator } from './api/client.ts'
 import Account from './pages/Account.tsx'
+import { ApplicationDetail, ApplicationList } from './pages/Applications.tsx'
 import Login from './pages/Login.tsx'
 
 const ROLES = { CUSTOMER_SUPPORT: '고객 지원', DRIVER_REVIEWER: '기사 심사', ADMIN: '관리자' }
 const EXPIRED = '로그인이 끝났습니다. 다시 로그인해 주세요.'
 
+function onHashChange(notify: () => void) {
+  addEventListener('hashchange', notify)
+  return () => removeEventListener('hashchange', notify)
+}
+
 export default function App() {
+  const [section, id] = useSyncExternalStore(onHashChange, () => location.hash).slice(1).split('/')
   const [operator, setOperator] = useState<Operator | null>(null)
   const [loading, setLoading] = useState(hasToken)
   const [error, setError] = useState('')
@@ -18,6 +25,8 @@ export default function App() {
     setError('')
     setNotice(message)
   }, [])
+
+  const expire = useCallback(() => leave(EXPIRED), [leave])
 
   const load = useCallback(
     () =>
@@ -69,12 +78,15 @@ export default function App() {
     )
   if (!operator) return <Login key={notice} notice={notice} onLogin={(next) => { setNotice(''); setOperator(next) }} />
 
+  const reviewing = section === 'applications' && operator.permissions.includes('DRIVER_REVIEW')
+
   return (
     <div className="console">
       <aside>
         <p className="brand">모아타</p>
         <nav aria-label="운영 메뉴">
-          <a href="#account" aria-current="page">운영자 권한</a>
+          {operator.permissions.includes('DRIVER_REVIEW') && <a href="#applications" aria-current={reviewing ? 'page' : undefined}>기사·차량 심사</a>}
+          <a href="#account" aria-current={reviewing ? undefined : 'page'}>운영자 권한</a>
         </nav>
         <div className="me">
           <strong>{operator.display_name}</strong>
@@ -84,7 +96,9 @@ export default function App() {
       </aside>
       <main>
         {error && <p role="alert" className="error">{error}</p>}
-        <Account operator={operator} />
+        {!reviewing ? <Account operator={operator} />
+          : id ? <ApplicationDetail key={id} id={id} onExpired={expire} />
+          : <ApplicationList onExpired={expire} />}
       </main>
     </div>
   )

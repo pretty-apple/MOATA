@@ -43,6 +43,19 @@ nav a[aria-current] { background: var(--primary); color: #fff; font-weight: 700;
 dl { margin: 0; }
 dl div { display: flex; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--line); }
 dd { margin: 0; }
+select, textarea { min-height: 46px; padding: 10px 14px; border: 1px solid #cbd7e7; border-radius: 10px; background: #fff; font: inherit; font-size: 16px; color: var(--ink); }
+.console .card + .card { margin-top: 20px; }
+.console .card.wide { max-width: none; overflow-x: auto; }
+.filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 20px 0; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 12px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.pager { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+.decision { display: grid; gap: 16px; }
+fieldset { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+legend { margin-bottom: 8px; color: var(--sub); font-size: 14px; }
+label.check { display: flex; align-items: center; gap: 10px; color: var(--ink); }
+.check input { min-height: 0; width: 20px; height: 20px; }
+button.link { min-height: 0; padding: 0; background: none; color: var(--primary); text-decoration: underline; }
 @media (max-width: 700px) {
   .console { grid-template-columns: 1fr; }
   .me { margin-top: 0; }

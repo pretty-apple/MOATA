@@ -1,6 +1,6 @@
 # 관리자 웹
 
-React + Vite. 지금은 운영자 로그인과 권한 보기까지 있다.
+React + Vite. 운영자 로그인, 권한 보기, 기사·차량 심사가 있다.
 
 ```powershell
 cd web

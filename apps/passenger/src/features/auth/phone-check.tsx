@@ -41,25 +41,22 @@ export function usePhoneCheck(purpose: 'SIGNUP' | 'PHONE_CHANGE', initialPhone =
       return await use(proved.current);
     } catch (e) {
       if (e instanceof ApiError && e.code === 'INVALID_PHONE_PROOF') {
-        proved.current = null;
-        setSent(null);
-        setCode('');
+        reset();
       }
       throw e;
     }
   }
 
-  function changePhone(text: string) {
-    setPhone(phoneInput(text));
+  function reset() {
     proved.current = null;
     setSent(null);
     setCode('');
   }
 
-  return { phone, changePhone, code, setCode, sent, now, sending, send, check, ready: !!sent && code.length === 6 };
+  return { phone, changePhone: (text: string) => setPhone(phoneInput(text)), reset, code, setCode, sent, now, sending, send, check, ready: !!sent && code.length === 6 };
 }
 
-export function PhoneFields({ form }: { form: ReturnType<typeof usePhoneCheck> }) {
+export function PhoneFields({ form, busy }: { form: ReturnType<typeof usePhoneCheck>; busy: boolean }) {
   const theme = useContext(Theme);
   const { sent, now, sending } = form;
   const left = sent ? Math.max(0, Math.ceil((sent.expiresAt - now) / 1000)) : 0;
@@ -67,8 +64,8 @@ export function PhoneFields({ form }: { form: ReturnType<typeof usePhoneCheck> }
   return (
     <>
       <Field
-        label="휴대폰 번호" value={form.phone} onChangeText={form.changePhone} editable={!sending.busy} keyboardType="phone-pad" autoComplete="tel" placeholder="010 1234 5678"
-        right={sent ? null : <Button small kind="soft" title="문자 받기" busy={sending.busy} disabled={digits(form.phone).length !== 11} onPress={form.send} />}
+        label="휴대폰 번호" value={form.phone} onChangeText={form.changePhone} editable={!sending.busy && !sent} keyboardType="phone-pad" autoComplete="tel" placeholder="010 1234 5678"
+        right={sent ? <Button small kind="soft" title="번호 바꾸기" disabled={busy || sending.busy} onPress={form.reset} /> : <Button small kind="soft" title="문자 받기" busy={sending.busy} disabled={digits(form.phone).length !== 11} onPress={form.send} />}
       />
       <Failure>{sending.error}</Failure>
       {sent ? (

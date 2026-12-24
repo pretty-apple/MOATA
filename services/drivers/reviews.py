@@ -45,7 +45,7 @@ async def read_list(query: ApplicationQuery) -> dict:
 async def read_detail(operator_id: str, application_id: str) -> dict:
     async with db.connection() as conn:
         row = await (await conn.execute(
-            f"select {SUMMARY}, a.request_data, a.previous_application_id, d.name, coalesce(a.request_data ->> 'taxi_license_no', d.license_ref)"
+            f"select {SUMMARY}, a.request_data, a.previous_application_id, d.name, coalesce(a.request_data ->> 'taxi_license_no', d.license_ref), a.reason"
             " from applications a join drivers d using (driver_id) where a.application_id = %s", (application_id,))).fetchone()
         if not row:
             raise _not_found()
@@ -57,7 +57,7 @@ async def read_detail(operator_id: str, application_id: str) -> dict:
             " union all select a.* from applications a join p on a.application_id = p.previous_application_id)"
             " select application_id, status, reason, submitted_at, reviewed_at from p order by submitted_at desc", (row[8],))).fetchall()
         await audit(conn, operator_id, "APPLICATION_READ", None, "APPLICATION", application_id)
-    return {**_summary(row), "driver_name": row[9], "taxi_license_no": row[10], "requested_vehicle": vehicle_of(row[7]),
+    return {**_summary(row), "driver_name": row[9], "taxi_license_no": row[10], "reason": row[11], "requested_vehicle": vehicle_of(row[7]),
             "current_vehicle": current and {"plate_number": current[1], "taxi_type": current[2], "capacity": current[3]},
             "documents": [{"document_id": d[0], "kind": d[1], "url": await files.link(d[2]), "is_owner_matched": d[3], "result": d[4]} for d in documents],
             "previous_applications": [{"application_id": p[0], "status": p[1], "reason": p[2], "submitted_at": utc_z(p[3]),

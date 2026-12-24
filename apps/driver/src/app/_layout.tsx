@@ -17,6 +17,7 @@ export default function Layout() {
         <Stack.Screen name="index" />
         <Stack.Protected guard={!!tokens}>
           <Stack.Screen name="application" />
+          <Stack.Screen name="calls/[callId]" />
         </Stack.Protected>
         <Stack.Protected guard={!tokens}>
           <Stack.Screen name="signup" />

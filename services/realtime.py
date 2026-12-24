@@ -4,6 +4,7 @@
 shortcut: 지금은 모든 이벤트를 모든 앱에 보낸다. 앱이 붙으면 사용자·조별로 나눠 보낸다.
 """
 import asyncio
+import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
@@ -15,10 +16,17 @@ from core import metrics
 from core.auth import check_session, read_token
 from core.db import db
 from core.http import ApiError, utc_z
-from core.redis import EVENTS, REVOKED, get_redis
+from core.redis import EVENTS, REVOKED, STREAM_EVENTS, get_redis
 
 AUTH_SECONDS = 5
 RETRY_SECONDS = 1
+SEND_SECONDS = 5
+READERS = {
+    "CALL": ("customer", "select member_id from calls join party_members using (party_id)"
+                         " where call_id = %s and invite_status = 'ACCEPTED' and member_id is not null"),
+    "SHIFT": ("driver", "select driver_id from shifts where shift_id = %s"),
+    "DRIVER": ("driver", "select driver_id from drivers where driver_id = %s"),
+}
 
 log = logging.getLogger("uvicorn.error")
 
@@ -35,6 +43,31 @@ async def close_session(session_id: str):
             await ws.close(code=4401)
         except Exception:
             pass
+
+
+async def _send(ws: WebSocket, text: str):
+    try:
+        async with asyncio.timeout(SEND_SECONDS):
+            await ws.send_text(text)
+        metrics.ws_events_sent.inc()
+    except Exception:
+        streams.pop(ws, None)
+        try:
+            async with asyncio.timeout(1):
+                await ws.close(code=1012)
+        except Exception:
+            pass
+
+
+async def deliver(text: str):
+    event = json.loads(text)
+    app_name, query = READERS.get(event["scope"], (None, None))
+    if not any(getattr(ws.state, "user", ("",))[0] == app_name for ws in streams):
+        return
+    async with db.connection() as conn:
+        rows = await (await conn.execute(query, (event["scope_id"],))).fetchall()
+    users = {(app_name, user_id) for user_id, in rows}
+    await asyncio.gather(*[_send(ws, text) for ws in list(streams) if getattr(ws.state, "user", None) in users])
 
 
 async def relay():
@@ -57,13 +90,16 @@ async def relay():
 async def _relay():
     global subscribed
     async with get_redis().pubsub() as ps:
-        await ps.subscribe(EVENTS, REVOKED)
+        await ps.subscribe(EVENTS, REVOKED, STREAM_EVENTS)
         subscribed = True
         async for msg in ps.listen():
             if msg["type"] != "message":
                 continue
             if msg["channel"] == REVOKED:
                 await close_session(msg["data"])
+                continue
+            if msg["channel"] == STREAM_EVENTS:
+                await deliver(msg["data"])
                 continue
             for ws in list(clients):
                 try:
@@ -113,10 +149,7 @@ async def ws_endpoint(ws: WebSocket):
 
 
 async def stream(ws: WebSocket, app_name: str):
-    """앱별 연결. 토큰은 주소에 넣으면 로그에 남으므로 첫 메시지로 받는다 (실시간 통신 명세서 2.2).
-
-    shortcut: 인증까지만 한다. 이벤트 전달은 배차·매칭 기능에서 STREAM_EVENTS를 구독해 본인 것만 골라 보낸다.
-    """
+    """앱별 연결. 토큰은 주소에 넣으면 로그에 남으므로 첫 메시지로 받는다 (실시간 통신 명세서 2.2)."""
     await ws.accept()
     try:
         async with asyncio.timeout(AUTH_SECONDS):
@@ -133,6 +166,7 @@ async def stream(ws: WebSocket, app_name: str):
     streams[ws] = claims["sid"]
     try:
         await check_session(app_name, claims["sub"], claims["sid"])
+        ws.state.user = (app_name, claims["sub"])
         await ws.send_json({"type": "auth.ok", "data": {"connection_id": f"conn_{uuid.uuid4().hex}", "server_time": utc_z()}})
         async with asyncio.timeout(claims["exp"] - datetime.now(timezone.utc).timestamp()):
             while True:

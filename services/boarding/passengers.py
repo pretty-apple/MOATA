@@ -1,0 +1,100 @@
+from typing import Any
+
+from psycopg import AsyncConnection
+
+from boarding.current import WAITING, driver_trip, invalid, lock
+from boarding.schemas import BoardingIn, NoShowIn
+from core.db import db
+from core.http import ApiError, utc_z
+from core.outbox import add_event
+from core.pin import boarding_pin
+from core.redis import r
+
+MAX_TRIES, BLOCK_SECONDS = 10, 300
+
+
+async def _check_pin(trip: Any, pin: str | None) -> None:
+    if trip.pin_checked_at and pin is None:
+        return
+    key = f"pin:tries:{trip.trip_party_id}"
+    if int(await r.get(key) or 0) >= MAX_TRIES:
+        raise ApiError(429, "PIN_ATTEMPTS_EXCEEDED", "PIN을 10번 틀렸습니다. 5분 뒤에 다시 시도해 주세요.")
+    if pin == boarding_pin(trip.pin_ref):
+        return
+    if pin is not None:
+        async with r.pipeline() as p:
+            await p.incr(key).expire(key, BLOCK_SECONDS).execute()
+    raise ApiError(409, "PIN_MISMATCH", "PIN이 일치하지 않습니다. 차량과 승객을 확인해 주세요.")
+
+
+async def _passengers(conn: AsyncConnection, trip_party_id: str) -> list[dict]:
+    rows = await (await conn.execute(
+        "select participant_id, tp.status, tp.boarded_at from trip_passengers tp join party_members using (participant_id)"
+        " where trip_party_id = %s order by invite_seq", (trip_party_id,))).fetchall()
+    return [{"participant_id": p, "status": status, "boarded_at": at and utc_z(at)} for p, status, at in rows]
+
+
+async def _locked_trip(conn: AsyncConnection, driver_id: str, call_id: str, trip_id: str) -> Any:
+    await lock(conn, call_id)
+    trip = await driver_trip(conn, driver_id, call_id)
+    if trip.trip_id != trip_id:
+        raise ApiError(403, "NOT_ASSIGNED_DRIVER", "배정된 기사만 할 수 있습니다.")
+    return trip
+
+
+async def _check_waiting(conn: AsyncConnection, trip: Any, ids: set[str]) -> None:
+    status = {p["participant_id"]: p["status"] for p in await _passengers(conn, trip.trip_party_id)}
+    if not ids <= status.keys():
+        raise invalid()
+    if any(status[i] not in WAITING for i in ids):
+        raise ApiError(409, "PASSENGER_ALREADY_PROCESSED", "이미 처리한 승객입니다.")
+
+
+async def _process(conn: AsyncConnection, trip: Any, call_id: str, ids: set[str], status: str, reason: str | None = None) -> dict:
+    await conn.execute(
+        "with done as (update trip_passengers set status = %(status)s, boarded_at = case when %(status)s = 'BOARDED' then clock_timestamp() end"
+        " where trip_party_id = %(party)s and participant_id = any(%(ids)s) returning ride_id)"
+        " insert into trip_events (trip_id, ride_id, event_type, reason, actor) select %(trip)s, ride_id, %(status)s, %(reason)s, 'DRIVER' from done",
+        {"status": status, "party": trip.trip_party_id, "ids": list(ids), "trip": trip.trip_id, "reason": reason})
+    passengers = await _passengers(conn, trip.trip_party_id)
+    call_status = trip.call_status
+    if status == "BOARDED" or all(p["status"] == "NO_SHOW" for p in passengers):
+        call_status = status
+    version = (await (await conn.execute(
+        "update calls set status = %s, version = version + 1 where call_id = %s returning version", (call_status, call_id))).fetchone())[0]
+    if call_status != trip.call_status:
+        await conn.execute("insert into call_events (call_id, before_status, after_status, actor) values (%s, %s, %s, 'DRIVER')",
+                           (call_id, trip.call_status, call_status))
+    data = {"call_id": call_id, "call_status": call_status, "passengers": passengers}
+    await add_event(conn, "boarding.updated", "CALL", call_id, data, version)
+    await add_event(conn, "boarding.updated", "SHIFT", trip.shift_id, data)
+    return {**data, "state_version": version}
+
+
+async def board(driver_id: str, call_id: str, body: BoardingIn) -> dict:
+    ids = set(body.participant_ids)
+    async with db.connection() as conn, conn.transaction():
+        trip = await _locked_trip(conn, driver_id, call_id, body.trip_id)
+        if not trip.is_arrived:
+            raise ApiError(409, "DRIVER_NOT_ARRIVED", "승차장 도착을 먼저 처리해 주세요.")
+        await _check_pin(trip, body.pin)
+        await _check_waiting(conn, trip, ids)
+        await conn.execute("update trip_parties set pin_checked_at = coalesce(pin_checked_at, clock_timestamp()) where trip_party_id = %s",
+                           (trip.trip_party_id,))
+        return {**await _process(conn, trip, call_id, ids, "BOARDED"), "is_pin_checked": True}
+
+
+async def mark_no_show(driver_id: str, call_id: str, body: NoShowIn) -> dict:
+    ids = set(body.participant_ids)
+    async with db.connection() as conn, conn.transaction():
+        trip = await _locked_trip(conn, driver_id, call_id, body.trip_id)
+        if not trip.is_arrived:
+            raise ApiError(409, "DRIVER_NOT_ARRIVED", "승차장 도착을 먼저 처리해 주세요.")
+        await _check_waiting(conn, trip, ids)
+        if not trip.is_deadline_passed:
+            raise ApiError(409, "BOARDING_DEADLINE_NOT_PASSED", "승차 마감까지 기다려 주세요.")
+        data = await _process(conn, trip, call_id, ids, "NO_SHOW", "CONTACT_ATTEMPTED" if body.is_contact_attempted else None)
+        absent = {p["participant_id"] for p in data["passengers"] if p["status"] == "NO_SHOW"}
+        return {**data, "passengers": [{"participant_id": p["participant_id"], "status": p["status"]}
+                                       for p in data["passengers"] if p["participant_id"] in ids],
+                "is_representative_change_required": trip.current_rep_id in absent and len(absent) < len(data["passengers"])}

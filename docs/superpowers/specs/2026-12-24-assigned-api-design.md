@@ -94,11 +94,12 @@
 ### 탑승 현장
 
 - 항상 운행 → 호출 순서로 줄을 잠근다. 배정 기사는 `trips.shift_id`의 기사로 확인하고, `trip_parties.left_at`이 비어 있는 지금 운행만 인정한다. 재배차 뒤 이전 기사는 볼 수도 바꿀 수도 없다. 요청한 승객은 모두 그 일행이어야 한다.
-- 탑승 PIN은 명세와 표에 만드는 방법이 없다. `trip_parties.pin_ref`를 JWT_SECRET으로 HMAC해 4자리를 계산하는 함수를 `core/`에 두고, 배차 담당도 같은 함수를 쓰게 한다. 10번 틀리면 5분 막는다.
+- 탑승 PIN은 명세와 표에 만드는 방법이 없다. `trip_parties.pin_ref`를 JWT_SECRET으로 HMAC해 4자리를 계산하는 함수를 `core/`에 두고, 배차 담당도 같은 함수(`core/pin.py`의 `boarding_pin`)를 쓰게 한다. 10번 틀리면 5분 막고 429 `PIN_ATTEMPTS_EXCEEDED`를 준다(명세에 없는 코드).
 - 첫 승객이 타면 호출을 BOARDED로, 전원이 안 타면 NO_SHOW로 바꾸고 `calls.version`을 올린다. `boarding.updated`를 승객(CALL)과 기사(SHIFT)에게 보낸다. 근무에는 버전 칸이 없어 기사 이벤트의 `state_version`은 null이다. realtime은 지금 인증만 하므로 `STREAM_EVENTS`를 구독해 그 호출의 일행과 그 근무의 기사에게만 보내는 부분을 이 묶음에서 만든다.
 - 승객이 미리 불참을 알린 기록은 저장하는 API와 칸이 없어서, 미탑승은 승차 마감이 지났는지만 본다. 대표가 빠졌고 탈 사람이 남아 있을 때만 `is_representative_change_required`를 true로 준다. 출발을 막는 일은 운행 시작 API, 요금 0원은 정산 담당이 이 상태를 보고 한다.
 - 승차 안내: 팀 `.env`에 OSRM과 TMAP 키가 있지만 도보 경로에 무엇을 쓸지 안 정해져서 `walk_polyline`은 null, 도보 시간은 직선거리로 어림한다. 차량 위치는 위치 저장 기능이 생길 때까지 null이다.
 - AI 전화: 팀 `.env`에 Twilio 칸이 있지만 비어 있고 업체가 확정되지 않아서 요청과 승인을 저장하고 바로 `FAILED`로 끝낸다. 화면은 "지금은 AI 전화를 쓸 수 없어요"를 보여 준다. 전화번호·이메일이 든 문구는 거절한다.
+- 기사 화면은 `/calls/{call_id}?tripId=…&participantIds=ptc_1,ptc_2`로 연다. 기사가 승객 목록을 보는 API가 이 묶음에 없어서 운행 화면이 넘겨준다.
 
 ## 화면
 

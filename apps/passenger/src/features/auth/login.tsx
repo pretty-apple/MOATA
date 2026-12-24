@@ -28,7 +28,7 @@ export function Login() {
       <Text style={styles.small}>또는</Text>
       <Button kind="kakao" title="카카오로 시작하기" onPress={() => router.push('/kakao')} />
       <Button kind="soft" title="일반 회원가입" onPress={() => { restart(); router.push('/signup'); }} />
-      <Text style={styles.small}>처음이라면 두 방법 모두 기본 정보와 문자 인증이 필요해요.</Text>
+      <Text style={styles.small}>카카오로 시작하면 아이디와 비밀번호를 만들지 않아도 돼요.</Text>
     </Screen>
   );
 }

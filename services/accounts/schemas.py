@@ -1,7 +1,7 @@
 from datetime import date
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from core.http import text
 
@@ -10,7 +10,7 @@ Password = Annotated[str, Field(min_length=8, max_length=64)]
 OldPassword = Annotated[str, Field(min_length=1, max_length=64)]
 
 
-def _past(day: date) -> date:
+def past_date(day: date) -> date:
     if not date(1900, 1, 1) <= day < date.today():
         raise ValueError("생년월일이 아님")
     return day
@@ -35,16 +35,23 @@ class CodeIn(BaseModel):
 
 
 class CustomerSignup(BaseModel):
-    login_id: Annotated[str, Field(pattern=LOGIN_ID)]
-    password: Password
-    password_confirm: OldPassword
+    login_id: Annotated[str, Field(pattern=LOGIN_ID)] | None = None
+    password: Password | None = None
+    password_confirm: OldPassword | None = None
     name: text(50)
     gender: Literal["FEMALE", "MALE"]
-    birth_date: Annotated[date, AfterValidator(_past)]
-    phone: text(20)
-    proof: text(100)
+    birth_date: Annotated[date, AfterValidator(past_date)]
+    phone: text(20) | None = None
+    proof: text(100) | None = None
     terms: Terms
     kakao_ticket: text(100) | None = None
+
+    @model_validator(mode="after")
+    def _one_way(self) -> Self:
+        own = [self.login_id, self.password, self.password_confirm, self.phone, self.proof]
+        if any(own) if self.kakao_ticket else not all(own):
+            raise ValueError("아이디 가입과 카카오 가입 중 하나만 된다")
+        return self
 
 
 class CustomerLogin(BaseModel):

@@ -1,9 +1,8 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import { ApiError, useIdempotencyKey, type Tokens } from '@moata/shared';
+import { ApiError, useIdempotencyKey, type Tokens, isoDate } from '@moata/shared';
 import { useRouter } from 'expo-router';
 
 import { api } from './api';
-import { isoDate } from './format';
 
 const TERMS_VERSION = '1.0';
 

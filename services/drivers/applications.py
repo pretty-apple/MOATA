@@ -10,7 +10,7 @@ from core.idempotency import once
 from drivers import files
 from drivers.schemas import ApplicationIn
 
-REQUIRED = {"SIGNUP": ["DRIVER_LICENSE", "TAXI_LICENSE", "VEHICLE_REGISTRATION"], "VEHICLE_CHANGE": ["VEHICLE_REGISTRATION"]}
+REQUIRED = {"SIGNUP": ["DRIVER_LICENSE", "DRIVER_PHOTO", "TAXI_LICENSE", "VEHICLE_REGISTRATION"], "VEHICLE_CHANGE": ["VEHICLE_REGISTRATION"]}
 VEHICLE = ("plate_number", "taxi_type", "capacity")
 
 

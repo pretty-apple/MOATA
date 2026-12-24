@@ -1,4 +1,4 @@
-import { ApiError, Button, Failure, Screen, useTask } from '@moata/shared';
+import { ApiError, Button, Failure, Screen, useTask, birthInput } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform } from 'react-native';
@@ -6,7 +6,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 
 import { api, type KakaoResult } from '../features/auth/api';
-import { birthInput } from '../features/auth/format';
 import { useSignup } from '../features/auth/signup';
 
 type Start = { authorize_url: string; state: string; redirect_uri: string };

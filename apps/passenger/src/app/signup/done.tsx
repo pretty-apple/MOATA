@@ -1,8 +1,7 @@
-import { Button, Note, Rows, Screen, useTask } from '@moata/shared';
+import { Button, Note, Rows, Screen, useTask, phoneInput } from '@moata/shared';
 import { Redirect } from 'expo-router';
 
 import { api } from '../../features/auth/api';
-import { phoneInput } from '../../features/auth/format';
 import { useSignup } from '../../features/auth/signup';
 
 export default function Done() {

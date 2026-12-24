@@ -1,4 +1,4 @@
-export type Kind = 'DRIVER_LICENSE' | 'TAXI_LICENSE' | 'VEHICLE_REGISTRATION';
+export type Kind = 'DRIVER_LICENSE' | 'TAXI_LICENSE' | 'VEHICLE_REGISTRATION' | 'DRIVER_PHOTO';
 export type TaxiType = 'MEDIUM' | 'LARGE' | 'DELUXE';
 export type Vehicle = { plate_number: string; taxi_type: TaxiType; capacity: number };
 export type ApplicationType = 'SIGNUP' | 'VEHICLE_CHANGE';
@@ -14,7 +14,7 @@ export type Application = {
 };
 
 const REQUIRED: Record<ApplicationType, Kind[]> = {
-  SIGNUP: ['DRIVER_LICENSE', 'TAXI_LICENSE', 'VEHICLE_REGISTRATION'],
+  SIGNUP: ['DRIVER_PHOTO', 'DRIVER_LICENSE', 'TAXI_LICENSE', 'VEHICLE_REGISTRATION'],
   VEHICLE_CHANGE: ['VEHICLE_REGISTRATION'],
 };
 const compact = (plate: string) => plate.replace(/\s/g, '');

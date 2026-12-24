@@ -20,14 +20,19 @@ from drivers import files  # noqa: E402
 PASSWORD = "moata-demo-1234"
 OPERATOR = "demo-admin"
 POINT = "SRID=4326;POINT(127.0731 37.5154)"
-KINDS = ("DRIVER_LICENSE", "TAXI_LICENSE", "VEHICLE_REGISTRATION")
+KINDS = ("DRIVER_LICENSE", "DRIVER_PHOTO", "TAXI_LICENSE", "VEHICLE_REGISTRATION")
+
+
+def color(x: int, y: int) -> bytes:
+    is_person = (x - 120) ** 2 + (y - 95) ** 2 < 45 ** 2 or ((x - 120) / 85) ** 2 + ((y - 240) / 85) ** 2 < 1
+    return b"\x1f\x5f\xa8" if is_person else b"\xcf\xe0\xf5"
 
 
 def picture() -> bytes:
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    size = struct.pack(">IIBBBBB", 320, 200, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", size) + chunk(b"IDAT", zlib.compress((b"\0" + b"\x8f\xb0\xff" * 320) * 200)) + chunk(b"IEND", b"")
+    size = struct.pack(">IIBBBBB", 240, 240, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", size) + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + b"".join(color(x, y) for x in range(240)) for y in range(240)))) + chunk(b"IEND", b"")
 
 
 def create(conn: psycopg.Connection) -> dict:
@@ -63,6 +68,9 @@ def create(conn: psycopg.Connection) -> dict:
                           submitted_at=now - timedelta(days=3), request_data=Jsonb({**car, "taxi_license_no": f"서울-{n:02}-0001"}))
         registration = add("registrations", vehicle_id=vehicle, application_id=application, plate=car["plate_number"], taxi_type="MEDIUM", capacity=4,
                            valid_from=now - timedelta(days=3))
+
+        add("documents", driver_id=driver, application_id=application, kind="DRIVER_PHOTO", result="VERIFIED",
+            storage_ref=asyncio.run(files.save(driver, picture())))
 
         def ride(at: datetime, status: str, rider: str, **shift_columns) -> dict:
             shift = add("shifts", driver_id=driver, vehicle_id=vehicle, registration_id=registration, online_at=at, **shift_columns)

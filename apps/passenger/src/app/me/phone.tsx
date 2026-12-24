@@ -1,12 +1,11 @@
-import { Button, Failure, Screen, useTask } from '@moata/shared';
+import { Button, Failure, PhoneFields, Screen, usePhoneCheck, useTask } from '@moata/shared';
 import { useRouter } from 'expo-router';
 
 import { api } from '../../features/auth/api';
-import { PhoneFields, usePhoneCheck } from '../../features/auth/phone-check';
 
 export default function ChangePhone() {
   const router = useRouter();
-  const form = usePhoneCheck('PHONE_CHANGE');
+  const form = usePhoneCheck(api, 'PHONE_CHANGE');
   const { busy, error, run } = useTask();
   const change = () =>
     run(async () => {

@@ -1,28 +1,42 @@
 import { Button, Failure, Screen, useTask } from '@moata/shared';
+import { ActivityIndicator } from 'react-native';
 
-import { ApplicationStatus } from '../features/application/status';
+import { useApplication } from '../features/application/api';
+import { ApplicationForm } from '../features/application/form';
+import { ApplicationStatus, statusTitle } from '../features/application/status';
 import { api, useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
 
 export default function Home() {
   const { tokens } = useSession();
-  const { busy, error, run } = useTask();
-  if (!tokens) return <Login />;
+  return tokens ? <Account /> : <Login />;
+}
+
+function Account() {
+  const { state, error, load } = useApplication();
+  const leaving = useTask();
   const logOut = () =>
-    run(async () => {
+    leaving.run(async () => {
       await api.request('DELETE', '/driver/auth/sessions/current');
       await api.setTokens(null);
     });
+  if (state && !state.application && !error) return <ApplicationForm {...state} onSent={load} onLogOut={logOut} />;
   return (
     <Screen
-      label="기사 계정" title="로그인했어요"
+      label={state?.vehicle ? '기사 계정' : '등록 심사'} title={state?.application ? statusTitle(state) : '심사 상태'}
       footer={
         <>
-          <Failure>{error}</Failure>
-          <Button kind="soft" title="로그아웃" busy={busy} onPress={logOut} />
+          <Failure>{leaving.error}</Failure>
+          <Button kind="soft" title="로그아웃" busy={leaving.busy} onPress={logOut} />
         </>
       }>
-      <ApplicationStatus />
+      {error ? (
+        <>
+          <Failure>{error}</Failure>
+          <Button kind="soft" title="다시 시도" onPress={load} />
+        </>
+      ) : null}
+      {state?.application ? <ApplicationStatus {...state} onRefresh={load} /> : error ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
     </Screen>
   );
 }

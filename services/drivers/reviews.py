@@ -7,6 +7,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
+from core.pages import driver_no, read_page
 from drivers import files
 from drivers.applications import current_registration, invalid, plate_duplicated, vehicle_of
 from drivers.schemas import ApplicationQuery, DecisionIn
@@ -28,7 +29,7 @@ async def read_list(query: ApplicationQuery) -> dict:
     if keyword := (query.keyword or "").replace(" ", ""):
         where.append("(d.driver_no::text = %s or position(%s in replace(d.name, ' ', '')) > 0"
                      " or position(%s in replace(a.request_data ->> 'plate_number', ' ', '')) > 0)")
-        values += [keyword] * 3
+        values += [driver_no(keyword), keyword, keyword]
     for condition, value in (("a.type = %s", query.type), ("a.status = %s", query.status),
                              ("a.submitted_at >= %s", query.start), ("a.submitted_at < %s", query.to)):
         if value is not None:
@@ -36,10 +37,7 @@ async def read_list(query: ApplicationQuery) -> dict:
             values.append(value)
     source = f"from applications a join drivers d using (driver_id) where {' and '.join(where)}"
     async with db.connection() as conn:
-        total = (await (await conn.execute(f"select count(*) {source}", values)).fetchone())[0]
-        cur = await conn.execute(f"select {SUMMARY} {source} order by a.submitted_at, a.application_id limit %s offset %s",
-                                 [*values, query.size, (query.page - 1) * query.size])
-        return {"items": [summary(row) for row in await cur.fetchall()], "page": query.page, "size": query.size, "total_count": total}
+        return await read_page(conn, query.page, query.size, SUMMARY, source, values, "a.submitted_at, a.application_id", summary)
 
 
 async def read_detail(operator_id: str, application_id: str) -> dict:

@@ -1,5 +1,3 @@
-import re
-from collections.abc import Callable
 from datetime import datetime
 
 from psycopg import AsyncConnection
@@ -8,6 +6,7 @@ from backoffice.schemas import AuditQuery, DriverQuery, Page, PeriodQuery, Regis
 from core.audit import audit
 from core.db import db
 from core.http import ApiError, utc_z
+from core.pages import driver_no, read_page
 from drivers.reviews import SUMMARY, summary
 
 AUDIT = "audit_id, operator_id, action, target_type, target_key, result, created_at"
@@ -44,12 +43,6 @@ def _matching(*conditions: tuple) -> tuple[str, list]:
     return "".join(f" and {condition}" for condition, _ in used), [value for _, value in used]
 
 
-async def _list(conn: AsyncConnection, page: Page, columns: str, source: str, values: list, order: str, view: Callable[[tuple], dict]) -> dict:
-    total = (await (await conn.execute(f"select count(*) {source}", values)).fetchone())[0]
-    cur = await conn.execute(f"select {columns} {source} order by {order} limit %s offset %s", [*values, page.size, (page.page - 1) * page.size])
-    return {"items": [view(row) for row in await cur.fetchall()], "page": page.page, "size": page.size, "total_count": total}
-
-
 async def _check_driver(conn: AsyncConnection, driver_id: str) -> None:
     if not await (await conn.execute("select 1 from drivers where driver_id = %s", (driver_id,))).fetchone():
         raise _driver_not_found()
@@ -69,7 +62,7 @@ async def read_audit_logs(query: AuditQuery) -> dict:
                               ("target_type = %s", query.target_type), ("target_key = %s", query.target_id),
                               ("created_at >= %s", query.start), ("created_at < %s", query.to))
     async with db.connection() as conn:
-        return await _list(conn, query, AUDIT, f"from audit_logs where true{where}", values, "created_at desc, audit_id", _audit_view)
+        return await read_page(conn, query.page, query.size, AUDIT, f"from audit_logs where true{where}", values, "created_at desc, audit_id", _audit_view)
 
 
 async def read_audit_log(audit_id: str) -> dict:
@@ -89,11 +82,10 @@ async def read_drivers(query: DriverQuery) -> dict:
     where, values = _matching(("position(%s in replace(d.affiliation, ' ', '')) > 0", (query.affiliation or "").replace(" ", "")),
                               ("d.status = %s", query.account_status), ("coalesce(s.duty_status, 'OFFLINE') = %s", query.duty_status))
     if keyword := (query.keyword or "").replace(" ", ""):
-        number = re.fullmatch(r"(?:[Dd]-?)?0*([0-9]+)", keyword)
         where += " and (d.driver_no::text = %s or position(%s in replace(d.name, ' ', '')) > 0 or position(%s in replace(r.plate, ' ', '')) > 0)"
-        values += [number and number[1], keyword, keyword]
+        values += [driver_no(keyword), keyword, keyword]
     async with db.connection() as conn:
-        return await _list(conn, query, DRIVER, f"{DRIVERS} where true{where}", values, "d.driver_no", _driver_view)
+        return await read_page(conn, query.page, query.size, DRIVER, f"{DRIVERS} where true{where}", values, "d.driver_no", _driver_view)
 
 
 async def read_driver(operator_id: str, driver_id: str) -> dict:
@@ -110,7 +102,7 @@ async def read_driver(operator_id: str, driver_id: str) -> dict:
 async def read_applications(driver_id: str, page: Page) -> dict:
     async with db.connection() as conn:
         await _check_driver(conn, driver_id)
-        return await _list(conn, page, SUMMARY, "from applications a where a.driver_id = %s", [driver_id],
+        return await read_page(conn, page.page, page.size, SUMMARY, "from applications a where a.driver_id = %s", [driver_id],
                            "a.submitted_at desc, a.application_id", summary)
 
 
@@ -118,8 +110,8 @@ async def read_calls(driver_id: str, query: PeriodQuery) -> dict:
     where, values = _matching(("q.requested_at >= %s", query.start), ("q.requested_at < %s", query.to))
     async with db.connection() as conn:
         await _check_driver(conn, driver_id)
-        return await _list(
-            conn, query, "q.proposal_id, q.attempt_no, array(select call_id from offer_parties where proposal_id = q.proposal_id order by call_id),"
+        return await read_page(
+            conn, query.page, query.size, "q.proposal_id, q.attempt_no, array(select call_id from offer_parties where proposal_id = q.proposal_id order by call_id),"
             " q.decision, q.requested_at, q.replied_at",
             f"from driver_requests q join shifts s using (shift_id) where s.driver_id = %s{where}", [driver_id, *values],
             "q.requested_at desc, q.proposal_id, q.attempt_no desc",
@@ -131,8 +123,8 @@ async def read_cases(driver_id: str, query: PeriodQuery) -> dict:
     where, values = _matching(("c.created_at >= %s", query.start), ("c.created_at < %s", query.to))
     async with db.connection() as conn:
         await _check_driver(conn, driver_id)
-        return await _list(
-            conn, query, "c.case_id, c.case_no, c.kind, c.category, left(c.original, 100), c.member_id, c.driver_id, c.assignee_id, c.priority,"
+        return await read_page(
+            conn, query.page, query.size, "c.case_id, c.case_no, c.kind, c.category, left(c.original, 100), c.member_id, c.driver_id, c.assignee_id, c.priority,"
             " c.status, c.version, c.created_at, link.relation, signal.sanction_id",
             CASES + where, [driver_id] * 4 + values, "c.created_at desc, c.case_id",
             lambda row: {"case_id": row[0], "case_no": f"Q-{row[1]:03d}", "kind": row[2], "category": row[3], "summary": row[4],
@@ -150,7 +142,7 @@ async def read_trips(driver_id: str, query: PeriodQuery) -> dict:
     where, values = _matching(("t.assigned_at >= %s", query.start), ("t.assigned_at < %s", query.to))
     async with db.connection() as conn:
         await _check_driver(conn, driver_id)
-        return await _list(conn, query, TRIP, f"{TRIPS} where s.driver_id = %s and t.status in ('COMPLETED', 'CANCELED', 'INTERRUPTED'){where}",
+        return await read_page(conn, query.page, query.size, TRIP, f"{TRIPS} where s.driver_id = %s and t.status in ('COMPLETED', 'CANCELED', 'INTERRUPTED'){where}",
                            [driver_id, *values], "t.assigned_at desc, t.trip_id", _trip_view)
 
 
@@ -160,8 +152,8 @@ async def read_registrations(driver_id: str, query: RegistrationQuery) -> dict:
         where, values = " and r.valid_from <= %s and (r.valid_to is null or r.valid_to > %s)", [query.at] * 2
     async with db.connection() as conn:
         await _check_driver(conn, driver_id)
-        return await _list(
-            conn, query, "r.registration_id, r.plate, r.taxi_type, r.capacity, r.valid_from, r.valid_to",
+        return await read_page(
+            conn, query.page, query.size, "r.registration_id, r.plate, r.taxi_type, r.capacity, r.valid_from, r.valid_to",
             f"from registrations r join applications a using (application_id) where a.driver_id = %s{where}", [driver_id, *values],
             "r.valid_from desc, r.registration_id",
             lambda row: {"registration_id": row[0], "plate_number": row[1], "taxi_type": row[2], "capacity": row[3],

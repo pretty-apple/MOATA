@@ -17,6 +17,8 @@ npm run android       # 처음 한 번, 네이티브 모듈이나 app.json을 �
 npm start             # 평소에는 이것만. 설치된 앱이 여기에 붙는다
 ```
 
+- 이미 `android/`, `ios/` 폴더가 있으면 네이티브 모듈, `app.json`, `app.config.js`, 지도 키를 바꾼 뒤 `npx expo prebuild --clean`을 먼저 실행한다. 안 하면 바뀐 설정이 앱에 들어가지 않는다.
+- 기사 앱 지도는 `apps/driver/.env.local`의 `NAVER_MAPS_CLIENT_ID`를 읽는다.
 - 인증번호는 `docker compose logs api`에 찍힌다.
 - 서버 주소: 브라우저와 iOS 시뮬레이터는 내 컴퓨터의 8000번, Android 에뮬레이터는 `10.0.2.2:8000`. 실제 휴대폰은 `EXPO_PUBLIC_API_URL`에 서버 주소를 적는다.
 - 브라우저에서 카카오 로그인을 하려면 `.env`에 `KAKAO_REDIRECT_URI=http://localhost:8081/kakao`를 적고 서버를 다시 켠다. 이 주소는 카카오 콘솔에도 등록해야 한다. 앱은 이 설정 그대로도 된다.

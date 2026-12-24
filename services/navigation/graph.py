@@ -13,6 +13,10 @@ DEFAULT_SPEED_KMH = {
 }
 SPEED_RATIO = 0.8
 SIGNAL_SECONDS = 2
+UTURN_MAX_CROSSING_METERS = 60
+UTURN_MIN_DEGREES = 150
+STRAIGHT_MAX_DEGREES = 30
+MAJOR_ROADS = {"motorway", "trunk", "primary", "secondary", "tertiary"}
 METERS_PER_DEGREE = 111_195
 CELL_LAT, CELL_LNG = 0.0028, 0.0035
 
@@ -39,6 +43,9 @@ class Graph:
     leads_in: set[int]
     leads_out: set[int]
     cells: dict[tuple[int, int], list[int]]
+    turn_states: list[int]
+    turns: dict[int, list[int]]
+    uturns: set[tuple[int, int]]
 
 
 def distance_meters(a: LatLng, b: LatLng) -> float:
@@ -52,7 +59,13 @@ def cell_of(point: LatLng) -> tuple[int, int]:
 
 def load_graph(path: str) -> Graph:
     nodes, signals, ways = _read_osm(path)
-    edges, next_edges = _make_edges(nodes, signals, ways)
+    edges, next_edges, two_way = _make_edges(nodes, signals, ways)
+    links = {way_id for way_id, _, tags in ways if tags["highway"].endswith("_link")}
+    major = {way_id for way_id, _, tags in ways if tags["highway"] in MAJOR_ROADS}
+    divided = {edge.id for edge in edges
+               if edge.way_id in major and edge.id not in two_way}
+    del two_way
+    patterns = _uturn_patterns(edges, next_edges, divided, links)
     prev_edges: list[list[int]] = [[] for _ in edges]
     for edge_id, following in enumerate(next_edges):
         for next_id in following:
@@ -61,7 +74,8 @@ def load_graph(path: str) -> Graph:
     leads_in = _reachable(main, prev_edges) - main
     leads_out = _reachable(main, next_edges) - main
     cells = _make_cells(edges, main | leads_in | leads_out)
-    return Graph(edges, next_edges, prev_edges, main, leads_in, leads_out, cells)
+    return Graph(edges, next_edges, prev_edges, main, leads_in, leads_out, cells,
+                 *_turn_states(len(edges), next_edges, patterns))
 
 
 def _reachable(sources: set[int], neighbors: list[list[int]]) -> set[int]:
@@ -162,7 +176,58 @@ def _make_edges(nodes, signals, ways):
         back = reverse_of.get(edge.id)
         onward = [i for i in leaving[edge.end] if i != back]
         next_edges.append(onward or ([] if back is None else [back]))
-    return edges, next_edges
+    return edges, next_edges, reverse_of.keys()
+
+
+def _uturn_patterns(edges, next_edges, divided, links) -> set[tuple[int, ...]]:
+    patterns = set()
+    for start in divided:
+        stack = [((start,), 0.0)]
+        while stack:
+            trail, crossed = stack.pop()
+            for next_id in next_edges[trail[-1]]:
+                road = edges[next_id]
+                if next_id in divided:
+                    turn = _turn_degrees(edges[start], road)
+                    if turn >= UTURN_MIN_DEGREES:
+                        crossing = trail[1:]
+                        if not crossing or any(edges[i].way_id not in links
+                                               for i in crossing):
+                            patterns.add((*trail, next_id))
+                        continue
+                    if turn < STRAIGHT_MAX_DEGREES:
+                        continue
+                if (crossed + road.meters <= UTURN_MAX_CROSSING_METERS
+                        and next_id not in trail):
+                    stack.append(((*trail, next_id), crossed + road.meters))
+    return patterns
+
+
+def _turn_degrees(before: Edge, after: Edge) -> float:
+    turn = _bearing(*after.points[:2]) - _bearing(*before.points[-2:])
+    return abs((turn + 180) % 360 - 180)
+
+
+def _bearing(a: LatLng, b: LatLng) -> float:
+    lng_scale = math.cos(math.radians(a[0]))
+    return math.degrees(math.atan2((b[1] - a[1]) * lng_scale, b[0] - a[0]))
+
+
+def _turn_states(edge_count, next_edges, patterns):
+    trails = sorted({p[:size] for p in patterns for size in range(2, len(p))})
+    state_of = {trail: edge_count + i for i, trail in enumerate(trails)}
+    turns: dict[int, list[int]] = {}
+    uturns: set[tuple[int, int]] = set()
+    for trail in {p[:1] for p in patterns} | state_of.keys():
+        state = state_of.get(trail, trail[0])
+        turns[state] = []
+        for next_id in next_edges[trail[-1]]:
+            suffixes = [(*trail[i:], next_id) for i in range(len(trail))]
+            next_state = next((state_of[s] for s in suffixes if s in state_of), next_id)
+            turns[state].append(next_state)
+            if any(s in patterns for s in suffixes):
+                uturns.add((state, next_state))
+    return [trail[-1] for trail in trails], turns, uturns
 
 
 def _service_areas(ways):

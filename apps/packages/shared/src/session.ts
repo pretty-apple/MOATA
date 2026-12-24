@@ -25,7 +25,7 @@ const store: Store = {
 };
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? Platform.select({ web: '', android: 'http://10.0.2.2:8000', default: 'http://localhost:8000' });
-export const STREAM_URL = process.env.EXPO_PUBLIC_API_URL?.replace(/^http/, 'ws').replace(/:8000$/, ':8001') ?? Platform.select({ android: 'ws://10.0.2.2:8001', default: 'ws://localhost:8001' });
+export const STREAM_URL = process.env.EXPO_PUBLIC_API_URL?.replace(/^http/, 'ws').replace(/:8000$/, ':8001') || Platform.select({ android: 'ws://10.0.2.2:8001', default: 'ws://localhost:8001' });
 
 export const fileUrl = (url: string) => (url.startsWith('/') ? `${BASE_URL}${url}` : url);
 

@@ -12,6 +12,7 @@ export default function Support() {
   const [last, setLast] = useState({ page: 0, hasMore: false });
   const [category, setCategory] = useState<string>('');
   const [body, setBody] = useState('');
+  const [sent, setSent] = useState(0);
   const loading = useTask();
   const sending = useTask();
   const keyFor = useIdempotencyKey();
@@ -19,10 +20,7 @@ export default function Support() {
   const load = (page: number) =>
     loading.run(async () => {
       const found = await api.request<{ items: Case[]; size: number; total_count: number }>('GET', `/driver/cases?page=${page}`);
-      setCases((old) => {
-        const kept = page === 1 ? [] : (old ?? []);
-        return [...kept, ...found.items.filter((item) => !kept.some((one) => one.case_id === item.case_id))];
-      });
+      setCases((old) => [...(old ?? []), ...found.items.filter((item) => !old?.some((one) => one.case_id === item.case_id))]);
       setLast({ page, hasMore: page * found.size < found.total_count });
     });
   useEffect(() => void load(1), []);
@@ -30,7 +28,8 @@ export default function Support() {
   const send = () =>
     sending.run(async () => {
       const asked = { category, body: body.trim() };
-      const made = await api.request<Case>('POST', '/driver/cases', { body: asked, idempotencyKey: keyFor(asked) });
+      const made = await api.request<Case>('POST', '/driver/cases', { body: asked, idempotencyKey: keyFor({ ...asked, sent }) });
+      setSent(sent + 1);
       setCases((old) => [made, ...(old ?? []).filter((one) => one.case_id !== made.case_id)]);
       setBody('');
       setCategory('');
@@ -42,10 +41,10 @@ export default function Support() {
       footer={<Button title="문의 보내기" busy={sending.busy} disabled={!category || !body.trim()} onPress={send} />}>
       <View style={styles.choices}>
         {CATEGORIES.map(([code, name]) => (
-          <Button key={code} small kind={category === code ? 'primary' : 'soft'} title={name} onPress={() => setCategory(code)} />
+          <Button key={code} small kind={category === code ? 'primary' : 'soft'} title={name} disabled={sending.busy} onPress={() => setCategory(code)} />
         ))}
       </View>
-      <Field label="문의 내용" value={body} onChangeText={setBody} maxLength={2000} multiline />
+      <Field label="문의 내용" value={body} onChangeText={setBody} maxLength={2000} multiline editable={!sending.busy} />
       <Failure>{sending.error}</Failure>
       <Text accessibilityRole="header" style={styles.header}>내 문의</Text>
       {cases?.length === 0 ? <Note title="아직 보낸 문의가 없어요." /> : null}

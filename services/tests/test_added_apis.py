@@ -1,6 +1,9 @@
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+import psycopg
 import pytest
 from test_accounts import PW, get_proof, join_driver, key, new_phone, ready_proof, sms  # noqa: F401
 from test_boarding import add, board, events, make_shift, person, ride  # noqa: F401
@@ -89,6 +92,21 @@ def test_plate_is_free_after_leaving(api, applied, approved, operator):  # noqa:
         == [("INACTIVE", True)]
     again = applied(me["app"]["vehicle"]["plate_number"])
     assert decide(api, operator(), again["app"])["status"] == "APPROVED"
+
+
+def test_leaving_while_vehicle_is_being_approved(api, approved):  # noqa: F811
+    me = approved()
+    with psycopg.connect(api.conn.info.dsn, password=api.conn.info.password) as other, ThreadPoolExecutor() as pool:
+        other.execute("select 1 from drivers where driver_id = %s for update", (me["driver_id"],))
+        leaving = pool.submit(withdraw, api, me["access_token"])
+        for _ in range(100):
+            if api.sql("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%%from drivers%%'"):
+                break
+            time.sleep(0.05)
+        other.execute("update registrations r set valid_from = clock_timestamp() from vehicles v where v.vehicle_id = r.vehicle_id and v.driver_id = %s",
+                      (me["driver_id"],))
+        other.commit()
+        assert leaving.result()["driver_status"] == "WITHDRAWN"
 
 
 def test_shift_and_trip_block_leaving(api, ride):  # noqa: F811

@@ -122,7 +122,8 @@ def create(conn: psycopg.Connection) -> dict:
 
 
 if __name__ == "__main__":
-    is_local_db = conninfo_to_dict(database_url()).get("host") in ("postgres", "localhost", "127.0.0.1")
+    target = conninfo_to_dict(database_url())
+    is_local_db = target.get("host") in ("postgres", "localhost", "127.0.0.1") and not (target.get("hostaddr") or os.getenv("PGHOSTADDR"))
     if os.getenv("SMS_TO_LOG") != "1" or os.getenv("DOCUMENTS_BUCKET") or not is_local_db:
         sys.exit("로컬에서만 쓸 수 있어요: docker compose exec api python tools/demo.py")
     with psycopg.connect(database_url()) as connection:

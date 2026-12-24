@@ -112,7 +112,7 @@ async def withdraw(driver_id: str, body: Withdrawal) -> dict:
             raise ApiError(409, "WITHDRAWAL_BLOCKED_BY_TRIP", "진행 중인 운행이 끝난 뒤 탈퇴할 수 있습니다.")
         if await (await conn.execute("select 1 from shifts where driver_id = %s and offline_at is null", (driver_id,))).fetchone():
             raise ApiError(409, "WITHDRAWAL_BLOCKED_BY_SHIFT", "영업을 종료한 뒤 탈퇴해 주세요.")
-        cur = await conn.execute("update drivers set status = 'WITHDRAWN', withdrawn_at = now(), withdrawal_reason = %s where driver_id = %s"
+        cur = await conn.execute("update drivers set status = 'WITHDRAWN', withdrawn_at = clock_timestamp(), withdrawal_reason = %s where driver_id = %s"
                                  " returning withdrawn_at", (body.reason or None, driver_id))
         withdrawn_at = (await cur.fetchone())[0]
         await close_registrations(conn, driver_id, withdrawn_at)

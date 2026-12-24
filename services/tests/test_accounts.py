@@ -1,0 +1,581 @@
+"""계정과 로그인 API (노션 API 명세서의 accounts·auth·phone-verifications). 실제 Postgres와 Redis로 돈다."""
+import json
+import random
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+
+from accounts.phone import send_sms as real_send_sms
+
+PW = "correct-horse-1"
+TERMS = [{"terms_code": c, "terms_version": "1.0", "is_agreed": True} for c in ("SERVICE", "PRIVACY", "LOCATION")]
+_n = iter(range(random.randrange(10_000_000, 90_000_000), 99_999_999))  # 앞선 실행이 Redis에 남긴 횟수와 겹치지 않게
+
+
+def new_phone():
+    return f"010{next(_n)}"
+
+
+@pytest.fixture(autouse=True)
+def sms(monkeypatch, request):
+    """문자는 보내지 않고 모아 둔다."""
+    from accounts import phone
+    request.getfixturevalue("redis_").delete("sms:ip:testclient")  # 테스트가 늘어도 IP 한도에 걸리지 않게
+    sent = []
+
+    async def send(to, text):
+        sent.append((to, text))
+    monkeypatch.setattr(phone, "send_sms", send)
+    return sent
+
+
+def key():
+    return {"Idempotency-Key": str(uuid.uuid4())}
+
+
+def code_of(sms):
+    return "".join(c for c in sms[-1][1] if c.isdigit())[:6]
+
+
+def get_proof(api, sms, redis_, phone, purpose="SIGNUP", token=None):
+    redis_.delete(f"sms:wait:{phone}")
+    sent = api("POST", "/customer/phone-verifications", token, 201, json={"phone": phone, "purpose": purpose})
+    return api("POST", f"/customer/phone-verifications/{sent['verification_id']}/verify", token, json={"code": code_of(sms)})["proof"]
+
+
+def signup_body(phone, proof, **kw):
+    return {"login_id": f"u{uuid.uuid4().hex[:12]}", "password": PW, "password_confirm": PW, "name": "김윤서", "gender": "FEMALE",
+            "birth_date": "2001-03-15", "phone": phone, "proof": proof, "terms": TERMS, "kakao_ticket": None, **kw}
+
+
+@pytest.fixture
+def join(api, sms, redis_):
+    def go(**kw):
+        phone = new_phone()
+        body = signup_body(phone, get_proof(api, sms, redis_, phone), **kw)
+        return {**body, **api("POST", "/customer/accounts", None, 201, json=body, headers=key())}
+    return go
+
+
+@pytest.fixture
+def join_driver(api):
+    def go(**kw):
+        body = {"name": "김도현", "phone": new_phone(), "password": PW, "password_confirm": PW, "terms": TERMS[:1], **kw}
+        return {**body, **api("POST", "/driver/accounts", None, 201, json=body, headers=key())}
+    return go
+
+
+# ── 문자 인증 ──────────────────────────────
+
+def test_sms_response_hides_code(api, sms):
+    phone = new_phone()
+    data = api("POST", "/customer/phone-verifications", None, 201, json={"phone": phone, "purpose": "SIGNUP"})
+    assert set(data) == {"verification_id", "expires_in_seconds", "resend_after_seconds"}
+    assert (data["expires_in_seconds"], data["resend_after_seconds"]) == (180, 30)
+    assert sms[-1][0] == phone and code_of(sms) not in json.dumps(data)
+
+
+def test_sms_rules(api, sms, redis_):
+    send = lambda phone, status=201, error=None, token=None, purpose="SIGNUP": api(  # noqa: E731
+        "POST", "/customer/phone-verifications", token, status, error, json={"phone": phone, "purpose": purpose})
+    send("0101234", 400, "INVALID_PHONE")
+    send("010１２３４５６７８", 400, "INVALID_PHONE")  # 전각 숫자
+    send(new_phone(), 401, "UNAUTHORIZED", purpose="PHONE_CHANGE")
+    phone = new_phone()
+    first = send(phone)
+    send(phone, 429, "RESEND_TOO_EARLY")
+    old = code_of(sms)
+    redis_.delete(f"sms:wait:{phone}")
+    send(phone)
+    # 재발송하면 이전 번호는 못 쓴다
+    api("POST", f"/customer/phone-verifications/{first['verification_id']}/verify", None, 410, "CODE_EXPIRED", json={"code": old})
+    for _ in range(8):  # 하루 10번까지만 보낸다
+        redis_.delete(f"sms:wait:{phone}")
+        send(phone)
+    redis_.delete(f"sms:wait:{phone}")
+    send(phone, 429, "RESEND_TOO_EARLY")
+
+
+def test_sms_failure_allows_retry(api, monkeypatch):
+    from accounts import phone as module
+    from core.http import ApiError
+    phone = new_phone()
+
+    async def broken(to, text):
+        raise ApiError(502, "SMS_SEND_FAILED", "문자를 보내지 못했습니다.")
+    monkeypatch.setattr(module, "send_sms", broken)
+    for _ in range(2):  # 실패하면 30초를 기다리지 않고 다시 보낼 수 있다
+        api("POST", "/customer/phone-verifications", None, 502, "SMS_SEND_FAILED", json={"phone": phone, "purpose": "SIGNUP"})
+
+
+def test_sms_limit_per_ip_ignores_forged_address(api, redis_):
+    redis_.set("sms:ip:203.0.113.9", 100, ex=60)
+    api("POST", "/customer/phone-verifications", None, 429, "RESEND_TOO_EARLY", json={"phone": new_phone(), "purpose": "SIGNUP"},
+        headers={"X-Forwarded-For": "1.2.3.4, 203.0.113.9"})
+
+
+def test_solapi_request(monkeypatch):
+    import asyncio
+    import hashlib
+    import hmac
+
+    from core.http import ApiError
+    seen = {}
+
+    async def post(self, url, json, headers):
+        seen.update(url=url, json=json, auth=headers["Authorization"])
+        return httpx.Response(seen["status"], request=httpx.Request("POST", url))
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.delenv("SOLAPI_API_KEY", raising=False)
+    with pytest.raises(ApiError) as e:  # 키가 없으면 보낸 척하지 않는다
+        asyncio.run(real_send_sms("01012345678", "x"))
+    assert e.value.error == "SMS_SEND_FAILED" and not seen
+
+    for name, value in (("SOLAPI_API_KEY", "k"), ("SOLAPI_API_SECRET", "s"), ("SOLAPI_SENDER", "0212345678")):
+        monkeypatch.setenv(name, value)
+    seen["status"] = 200
+    asyncio.run(real_send_sms("01012345678", "hello"))
+    part = dict(x.split("=", 1) for x in seen["auth"].removeprefix("HMAC-SHA256 ").split(", "))
+    assert part["apiKey"] == "k" and part["signature"] == hmac.new(b"s", (part["date"] + part["salt"]).encode(), hashlib.sha256).hexdigest()
+    assert seen["json"] == {"message": {"to": "01012345678", "from": "0212345678", "text": "hello"}}
+    seen["status"] = 402
+    with pytest.raises(ApiError):
+        asyncio.run(real_send_sms("01012345678", "hello"))
+
+
+def test_wrong_codes(api, sms):
+    sent = api("POST", "/customer/phone-verifications", None, 201, json={"phone": new_phone(), "purpose": "SIGNUP"})
+    path = f"/customer/phone-verifications/{sent['verification_id']}/verify"
+    right = code_of(sms)
+    wrong = "000000" if right != "000000" else "111111"
+    api("POST", "/customer/phone-verifications/ver_none/verify", None, 404, "VERIFICATION_NOT_FOUND", json={"code": right})
+    for _ in range(4):
+        api("POST", path, None, 400, "CODE_MISMATCH", json={"code": wrong})
+    api("POST", path, None, 429, "CODE_ATTEMPTS_EXCEEDED", json={"code": wrong})
+    api("POST", path, None, 410, "CODE_EXPIRED", json={"code": right})
+
+
+def test_code_gives_one_proof_even_when_racing(api, sms):
+    sent = api("POST", "/customer/phone-verifications", None, 201, json={"phone": new_phone(), "purpose": "SIGNUP"})
+    path = f"/api/v1/customer/phone-verifications/{sent['verification_id']}/verify"
+    with ThreadPoolExecutor(5) as pool:
+        codes = list(pool.map(lambda _: api.client.post(path, json={"code": code_of(sms)}).status_code, range(5)))
+    assert sorted(codes) == [200, 410, 410, 410, 410]
+
+
+# ── 승객 가입 ──────────────────────────────
+
+def test_signup_saves_everything(api, join):
+    me = join(terms=TERMS + [{"terms_code": "MARKETING", "terms_version": "1.0", "is_agreed": False}])
+    assert me["phone_verified"] and not me["identity_verified"] and me["token_type"] == "Bearer"
+    assert me["expires_at"].endswith("Z") and "." not in me["expires_at"]
+    assert api("GET", "/customer/auth/me", me["access_token"]) == {
+        "member_id": me["member_id"], "name": "김윤서", "phone_verified": True, "identity_verified": False, "is_kakao_linked": False}
+    mine = me["member_id"]
+    assert api.sql("select terms_code, action from consent_events where member_id = %s order by 1", mine) == [
+        ("LOCATION", "AGREED"), ("PRIVACY", "AGREED"), ("SERVICE", "AGREED")]
+    assert api.sql("select verification_type, result from verifications where member_id = %s", mine) == [("SMS", "VERIFIED")]
+    saved = str(api.sql("select * from idempotency_keys")) + str(api.sql("select * from local_accounts where member_id = %s", mine))
+    assert PW not in saved and me["access_token"] not in saved and me["refresh_token"] not in saved
+
+
+def test_signup_errors(api, sms, redis_, join):
+    old = join()
+    phone = new_phone()
+    good = signup_body(phone, get_proof(api, sms, redis_, phone))
+
+    def fails(status, error, **kw):
+        api("POST", "/customer/accounts", None, status, error, json={**good, **kw}, headers=key())
+    fails(400, "REQUIRED_TERMS_NOT_AGREED", terms=TERMS[:2])
+    fails(400, "PASSWORD_MISMATCH", password_confirm="other-password")
+    fails(400, "INVALID_PHONE_PROOF", proof="pf_none")
+    fails(400, "INVALID_PHONE_PROOF", phone=new_phone())  # 다른 번호로 받은 증표
+    for bad in ({"login_id": "AB"}, {"password": "short", "password_confirm": "short"}, {"name": "  "}, {"birth_date": "2999-01-01"},
+                {"gender": "X"}, {"name": "김\x00"}):
+        fails(400, "INVALID_REQUEST", **bad)
+    fails(409, "LOGIN_ID_ALREADY_EXISTS", login_id=old["login_id"])
+    fails(409, "PHONE_ALREADY_REGISTERED", phone=old["phone"], proof=get_proof(api, sms, redis_, old["phone"]))
+    # 앞의 실패들이 증표를 없애지 않았다
+    api("POST", "/customer/accounts", None, 201, json=good, headers=key())
+    fails(400, "INVALID_PHONE_PROOF", login_id="another_id")  # 한 번 쓴 증표
+
+
+def test_proof_works_once_even_if_redis_keeps_it(api, sms, redis_, monkeypatch):
+    """가입 뒤 Redis 삭제가 실패하고 번호가 비어도 같은 증표로 다시 가입하지 못한다."""
+    from accounts import phone as module
+
+    async def keep(proof): pass
+    monkeypatch.setattr(module, "drop_proof", keep)
+    phone = new_phone()
+    body = signup_body(phone, get_proof(api, sms, redis_, phone))
+    me = api("POST", "/customer/accounts", None, 201, json=body, headers=key())
+    api("POST", "/customer/accounts/me/withdrawals", me["access_token"], json={"is_confirmed": True})
+    api("POST", "/customer/accounts", None, 400, "INVALID_PHONE_PROOF", json=body, headers=key())
+
+
+def test_signup_retry_with_same_key(api, sms, redis_):
+    phone, h = new_phone(), key()
+    body = signup_body(phone, get_proof(api, sms, redis_, phone))
+    first = api("POST", "/customer/accounts", None, 201, json=body, headers=h)
+    again = api("POST", "/customer/accounts", None, 201, json=body, headers=h)
+    assert again["member_id"] == first["member_id"] and again["refresh_token"] != first["refresh_token"]
+    api("POST", "/customer/accounts", None, 409, "IDEMPOTENCY_KEY_REUSED", json={**body, "name": "다른 이름"}, headers=h)
+    api("POST", "/customer/accounts/me/withdrawals", first["access_token"], json={"is_confirmed": True})
+    api("POST", "/customer/accounts", None, 401, "INVALID_CREDENTIALS", json=body, headers=h)  # 탈퇴한 계정은 되살아나지 않는다
+
+
+def test_login_id_availability(api, join):
+    me = join()
+    path = "/customer/accounts/login-id-availability"
+    assert api("GET", path, params={"login_id": me["login_id"]}) == {"login_id": me["login_id"], "is_available": False}
+    assert api("GET", path, params={"login_id": "free_id_1"})["is_available"]
+    api("GET", path, None, 400, "INVALID_LOGIN_ID", params={"login_id": "한글아이디"})
+
+
+# ── 승객 로그인과 세션 ─────────────────────
+
+def login(api, me, status=200, error=None, **kw):
+    return api("POST", "/customer/auth/sessions", None, status, error, json={"login_id": me["login_id"], "password": PW, **kw})
+
+
+def test_login(api, join, join_driver):
+    me = join()
+    assert login(api, me, device_name="iPhone 17")["member_id"] == me["member_id"]
+    login(api, me, 401, "INVALID_CREDENTIALS", password="wrong-password")
+    login(api, me, 401, "INVALID_CREDENTIALS", login_id="nobody_here")
+    driver = join_driver()
+    login(api, me, 403, "NOT_PASSENGER_ACCOUNT", login_id=driver["phone"])
+    login(api, me, 401, "INVALID_CREDENTIALS", login_id=driver["phone"], password="wrong-password")  # 기사인지 알려 주지 않는다
+    items = api("GET", "/customer/accounts/me/login-history", me["access_token"])["items"]
+    assert [(i["device_name"], i["is_current"]) for i in items] == [("iPhone 17", False), (None, True)]
+
+
+def test_too_many_logins(api, join):
+    me = join()
+    for _ in range(10):
+        login(api, me, 401, "INVALID_CREDENTIALS", password="wrong-password")
+    login(api, me, 429, "TOO_MANY_ATTEMPTS")
+
+
+def test_suspended_member(api, join):
+    me = join()
+    api.sql("update members set status = 'SUSPENDED' where member_id = %s", me["member_id"])
+    api("GET", "/customer/auth/me", me["access_token"], 401, "UNAUTHORIZED")
+    api("POST", "/customer/auth/tokens", None, 401, "INVALID_REFRESH_TOKEN", json={"refresh_token": me["refresh_token"]})
+    login(api, me, 403, "MEMBER_SUSPENDED")
+
+
+def test_refresh_rotates(api, join, join_driver):
+    me = join()
+
+    def refresh(token, status=200, error=None):
+        return api("POST", "/customer/auth/tokens", None, status, error, json={"refresh_token": token})
+    new = refresh(me["refresh_token"])
+    assert new["member_id"] == me["member_id"]
+    api("GET", "/customer/auth/me", new["access_token"])
+    for bad in (me["refresh_token"], me["access_token"], "abc", join_driver()["refresh_token"]):
+        refresh(bad, 401, "INVALID_REFRESH_TOKEN")
+    api("GET", "/customer/auth/me", new["refresh_token"], 401, "UNAUTHORIZED")  # 갱신 토큰으로 API를 부르지 못한다
+    with ThreadPoolExecutor(5) as pool:
+        codes = list(pool.map(lambda _: api.client.post("/api/v1/customer/auth/tokens", json={"refresh_token": new["refresh_token"]}).status_code, range(5)))
+    assert sorted(codes) == [200, 401, 401, 401, 401]
+
+
+def test_logout(api, join):
+    me = join()
+    other = login(api, me)
+    sid = api.sql("select session_id from sessions where member_id = %s order by issued_at limit 1", me["member_id"])[0][0]
+    api.sql("insert into push_tokens (session_id, device_id, platform, push_token) values (%s, 'd', 'IOS', %s)", sid, uuid.uuid4().hex)
+    assert api("DELETE", "/customer/auth/sessions/current", me["access_token"])["revoked_at"].endswith("Z")
+    api("GET", "/customer/auth/me", me["access_token"], 401, "UNAUTHORIZED")
+    api("POST", "/customer/auth/tokens", None, 401, "INVALID_REFRESH_TOKEN", json={"refresh_token": me["refresh_token"]})
+    api("GET", "/customer/auth/me", other["access_token"])  # 다른 기기는 그대로다
+    assert api.sql("select count(*) from push_tokens where session_id = %s", sid) == [(0,)]
+
+
+def test_logout_tells_realtime(api, join, redis_):
+    from core.redis import REVOKED
+    me = join()
+    with redis_.pubsub() as ps:
+        ps.subscribe(REVOKED)
+        ps.get_message(timeout=2)
+        api("DELETE", "/customer/auth/sessions/current", me["access_token"])
+        msg = ps.get_message(timeout=2)
+    assert msg["data"] == api.sql("select session_id from sessions where member_id = %s", me["member_id"])[0][0]
+
+
+# ── 내 정보와 탈퇴 ─────────────────────────
+
+def test_me_and_edit(api, sms, redis_, join):
+    me, other = join(), join()
+    token = me["access_token"]
+    data = api("GET", "/customer/accounts/me", token)
+    assert data["phone"] == f"010-****-{me['phone'][-4:]}" and data["login_id"] == me["login_id"]
+    assert (data["birth_date"], data["unpaid_amount_krw"], data["is_kakao_linked"]) == ("2001-03-15", 0, False)
+    api.sql("update members set identity_verified = true where member_id = %s", me["member_id"])
+    assert api("PATCH", "/customer/accounts/me", token, json={"name": me["name"]})["identity_verified"]  # 바뀐 것이 없다
+    changed = api("PATCH", "/customer/accounts/me", token, json={"name": "김새봄"})
+    assert (changed["name"], changed["identity_verified"]) == ("김새봄", False)
+
+    phone = new_phone()
+    api("PATCH", "/customer/accounts/me", token, 400, "INVALID_PHONE_PROOF", json={"phone": phone})
+    api("PATCH", "/customer/accounts/me", token, 400, "INVALID_REQUEST", json={"name": " "})
+    stolen = get_proof(api, sms, redis_, phone, "PHONE_CHANGE", other["access_token"])
+    api("PATCH", "/customer/accounts/me", token, 400, "INVALID_PHONE_PROOF", json={"phone": phone, "proof": stolen})
+    api("PATCH", "/customer/accounts/me", token, 400, "INVALID_PHONE_PROOF",
+        json={"phone": phone, "proof": get_proof(api, sms, redis_, phone)})  # 가입용 증표
+    proof = get_proof(api, sms, redis_, phone, "PHONE_CHANGE", token)
+    assert api("PATCH", "/customer/accounts/me", token, json={"phone": phone, "proof": proof})["phone"].endswith(phone[-4:])
+    taken = get_proof(api, sms, redis_, other["phone"], "PHONE_CHANGE", token)
+    api("PATCH", "/customer/accounts/me", token, 409, "PHONE_ALREADY_REGISTERED", json={"phone": other["phone"], "proof": taken})
+
+
+def test_call_and_debt_block_leaving(api, join):
+    me = join()
+    mine, token = me["member_id"], me["access_token"]
+    party, = api.sql("insert into parties (party_status, mode) values ('REQUESTED', 'SOLO') returning party_id")[0]
+    ptc, = api.sql("insert into party_members (party_id, member_id, role, invite_status, invite_seq)"
+                   " values (%s, %s, 'REPRESENTATIVE', 'ACCEPTED', 1) returning participant_id", party, mine)[0]
+    call = str(uuid.uuid4())
+    api.sql("set session_replication_role = replica")  # 요금 정책 같은 앞 단계 줄 없이 필요한 줄만 넣는다
+    api.sql("insert into calls (call_id, party_id, policy_id, origin, origin_name, mode, payment_type, request_key)"
+            " values (%s, %s, 'x', 'SRID=4326;POINT(127 37)', '문', 'SOLO', 'CARD', %s)", call, party, call)
+    api.sql("insert into trip_passengers (ride_id, trip_party_id, participant_id) values (%s, 'x', %s)", "r" + call, ptc)
+    api.sql("insert into order_shares (order_id, ride_id, amount, effective_amount, basis, settlement_status)"
+            " values ('x', %s, 9000, 8000, '{}', 'BILLED')", "r" + call)
+    api.sql("set session_replication_role = default")
+    api("DELETE", "/customer/auth/sessions/current", token, 409, "ACTIVE_CALL_EXISTS")
+    api("POST", "/customer/accounts/me/withdrawals", token, 409, "ACTIVE_CALL_EXISTS", json={"is_confirmed": True})
+    api.sql("update calls set status = 'COMPLETED' where call_id = %s", call)
+    assert api("GET", "/customer/accounts/me", token)["unpaid_amount_krw"] == 8000
+    api("POST", "/customer/accounts/me/withdrawals", token, 409, "UNPAID_SHARE_EXISTS", json={"is_confirmed": True})
+    api.sql("update order_shares set status = 'PAID', paid_at = now() where ride_id = %s", "r" + call)
+    api("POST", "/customer/accounts/me/withdrawals", token, json={"is_confirmed": True})
+
+
+def test_withdrawal(api, sms, redis_, join):
+    me = join()
+    other = login(api, me)
+    api("POST", "/customer/accounts/me/withdrawals", me["access_token"], 400, "INVALID_REQUEST", json={"is_confirmed": False})
+    done = api("POST", "/customer/accounts/me/withdrawals", me["access_token"], json={"is_confirmed": True, "reason": "이용 빈도가 낮아요"})
+    assert done["member_status"] == "WITHDRAWN" and done["withdrawn_at"].endswith("Z")
+    for token in (me["access_token"], other["access_token"]):
+        api("GET", "/customer/auth/me", token, 401, "UNAUTHORIZED")
+    login(api, me, 401, "INVALID_CREDENTIALS")
+    proof = get_proof(api, sms, redis_, me["phone"])  # 같은 번호와 아이디로 다시 가입할 수 있다
+    api("POST", "/customer/accounts", None, 201, json=signup_body(me["phone"], proof, login_id=me["login_id"]), headers=key())
+
+
+# ── 카카오 ─────────────────────────────────
+
+@pytest.fixture
+def kakao(monkeypatch):
+    """카카오 서버 흉내. user에 넣은 회원이 로그인한 것으로 답한다."""
+    from accounts import kakao as module
+    monkeypatch.setenv("KAKAO_REST_API_KEY", "test-rest-key")
+    state = {"user": {"id": 1}, "fail": False}
+
+    def answer(req):
+        if state["fail"]:
+            return httpx.Response(500)
+        if req.url.path == "/oauth/token":
+            state["form"] = parse_qs(req.content.decode())
+            return httpx.Response(200, json={"access_token": "kakao-token"})
+        assert req.headers["authorization"] == "Bearer kakao-token"
+        return httpx.Response(200, json=state["user"])
+    monkeypatch.setattr(module, "transport", httpx.MockTransport(answer))
+    return state
+
+
+def kakao_login(api, status=200, failure=None, **kw):
+    start = api("GET", "/customer/auth/kakao/start")
+    return api("GET", "/customer/auth/kakao/callback", None, status, failure, params={"code": "c", "state": start["state"], **kw})
+
+
+def test_kakao_start(api, kakao):
+    start = api("GET", "/customer/auth/kakao/start")
+    q = parse_qs(urlsplit(start["authorize_url"]).query)
+    assert start["authorize_url"].startswith("https://kauth.kakao.com/oauth/authorize?")
+    assert (q["client_id"], q["response_type"], q["state"], q["redirect_uri"]) == (
+        ["test-rest-key"], ["code"], [start["state"]], [start["redirect_uri"]])
+    assert start["redirect_uri"].endswith("/api/v1/customer/auth/kakao/callback")
+    api("GET", "/customer/auth/kakao/callback", params={"code": "c", "state": start["state"]})
+    assert kakao["form"]["redirect_uri"] == [start["redirect_uri"]]
+    api("GET", "/customer/auth/kakao/callback", None, 401, "INVALID_OAUTH_STATE", params={"code": "c", "state": start["state"]})
+
+
+def test_kakao_errors(api, kakao, monkeypatch):
+    kakao_login(api, 400, "KAKAO_LOGIN_CANCELED", code=None, error="access_denied")
+    kakao["fail"] = True
+    kakao_login(api, 502, "KAKAO_UNAVAILABLE")
+    monkeypatch.delenv("KAKAO_REST_API_KEY")
+    api("GET", "/customer/auth/kakao/start", None, 502, "KAKAO_UNAVAILABLE")
+
+
+def test_kakao_signup_then_login(api, sms, redis_, kakao):
+    phone = new_phone()
+    kakao["user"] = {"id": int(phone), "kakao_account": {"name": "김윤서", "phone_number": f"+82 10-{phone[3:7]}-{phone[7:]}"}}
+    data = kakao_login(api)
+    assert (data["result"], data["session"], data["prefill"]) == ("SIGNUP_REQUIRED", None, {"name": "김윤서", "phone": phone})
+    body = signup_body(phone, get_proof(api, sms, redis_, phone), kakao_ticket=data["kakao_ticket"])
+    me = api("POST", "/customer/accounts", None, 201, json=body, headers=key())
+    again = kakao_login(api)
+    assert (again["result"], again["session"]["member_id"], again["kakao_ticket"]) == ("LOGGED_IN", me["member_id"], None)
+    assert api("GET", "/customer/auth/me", again["session"]["access_token"])["is_kakao_linked"]
+    api("POST", "/customer/accounts/me/withdrawals", me["access_token"], json={"is_confirmed": True})
+    assert kakao_login(api)["result"] == "SIGNUP_REQUIRED"  # 탈퇴하면 연결도 끊긴다
+
+
+def test_kakao_link(api, kakao, join):
+    me, other = join(), join()
+    kakao["user"] = {"id": int(me["phone"]) + 1, "kakao_account": {"phone_number": f"+82 10-{me['phone'][3:7]}-{me['phone'][7:]}"}}
+    data = kakao_login(api)
+    assert data["result"] == "LINK_REQUIRED"  # 번호가 같아도 자동으로 잇지 않는다
+    assert not api("GET", "/customer/auth/me", me["access_token"])["is_kakao_linked"]
+
+    def link(who, ticket, status=200, error=None, agreed=True):
+        return api("POST", "/customer/auth/social-links", who["access_token"], status, error, json={"kakao_ticket": ticket, "is_agreed": agreed})
+    link(me, data["kakao_ticket"], 400, "LINK_CONSENT_REQUIRED", agreed=False)
+    assert link(me, data["kakao_ticket"])["provider"] == "KAKAO"
+    link(me, data["kakao_ticket"], 400, "INVALID_REQUEST")  # 한 번 쓴 참조값
+    kakao_ticket = redis_ticket(api, kakao["user"]["id"])
+    link(me, kakao_ticket)  # 이미 연결된 회원이면 성공
+    link(other, redis_ticket(api, kakao["user"]["id"]), 409, "SOCIAL_ACCOUNT_ALREADY_LINKED")
+
+
+def redis_ticket(api, kakao_id):
+    import os
+
+    import redis
+    ticket = f"kt_{uuid.uuid4().hex}"
+    redis.from_url(os.environ["REDIS_URL"]).set(f"kakao:ticket:{ticket}", str(kakao_id), ex=60)
+    return ticket
+
+
+# ── 기사 ───────────────────────────────────
+
+def test_driver(api, join_driver):
+    me = join_driver()
+    assert me["approval_status"] == "PENDING"
+    body = {"phone": me["phone"], "password": PW, "device_name": "Galaxy S26"}
+    path = "/driver/auth/sessions"
+    assert api("POST", path, json=body)["driver_id"] == me["driver_id"]  # 심사 중에도 로그인한다
+    api("POST", path, None, 401, "INVALID_CREDENTIALS", json={**body, "password": "wrong-password"})
+    new = api("POST", "/driver/auth/tokens", json={"refresh_token": me["refresh_token"]})
+    assert new["approval_status"] == "PENDING"
+    api("GET", "/customer/auth/me", new["access_token"], 401, "UNAUTHORIZED")
+    api("POST", "/driver/accounts", None, 409, "PHONE_ALREADY_REGISTERED", headers=key(),
+        json={"name": "박", "phone": me["phone"], "password": PW, "password_confirm": PW, "terms": TERMS[:1]})
+    api("POST", "/driver/accounts", None, 400, "REQUIRED_TERMS_NOT_AGREED", headers=key(),
+        json={"name": "박", "phone": new_phone(), "password": PW, "password_confirm": PW, "terms": []})
+
+    api.sql("set session_replication_role = replica")
+    api.sql("insert into shifts (driver_id, vehicle_id, registration_id) values (%s, 'v', 'r')", me["driver_id"])
+    api.sql("set session_replication_role = default")
+    api("DELETE", "/driver/auth/sessions/current", new["access_token"], 409, "SHIFT_ACTIVE")
+    api.sql("update shifts set duty_status = 'OFFLINE', offline_at = now() where driver_id = %s", me["driver_id"])
+    api("DELETE", "/driver/auth/sessions/current", new["access_token"])
+    api("DELETE", "/driver/auth/sessions/current", new["access_token"], 401, "UNAUTHORIZED")
+    api.sql("update drivers set status = 'SUSPENDED' where driver_id = %s", me["driver_id"])
+    api("POST", path, None, 403, "DRIVER_SUSPENDED", json=body)
+
+
+# ── 운영자 ─────────────────────────────────
+
+def test_operator(api):
+    from core.passwords import hash_now
+    account = f"OP-{uuid.uuid4().hex[:6]}"
+    op, = api.sql("insert into operators (auth_subject, password_hash, display_name, role) values (%s, %s, '이하늘', 'CUSTOMER_SUPPORT')"
+                  " returning operator_id", account, hash_now(PW))[0]
+    body = {"operator_account": account, "password": PW}
+    path = "/admin/auth/sessions"
+    api("POST", path, None, 401, "INVALID_CREDENTIALS", json={**body, "password": "wrong-password"})
+    api("POST", path, None, 401, "INVALID_CREDENTIALS", json={**body, "operator_account": account + "x"})
+    me = api("POST", path, json=body)
+    assert me["operator_id"] == op and {"CASE_READ", "CASE_WRITE"} <= set(me["permissions"]) and "refresh_token" not in me
+    seen = api("GET", "/admin/auth/me", me["access_token"])
+    assert seen == {k: me[k] for k in ("operator_id", "display_name", "role", "permissions", "expires_at")}
+    api.sql("update operators set role = 'ADMIN' where operator_id = %s", op)  # 다시 로그인하지 않아도 바뀐다
+    assert "AUDIT_READ" in api("GET", "/admin/auth/me", me["access_token"])["permissions"]
+    api("DELETE", "/admin/auth/sessions/current", me["access_token"])
+    api("GET", "/admin/auth/me", me["access_token"], 401, "UNAUTHORIZED")
+    second = api("POST", path, json=body)
+    api.sql("update operators set status = 'DISABLED' where operator_id = %s", op)
+    api("GET", "/admin/auth/me", second["access_token"], 401, "UNAUTHORIZED")
+    api("POST", path, None, 403, "OPERATOR_INACTIVE", json=body)
+    logs = api.sql("select action, action_group, result from audit_logs where target_key like %s or operator_id = %s order by created_at", account + "%", op)
+    assert logs == [("LOGIN", "LOGIN", "FAILED"), ("LOGIN", "LOGIN", "FAILED"), ("LOGIN", "LOGIN", "SUCCEEDED"),
+                    ("LOGOUT", "LOGIN", "SUCCEEDED"), ("LOGIN", "LOGIN", "SUCCEEDED"), ("LOGIN", "LOGIN", "FAILED")]
+    for _ in range(9):
+        api("POST", path, None, 401, "INVALID_CREDENTIALS", json={**body, "password": "wrong-password"})
+    api("POST", path, None, 429, "TOO_MANY_ATTEMPTS", json=body)
+    assert api.sql("select reason from audit_logs where operator_id is null and target_key = %s", account) == [("TOO_MANY_ATTEMPTS",)]
+
+
+# ── GPT 검토에서 나온 것 ───────────────────
+
+def test_withdrawal_during_login_leaves_no_session(api, join, monkeypatch):
+    from accounts import customer
+    me, real = join(), customer.check_password
+
+    async def slow(password, saved):  # 비밀번호를 확인하는 사이에 다른 기기에서 탈퇴한다
+        ok = await real(password, saved)
+        api.sql("update members set status = 'WITHDRAWN', withdrawn_at = now() where member_id = %s", me["member_id"])
+        return ok
+    monkeypatch.setattr(customer, "check_password", slow)
+    login(api, me, 401, "UNAUTHORIZED")
+    assert api.sql("select count(*) from sessions where member_id = %s", me["member_id"]) == [(1,)]  # 가입 때 것뿐
+
+
+def test_operator_disabled_during_login(api, monkeypatch):
+    from accounts import operator
+    from core.passwords import hash_now
+    account, real = f"OP-{uuid.uuid4().hex[:6]}", operator.check_password
+    api.sql("insert into operators (auth_subject, password_hash, display_name, role) values (%s, %s, '이하늘', 'ADMIN')", account, hash_now(PW))
+
+    async def slow(password, saved):
+        ok = await real(password, saved)
+        api.sql("update operators set status = 'DISABLED' where auth_subject = %s", account)
+        return ok
+    monkeypatch.setattr(operator, "check_password", slow)
+    api("POST", "/admin/auth/sessions", None, 403, "OPERATOR_INACTIVE", json={"operator_account": account, "password": PW})
+    assert api.sql("select count(*) from admin_sessions join operators using (operator_id) where auth_subject = %s", account) == [(0,)]
+
+
+def test_old_driver_signup_never_opens_new_account(api):
+    body, h = {"name": "김도현", "phone": new_phone(), "password": PW, "password_confirm": PW, "terms": TERMS[:1]}, key()
+    old = api("POST", "/driver/accounts", None, 201, json=body, headers=h)
+    api.sql("update drivers set status = 'WITHDRAWN', withdrawn_at = now() where driver_id = %s", old["driver_id"])
+    api("POST", "/driver/accounts", None, 201, json=body, headers=key())
+    api("POST", "/driver/accounts", None, 401, "INVALID_CREDENTIALS", json=body, headers=h)
+    api("POST", "/driver/accounts", None, 400, "INVALID_REQUEST", json={**body, "password_confirm": "other-password"}, headers=key())
+
+
+def test_signup_retry_shows_current_identity(api, sms, redis_):
+    phone, h = new_phone(), key()
+    body = signup_body(phone, get_proof(api, sms, redis_, phone))
+    me = api("POST", "/customer/accounts", None, 201, json=body, headers=h)
+    api.sql("update members set identity_verified = true where member_id = %s", me["member_id"])
+    assert api("POST", "/customer/accounts", None, 201, json=body, headers=h)["identity_verified"]
+
+
+@pytest.mark.parametrize("user", [{"id": 1, "kakao_account": "x"}, {"id": 1, "kakao_account": {"phone_number": 82}}, [], {"id": None}])
+def test_kakao_strange_answer(api, kakao, user):
+    kakao["user"] = user
+    kakao_login(api, 502, "KAKAO_UNAVAILABLE")
+
+
+def test_cleanup_failure_does_not_fail_finished_work(api, join, monkeypatch):
+    """로그인 횟수를 지우다 Redis가 끊겨도 로그인은 이미 끝났다."""
+    import redis.exceptions
+
+    from core import redis as module
+    me = join()
+
+    async def down(*keys):
+        raise redis.exceptions.ConnectionError()
+    monkeypatch.setattr(module.r, "delete", down)
+    login(api, me)

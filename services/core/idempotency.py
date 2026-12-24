@@ -11,7 +11,6 @@
 shortcut: work 안에서 결제사 같은 외부 API를 부르면 그 호출은 취소되지 않는다. 결제는 작업(PaymentTask)을 저장하고 밖에서 부른다.
 shortcut: 오래된 키를 지우지 않는다. 표가 커지면 created_at으로 지운다.
 """
-import hashlib
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 from uuid import UUID
@@ -21,6 +20,7 @@ from fastapi.encoders import jsonable_encoder
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from core.auth import keyed_hash
 from core.http import ApiError
 
 IdempotencyKey = Annotated[UUID, Header(alias="Idempotency-Key")]
@@ -28,7 +28,7 @@ IdempotencyKey = Annotated[UUID, Header(alias="Idempotency-Key")]
 
 async def fingerprint(request: Request) -> str:
     """같은 키로 다른 내용을 보냈는지 비교할 값."""
-    return hashlib.sha256(f"{request.method} {request.url.path}?{request.url.query}\n".encode() + await request.body()).hexdigest()
+    return keyed_hash(f"{request.method} {request.url.path}?{request.url.query}\n".encode() + await request.body())
 
 
 async def once(conn: AsyncConnection, user_id: str, key: UUID, request_hash: str, work: Callable[[], Awaitable[Any]]) -> Any:

@@ -1,0 +1,6 @@
+"""운영자 역할별 권한. 이름은 노션 명세의 제안값이고, 새 권한은 여기에 더한다."""
+PERMISSIONS = {
+    "CUSTOMER_SUPPORT": ["CASE_READ", "CASE_WRITE", "DRIVER_READ", "TRIP_READ"],
+    "DRIVER_REVIEWER": ["DRIVER_READ", "DRIVER_REVIEW", "TRIP_READ"],
+    "ADMIN": ["CASE_READ", "CASE_WRITE", "DRIVER_READ", "DRIVER_REVIEW", "TRIP_READ", "AUDIT_READ"],
+}

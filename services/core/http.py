@@ -8,13 +8,13 @@
 import logging
 from datetime import datetime, timezone
 from http import HTTPStatus
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 from starlette.exceptions import HTTPException
 
 log = logging.getLogger("uvicorn.error")
@@ -23,6 +23,11 @@ log = logging.getLogger("uvicorn.error")
 def utc_z(at: datetime | None = None) -> str:
     """명세의 시각 표기: UTC, 초까지, 끝에 Z."""
     return (at or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def text(max_length: int, min_length: int = 1):
+    """사람이 적는 글자 칸. 앞뒤 공백을 지우고, Postgres가 저장하지 못하는 NUL 문자는 거절한다."""
+    return Annotated[str, StringConstraints(strip_whitespace=True, min_length=min_length, max_length=max_length, pattern=r"^[^\x00]*$")]
 
 
 class Envelope[T](BaseModel):

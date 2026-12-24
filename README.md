@@ -94,5 +94,6 @@ EKS에서 크게(동시 접속 20만까지) 치는 방법은 [loadtest/README.md
 - 매칭: OR-Tools로 하차 순서·경로 비용까지 보고 조 편성
 - 예측: 공공데이터(공연·날씨·택시 수요)로 학습한 모델을 S3에서 읽기
 - 기사 쪽: 기사 위치 GEO, 배차 수락 흐름
-- 로그인(카카오 + 자체 JWT), Redis Streams, Expo 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스(`web/`): 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
+- 계정·로그인 API는 있다(`services/accounts/`). 화면은 아직이다. 로컬에서 인증번호는 `docker compose logs api`에 찍히고, 운영자 계정은 `docker compose exec api python tools/create_operator.py OP-14 이하늘 ADMIN`으로 만든다
+- Redis Streams, Expo 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스(`web/`): 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
 - 2단계: AWS 바닥층(EKS) — 코드는 `infra/`·`k8s/`·`loadtest/`, 실행 순서는 [infra/README.md](infra/README.md)

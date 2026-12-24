@@ -9,11 +9,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 
-import metrics
-
-from common import EVENTS, get_redis, utc_z
+from core import metrics
 from core.auth import read_access_token
-from core.http import ApiError
+from core.http import ApiError, utc_z
+from core.redis import EVENTS, get_redis
 
 AUTH_SECONDS = 5
 

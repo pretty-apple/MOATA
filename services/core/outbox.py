@@ -8,7 +8,8 @@ import json
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-from common import STREAM_EVENTS, utc_z
+from core.http import utc_z
+from core.redis import STREAM_EVENTS
 
 
 async def add_event(conn: AsyncConnection, type: str, scope: str, scope_id: str, data: dict,

@@ -58,7 +58,7 @@ services:
   simulator:
     <<: *app
     profiles: ["sim"]
-    command: python simulator.py
+    command: python tools/simulator.py
     restart: "no"
     depends_on: [api, realtime, worker-match]
 
@@ -66,7 +66,7 @@ services:
   loadtest:
     <<: *app
     profiles: ["load"]
-    command: python loadtest.py
+    command: python tools/loadtest.py
     restart: "no"
     depends_on: [api, realtime, worker-match]
 

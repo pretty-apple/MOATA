@@ -1,4 +1,4 @@
-from matching import form_groups, split_sizes
+from matching.rules import form_groups, split_sizes
 
 JAMSIL = (37.5148, 127.0736)
 GANGNAM = (37.4979, 127.0276)   # 남서쪽

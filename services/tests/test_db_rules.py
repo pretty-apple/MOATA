@@ -8,10 +8,10 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from common import STREAM_EVENTS
 from core.http import ApiError
 from core.idempotency import once
 from core.outbox import add_event, publish_pending
+from core.redis import STREAM_EVENTS
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 
@@ -26,7 +26,7 @@ def url():
         conn.execute(f"create database {name}")
     os.environ["DATABASE_URL"] = base.rsplit("/", 1)[0] + "/" + name
     try:
-        command.upgrade(Config(str(Path(__file__).parent / "alembic.ini")), "head")
+        command.upgrade(Config(str(Path(__file__).parents[1] / "alembic.ini")), "head")
         yield os.environ["DATABASE_URL"]
     finally:
         os.environ["DATABASE_URL"] = base

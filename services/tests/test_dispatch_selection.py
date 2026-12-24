@@ -1,0 +1,817 @@
+"""배차 후보 선택 시험. DB·Redis 없이 unittest만으로도 돈다."""
+
+import copy
+import unittest
+from datetime import datetime, timedelta
+
+from dispatch import selection
+
+PICKUP_AT = "2026-12-24T13:15:00Z"
+POINT_ZONES = {"POINT-01": "B", "POINT-02": "A"}
+# (출발, 도착): (초, m). 방향마다 값이 다르다.
+COSTS = {
+    ("POINT-01", "STOP-1"): (1080, 4800),
+    ("POINT-01", "STOP-2"): (1560, 6900),
+    ("POINT-01", "STOP-3"): (1680, 7400),
+    ("POINT-02", "STOP-1"): (1020, 4500),
+    ("POINT-02", "STOP-2"): (1500, 6600),
+    ("POINT-02", "STOP-3"): (1620, 7100),
+    ("STOP-1", "STOP-2"): (480, 2100),
+    ("STOP-1", "STOP-3"): (600, 2600),
+    ("STOP-2", "STOP-1"): (540, 2300),
+    ("STOP-2", "STOP-3"): (240, 1000),
+    ("STOP-3", "STOP-1"): (720, 3200),
+    ("STOP-3", "STOP-2"): (300, 1200),
+}
+
+
+def at(clock):
+    return f"2026-12-24T{clock}Z"
+
+
+def after(instant, seconds):
+    start = datetime.strptime(instant, "%Y-%m-%dT%H:%M:%SZ")
+    return (start + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def make_call(
+    call_id,
+    dropoffs,
+    requested="13:03:03",
+    wait_limit="13:18:03",
+    points=("POINT-01",),
+    detour_limit=600,
+    pickup_at=PICKUP_AT,
+):
+    """호출 하나와 일행 하나. dropoffs의 원소 하나가 참여자 한 명이다."""
+    members = [f"{call_id}-P{n}" for n in range(1, len(dropoffs) + 1)]
+    call = {
+        "call_id": call_id,
+        "version": 1,
+        "party_id": f"PA-{call_id}",
+        "requested_at": at(requested),
+        "wait_limit_at": at(wait_limit),
+        "policy_id": "FARE-12",
+        "party_route_version": 1,
+        "pickup_candidates": [
+            {
+                "zone_id": POINT_ZONES[point],
+                "pickup_point_id": point,
+                "walk_seconds": 120,
+                "boarding_window": {"from": pickup_at, "until": at("13:16:00")},
+            }
+            for point in points
+        ],
+    }
+    party = {
+        "party_id": f"PA-{call_id}",
+        "rep_id": members[0],
+        "route_version": 1,
+        "mode": "EXTERNAL_POOL",
+        "taxi_type": "MEDIUM",
+        "gender_rule": "SAME",
+        "headcount": len(members),
+        "max_size": 3,
+        "ready_at": at(requested),
+        "walk_limit_seconds": 480,
+        "wait_limit_seconds": 900,
+        "detour_limit_seconds": detour_limit,
+        "participants": [
+            {
+                "participant_id": pid,
+                "invite_seq": n,
+                "dropoff_id": stop,
+                "eligible": True,
+                "pool_consent": True,
+                "matching_group": "G1",
+            }
+            for n, (pid, stop) in enumerate(zip(members, dropoffs))
+        ],
+    }
+    return call, party
+
+
+def make_candidate(calls, candidate_id, pair, point, stop_order, pickup_at=PICKUP_AT):
+    """주어진 하차 순서를 그대로 계산한 A의 후보."""
+    parties = {call["call_id"]: party for call, party in calls}
+    dropoffs = {
+        p["participant_id"]: p["dropoff_id"]
+        for call_id in pair
+        for p in parties[call_id]["participants"]
+    }
+    riding, origin, elapsed = set(dropoffs), point, 0
+    stops, legs, times = [], [], []
+    for sequence, stop in enumerate(stop_order, 1):
+        seconds, meters = COSTS[origin, stop]
+        elapsed += seconds
+        alight = sorted(p for p in riding if dropoffs[p] == stop)
+        legs.append(
+            {
+                "from": origin,
+                "to": stop,
+                "distance_m": meters,
+                "duration_seconds": seconds,
+                "on_board": sorted(riding),
+            }
+        )
+        stops.append(
+            {
+                "sequence": sequence,
+                "stop_id": stop,
+                "alight": alight,
+                "eta": after(pickup_at, elapsed),
+            }
+        )
+        solo = COSTS[point, stop][0]
+        times += [
+            {
+                "participant_id": p,
+                "solo_seconds": solo,
+                "pooled_seconds": elapsed,
+                "detour_seconds": max(0, elapsed - solo),
+            }
+            for p in alight
+        ]
+        riding -= set(alight)
+        origin = stop
+    return {
+        "candidate_id": candidate_id,
+        "route_plan_id": f"R-{candidate_id}",
+        "route_plan_version": 1,
+        "calls": [{"call_id": c, "version": 1, "party_route_version": 1} for c in pair],
+        "zone_id": POINT_ZONES[point],
+        "pickup_point_id": point,
+        "boarding_window": {"from": pickup_at, "until": at("13:16:00")},
+        "seat_count": len(dropoffs),
+        "route_plan": {
+            "pickup_at": pickup_at,
+            "stops": stops,
+            "legs": legs,
+            "passenger_times": times,
+        },
+    }
+
+
+def make_vehicle(vehicle_id, point="POINT-01", seats=3, eta="13:14:40"):
+    return {
+        "vehicle_id": vehicle_id,
+        "pickup_point_id": point,
+        "free_seats": seats,
+        "taxi_type": "MEDIUM",
+        "eligible": True,
+        "eta": at(eta),
+    }
+
+
+def make_bay(bay_id, point="POINT-01"):
+    return {
+        "bay_id": bay_id,
+        "pickup_point_id": point,
+        "available": True,
+        "free_from": PICKUP_AT,
+        "free_until": at("13:16:00"),
+    }
+
+
+def make_inputs(calls, candidates, vehicles, bays, unevaluated=(), rejected=()):
+    shared = {"contract_version": "0.1", "job_id": "J17", "route_cost_version": "MAP-2"}
+    request = {
+        **shared,
+        "as_of": at("13:04:00"),
+        "deadline": at("13:04:05"),
+        "excluded_combinations": [],
+        "max_candidates_per_bucket": 9,
+        "calls": [call for call, _ in calls],
+        "party_snapshots": [party for _, party in calls],
+        "route_costs": [
+            {"from": a, "to": b, "duration_seconds": s, "distance_m": m}
+            for (a, b), (s, m) in COSTS.items()
+        ],
+    }
+    result = {
+        **shared,
+        "computed_at": at("13:04:01"),
+        "candidates": candidates,
+        "rejected": [{"call_ids": list(p), "reason": r} for p, r in rejected],
+        "unevaluated": [
+            {"call_ids": list(p), "reason": "DEADLINE_EXCEEDED"} for p in unevaluated
+        ],
+    }
+    state = {
+        "job_id": "J17",
+        "now": at("13:04:02"),
+        "route_cost_version": "MAP-2",
+        "required_stop_seconds": 60,
+        "vehicles": vehicles,
+        "bays": bays,
+        "latest_calls": [
+            {
+                **{
+                    key: call[key]
+                    for key in (
+                        "call_id",
+                        "version",
+                        "party_route_version",
+                        "wait_limit_at",
+                    )
+                },
+                "status": "REQUESTED",
+            }
+            for call, _ in calls
+        ],
+        "request": request,
+    }
+    return result, state
+
+
+def normal():
+    """2명 + 1명, 한 지점. V3은 빠르지만 2석이다."""
+    calls = [
+        make_call("C-1042", ["STOP-1", "STOP-2"]),
+        make_call("C-1043", ["STOP-3"], "13:03:21", "13:18:21"),
+    ]
+    k7 = make_candidate(
+        calls, "K7", ("C-1042", "C-1043"), "POINT-01", ["STOP-1", "STOP-2", "STOP-3"]
+    )
+    return make_inputs(
+        calls,
+        [k7],
+        [
+            make_vehicle("V1"),
+            make_vehicle("V2", "POINT-02"),
+            make_vehicle("V3", seats=2, eta="13:13:50"),
+        ],
+        [make_bay("B-3"), make_bay("A-2", "POINT-02")],
+    )
+
+
+def overlap():
+    """C-1042가 두 후보에 들어간다. K8의 우회가 더 짧다."""
+    calls = [
+        make_call("C-1042", ["STOP-1", "STOP-2"], points=("POINT-01", "POINT-02")),
+        make_call("C-1043", ["STOP-3"], "13:03:21", "13:18:21"),
+        make_call("C-1044", ["STOP-1"], "13:03:21", "13:18:21", ("POINT-02",)),
+    ]
+    candidates = [
+        make_candidate(
+            calls,
+            "K7",
+            ("C-1042", "C-1043"),
+            "POINT-01",
+            ["STOP-1", "STOP-2", "STOP-3"],
+        ),
+        make_candidate(
+            calls, "K8", ("C-1042", "C-1044"), "POINT-02", ["STOP-1", "STOP-2"]
+        ),
+    ]
+    return make_inputs(
+        calls,
+        candidates,
+        [make_vehicle("V1"), make_vehicle("V2", "POINT-02", eta="13:14:50")],
+        [make_bay("B-3"), make_bay("A-2", "POINT-02")],
+        rejected=[(("C-1043", "C-1044"), "NO_COMMON_POINT")],
+    )
+
+
+def reuse_people(result, state, same_party):
+    """C-1042를 C-1045로 복제해 K8만 옮긴다. 두 후보에 같은 사람이 남는다."""
+    request = state["request"]
+    for rows in (request["calls"], state["latest_calls"]):
+        copied = {**copy.deepcopy(by_id(rows, "call_id", "C-1042"))}
+        copied["call_id"] = "C-1045"
+        if not same_party and "party_id" in copied:
+            party = by_id(request["party_snapshots"], "party_id", copied["party_id"])
+            copied["party_id"] = "PA-4"
+            request["party_snapshots"].append(
+                {**copy.deepcopy(party), "party_id": "PA-4"}
+            )
+        rows.append(copied)
+    k8 = by_id(result["candidates"], "candidate_id", "K8")
+    by_id(k8["calls"], "call_id", "C-1042")["call_id"] = "C-1045"
+
+
+def two_points():
+    """같은 두 호출이 두 지점에서 모두 가능하다."""
+    both = ("POINT-01", "POINT-02")
+    calls = [
+        make_call("C-1042", ["STOP-1", "STOP-2"], points=both),
+        make_call("C-1043", ["STOP-3"], "13:03:21", "13:18:21", both),
+    ]
+    order = ["STOP-1", "STOP-2", "STOP-3"]
+    pair = ("C-1042", "C-1043")
+    return make_inputs(
+        calls,
+        [
+            make_candidate(calls, "K7", pair, "POINT-01", order),
+            make_candidate(calls, "K9", pair, "POINT-02", order),
+        ],
+        [make_vehicle("V1"), make_vehicle("V2", "POINT-02")],
+        [make_bay("B-3"), make_bay("A-2", "POINT-02")],
+    )
+
+
+def partial():
+    """C-1042+C-1043은 완료, C-1042+C-1044는 미평가."""
+    result, state = overlap()
+    result["candidates"].pop()
+    result["unevaluated"] = [
+        {"call_ids": ["C-1042", "C-1044"], "reason": "DEADLINE_EXCEEDED"}
+    ]
+    return result, state
+
+
+def by_id(rows, key, value):
+    return next(row for row in rows if row[key] == value)
+
+
+def validated_options(inputs):
+    result, state = selection._parse_inputs(*inputs)
+    selection._check_job(result, state)
+    selection._check_references(result, state["request"])
+    diagnostics = []
+    calls = selection._find_live_calls(state, diagnostics)
+    options = selection._find_options(result, state, calls, diagnostics)
+    return options, diagnostics
+
+
+class WholeResultTest(unittest.TestCase):
+    def assert_rejected(self, inputs, reason):
+        with self.assertRaises(selection._DropResultError) as caught:
+            validated_options(inputs)
+        self.assertEqual(caught.exception.diagnostic.reason, reason)
+
+    def test_time_order(self):
+        for computed in ("13:03:59", "13:04:03"):
+            with self.subTest(computed=computed):
+                result, state = normal()
+                result["computed_at"] = at(computed)
+                self.assert_rejected((result, state), "INVALID_TIME")
+
+    def test_missing_request(self):
+        for value in ("absent", None):
+            result, state = normal()
+            del state["request"]
+            if value is None:
+                state["request"] = None
+            self.assert_rejected((result, state), "MISSING_REQUEST")
+
+    def test_mismatched_job_contract_and_cost(self):
+        for key, value, reason in (
+            ("contract_version", "0.2", "CONTRACT_MISMATCH"),
+            ("job_id", "J99", "JOB_MISMATCH"),
+            ("route_cost_version", "MAP-1", "STALE_COST"),
+        ):
+            for target in ("result", "request"):
+                with self.subTest(key=key, target=target):
+                    result, state = normal()
+                    owner = result if target == "result" else state["request"]
+                    owner[key] = value
+                    self.assert_rejected((result, state), reason)
+
+    def test_current_cost_changed(self):
+        result, state = normal()
+        state["route_cost_version"] = "MAP-4"
+        self.assert_rejected((result, state), "STALE_COST")
+
+    def test_structure_errors_drop_everything(self):
+        def edit(path, value):
+            def apply(result, state):
+                target = {"result": result, "state": state}
+                for step in path[:-1]:
+                    target = target[step]
+                target[path[-1]] = value
+
+            return apply
+
+        def duplicate(*path):
+            def apply(result, state):
+                target = {"result": result, "state": state}
+                for step in path:
+                    target = target[step]
+                target.append(copy.deepcopy(target[0]))
+
+            return apply
+
+        def duplicate_route(result, state):
+            extra = copy.deepcopy(result["candidates"][0])
+            extra["candidate_id"] = "K8"
+            result["candidates"].append(extra)
+
+        def missing_rejected(result, state):
+            del result["rejected"]
+
+        def remove(*path):
+            def apply(result, state):
+                target = {"result": result, "state": state}
+                for step in path[:-1]:
+                    target = target[step]
+                del target[path[-1]]
+
+            return apply
+
+        k7 = ("result", "candidates", 0)
+        party = ("state", "request", "party_snapshots", 0)
+        person = (*party, "participants", 0)
+        cases = {
+            "seat_bool": edit((*k7, "seat_count"), True),
+            "seat_zero": edit((*k7, "seat_count"), 0),
+            "version_text": edit((*k7, "calls", 0, "version"), "1"),
+            "blank_id": edit((*k7, "candidate_id"), " "),
+            "list_id": edit((*k7, "pickup_point_id"), []),
+            "bad_time": edit(("state", "now"), "2026-12-24T22:04:02+09:00"),
+            "no_such_day": edit(("state", "now"), "2026-02-30T13:04:02Z"),
+            "stop_zero": edit(("state", "required_stop_seconds"), 0),
+            "seats_negative": edit(("state", "vehicles", 0, "free_seats"), -1),
+            "eligible_int": edit(("state", "vehicles", 0, "eligible"), 1),
+            "bays_object": edit(("state", "bays"), {}),
+            "request_list": edit(("state", "request"), []),
+            "excluded_single": edit(
+                ("state", "request", "excluded_combinations"), [["C-1042"]]
+            ),
+            "excluded_triple": edit(
+                ("state", "request", "excluded_combinations"),
+                [["C-1042", "C-1043", "C-1044"]],
+            ),
+            "missing_rejected": missing_rejected,
+            "same_candidate": duplicate("result", "candidates"),
+            "same_route": duplicate_route,
+            "same_ref": duplicate("result", "candidates", 0, "calls"),
+            "same_latest": duplicate("state", "latest_calls"),
+            "same_vehicle": duplicate("state", "vehicles"),
+            "same_bay": duplicate("state", "bays"),
+            "same_call": duplicate("state", "request", "calls"),
+            "same_cost": duplicate("state", "request", "route_costs"),
+            "wait_limit_text": edit((*party, "wait_limit_seconds"), "900"),
+            "wait_limit_bool": edit((*party, "wait_limit_seconds"), True),
+            "wait_limit_negative": edit((*party, "wait_limit_seconds"), -1),
+            "missing_wait_limit": remove(*party, "wait_limit_seconds"),
+            "invite_text": edit((*person, "invite_seq"), "0"),
+            "invite_bool": edit((*person, "invite_seq"), False),
+            "invite_negative": edit((*person, "invite_seq"), -1),
+            "missing_invite": remove(*person, "invite_seq"),
+        }
+        for name, break_input in cases.items():
+            with self.subTest(name):
+                result, state = normal()
+                break_input(result, state)
+                self.assert_rejected((result, state), "INVALID_INPUT")
+        self.assert_rejected((None, normal()[1]), "INVALID_INPUT")
+
+    def test_unknown_result_keys_drop_everything(self):
+        """A의 응답은 검사기처럼 어느 깊이에서도 추가 필드를 받지 않는다."""
+        plan = ("candidates", 0, "route_plan")
+        for path, key, value in (
+            ((), "vehicle_id", "V3"),
+            (("candidates", 0), "vehicle_id", "V3"),
+            (("candidates", 0), "bay_id", "A-2"),
+            (("candidates", 0, "calls", 0), "party_id", "PA-1"),
+            (("candidates", 0, "boarding_window"), "note", ""),
+            (plan, "score", 1),
+            ((*plan, "stops", 0), "note", ""),
+            ((*plan, "legs", 0), "note", ""),
+            ((*plan, "passenger_times", 0), "note", ""),
+            (("rejected", 0), "note", ""),
+        ):
+            with self.subTest(path=path, key=key):
+                result, state = overlap()
+                target = result
+                for step in path:
+                    target = target[step]
+                target[key] = value
+                self.assert_rejected((result, state), "INVALID_INPUT")
+
+    def test_one_party_cannot_have_two_calls(self):
+        result, state = overlap()
+        reuse_people(result, state, same_party=True)
+        self.assert_rejected((result, state), "INVALID_INPUT")
+
+    def test_contradictory_result_references(self):
+        def unknown_call(result, state):
+            result["candidates"][0]["calls"][1]["call_id"] = "C-9999"
+
+        def other_version(result, state):
+            result["candidates"][0]["calls"][1]["version"] = 2
+
+        def other_route_version(result, state):
+            result["candidates"][0]["calls"][1]["party_route_version"] = 2
+
+        def one_call(result, state):
+            result["candidates"][0]["calls"].pop()
+
+        def missing_party(result, state):
+            state["request"]["party_snapshots"].pop()
+
+        def also_rejected(result, state):
+            result["rejected"].append(
+                {"call_ids": ["C-1043", "C-1042"], "reason": "DETOUR_LIMIT"}
+            )
+
+        def also_unevaluated(result, state):
+            result["unevaluated"].append(
+                {"call_ids": ["C-1043", "C-1042"], "reason": "DEADLINE_EXCEEDED"}
+            )
+
+        def unknown_rejected(result, state):
+            result["rejected"].append(
+                {"call_ids": ["C-1", "C-1042"], "reason": "DETOUR_LIMIT"}
+            )
+
+        def same_pair_and_point(result, state):
+            extra = copy.deepcopy(result["candidates"][0])
+            extra.update(candidate_id="K8", route_plan_id="R8")
+            extra["calls"].reverse()
+            result["candidates"].append(extra)
+
+        for break_input in (
+            unknown_call,
+            other_version,
+            other_route_version,
+            one_call,
+            missing_party,
+            also_rejected,
+            also_unevaluated,
+            unknown_rejected,
+            same_pair_and_point,
+        ):
+            with self.subTest(break_input.__name__):
+                result, state = normal()
+                break_input(result, state)
+                self.assert_rejected((result, state), "INVALID_RESULT")
+
+    def test_bucket_limit(self):
+        result, state = contest()
+        state["request"]["max_candidates_per_bucket"] = 1
+        self.assert_rejected((result, state), "INVALID_RESULT")
+
+
+class CandidateTest(unittest.TestCase):
+    def assert_rejected(self, inputs, reason):
+        options, diagnostics = validated_options(inputs)
+        self.assertFalse(options)
+        self.assertIn(reason, [d.reason for d in diagnostics])
+
+    def assert_valid(self, inputs, candidate_id):
+        options, _ = validated_options(inputs)
+        self.assertEqual([o.candidate["candidate_id"] for o in options], [candidate_id])
+
+    def check(self, change, reason):
+        result, state = normal()
+        change(result, state)
+        self.assert_rejected((result, state), reason)
+
+    def test_latest_call_changes(self):
+        def latest(**values):
+            def apply(result, state):
+                state["latest_calls"][1].update(values)
+
+            return apply
+
+        for change, reason in (
+            (lambda r, s: s["latest_calls"].pop(), "CALL_MISSING"),
+            (latest(status="CANCELED", version=2), "CALL_NOT_REQUESTED"),
+            (latest(version=2), "CALL_CHANGED"),
+            (latest(party_route_version=2), "PARTY_CHANGED"),
+            (latest(wait_limit_at=at("13:04:02")), "WAIT_EXPIRED"),
+        ):
+            with self.subTest(reason):
+                self.check(change, reason)
+
+    def test_request_wait_limit_is_not_extended(self):
+        def change(result, state):
+            state["request"]["calls"][0]["wait_limit_at"] = at("13:04:02")
+
+        self.check(change, "WAIT_EXPIRED")
+
+    def test_wait_limit_may_precede_pickup(self):
+        result, state = normal()
+        for call in state["latest_calls"]:
+            call["wait_limit_at"] = at("13:04:03")
+        self.assert_valid((result, state), "K7")
+
+    def test_request_snapshot_is_inconsistent(self):
+        def change(result, state):
+            state["request"]["party_snapshots"][0]["route_version"] = 2
+
+        self.check(change, "PARTY_CHANGED")
+
+    def test_party_not_ready(self):
+        def change(result, state):
+            state["request"]["party_snapshots"][0]["ready_at"] = at("13:04:01")
+
+        self.check(change, "NOT_READY")
+
+    def test_canceled_call_keeps_other_pair(self):
+        for call_id, row in (
+            ("C-1043", ("K8", "V2", "A-2")),
+            ("C-1044", ("K7", "V1", "B-3")),
+        ):
+            for values in ({"version": 2, "status": "CANCELED"}, {"version": 2}):
+                with self.subTest(call_id=call_id, **values):
+                    result, state = overlap()
+                    by_id(state["latest_calls"], "call_id", call_id).update(values)
+                    self.assert_valid((result, state), row[0])
+
+    def test_excluded_pair_in_either_order(self):
+        for pair in (["C-1042", "C-1043"], ["C-1043", "C-1042"]):
+            self.check(
+                lambda r, s, p=pair: s["request"].update(excluded_combinations=[p]),
+                "EXCLUDED_COMBINATION",
+            )
+
+    def test_party_conditions(self):
+        for key, value in (
+            ("mode", "SOLO"),
+            ("taxi_type", "LARGE"),
+            ("gender_rule", "ANY"),
+            ("eligible", False),
+            ("pool_consent", False),
+            ("matching_group", "G2"),
+        ):
+            with self.subTest(key):
+                result, state = normal()
+                party = state["request"]["party_snapshots"][1]
+                owner = party if key in party else party["participants"][0]
+                owner[key] = value
+                self.assert_rejected((result, state), "PARTY_INELIGIBLE")
+
+    def test_seat_conditions(self):
+        def parties(state):
+            return state["request"]["party_snapshots"]
+
+        def same_person(result, state):
+            person = parties(state)[0]["participants"][0]
+            parties(state)[1]["participants"] = [copy.deepcopy(person)]
+            parties(state)[1]["rep_id"] = person["participant_id"]
+
+        for name, change in (
+            ("headcount", lambda r, s: parties(s)[0].update(headcount=1)),
+            ("max_size", lambda r, s: parties(s)[1].update(max_size=2)),
+            ("claimed", lambda r, s: r["candidates"][0].update(seat_count=2)),
+            ("rep", lambda r, s: parties(s)[1].update(rep_id="P9")),
+            ("same_person", same_person),
+        ):
+            with self.subTest(name):
+                self.check(change, "SEAT_COUNT_INVALID")
+
+    def test_four_people_do_not_fit(self):
+        calls = [
+            make_call("C-1", ["STOP-1", "STOP-1"]),
+            make_call("C-2", ["STOP-1", "STOP-1"]),
+        ]
+        for _, party in calls:
+            party["max_size"] = 4
+        candidate = make_candidate(calls, "K1", ("C-1", "C-2"), "POINT-01", ["STOP-1"])
+        self.assert_rejected(
+            make_inputs(
+                calls, [candidate], [make_vehicle("V1", seats=4)], [make_bay("B-1")]
+            ),
+            "SEAT_COUNT_INVALID",
+        )
+
+    def test_common_point_and_pickup(self):
+        def point(state, call=1):
+            return state["request"]["calls"][call]["pickup_candidates"][0]
+
+        def touching(result, state):
+            point(state, 0)["boarding_window"] = {
+                "from": at("13:14:00"),
+                "until": PICKUP_AT,
+            }
+
+        def shifted_pickup(result, state):
+            result["candidates"][0]["route_plan"]["pickup_at"] = at("13:15:01")
+
+        def shifted_window(result, state):
+            result["candidates"][0]["boarding_window"]["until"] = at("13:15:59")
+
+        for name, change, reason in (
+            (
+                "point",
+                lambda r, s: point(s).update(pickup_point_id="POINT-02"),
+                "NO_COMMON_POINT",
+            ),
+            ("zone", lambda r, s: point(s).update(zone_id="A"), "NO_COMMON_POINT"),
+            ("walk", lambda r, s: point(s).update(walk_seconds=481), "WALK_LIMIT"),
+            ("touching", touching, "NO_COMMON_WINDOW"),
+            ("pickup", shifted_pickup, "PICKUP_INVALID"),
+            ("window", shifted_window, "PICKUP_INVALID"),
+        ):
+            with self.subTest(name):
+                self.check(change, reason)
+
+    def test_walk_limit_is_inclusive(self):
+        result, state = normal()
+        point = state["request"]["calls"][0]["pickup_candidates"][0]
+        point["walk_seconds"] = 480
+        self.assert_valid((result, state), "K7")
+
+    def test_pickup_must_be_in_the_future(self):
+        result, state = normal()
+        state["request"]["deadline"] = at("13:16:00")
+        state["now"] = PICKUP_AT
+        self.assert_rejected((result, state), "PICKUP_INVALID")
+
+    def test_route_must_match_costs_and_people(self):
+        def plan(result):
+            return result["candidates"][0]["route_plan"]
+
+        def reverse_cost(result, state):
+            leg = plan(result)["legs"][1]
+            leg["duration_seconds"], leg["distance_m"] = COSTS["STOP-2", "STOP-1"]
+
+        def no_cost(result, state):
+            state["request"]["route_costs"] = [
+                row
+                for row in state["request"]["route_costs"]
+                if (row["from"], row["to"]) != ("STOP-1", "STOP-2")
+            ]
+
+        def repeated_time(result, state):
+            times = plan(result)["passenger_times"]
+            times.append(dict(times[0]))
+
+        for name, change in (
+            ("alight", lambda r, s: plan(r)["stops"][2].update(alight=[])),
+            ("on_board", lambda r, s: plan(r)["legs"][1]["on_board"].pop()),
+            ("sequence", lambda r, s: plan(r)["stops"][1].update(sequence=3)),
+            ("eta", lambda r, s: plan(r)["stops"][1].update(eta=at("13:41:01"))),
+            (
+                "detour",
+                lambda r, s: plan(r)["passenger_times"][2].update(detour_seconds=0),
+            ),
+            ("missing_stop", lambda r, s: plan(r)["stops"].pop()),
+            ("no_route", lambda r, s: plan(r).update(stops=[], legs=[])),
+            ("missing_time", lambda r, s: plan(r)["passenger_times"].pop()),
+            ("repeated_time", repeated_time),
+            ("reverse_cost", reverse_cost),
+            ("no_cost", no_cost),
+        ):
+            with self.subTest(name):
+                self.check(change, "ROUTE_INVALID")
+
+    def test_uncomputable_arrival_is_an_invalid_route(self):
+        # 비용표와 구간이 서로 맞아도 도착 시각을 만들 수 없는 값이다.
+        def both(result, state):
+            leg = result["candidates"][0]["route_plan"]["legs"][0]
+            leg["duration_seconds"] = 10**18
+            state["request"]["route_costs"][0]["duration_seconds"] = 10**18
+
+        def cost_only(result, state):
+            state["request"]["route_costs"][0]["duration_seconds"] = 10**18
+
+        for change in (both, cost_only):
+            with self.subTest(change.__name__):
+                self.check(change, "ROUTE_INVALID")
+
+    def test_detour_limit_is_inclusive(self):
+        result, state = normal()
+        party = state["request"]["party_snapshots"][1]
+        party["detour_limit_seconds"] = 120
+        self.assert_valid((result, state), "K7")
+        party["detour_limit_seconds"] = 119
+        self.assert_rejected((result, state), "DETOUR_LIMIT")
+
+    def test_invalid_candidate_keeps_valid_one(self):
+        result, state = overlap()
+        result["candidates"][1]["route_plan"]["stops"][0]["alight"].pop()
+        self.assert_valid((result, state), "K7")
+
+
+def contest(
+    sizes=(1, 1, 1, 1),
+    requested=("13:03:10",) * 4,
+    wait_limits=("13:18:00",) * 4,
+    orders=("23", "23"),
+    pickups=(PICKUP_AT, PICKUP_AT),
+):
+    """겹치지 않는 두 쌍 KA(C-1·C-2), KB(C-3·C-4)가 한 대와 한 칸을 다툰다."""
+    stops = ("STOP-2", "STOP-3") * 2
+    calls = [
+        make_call(
+            f"C-{n + 1}",
+            [stops[n]] * sizes[n],
+            requested[n],
+            wait_limits[n],
+            pickup_at=pickups[n // 2],
+        )
+        for n in range(4)
+    ]
+    candidates = [
+        make_candidate(
+            calls,
+            name,
+            pair,
+            "POINT-01",
+            [f"STOP-{digit}" for digit in order],
+            pickup_at,
+        )
+        for name, pair, order, pickup_at in (
+            ("KA", ("C-1", "C-2"), orders[0], pickups[0]),
+            ("KB", ("C-3", "C-4"), orders[1], pickups[1]),
+        )
+    ]
+    return make_inputs(calls, candidates, [make_vehicle("V1")], [make_bay("B-1")])
+
+
+if __name__ == "__main__":
+    unittest.main()

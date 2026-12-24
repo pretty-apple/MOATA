@@ -12,6 +12,7 @@ from core import http, metrics
 from core.db import db
 from core.redis import r
 from drivers.router import router as drivers_router
+from navigation import service as navigation
 from notifications.router import router as notifications_router
 from rides.router import router as rides_router
 
@@ -19,6 +20,7 @@ from rides.router import router as rides_router
 @asynccontextmanager
 async def lifespan(app):
     await db.open()  # 테이블은 배포 전에 마이그레이션(alembic upgrade head)이 만든다
+    await navigation.prepare()
     yield
     await db.close()
 

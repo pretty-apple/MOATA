@@ -18,13 +18,18 @@ type Settings = Record<Name, boolean>;
 export default function NotificationSettings() {
   const router = useRouter();
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [result, setResult] = useState('');
   const loading = useTask();
   const saving = useTask();
 
   const load = () => loading.run(async () => setSettings(await api.request<Settings>('GET', PATH)));
   useEffect(() => void load(), []);
 
-  const change = (name: Name, value: boolean) => saving.run(async () => setSettings(await api.request<Settings>('PATCH', PATH, { body: { [name]: value } })));
+  const change = (name: Name, value: boolean) =>
+    saving.run(async () => {
+      setSettings(await api.request<Settings>('PATCH', PATH, { body: { [name]: value } }));
+      if (name === 'is_benefit_enabled') setResult(`${new Date().toLocaleDateString('ko-KR')} 모아타 혜택 알림 수신${value ? '에 동의했어요.' : ' 동의를 취소했어요.'}`);
+    });
 
   return (
     <Screen title="알림 설정" onBack={() => router.dismissTo('/me/notifications')}>
@@ -39,6 +44,7 @@ export default function NotificationSettings() {
           {(Object.keys(LABELS) as Name[]).map((name) => (
             <Check key={name} label={LABELS[name]} checked={settings[name]} disabled={saving.busy} onChange={(value) => change(name, value)} />
           ))}
+          {result ? <Note title={result} /> : null}
           <Failure>{saving.error}</Failure>
           <Note title="알림을 꺼도 알림 목록에서는 볼 수 있어요.">위치 이용에 동의하지 않아도 출발지를 직접 골라 택시를 부를 수 있어요.</Note>
         </>

@@ -18,6 +18,7 @@ type Detail = Summary & {
 }
 
 const DECISIONS: [Decision, string][] = [['APPROVED', '승인'], ['NEEDS_INFO', '보완 요청'], ['REJECTED', '반려']]
+const REASONS = ['사진이 흐려서 글자를 읽을 수 없어요.', '서류 이름이 신청한 기사와 달라요.', '서류 유효기간이 지났어요.', '얼굴 사진에 얼굴이 잘 보이지 않아요.', '차량등록증의 차량번호가 신청 내용과 달라요.']
 const options = (codes: string[]) => codes.map((code) => <option key={code} value={code}>{label(code)}</option>)
 const vehicleText = (vehicle: Vehicle | null) => vehicle && `${vehicle.plate_number} · ${label(vehicle.taxi_type)} · ${vehicle.capacity}명`
 
@@ -72,14 +73,17 @@ export function ApplicationDetail({ id }: { id: string }) {
           </section>
           <section className="card narrow">
             <h2>서류</h2>
-            <dl>
+            <ul className="documents">
               {data.documents.map((document) => (
-                <div key={document.document_id}>
-                  <dt><a href={document.url} target="_blank" rel="noreferrer">{label(document.kind)} 열기</a></dt>
-                  <dd>{label(document.result)}</dd>
-                </div>
+                <li key={document.url}>
+                  <a href={document.url} target="_blank" rel="noreferrer">
+                    <img src={document.url} alt="" onError={(event) => { event.currentTarget.hidden = true }} />
+                    {label(document.kind)} 크게 보기
+                  </a>
+                  <span className="sub">{label(document.result)}</span>
+                </li>
               ))}
-            </dl>
+            </ul>
             <p className="sub">서류 링크는 5분 동안 열려요. <button className="link" onClick={reload}>링크 새로 받기</button></p>
           </section>
           {data.status === 'SUBMITTED' && <DecisionForm key={data.version} detail={data} reload={reload} />}
@@ -143,7 +147,15 @@ function DecisionForm({ detail, reload }: { detail: Detail; reload: () => void }
       {approve ? (
         <label className="check"><input type="checkbox" checked={matched} disabled={busy} onChange={(event) => setMatched(event.target.checked)} />서류 이름이 신청한 기사와 같아요</label>
       ) : (
-        <label>기사에게 보여 줄 사유<textarea value={reason} maxLength={500} rows={3} required disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
+        <>
+          <label>기사에게 보여 줄 사유<textarea value={reason} maxLength={500} rows={3} required disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
+          <div className="reasons" role="group" aria-label="자주 쓰는 사유">
+            {REASONS.map((one) => (
+              <button key={one} type="button" className="tab" disabled={busy || reason.includes(one) || reason.length + one.length >= 500}
+                onClick={() => setReason(`${reason.trim()} ${one}`.trim())}>{one}</button>
+            ))}
+          </div>
+        </>
       )}
       {decision === 'NEEDS_INFO' && (
         <fieldset disabled={busy}>

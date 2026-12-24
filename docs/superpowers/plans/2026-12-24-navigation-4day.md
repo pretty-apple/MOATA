@@ -192,11 +192,11 @@ async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut
 
 **Files:** Create `services/tools/nav_check.py`. **Interfaces — Consumes:** `load_graph`, `find_path`.
 
-- [ ] **Step 1: 비교용 OSRM 준비.** README의 "OSRM" 순서로 `osrm/seoul.osm.pbf`를 만든다. `docker compose --profile osrm run --rm osrm-prep` 후 `docker compose --profile osrm up -d osrm`. macOS에서 5000번이 AirPlay와 충돌하면 시스템 설정에서 AirPlay 수신 모드를 끈다.
-- [ ] **Step 2: 도구 작성.** 지역 안에서 고정 seed로 N쌍을 뽑아 성공 수, 우리만 실패한 수, 거리 비율(우리 ÷ OSRM)의 중앙값, 우리 엔진의 평균·최대 계산 시간, 비율이 0.77~1.3을 벗어난 상위 10건의 좌표를 출력한다.
-- [ ] **Step 3: 실행.** `docker compose run --rm --build -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_check 50` → 차이가 큰 경로를 지도와 로드뷰로 보고, 우리 쪽 오류면 테스트를 추가한 뒤 고친다.
-- [ ] **Step 4: 시간 확인.** 같은 경로의 예상 시간도 OSRM과 비교한다. OSRM에도 실시간 교통이 없으므로 참고값이다. OSM에는 빠진 신호등이 많아 보인다(서울역 → 종합운동장 약 15km에서 1개). 신호등 중복 제거보다 속도 비율 80%를 먼저 검토하고, 바꿀 값은 사용자가 고른다.
-- [ ] **Step 5: 커밋.** `feat(#이슈번호): 길찾기 엔진 비교 도구 추가`
+- [x] **Step 1: 비교용 OSRM 준비.** README의 "OSRM" 순서로 `osrm/seoul.osm.pbf`를 만든다. `docker compose --profile osrm run --rm osrm-prep` 후 `docker compose --profile osrm up -d osrm`. macOS에서 5000번이 AirPlay와 충돌하면 시스템 설정에서 AirPlay 수신 모드를 끈다.
+- [x] **Step 2: 도구 작성.** 지역 안에서 고정 seed로 N쌍을 뽑아 성공 수, 우리만 실패한 수, 거리 비율(우리 ÷ OSRM)의 중앙값, 우리 엔진의 평균·최대 계산 시간, 비율이 0.77~1.3을 벗어난 상위 10건의 좌표를 출력한다.
+- [x] **Step 3: 실행.** `docker compose run --rm --build -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_check 50` → 차이가 큰 경로를 지도와 로드뷰로 보고, 우리 쪽 오류면 테스트를 추가한 뒤 고친다. **결과(2026-12-25, 200쌍):** 거리 비율 중앙값 1.00, 크게 다른 3쌍은 유턴 벌점·비슷한 시간의 다른 길·출발 도로 차이였다. 로드뷰로는 보지 않았다.
+- [x] **Step 4: 시간 확인.** 같은 경로의 예상 시간도 OSRM과 비교한다. OSRM에도 실시간 교통이 없으므로 참고값이다. OSM에는 빠진 신호등이 많아 보인다(서울역 → 종합운동장 약 15km에서 1개). 신호등 중복 제거보다 속도 비율 80%를 먼저 검토하고, 바꿀 값은 사용자가 고른다. **결정(2026-12-25):** 시간 비율 중앙값은 1.18이지만 OSRM에도 교통 정보가 없어 80%를 유지한다.
+- [x] **Step 5: 커밋.** `feat(#이슈번호): 길찾기 엔진 비교 도구 추가`
 
 ### Task 4B: 앱에 네이버 지도 띄우기
 

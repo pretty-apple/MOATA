@@ -334,6 +334,11 @@ def test_spec_flows_that_start_before_the_other_side_is_known(url):
         with pytest.raises(psycopg.errors.UniqueViolation):  # 심사 중에는 또 신청할 수 없다
             await add(conn, "applications", driver_id=driver, type="SIGNUP", request_data="{}")
 
+        found = dict(kind="FOUND", category="LOST_ITEM", original="뒷좌석에 우산이 있어요")
+        with pytest.raises(check):  # 접수자가 없다
+            await add(conn, "cases", **found)
+        await add(conn, "cases", driver_id=driver, **found)  # 기사도 접수할 수 있다
+
         party = await add(conn, "parties", party_status="ACTIVE", mode="PARTY_ONLY")
         invite = dict(party_id=party, role="MEMBER", invite_status="PENDING", invite_seq=2)
         with pytest.raises(check):  # 만료 시각 없는 초대

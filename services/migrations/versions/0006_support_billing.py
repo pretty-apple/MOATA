@@ -14,7 +14,8 @@ def upgrade():
     op.execute(f"""
         create table cases (
           case_id        {text_id("case")},
-          member_id      text not null references members,
+          member_id      text references members,
+          driver_id      text references drivers,
           assignee_id    text references operators,
           kind           text not null check (kind in ('INQUIRY', 'REPORT', 'LOST', 'FOUND')),
           category       text not null,
@@ -24,7 +25,8 @@ def upgrade():
           priority       text not null default 'NORMAL' check (priority in ('NORMAL', 'HIGH', 'URGENT')),
           created_at     timestamptz not null default now(),
           version        int not null default 1,
-          case_no        bigint not null unique generated always as identity
+          case_no        bigint not null unique generated always as identity,
+          check (num_nonnulls(member_id, driver_id) = 1)
         )""")
     op.execute(f"""
         create table case_events (
@@ -338,7 +340,8 @@ def upgrade():
           check (num_nonnulls(member_id, driver_id) = 1)
         )""")
 
-    for target in ["cases (member_id, created_at desc)", "cases (status, created_at desc)", "case_events (case_id, occurred_at)",
+    for target in ["cases (member_id, created_at desc)", "cases (driver_id, created_at desc)",
+                   "cases (status, created_at desc)", "case_events (case_id, occurred_at)",
                    "replies (case_id)", "case_links (case_id)", "payment_tasks (payment_id)", "refunds (payment_id)",
                    "transactions (payment_id)", "benefit_entries (member_id, occurred_at)", "signals (status, raised_at desc)",
                    "sanctions (member_id)", "sanctions (driver_id)", "appeals (sanction_id)", "audit_logs (created_at desc)",

@@ -149,6 +149,67 @@ def test_uturn_only_at_dead_end(build):
     assert path.meters == pytest.approx(100 + 50 + 50 + 300, abs=1)
 
 
+DIVIDED = {"w": (-500, 0), "a": (0, 0), "e": (500, 0),
+           "x": (500, 20), "p": (100, 20), "b": (0, 20), "y": (-500, 20),
+           "s": (0, -1000), "n": (0, 1000), "m": (0, 100), "q": (100, 100)}
+
+
+def divided():
+    big = {"highway": "primary", "name": "큰길", "oneway": "yes"}
+    return {1: ("wae", big), 2: ("xpby", big), 3: ("sabmn", {"name": "가로길"}),
+            4: ("ex", {}), 5: ("yw", {})}
+
+
+AROUND = ("mqp", {"highway": "primary"})
+
+
+@pytest.mark.parametrize("name", ["큰길", "이름이 바뀐 길"])
+def test_uturn_across_divided_road_is_avoided(build, name):
+    back = {"highway": "primary", "name": name, "oneway": "yes"}
+    graph = build(DIVIDED, divided() | {2: ("xpby", back), 6: AROUND})
+    path = find_path(graph, at(-100, 0), at(-100, 20))
+    assert way_ids(graph, path) == [1, 3, 6, 2]
+
+
+def test_uturn_across_divided_road_when_no_better_way(build):
+    graph = build(DIVIDED, divided())
+    path = find_path(graph, at(-100, 0), at(-100, 20))
+    assert way_ids(graph, path) == [1, 3, 2]
+    assert path.seconds == pytest.approx(200 / (40 / 3.6) + 20 / (24 / 3.6), abs=.1)
+
+
+@pytest.mark.parametrize("bend", ["c", "cd"])
+def test_sharp_bend_on_one_road_has_no_penalty(build, bend):
+    nodes = {"w": (-300, 0), "a": (0, 0), "c": (200, 0), "d": (200, 20),
+             "b": (0, 40), "y": (-300, 40), "t": (400, 0), "u": (400, 20)}
+    big = {"highway": "primary", "oneway": "yes"}
+    ways = {1: (f"wa{bend}by", big), 2: ("ab", {"maxspeed": "5"}), 3: ("yw", {}),
+            4: ("ct", {}), 5: ("du", {}), 6: ("tu", {})}
+    path = find_path(build(nodes, ways), at(-100, 0), at(-100, 40))
+    assert way_ids(build(nodes, ways), path) == [1]
+
+
+def test_uturn_link_has_no_penalty(build):
+    nodes = {**DIVIDED, "g": (-50, 0), "h": (-50, 20)}
+    big = {"highway": "primary", "name": "큰길", "oneway": "yes"}
+    ways = divided() | {1: ("wgae", big), 2: ("xpbhy", big), 6: AROUND,
+                        7: ("gh", {"highway": "primary_link", "oneway": "yes"})}
+    path = find_path(build(nodes, ways), at(-100, 0), at(-100, 20))
+    assert path.meters == pytest.approx(120, abs=1)
+
+
+@pytest.mark.parametrize("origin, destination, expected", [
+    ((0, -50), (-100, 20), [3, 2]),
+    ((-100, 0), (0, 10), [1, 3]),
+    ((-100, 0), (0, 80), [1, 3]),
+    ((0, 10), (-100, 20), [3, 2]),
+])
+def test_ordinary_turns_on_divided_road(build, origin, destination, expected):
+    graph = build(DIVIDED, divided() | {6: AROUND})
+    path = find_path(graph, at(*origin), at(*destination))
+    assert way_ids(graph, path) == expected
+
+
 def test_private_road_is_excluded(build):
     graph = build(BLOCK, block(access="private"))
     path = find_path(graph, at(-100, 0), at(500, 0))

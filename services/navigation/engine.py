@@ -8,6 +8,7 @@ from navigation.graph import (
 
 MAX_SNAP_METERS = 300
 SERVICE_ENTRY_PENALTY_SECONDS = 60
+UTURN_PENALTY_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,7 @@ def _project(edge: Edge, point: LatLng) -> tuple[float, float, float]:
 def _search(graph: Graph, starts: dict[int, float], ends: dict[int, float],
             entry_penalty: float | None, deadline: float | None) -> list[int] | None:
     edges, next_edges = graph.edges, graph.next_edges
+    turns, turn_states = graph.turns, graph.turn_states
     end_areas = {edges[i].service_area for i in ends}
     best: dict[int, float] = {}
     came_from: dict[int, tuple[int, bool]] = {}
@@ -119,20 +121,28 @@ def _search(graph: Graph, starts: dict[int, float], ends: dict[int, float],
     queue: list[tuple[float, int, int, bool]] = []
     ENTER, ARRIVE = 0, 1
 
-    def leave(edge_id: int, cost: float, is_start: bool) -> None:
+    def edge_of(state: int) -> int:
+        return state if state < len(edges) else turn_states[state - len(edges)]
+
+    def leave(state: int, cost: float, is_start: bool) -> None:
+        edge_id = edge_of(state)
         area = edges[edge_id].service_area
-        for next_id in next_edges[edge_id]:
+        special = turns.get(state)
+        for next_state in next_edges[edge_id] if special is None else special:
+            next_id = next_state if special is None else edge_of(next_state)
             next_cost = cost
+            if special is not None and (state, next_state) in graph.uturns:
+                next_cost += UTURN_PENALTY_SECONDS
             next_area = edges[next_id].service_area
             if next_area is not None and next_area != area:
                 if entry_penalty is not None:
                     next_cost += entry_penalty
                 elif next_area not in end_areas:
                     continue
-            if next_cost < best.get(next_id, math.inf):
-                best[next_id] = next_cost
-                came_from[next_id] = edge_id, is_start
-                heapq.heappush(queue, (next_cost, ENTER, next_id, False))
+            if next_cost < best.get(next_state, math.inf):
+                best[next_state] = next_cost
+                came_from[next_state] = state, is_start
+                heapq.heappush(queue, (next_cost, ENTER, next_state, False))
 
     for edge_id, fraction in starts.items():
         seconds = edges[edge_id].seconds
@@ -146,21 +156,22 @@ def _search(graph: Graph, starts: dict[int, float], ends: dict[int, float],
         if pops % 1024 == 0:
             _check_deadline(deadline)
         pops += 1
-        cost, kind, edge_id, is_start = heapq.heappop(queue)
+        cost, kind, state, is_start = heapq.heappop(queue)
+        edge_id = edge_of(state)
         if kind == ARRIVE:
             route = [edge_id]
             while not is_start:
-                edge_id, is_start = came_from[edge_id]
-                route.append(edge_id)
+                state, is_start = came_from[state]
+                route.append(edge_of(state))
             return route[::-1]
-        if edge_id in done:
+        if state in done:
             continue
-        done.add(edge_id)
+        done.add(state)
         seconds = edges[edge_id].seconds
         if edge_id in ends:
             arrival = cost + ends[edge_id] * seconds
-            heapq.heappush(queue, (arrival, ARRIVE, edge_id, False))
-        leave(edge_id, cost + seconds, False)
+            heapq.heappush(queue, (arrival, ARRIVE, state, False))
+        leave(state, cost + seconds, False)
     return None
 
 

@@ -25,6 +25,8 @@ spec:
         - --port
         - '8001'
         - --no-access-log
+        - --timeout-keep-alive
+        - '310'
         envFrom:
         - configMapRef:
             name: nmm-config

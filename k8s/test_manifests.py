@@ -1,5 +1,6 @@
 """k8s/를 kustomize로 펼쳐서 CI/CD 계약(docs/cicd-handoff.md)과 설계 §5.6을 지키는지 본다.
 실행: python -I -m pytest -q k8s  (kubectl 필요)"""
+import re
 import subprocess
 from pathlib import Path
 
@@ -118,3 +119,11 @@ def test_migrate_job():
     assert spec["restartPolicy"] == "Never" and spec["nodeSelector"] == {"nmm/pool": "app"}
     assert {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c["env"]} == {"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"}
     assert c["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]
+
+
+def test_servers_keep_connections_longer_than_load_balancer():
+    idle = int(re.search(r"idle_timeout\s*=\s*(\d+)", (Path(__file__).parents[1] / "infra/env/alb.tf").read_text(encoding="utf-8"))[1])
+    for name in ("api", "realtime"):
+        text = (Path(__file__).parent / f"{name}.yaml").read_text(encoding="utf-8")
+        found = re.search(r"--timeout-keep-alive\s*\n\s*- '(\d+)'", text)
+        assert found and int(found[1]) > idle, name

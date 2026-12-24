@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from test_accounts import PW, get_proof, join_driver, key, new_phone, ready_proof, sms  # noqa: F401
 from test_boarding import add, board, events, make_shift, person, ride  # noqa: F401
-from test_drivers import operator  # noqa: F401
+from test_drivers import applied, approved, decide, folder, operator  # noqa: F401
 
 NEW_PW = "brand-new-pass-2"
 AT = datetime(2026, 12, 24, 13, tzinfo=timezone.utc)
@@ -35,6 +35,38 @@ def test_password_reset_needs_its_own_proof(api, join_driver):  # noqa: F811
     reset(api, stranger, ready_proof(stranger, "PASSWORD_RESET"), 400, "INVALID_PHONE_PROOF")
 
 
+def test_old_password_login_during_reset_leaves_no_session(api, join_driver, monkeypatch):  # noqa: F811
+    from accounts import driver
+    me, real = join_driver(), driver.check_password
+
+    async def slow(password, saved):
+        ok = await real(password, saved)
+        api.sql("update drivers set password_hash = 'changed' where driver_id = %s", me["driver_id"])
+        api.sql("update sessions set revoked_at = now() where driver_id = %s", me["driver_id"])
+        return ok
+    monkeypatch.setattr(driver, "check_password", slow)
+    api("POST", "/driver/auth/sessions", None, 401, "INVALID_CREDENTIALS", json={"phone": me["phone"], "password": PW})
+    assert api.sql("select count(*) from sessions where driver_id = %s and revoked_at is null", me["driver_id"]) == [(0,)]
+
+
+def test_reset_fails_when_proof_cannot_be_used_up(api, join_driver, monkeypatch):  # noqa: F811
+    from accounts import driver, phone
+    me = join_driver()
+
+    async def broken(*keys):
+        raise ConnectionError
+
+    async def heavy(password):
+        raise AssertionError
+    proof = ready_proof(me["phone"], "PASSWORD_RESET")
+    with monkeypatch.context() as m:
+        m.setattr(phone.r, "delete", broken)
+        reset(api, me["phone"], proof, 500, "INTERNAL_SERVER_ERROR")
+    api("POST", "/driver/auth/sessions", json={"phone": me["phone"], "password": PW})
+    monkeypatch.setattr(driver, "hash_password", heavy)
+    reset(api, me["phone"], "pf_none", 400, "INVALID_PHONE_PROOF")
+
+
 def withdraw(api, token, status=200, error=None, **kw):
     return api("POST", "/driver/accounts/me/withdrawals", token, status, error, json={"is_confirmed": True, "reason": "쉬려고요", **kw})
 
@@ -48,6 +80,15 @@ def test_driver_withdraws(api, join_driver):  # noqa: F811
     withdraw(api, me["access_token"], 401, "UNAUTHORIZED")
     api("POST", "/driver/auth/sessions", None, 401, "INVALID_CREDENTIALS", json={"phone": me["phone"], "password": PW})
     assert join_driver(phone=me["phone"], proof=ready_proof(me["phone"]))["driver_id"] != me["driver_id"]
+
+
+def test_plate_is_free_after_leaving(api, applied, approved, operator):  # noqa: F811
+    me = approved()
+    withdraw(api, me["access_token"])
+    assert api.sql("select v.status, r.valid_to is not null from vehicles v join registrations r using (vehicle_id) where v.driver_id = %s", me["driver_id"]) \
+        == [("INACTIVE", True)]
+    again = applied(me["app"]["vehicle"]["plate_number"])
+    assert decide(api, operator(), again["app"])["status"] == "APPROVED"
 
 
 def test_shift_and_trip_block_leaving(api, ride):  # noqa: F811
@@ -171,13 +212,15 @@ def test_admin_pickup_zones(api, operator):  # noqa: F811
     for ago, minutes, waiting in ((3, 5, 99), (1, 5, 10), (30, 10, 8)):
         add(api, "forecasts", zone_id=zone, as_of=now - timedelta(minutes=ago), horizon_min=minutes, model_ver="v", waiting_est=waiting, wait_min=7,
             capacity_left_est=6)
+    stale = add(api, "zones", event_venue_id=venue, name="D구역", location="SRID=4326;POINT(127.08 37.51)", status="OPEN")
+    add(api, "zone_metrics", zone_id=stale, bucket_at=AT, waiting=1, inbound=0, occupied_bays=0, boarded=0)
     page = api("GET", "/admin/pickup-zones", token, params={"event_venue_id": venue})
-    b, c = page["zones"]
+    b, c, _ = page["zones"]
     assert (b["pickup_zone_id"], b["is_closed"], b["waiting_passenger_count"], b["entering_vehicle_count"], b["free_bay_count"]) == (zone, False, 12, 8, 1)
     assert b["forecast_5m"] == {"wait_seconds": 420, "remaining_capacity": 6, "waiting_passenger_count": 10} and b["forecast_10m"] is None
     assert (b["lat"], b["lng"]) == (37.5154, 127.0731)
     assert (c["pickup_zone_id"], c["is_closed"], c["waiting_passenger_count"], c["free_bay_count"]) == (empty, True, None, None)
-    assert page["measured_at"].endswith("Z")
+    assert page["measured_at"] == "2026-12-24T13:00:00Z"
     assert api("GET", "/admin/pickup-zones", token, params={"event_venue_id": "venue_none"}) == {"measured_at": None, "zones": []}
     api("GET", "/admin/pickup-zones", token, 400, "INVALID_REQUEST")
 

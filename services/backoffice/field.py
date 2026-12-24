@@ -25,7 +25,7 @@ def _zone(row: tuple) -> dict:
 async def read_zones(event_venue_id: str) -> dict:
     async with db.connection() as conn:
         rows = await (await conn.execute(ZONES, (event_venue_id,))).fetchall()
-    measured = max((row[8] for row in rows if row[8]), default=None)
+    measured = min((row[8] for row in rows if row[8]), default=None)
     return {"measured_at": measured and utc_z(measured), "zones": [_zone(row) for row in rows]}
 
 

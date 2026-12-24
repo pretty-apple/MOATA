@@ -122,5 +122,10 @@ async def save_verification(conn: AsyncConnection, verification_id: str, member_
         " values (%s, %s, 'SMS', 'SOLAPI', 'VERIFIED', now())", (verification_id, member_id))
 
 
+async def use_up_proof(proof: str) -> None:
+    if not await r.delete(f"sms:proof:{proof}"):
+        raise invalid_proof()
+
+
 async def drop_proof(proof: str) -> None:
     await forget(f"sms:proof:{proof}")

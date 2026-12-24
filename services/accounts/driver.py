@@ -11,6 +11,11 @@ from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.passwords import check_password, hash_password
 from core.redis import forget
+from drivers.registrations import close_registrations
+
+
+def _wrong_login() -> ApiError:
+    return ApiError(401, "INVALID_CREDENTIALS", "휴대폰 번호 또는 비밀번호를 확인해 주세요.")
 
 
 async def _open(column: str, value: str, password: str, device: str | None = None) -> dict:
@@ -18,10 +23,12 @@ async def _open(column: str, value: str, password: str, device: str | None = Non
         row = await (await conn.execute("select driver_id, password_hash, status, approval_status from drivers"
                                         f" where {column} = %s and status <> 'WITHDRAWN'", (value,))).fetchone()
     if not await check_password(password, row and row[1]):
-        raise ApiError(401, "INVALID_CREDENTIALS", "휴대폰 번호 또는 비밀번호를 확인해 주세요.")
+        raise _wrong_login()
     if row[2] == "SUSPENDED":
         raise ApiError(403, "DRIVER_SUSPENDED", "이용이 정지된 계정입니다.")
     async with db.connection() as conn:
+        if not await (await conn.execute("select 1 from drivers where driver_id = %s and password_hash = %s for share", (row[0], row[1]))).fetchone():
+            raise _wrong_login()
         return {**await open_session(conn, "driver", row[0], device), "approval_status": row[3]}
 
 
@@ -78,16 +85,16 @@ async def log_out(driver_id: str, session_id: str) -> dict:
 async def reset_password(body: PasswordReset, key: UUID, request_hash: str) -> dict:
     if body.password != body.password_confirm:
         raise ApiError(400, "PASSWORD_MISMATCH", "비밀번호가 일치하지 않습니다.")
-    password_hash, revoked = await hash_password(body.password), []
+    revoked = []
 
     async def work():
         row = await (await conn.execute("select driver_id from drivers where phone = %s and status <> 'WITHDRAWN' for update", (body.phone,))).fetchone()
         await phone.check_proof(body.proof, body.phone, "PASSWORD_RESET", None)
         if not row:
             raise phone.invalid_proof()
-        await conn.execute("update drivers set password_hash = %s where driver_id = %s", (password_hash, row[0]))
+        await conn.execute("update drivers set password_hash = %s where driver_id = %s", (await hash_password(body.password), row[0]))
         revoked.extend(await revoke_sessions(conn, "driver", row[0]))
-        await phone.drop_proof(body.proof)
+        await phone.use_up_proof(body.proof)
         return {"reset_at": utc_z()}
 
     async with db.connection() as conn:
@@ -108,6 +115,7 @@ async def withdraw(driver_id: str, body: Withdrawal) -> dict:
         cur = await conn.execute("update drivers set status = 'WITHDRAWN', withdrawn_at = now(), withdrawal_reason = %s where driver_id = %s"
                                  " returning withdrawn_at", (body.reason or None, driver_id))
         withdrawn_at = (await cur.fetchone())[0]
+        await close_registrations(conn, driver_id, withdrawn_at)
         revoked = await revoke_sessions(conn, "driver", driver_id)
     await notify_revoked(revoked)
     return {"driver_status": "WITHDRAWN", "withdrawn_at": utc_z(withdrawn_at)}

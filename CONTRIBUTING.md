@@ -64,7 +64,7 @@ type(Jira키): 작업 내용
 
 ## 3. PR 작성 및 Merge 규칙
 
-PR은 리뷰어 2명 승인과 자동 테스트(CI) 통과, 두 조건을 모두 채워야 머지할 수 있다.
+PR은 리뷰어 2명 승인과 자동 테스트(CI) 통과, 두 조건을 모두 채워야 머지할 수 있다. 머지 전에 [CodeRabbit 리뷰](#coderabbit-리뷰-필수)도 모두 처리한다.
 
 ### PR 생성 기준
 
@@ -116,6 +116,16 @@ PR을 열면 [PR 템플릿](.github/pull_request_template.md)이 자동으로 �
 - 리뷰어는 코드와 테스트를 확인한 뒤 PR을 승인한다.
 - 리뷰 코멘트 반영 후 merge 진행
 - main 머지는 검증 담당이 승인한다.
+
+### CodeRabbit 리뷰 (필수)
+
+모든 PR은 팀원 승인과 별도로 CodeRabbit 리뷰를 받고, 지적을 처리한 뒤에 머지한다.
+
+- PR을 올리면 CodeRabbit이 자동으로 리뷰한다. 리뷰가 끝나기 전에는 머지하지 않는다.
+- 지적은 하나도 빠짐없이 확인한다. 맞으면 고치고, 고치지 않을 때는 이유를 답글로 남긴다.
+- 리뷰가 달리지 않았거나 건너뛰었다면 PR에 `@coderabbitai review`라고 댓글을 달아 요청한다.
+- CodeRabbit 리뷰는 팀원 승인 2명에 포함하지 않는다.
+- 리뷰 기준은 [.coderabbit.yaml](.coderabbit.yaml)에 있다.
 
 ### PR 체크리스트
 

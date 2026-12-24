@@ -26,7 +26,6 @@ def utc_z(at: datetime | None = None) -> str:
 
 
 def text(max_length: int, min_length: int = 1):
-    """사람이 적는 글자 칸. 앞뒤 공백을 지우고, Postgres가 저장하지 못하는 NUL 문자는 거절한다."""
     return Annotated[str, StringConstraints(strip_whitespace=True, min_length=min_length, max_length=max_length, pattern=r"^[^\x00]*$")]
 
 

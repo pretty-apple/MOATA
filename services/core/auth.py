@@ -1,8 +1,3 @@
-"""앱별 토큰과 세션 확인 (자체 JWT). 승객·기사·운영자 토큰은 서로 바꿔 쓸 수 없다 (aud로 구분).
-
-엔드포인트에 `user: Customer`(또는 Driver, Admin)를 적으면 토큰과 세션을 검사하고 사용자 ID를 준다.
-세션 번호는 `request.state.session_id`에 있다. 로그아웃·정지·탈퇴는 요청마다 DB를 보므로 바로 먹힌다.
-"""
 import hashlib
 import hmac
 import os
@@ -19,7 +14,6 @@ from core.http import ApiError
 
 LIFETIME = timedelta(hours=1)
 
-# 살아 있는 세션인지 묻는 SQL. 심사 중인 기사(PENDING)도 로그인할 수 있다
 SESSIONS = {
     "customer": "select 1 from sessions s join members u using (member_id) where s.session_id = %s and u.member_id = %s"
                 " and u.status = 'ACTIVE' and s.revoked_at is null and s.expires_at > now()",
@@ -38,7 +32,6 @@ def _secret() -> str:
 
 
 def keyed_hash(data: str | bytes) -> str:
-    """짧은 값(인증번호, 비밀번호가 든 요청)은 그냥 해시하면 하나씩 넣어 보고 맞힐 수 있어 서버 키를 섞는다."""
     return hmac.new(_secret().encode(), data.encode() if isinstance(data, str) else data, hashlib.sha256).hexdigest()
 
 
@@ -48,7 +41,6 @@ def unauthorized() -> ApiError:
 
 def create_token(aud: str, user_id: str, session_id: str, lifetime: timedelta) -> tuple[str, datetime]:
     expires_at = datetime.now(timezone.utc) + lifetime
-    # jti가 없으면 같은 초에 만든 토큰이 똑같아진다
     return jwt.encode({"sub": user_id, "aud": aud, "sid": session_id, "jti": secrets.token_hex(8), "exp": expires_at},
                       _secret(), "HS256"), expires_at
 
@@ -58,7 +50,6 @@ def create_access_token(app: str, user_id: str, session_id: str) -> tuple[str, d
 
 
 def read_token(aud: str, token: str) -> dict:
-    """서명과 만료만 본다. 세션이 살아 있는지는 check_session이 본다."""
     try:
         return jwt.decode(token, _secret(), algorithms=["HS256"], audience=aud,
                           options={"require": ["sub", "aud", "sid", "exp"]})

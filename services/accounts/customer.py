@@ -1,4 +1,3 @@
-"""승객 계정: 가입, 로그인, 내 정보, 탈퇴, 카카오 연결."""
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -23,7 +22,7 @@ SIGNUP_CONFLICTS = {
 
 def _conflict(e: UniqueViolation) -> ApiError:
     name = e.diag.constraint_name
-    if name == "verifications_pkey":  # 이미 쓴 증표
+    if name == "verifications_pkey":
         return phone.invalid_proof()
     if name in SIGNUP_CONFLICTS:
         return ApiError(*SIGNUP_CONFLICTS[name])
@@ -40,7 +39,6 @@ def _check_active(status: str) -> None:
 
 
 async def lock_member(conn: AsyncConnection, member_id: str) -> None:
-    """탈퇴·정지와 겹치지 않게 회원 줄을 잠그고 상태를 다시 본다."""
     cur = await conn.execute("select 1 from members where member_id = %s and status = 'ACTIVE' for update", (member_id,))
     if not await cur.fetchone():
         raise unauthorized()
@@ -68,12 +66,11 @@ async def login_id_available(login_id: str) -> bool:
 
 async def sign_up(body: CustomerSignup, key: UUID, request_hash: str) -> dict:
     check_signup(body.password, body.password_confirm, body.terms, {"SERVICE", "PRIVACY", "LOCATION"})
-    password_hash = await hash_password(body.password)  # 느린 계산이라 DB 연결을 잡기 전에 한다
+    password_hash = await hash_password(body.password)
     created = False
 
     async def work():
         nonlocal created
-        # 증표부터 본다. 나중에 보면 증표 없이도 어떤 번호가 가입했는지 알아낼 수 있다
         verification_id = await phone.check_proof(body.proof, body.phone, "SIGNUP", None)
         kakao_id = await kakao.read_ticket(body.kakao_ticket) if body.kakao_ticket else None
         cur = await conn.execute(
@@ -87,7 +84,7 @@ async def sign_up(body: CustomerSignup, key: UUID, request_hash: str) -> dict:
             await conn.execute("insert into social_accounts (member_id, provider, provider_user_id) values (%s, 'KAKAO', %s)", (member_id, kakao_id))
         await save_consents(conn, "customer", member_id, body.terms)
         created = True
-        return {"member_id": member_id}  # 토큰은 넣지 않는다. 이 값은 idempotency_keys에 남는다
+        return {"member_id": member_id}
 
     async with db.connection() as conn:
         try:
@@ -102,7 +99,7 @@ async def sign_up(body: CustomerSignup, key: UUID, request_hash: str) -> dict:
         await phone.drop_proof(body.proof)
         if body.kakao_ticket:
             await kakao.drop_ticket(body.kakao_ticket)
-    else:  # 같은 요청이 다시 왔다. 그사이 탈퇴했거나 비밀번호가 바뀌었으면 토큰을 주지 않는다
+    else:
         if not await check_password(body.password, row and row[0]):
             raise _wrong_login()
         _check_active(row[1])
@@ -118,7 +115,7 @@ async def log_in(body: CustomerLogin) -> dict:
             "select a.member_id, a.password_hash, m.status from local_accounts a join members m using (member_id) where a.login_id = %s",
             (body.login_id,))).fetchone()
         is_driver = False
-        if not row:  # 기사가 전화번호로 들어왔는지 본다
+        if not row:
             row = await (await conn.execute(
                 "select driver_id, password_hash, status from drivers where phone = %s and status <> 'WITHDRAWN'", (body.login_id,))).fetchone()
             is_driver = bool(row)
@@ -204,7 +201,6 @@ async def withdraw(member_id: str, body: Withdrawal) -> dict:
             "update members set status = 'WITHDRAWN', withdrawn_at = now(), withdrawal_reason = %s, updated_at = now()"
             " where member_id = %s returning withdrawn_at", (body.reason or None, member_id))
         withdrawn_at = (await cur.fetchone())[0]
-        # 아이디와 카카오 연결을 지워야 같은 사람이 다시 가입할 수 있다. 운행·결제 이력은 남는다
         await conn.execute("delete from local_accounts where member_id = %s", (member_id,))
         await conn.execute("delete from social_accounts where member_id = %s", (member_id,))
         revoked = await revoke_sessions(conn, "customer", member_id)

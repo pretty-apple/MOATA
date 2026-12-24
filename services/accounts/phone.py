@@ -1,4 +1,3 @@
-"""휴대폰 문자 인증. 번호와 증표는 Redis에 잠깐 두고, 쓴 증표만 verifications 표에 남긴다."""
 import json
 import logging
 import os
@@ -19,9 +18,8 @@ from core.redis import forget, r
 log = logging.getLogger("uvicorn.error")
 
 CODE_SECONDS, RESEND_SECONDS, PROOF_SECONDS = 180, 30, 1800
-MAX_PER_PHONE_DAY, MAX_PER_IP_HOUR = 10, 100  # 남의 돈으로 문자를 계속 보내지 못하게 한다
+MAX_PER_PHONE_DAY, MAX_PER_IP_HOUR = 10, 100
 
-# 확인·횟수·삭제·증표 발급을 한 번에 해야 같은 번호로 증표가 두 개 나오지 않는다
 VERIFY = """
 local saved = redis.call('HGET', KEYS[1], 'code')
 if not saved then return 'EXPIRED' end
@@ -46,7 +44,7 @@ FAILURES = {
 async def send_sms(to: str, text: str) -> None:
     key, secret, sender = (os.getenv(n, "") for n in ("SOLAPI_API_KEY", "SOLAPI_API_SECRET", "SOLAPI_SENDER"))
     if not (key and secret and sender):
-        if os.getenv("SMS_TO_LOG") == "1":  # 로컬 전용. AWS 설정에는 넣지 않는다
+        if os.getenv("SMS_TO_LOG") == "1":
             return log.warning("문자 대신 로그: %s %s", to, text)
         log.error("SOLAPI 키가 없어 문자를 보내지 못함")
         raise ApiError(502, "SMS_SEND_FAILED", "문자를 보내지 못했습니다.")
@@ -59,7 +57,7 @@ async def send_sms(to: str, text: str) -> None:
                 headers={"Authorization": f"HMAC-SHA256 apiKey={key}, date={date}, salt={salt}, signature={signature}"})
             res.raise_for_status()
     except httpx.HTTPError as e:
-        log.error("문자 발송 실패: %s", type(e).__name__)  # 오류 내용에는 전화번호가 있을 수 있다
+        log.error("문자 발송 실패: %s", type(e).__name__)
         raise ApiError(502, "SMS_SEND_FAILED", "문자를 보내지 못했습니다.") from None
 
 
@@ -82,7 +80,6 @@ async def send_code(phone: str, purpose: str, member_id: str | None, ip: str) ->
     async with r.pipeline() as p:
         if old:
             p.delete(f"sms:code:{old}")
-        # 번호가 지워진 뒤에도 "없는 요청"과 "만료된 요청"을 구별하려고 요청 정보는 더 오래 둔다
         p.set(f"sms:request:{verification_id}", json.dumps({"phone": phone, "purpose": purpose, "member_id": member_id}), ex=3600)
         p.hset(f"sms:code:{verification_id}", "code", keyed_hash(f"{verification_id}:{code}"))
         p.expire(f"sms:code:{verification_id}", CODE_SECONDS)
@@ -113,7 +110,6 @@ def invalid_proof() -> ApiError:
 
 
 async def check_proof(proof: str | None, phone: str, purpose: str, asked_by: str | None) -> str:
-    """증표가 이 번호·용도·회원(가입 때는 None)의 것인지 보고 인증 요청 번호를 준다. 저장까지 끝나면 drop_proof를 부른다."""
     saved = json.loads(await r.get(f"sms:proof:{proof}") or "{}")
     if (saved.get("phone"), saved.get("purpose"), saved.get("member_id")) != (phone, purpose, asked_by):
         raise invalid_proof()
@@ -121,7 +117,6 @@ async def check_proof(proof: str | None, phone: str, purpose: str, asked_by: str
 
 
 async def save_verification(conn: AsyncConnection, verification_id: str, member_id: str) -> None:
-    """인증 이력을 남긴다. 같은 증표를 또 쓰면 기본 키(verifications_pkey)가 막는다."""
     await conn.execute(
         "insert into verifications (verification_id, member_id, verification_type, provider, result, verified_at)"
         " values (%s, %s, 'SMS', 'SOLAPI', 'VERIFIED', now())", (verification_id, member_id))

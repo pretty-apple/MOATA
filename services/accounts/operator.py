@@ -1,4 +1,3 @@
-"""운영자 로그인. 갱신 토큰 없이 8시간짜리 세션 하나를 쓴다."""
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -27,7 +26,7 @@ def _inactive() -> ApiError:
 async def log_in(body: OperatorLogin) -> dict:
     try:
         tries = await count_login("admin", body.operator_account)
-    except ApiError as e:  # 막힌 시도도 작업 이력에 남긴다
+    except ApiError as e:
         async with db.connection() as conn:
             await audit(conn, None, "LOGIN", "LOGIN", "OPERATOR", body.operator_account, "FAILED", e.error)
         raise
@@ -44,7 +43,6 @@ async def log_in(body: OperatorLogin) -> dict:
         if not failure:
             session_id = f"ads_{uuid4().hex}"
             token, expires_at = create_token("admin", operator_id, session_id, LIFETIME)
-            # 비밀번호를 확인하는 사이에 비활성화됐을 수 있어 상태를 다시 본다
             cur = await conn.execute(
                 "with o as (update operators set last_login_at = now() where operator_id = %s and status = 'ACTIVE' returning operator_id, role)"
                 " insert into admin_sessions (admin_session_id, operator_id, role, expires_at) select %s, operator_id, role, %s from o",
@@ -53,7 +51,7 @@ async def log_in(body: OperatorLogin) -> dict:
                 failure = _inactive()
         await audit(conn, operator_id, "LOGIN", "LOGIN", "OPERATOR", operator_id or body.operator_account,
                     "FAILED" if failure else "SUCCEEDED", failure and failure.error)
-    if failure:  # 연결 블록 밖에서 던져야 실패 기록이 저장된다
+    if failure:
         raise failure
     await forget(tries)
     return {**_profile(operator_id, row[2], row[3], expires_at), "access_token": token, "token_type": "Bearer"}

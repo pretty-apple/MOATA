@@ -18,7 +18,7 @@ SECRET = "test-secret-test-secret-test-secret"
 def client(monkeypatch):
     monkeypatch.setenv("JWT_SECRET", SECRET)
 
-    async def alive(app, user_id, sid): pass  # 세션 확인은 test_accounts.py에서 실제 DB로 본다
+    async def alive(app, user_id, sid): pass
     monkeypatch.setattr(auth, "check_session", alive)
     router = APIRouter(prefix="/api/v1/customer/things")
 
@@ -112,8 +112,8 @@ def test_bad_tokens(client):
     bad = [
         jwt.encode({**good, "exp": now - timedelta(seconds=1)}, SECRET, "HS256"),  # 만료
         jwt.encode(good, "other-secret-other-secret-other-secret", "HS256"),       # 다른 키
-        jwt.encode({k: v for k, v in good.items() if k != "exp"}, SECRET, "HS256"),  # 만료 시각 없음
-        jwt.encode({k: v for k, v in good.items() if k != "sid"}, SECRET, "HS256"),  # 세션 번호 없음
+        jwt.encode({k: v for k, v in good.items() if k != "exp"}, SECRET, "HS256"),
+        jwt.encode({k: v for k, v in good.items() if k != "sid"}, SECRET, "HS256"),
         jwt.encode(good, None, "none"),                                            # 서명 없음
         "abc",
     ]

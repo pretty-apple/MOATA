@@ -1,11 +1,19 @@
 """배차 후보 선택 시험. DB·Redis 없이 unittest만으로도 돈다."""
 
 import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
 
 from dispatch.selection import SelectionInputError, evaluate_selection, select
 
+SERVICES = Path(__file__).resolve().parents[1]
 PICKUP_AT = "2026-12-24T13:15:00Z"
 POINT_ZONES = {"POINT-01": "B", "POINT-02": "A"}
 # (출발, 도착): (초, m). 방향마다 값이 다르다.
@@ -1180,6 +1188,150 @@ class ReproducibilityTest(SelectionCase):
         for key in ("candidate_id", "route_plan_id"):
             first[key], second[key] = second[key], first[key]
         self.assert_selected((result, state), ("K7", "V2", "A-2"))
+
+
+def selected_rows(selection):
+    return [
+        (row["candidate_id"], row["vehicle_id"], row["bay_id"])
+        for row in selection["selected"]
+    ]
+
+
+class CommandTest(unittest.TestCase):
+    def run_tool(self, result, state, request, encoding="utf-8"):
+        with tempfile.TemporaryDirectory() as folder:
+            args = []
+            for name, content in (
+                ("result", result),
+                ("state", state),
+                ("request", request),
+            ):
+                path = Path(folder) / f"{name}.json"
+                if content is not None:
+                    text = (
+                        content
+                        if isinstance(content, str)
+                        else json.dumps(content, ensure_ascii=False)
+                    )
+                    path.write_text(text, encoding="utf-8")
+                args += [f"--{name}", str(path)]
+            return subprocess.run(
+                [sys.executable, "-B", "-m", "tools.select_dispatch", *args],
+                cwd=SERVICES,
+                capture_output=True,
+                encoding=encoding,
+                check=False,
+            )
+
+    def files(self):
+        result, state = normal()
+        state["match_case"] = "normal"
+        return result, state, state.pop("request")
+
+    def test_writes_only_the_selection_to_stdout(self):
+        done = self.run_tool(*self.files())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(
+            json.loads(done.stdout),
+            {
+                "job_id": "J17",
+                "action": "PREPARE_PROPOSAL",
+                "selected": [
+                    {"candidate_id": "K7", "vehicle_id": "V1", "bay_id": "B-3"}
+                ],
+            },
+        )
+        logged = [json.loads(line) for line in done.stderr.splitlines()]
+        self.assertIn("INSUFFICIENT_SEATS", [row["reason"] for row in logged])
+
+    def test_missing_request_file_drops_result(self):
+        result, state, _ = self.files()
+        done = self.run_tool(result, state, None)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["action"], "DROP_RESULT")
+        self.assertIn("MISSING_REQUEST", done.stderr)
+
+    def test_extreme_seconds_do_not_crash(self):
+        for target, action in (
+            ("state", "RESELECT_RESOURCE"),
+            ("request", "WAIT_NEXT_BATCH"),
+        ):
+            with self.subTest(target):
+                result, state, request = self.files()
+                if target == "state":
+                    state["required_stop_seconds"] = 10**18
+                else:
+                    request["route_costs"][0]["duration_seconds"] = 10**18
+                done = self.run_tool(result, state, request)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(
+                    json.loads(done.stdout),
+                    {"job_id": "J17", "action": action, "selected": []},
+                )
+                self.assertNotIn("Traceback", done.stderr)
+
+    def run_with_ids(self, candidate_id, vehicle_id):
+        """입력 파일에는 이스케이프로 적는다. 비교는 JSON으로 읽은 값으로 한다."""
+        result, state, request = self.files()
+        result["candidates"][0]["candidate_id"] = candidate_id
+        by_id(state["vehicles"], "vehicle_id", "V3")["vehicle_id"] = vehicle_id
+        done = self.run_tool(
+            json.dumps(result), json.dumps(state), json.dumps(request), encoding=None
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        selection = json.loads(done.stdout.decode("utf-8"))
+        self.assertEqual(
+            selected_rows(selection), [(candidate_id, "V1", "B-3")], done.stdout
+        )
+        logged = [json.loads(line) for line in done.stderr.decode("utf-8").splitlines()]
+        seats = by_id(logged, "reason", "INSUFFICIENT_SEATS")
+        self.assertEqual(seats["target_id"], candidate_id)
+        self.assertEqual(seats["details"]["vehicle_id"], vehicle_id)
+
+    def test_any_json_string_id_survives_output(self):
+        for text in ("\udc80", "\ud800", "가-\ud83d", "후보-가", "🚕7", 'K"\\\n7'):
+            with self.subTest(ascii(text)):
+                self.run_with_ids(text, f"V-{text}")
+
+    def test_output_does_not_depend_on_console_encoding(self):
+        with mock.patch.dict(os.environ, {"PYTHONIOENCODING": "ascii"}):
+            self.run_with_ids("후보-🚕", "차량-🚕")
+
+    def test_non_standard_numbers_are_input_errors(self):
+        for target in range(3):
+            for number in (float("nan"), float("inf"), float("-inf")):
+                for key in ("note", "job_id"):  # 무시되는 필드와 쓰는 필드
+                    with self.subTest(target=target, number=number, key=key):
+                        inputs = list(self.files())
+                        inputs[target][key] = number
+                        done = self.run_tool(*inputs)
+                        self.assertEqual(done.returncode, 2, done.stdout)
+                        self.assertEqual(done.stdout, "")
+                        self.assertIn("입력 오류", done.stderr)
+                        self.assertNotIn("Traceback", done.stderr)
+
+    def test_number_words_inside_strings_are_allowed(self):
+        result, state, request = self.files()
+        state["match_case"] = "NaN Infinity -Infinity"
+        done = self.run_tool(result, state, request)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["action"], "PREPARE_PROPOSAL")
+
+    def test_unreadable_input_prints_no_selection(self):
+        result, state, request = self.files()
+        for inputs in (
+            ("{", state, request),
+            (result, "[]", request),
+            (result, {**state, "job_id": ""}, request),
+            (result, None, request),
+            (None, state, request),
+            (result, state, "{"),
+        ):
+            done = self.run_tool(*inputs)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertEqual(done.stdout, "")
+            self.assertTrue(done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
 
 
 if __name__ == "__main__":

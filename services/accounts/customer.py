@@ -142,10 +142,10 @@ async def log_in(body: CustomerLogin) -> dict:
         raise ApiError(403, "NOT_PASSENGER_ACCOUNT", "기사 전용 계정입니다. 승객 계정으로 로그인해 주세요.")
     _check_active(row[2])
     async with db.connection() as conn, conn.transaction():
-        if not await (await conn.execute(
-                "select 1 from local_accounts where member_id = %s and password_hash = %s for share", (row[0], row[1]))).fetchone():
-            raise _wrong_login()
         tokens = await open_session(conn, "customer", row[0], body.device_name)
+        if not await (await conn.execute(
+                "select 1 from local_accounts where member_id = %s and password_hash = %s", (row[0], row[1]))).fetchone():
+            raise _wrong_login()
     await forget(tries)
     return tokens
 
@@ -170,7 +170,7 @@ async def reset_password(body: PasswordReset, key: UUID, request_hash: str) -> d
 
     async def work():
         row = await (await conn.execute(
-            "select a.member_id, a.login_id, m.status from local_accounts a join members m using (member_id) where m.phone = %s for update of a",
+            "select a.member_id, a.login_id, m.status from local_accounts a join members m using (member_id) where m.phone = %s for update of m",
             (body.phone,))).fetchone()
         await phone.check_proof(body.proof, body.phone, "PASSWORD_RESET", None)
         if not row:

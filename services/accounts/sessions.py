@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import re
 from datetime import timedelta
 from uuid import uuid4
 
@@ -15,7 +16,8 @@ log = logging.getLogger("uvicorn.error")
 REFRESH_LIFETIME = timedelta(days=30)
 MAX_LOGINS, LOGIN_WINDOW = 10, 300
 COMMON_PASSWORDS = {
-    "12345678", "123456789", "1234567890", "87654321", "password", "password1", "password123", "qwer1234", "1234qwer", "qwerty123", "qwertyuiop",
+    "12345678", "123456789", "1234567890", "87654321", "password", "password1", "password123", "password1234", "qwer1234", "1234qwer", "qwerty123", "qwerty1234",
+    "qwertyuiop",
     "1q2w3e4r", "1q2w3e4r5t", "asdf1234", "abcd1234", "abc12345", "a1234567", "a12345678", "q1w2e3r4", "12341234", "iloveyou", "asdfasdf", "qwerqwer"}
 OWNER = {"customer": "member_id", "driver": "driver_id"}
 ALIVE = {"customer": "members u where u.status = 'ACTIVE'", "driver": "drivers u where u.status in ('PENDING', 'ACTIVE')"}
@@ -89,7 +91,7 @@ def check_new_password(password: str, confirm: str, *personal: str, mismatch: st
     if password != confirm:
         raise ApiError(400, mismatch, "비밀번호가 일치하지 않습니다.")
     lowered = password.lower()
-    if lowered in COMMON_PASSWORDS or len(set(lowered)) == 1 or any(p in lowered for p in personal):
+    if lowered in COMMON_PASSWORDS or len(set(lowered)) == 1 or any(p in lowered or p in re.sub("[^0-9]", "", lowered) for p in personal):
         raise ApiError(400, "WEAK_PASSWORD", "쉽게 알아낼 수 있는 비밀번호입니다. 다른 비밀번호를 써 주세요.")
 
 

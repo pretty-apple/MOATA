@@ -27,6 +27,6 @@ test('만 14세부터 가입할 수 있다', () => {
 test('쉬운 비밀번호를 알려 준다', () => {
   assert.equal(passwordHint(''), '');
   assert.equal(passwordHint('short'), '8자 이상 써 주세요.');
-  for (const weak of ['12345678', 'Qwer1234', 'aaaaaaaa', 'moa_user99', '01012345678!']) assert.match(passwordHint(weak, 'moa_user', '01012345678'), /쉽게/);
+  for (const weak of ['12345678', 'Qwer1234', 'aaaaaaaa', 'moa_user99', '01012345678!', '010-1234-5678!']) assert.match(passwordHint(weak, 'moa_user', '01012345678'), /쉽게/);
   assert.equal(passwordHint('correct-horse-1', '', '01012345678'), '');
 });

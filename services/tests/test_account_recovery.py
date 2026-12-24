@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 
+import psycopg
 import pytest
 from test_accounts import PW, driver_body, get_proof, join, join_driver, key, new_phone, ready_proof, signup_body, sms  # noqa: F401
 
@@ -40,6 +41,19 @@ def test_recovery_answers_for_missing_kakao_and_suspended(api, join):  # noqa: F
     reset(api, me["phone"], ready_proof(me["phone"], "PASSWORD_RESET"), 403, "MEMBER_SUSPENDED")
 
 
+def test_phone_cannot_change_during_reset(api, join, monkeypatch):  # noqa: F811
+    from accounts import phone
+    me, real = join(), phone.check_proof
+
+    async def slow(*args):
+        with psycopg.connect(api.conn.info.dsn, password=api.conn.info.password, options="-c lock_timeout=300") as other, \
+                pytest.raises(psycopg.errors.LockNotAvailable):
+            other.execute("update members set phone = %s where member_id = %s", (new_phone(), me["member_id"]))
+        return await real(*args)
+    monkeypatch.setattr(phone, "check_proof", slow)
+    reset(api, me["phone"], ready_proof(me["phone"], "PASSWORD_RESET"))
+
+
 def test_old_password_login_during_passenger_reset(api, join, monkeypatch):  # noqa: F811
     from accounts import customer
     me, real = join(), customer.check_password
@@ -52,11 +66,11 @@ def test_old_password_login_during_passenger_reset(api, join, monkeypatch):  # n
     api("POST", "/customer/auth/sessions", None, 401, "INVALID_CREDENTIALS", json={"login_id": me["login_id"], "password": PW})
 
 
-@pytest.mark.parametrize("weak", ["12345678", "Password1", "qwer1234", "aaaaaaaa", "{phone}!", "{login_id}99"])
+@pytest.mark.parametrize("weak", ["12345678", "Password1", "qwer1234", "aaaaaaaa", "password1234", "{phone}!", "dashed", "{login_id}99"])
 def test_weak_passwords(api, weak):
     phone = new_phone()
     body = signup_body(phone, ready_proof(phone))
-    bad = weak.format(phone=phone, login_id=body["login_id"])
+    bad = f"{phone[:3]}-{phone[3:7]}-{phone[7:]}!" if weak == "dashed" else weak.format(phone=phone, login_id=body["login_id"])
     body |= {"password": bad, "password_confirm": bad}
     api("POST", "/customer/accounts", None, 400, "WEAK_PASSWORD", json=body, headers=key())
     if "login_id" not in weak:

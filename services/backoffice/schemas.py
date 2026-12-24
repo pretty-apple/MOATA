@@ -35,3 +35,13 @@ class DriverQuery(Page):
 
 class RegistrationQuery(Page):
     at: AwareDatetime | None = None
+
+
+class ZoneQuery(BaseModel):
+    event_venue_id: text(50)
+
+
+class PaymentTaskQuery(Page):
+    keyword: text(50, 0) | None = None
+    kind: Literal["REFUND", "RECHECK", "DUPLICATE_CORRECTION", "CARD_CHANGE"] | None = None
+    status: Literal["QUEUED", "PROCESSING", "CHECKING", "SUCCEEDED", "FAILED"] | None = None

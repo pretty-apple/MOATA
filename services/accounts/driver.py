@@ -3,7 +3,7 @@ from uuid import UUID
 from psycopg.errors import UniqueViolation
 
 from accounts import phone
-from accounts.schemas import DriverLogin, DriverSignup
+from accounts.schemas import DriverLogin, DriverSignup, PasswordReset, Withdrawal
 from accounts.sessions import check_signup, count_login, notify_revoked, open_session, revoke_sessions, rotate_session, save_consents
 from core.auth import unauthorized
 from core.db import db
@@ -73,3 +73,41 @@ async def log_out(driver_id: str, session_id: str) -> dict:
         revoked = await revoke_sessions(conn, "driver", driver_id, session_id)
     await notify_revoked(revoked)
     return {"revoked_at": utc_z()}
+
+
+async def reset_password(body: PasswordReset, key: UUID, request_hash: str) -> dict:
+    if body.password != body.password_confirm:
+        raise ApiError(400, "PASSWORD_MISMATCH", "비밀번호가 일치하지 않습니다.")
+    password_hash, revoked = await hash_password(body.password), []
+
+    async def work():
+        row = await (await conn.execute("select driver_id from drivers where phone = %s and status <> 'WITHDRAWN' for update", (body.phone,))).fetchone()
+        await phone.check_proof(body.proof, body.phone, "PASSWORD_RESET", None)
+        if not row:
+            raise phone.invalid_proof()
+        await conn.execute("update drivers set password_hash = %s where driver_id = %s", (password_hash, row[0]))
+        revoked.extend(await revoke_sessions(conn, "driver", row[0]))
+        await phone.drop_proof(body.proof)
+        return {"reset_at": utc_z()}
+
+    async with db.connection() as conn:
+        done = await once(conn, "password-reset:driver", key, request_hash, work)
+    await notify_revoked(revoked)
+    return done
+
+
+async def withdraw(driver_id: str, body: Withdrawal) -> dict:
+    async with db.connection() as conn, conn.transaction():
+        if not await (await conn.execute("select 1 from drivers where driver_id = %s and status in ('PENDING', 'ACTIVE') for update", (driver_id,))).fetchone():
+            raise unauthorized()
+        if await (await conn.execute("select 1 from trips join shifts using (shift_id) where driver_id = %s and status in ('ASSIGNED', 'IN_PROGRESS') limit 1",
+                                     (driver_id,))).fetchone():
+            raise ApiError(409, "WITHDRAWAL_BLOCKED_BY_TRIP", "진행 중인 운행이 끝난 뒤 탈퇴할 수 있습니다.")
+        if await (await conn.execute("select 1 from shifts where driver_id = %s and offline_at is null", (driver_id,))).fetchone():
+            raise ApiError(409, "WITHDRAWAL_BLOCKED_BY_SHIFT", "영업을 종료한 뒤 탈퇴해 주세요.")
+        cur = await conn.execute("update drivers set status = 'WITHDRAWN', withdrawn_at = now(), withdrawal_reason = %s where driver_id = %s"
+                                 " returning withdrawn_at", (body.reason or None, driver_id))
+        withdrawn_at = (await cur.fetchone())[0]
+        revoked = await revoke_sessions(conn, "driver", driver_id)
+    await notify_revoked(revoked)
+    return {"driver_status": "WITHDRAWN", "withdrawn_at": utc_z(withdrawn_at)}

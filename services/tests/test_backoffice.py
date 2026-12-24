@@ -234,7 +234,7 @@ def test_cases(api, add, get, approved, operator, trip):  # noqa: F811
     assert found["total_count"] == 4
     first, second = found["items"][:2]
     assert (first["reporter_type"], first["reporter_id"], second["reporter_type"], second["reporter_id"]) == ("CUSTOMER", member, "DRIVER", driver)
-    assert first["case_no"].startswith("Q-") and first["summary"].startswith("난폭 운전이에요.") and len(first["summary"]) == 100
+    assert first["case_no"].startswith("S-") and second["case_no"].startswith("F-") and first["summary"].startswith("난폭 운전이에요.") and len(first["summary"]) == 100
     assert set(first) == {"case_id", "case_no", "kind", "category", "summary", "reporter_type", "reporter_id", "assignee_id", "priority",
                           "status", "version", "created_at", "relation", "sanction_id"}
     assert get(path, **{"from": "2026-12-22T00:00:00Z", "to": "2026-12-24T00:00:00Z"})["total_count"] == 2

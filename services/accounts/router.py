@@ -4,7 +4,7 @@ from fastapi import APIRouter, Request
 
 from accounts import customer, driver, kakao, operator, phone
 from accounts.schemas import (CodeIn, CustomerEdit, CustomerLogin, CustomerSignup, DriverLogin, DriverSignup, LOGIN_ID, OperatorLogin,
-                              PhoneIn, RefreshIn, SocialLink, Withdrawal)
+                              PasswordReset, PhoneIn, RefreshIn, SocialLink, Withdrawal)
 from core.auth import Admin, Bearer, Customer, Driver, authenticate
 from core.http import ApiError, ok
 from core.idempotency import IdempotencyKey, fingerprint
@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/v1")
 
 @router.post("/customer/phone-verifications", status_code=201)
 async def send_code(request: Request, body: PhoneIn, sent: Bearer):
-    member_id = None if body.purpose == "SIGNUP" else await authenticate("customer", request, sent)
+    member_id = None if body.purpose in ("SIGNUP", "PASSWORD_RESET") else await authenticate("customer", request, sent)
     ip = request.headers.get("x-forwarded-for", request.client.host).split(",")[-1].strip()
     return ok(request, await phone.send_code(body.phone, body.purpose, member_id, ip), "인증 문자 발송을 완료했습니다.")
 
@@ -109,6 +109,16 @@ async def refresh_driver(request: Request, body: RefreshIn):
 @router.delete("/driver/auth/sessions/current")
 async def log_out_driver(request: Request, user: Driver):
     return ok(request, await driver.log_out(user, request.state.session_id), "기사 로그아웃을 완료했습니다.")
+
+
+@router.post("/driver/auth/password-resets")
+async def reset_driver_password(request: Request, key: IdempotencyKey, body: PasswordReset):
+    return ok(request, await driver.reset_password(body, key, await fingerprint(request)), "비밀번호 재설정을 완료했습니다.")
+
+
+@router.post("/driver/accounts/me/withdrawals")
+async def withdraw_driver(request: Request, user: Driver, body: Withdrawal):
+    return ok(request, await driver.withdraw(user, body), "기사 회원탈퇴를 완료했습니다.")
 
 
 @router.post("/admin/auth/sessions")

@@ -16,7 +16,8 @@ log = logging.getLogger("uvicorn.error")
 REFRESH_LIFETIME = timedelta(days=30)
 MAX_LOGINS, LOGIN_WINDOW = 10, 300
 COMMON_PASSWORDS = {
-    "12345678", "123456789", "1234567890", "87654321", "password", "password1", "password123", "password1234", "qwer1234", "1234qwer", "qwerty123", "qwerty1234",
+    "12345678", "123456789", "1234567890", "12345678910", "abcdefgh", "qwerty12", "87654321", "password", "password1", "password123",
+    "password1234", "qwer1234", "1234qwer", "qwerty123", "qwerty1234",
     "qwertyuiop",
     "1q2w3e4r", "1q2w3e4r5t", "asdf1234", "abcd1234", "abc12345", "a1234567", "a12345678", "q1w2e3r4", "12341234", "iloveyou", "asdfasdf", "qwerqwer"}
 OWNER = {"customer": "member_id", "driver": "driver_id"}

@@ -41,6 +41,26 @@ def test_recovery_answers_for_missing_kakao_and_suspended(api, join):  # noqa: F
     reset(api, me["phone"], ready_proof(me["phone"], "PASSWORD_RESET"), 403, "MEMBER_SUSPENDED")
 
 
+def test_withdrawn_member_is_not_found(api, join):  # noqa: F811
+    me = join()
+    api("POST", "/customer/accounts/me/withdrawals", me["access_token"], json={"is_confirmed": True})
+    api("POST", LOOKUP, None, 404, "ACCOUNT_NOT_FOUND", json={"phone": me["phone"], "proof": ready_proof(me["phone"], "PASSWORD_RESET")})
+
+
+def test_signup_retry_during_reset_leaves_no_session(api, monkeypatch):
+    from accounts import customer
+    phone, h = new_phone(), key()
+    body, real = signup_body(phone, ready_proof(phone)), customer.check_password
+    api("POST", "/customer/accounts", None, 201, json=body, headers=h)
+
+    async def slow(password, saved):
+        ok = await real(password, saved)
+        api.sql("update local_accounts set password_hash = 'changed' where login_id = %s", body["login_id"])
+        return ok
+    monkeypatch.setattr(customer, "check_password", slow)
+    api("POST", "/customer/accounts", None, 401, "INVALID_CREDENTIALS", json=body, headers=h)
+
+
 def test_phone_cannot_change_during_reset(api, join, monkeypatch):  # noqa: F811
     from accounts import phone
     me, real = join(), phone.check_proof
@@ -66,7 +86,7 @@ def test_old_password_login_during_passenger_reset(api, join, monkeypatch):  # n
     api("POST", "/customer/auth/sessions", None, 401, "INVALID_CREDENTIALS", json={"login_id": me["login_id"], "password": PW})
 
 
-@pytest.mark.parametrize("weak", ["12345678", "Password1", "qwer1234", "aaaaaaaa", "password1234", "{phone}!", "dashed", "{login_id}99"])
+@pytest.mark.parametrize("weak", ["12345678", "Password1", "qwer1234", "aaaaaaaa", "password1234", "12345678910", "{phone}!", "dashed", "{login_id}99"])
 def test_weak_passwords(api, weak):
     phone = new_phone()
     body = signup_body(phone, ready_proof(phone))

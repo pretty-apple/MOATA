@@ -74,6 +74,15 @@ def _check_age(born: date) -> None:
         raise ApiError(400, "UNDER_MINIMUM_AGE", "만 14세 이상만 가입할 수 있습니다.")
 
 
+async def _open_checked(member_id: str, password_hash: str | None, device: str | None = None) -> dict:
+    async with db.connection() as conn, conn.transaction():
+        tokens = await open_session(conn, "customer", member_id, device)
+        if password_hash and not await (await conn.execute(
+                "select 1 from local_accounts where member_id = %s and password_hash = %s", (member_id, password_hash))).fetchone():
+            raise _wrong_login()
+    return tokens
+
+
 async def sign_up(body: CustomerSignup, key: UUID, request_hash: str) -> dict:
     check_terms(body.terms, {"SERVICE", "PRIVACY", "LOCATION"})
     _check_age(body.birth_date)
@@ -120,8 +129,7 @@ async def sign_up(body: CustomerSignup, key: UUID, request_hash: str) -> dict:
         elif not await check_password(body.password, row[0]):
             raise _wrong_login()
         _check_active(row[1])
-    async with db.connection() as conn:
-        tokens = await open_session(conn, "customer", member_id)
+    tokens = await _open_checked(member_id, row[0])
     return {**tokens, "phone_verified": row[2], "identity_verified": row[3]}
 
 
@@ -141,11 +149,7 @@ async def log_in(body: CustomerLogin) -> dict:
     if is_driver:
         raise ApiError(403, "NOT_PASSENGER_ACCOUNT", "기사 전용 계정입니다. 승객 계정으로 로그인해 주세요.")
     _check_active(row[2])
-    async with db.connection() as conn, conn.transaction():
-        tokens = await open_session(conn, "customer", row[0], body.device_name)
-        if not await (await conn.execute(
-                "select 1 from local_accounts where member_id = %s and password_hash = %s", (row[0], row[1]))).fetchone():
-            raise _wrong_login()
+    tokens = await _open_checked(row[0], row[1], body.device_name)
     await forget(tries)
     return tokens
 
@@ -159,7 +163,7 @@ async def find_login_id(body: PhoneProof) -> dict:
     async with db.connection() as conn:
         row = await (await conn.execute(
             "select a.login_id, exists (select 1 from social_accounts s where s.member_id = m.member_id and s.provider = 'KAKAO')"
-            " from members m left join local_accounts a using (member_id) where m.phone = %s", (body.phone,))).fetchone()
+            " from members m left join local_accounts a using (member_id) where m.phone = %s and m.status <> 'WITHDRAWN'", (body.phone,))).fetchone()
     if not row:
         raise _no_account()
     return {"login_id": row[0], "is_kakao_linked": row[1]}

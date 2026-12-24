@@ -4,6 +4,10 @@ name: nmm
 
 x-app: &app
   build: ./services
+  # 외부 API 키. 같은 이름이 있으면 아래 environment 값이 이긴다
+  env_file:
+    - path: .env
+      required: false
   environment:
     REDIS_URL: redis://redis:6379/0
     DATABASE_URL: postgresql://nmm:${POSTGRES_PASSWORD:-nmm_local}@postgres:5432/nmm

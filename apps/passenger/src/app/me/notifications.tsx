@@ -7,7 +7,7 @@ import { api } from '../../features/auth/api';
 
 const PATH = '/customer/me/notifications';
 const CATEGORY = { INVITATION: '초대', DISPATCH: '배차', TRIP: '운행', PAYMENT: '결제', CASE: '문의', BENEFIT: '혜택' };
-type Notice = { notification_id: string; category: keyof typeof CATEGORY; title: string; occurred_at: string; read_at: string | null };
+type Notice = { notification_id: string; category: keyof typeof CATEGORY; title: string; target: { type: string; id: string } | null; occurred_at: string; read_at: string | null };
 type Page = { items: Notice[]; page: number; size: number; total_count: number };
 
 export default function Notifications() {
@@ -29,6 +29,14 @@ export default function Notifications() {
     });
   useEffect(() => void load(1), []);
 
+  const pickupOf = ({ category, target }: Notice) => (category === 'DISPATCH' && target?.type === 'CALL' ? target.id : null);
+
+  const open = (notice: Notice) => {
+    if (!notice.read_at) void read(notice);
+    const callId = pickupOf(notice);
+    if (callId) router.push({ pathname: '/calls/[callId]/pickup', params: { callId } });
+  };
+
   const read = async (notice: Notice) => {
     setFailure('');
     try {
@@ -47,8 +55,8 @@ export default function Notifications() {
       {notices?.length === 0 ? <Note title="아직 받은 알림이 없어요." /> : null}
       {notices?.map((notice) => (
         <Pressable
-          key={notice.notification_id} onPress={() => read(notice)} disabled={!!notice.read_at} accessibilityRole="button"
-          accessibilityHint={notice.read_at ? undefined : '누르면 읽음으로 바뀌어요'}
+          key={notice.notification_id} onPress={() => open(notice)} disabled={!!notice.read_at && !pickupOf(notice)} accessibilityRole="button"
+          accessibilityHint={pickupOf(notice) ? '누르면 승차 안내가 열려요' : notice.read_at ? undefined : '누르면 읽음으로 바뀌어요'}
           style={[styles.notice, notice.read_at ? null : { backgroundColor: theme.tint }]}>
           <View style={styles.top}>
             <Text style={[styles.category, { color: theme.primary }]}>{CATEGORY[notice.category]}{notice.read_at ? '' : ' · 안 읽음'}</Text>

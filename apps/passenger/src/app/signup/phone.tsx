@@ -19,7 +19,7 @@ export default function Phone() {
     <Screen
       label="회원가입 3 / 3" title="휴대폰 인증" subtitle="문자로 받은 인증번호 6자리를 입력하세요." progress={1} onBack={() => router.back()}
       footer={<Button title="인증하고 가입하기" busy={busy} disabled={!form.ready} onPress={signUp} />}>
-      <PhoneFields form={form} />
+      <PhoneFields form={form} busy={busy} />
       <Failure>{error}</Failure>
     </Screen>
   );

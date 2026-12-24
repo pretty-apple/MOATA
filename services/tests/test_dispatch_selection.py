@@ -4,7 +4,7 @@ import copy
 import unittest
 from datetime import datetime, timedelta
 
-from dispatch import selection
+from dispatch.selection import SelectionInputError, evaluate_selection, select
 
 PICKUP_AT = "2026-12-24T13:15:00Z"
 POINT_ZONES = {"POINT-01": "B", "POINT-02": "A"}
@@ -324,28 +324,147 @@ def by_id(rows, key, value):
     return next(row for row in rows if row[key] == value)
 
 
-def validated_options(inputs):
-    result, state = selection._parse_inputs(*inputs)
-    selection._check_job(result, state)
-    selection._check_references(result, state["request"])
-    diagnostics = []
-    calls = selection._find_live_calls(state, diagnostics)
-    options = selection._find_options(result, state, calls, diagnostics)
-    return options, diagnostics
+def reasons(result, state):
+    return [d.reason for d in evaluate_selection(result, state).diagnostics]
 
 
-class WholeResultTest(unittest.TestCase):
-    def assert_rejected(self, inputs, reason):
-        with self.assertRaises(selection._DropResultError) as caught:
-            validated_options(inputs)
-        self.assertEqual(caught.exception.diagnostic.reason, reason)
+class SelectionCase(unittest.TestCase):
+    def assert_selected(self, inputs, *rows):
+        action = "PREPARE_PROPOSAL"
+        self.assertEqual(
+            select(*inputs),
+            {
+                "job_id": "J17",
+                "action": action,
+                "selected": [
+                    dict(zip(("candidate_id", "vehicle_id", "bay_id"), row))
+                    for row in rows
+                ],
+            },
+        )
+
+    def assert_empty(self, inputs, action, reason=None):
+        self.assertEqual(
+            select(*inputs), {"job_id": "J17", "action": action, "selected": []}
+        )
+        if reason:
+            self.assertIn(reason, reasons(*inputs))
+
+
+class ActionTest(SelectionCase):
+    def test_normal_selects_only_seated_vehicle(self):
+        inputs = normal()
+        self.assert_selected(inputs, ("K7", "V1", "B-3"))
+        seats = [
+            d
+            for d in evaluate_selection(*inputs).diagnostics
+            if d.reason == "INSUFFICIENT_SEATS"
+        ]
+        self.assertEqual(
+            [
+                (
+                    d.target_id,
+                    d.details["vehicle_id"],
+                    d.details["required"],
+                    d.details["actual"],
+                )
+                for d in seats
+            ],
+            [("K7", "V3", 3, 2)],
+        )
+
+    def test_overlap_prefers_shorter_detour(self):
+        inputs = overlap()
+        self.assert_selected(inputs, ("K8", "V2", "A-2"))
+        self.assertIn("CALL_CONFLICT", reasons(*inputs))
+
+    def test_two_points_uses_the_open_one(self):
+        for closed, row in (("A-2", ("K7", "V1", "B-3")), ("B-3", ("K9", "V2", "A-2"))):
+            with self.subTest(closed=closed):
+                result, state = two_points()
+                by_id(state["bays"], "bay_id", closed)["available"] = False
+                self.assert_selected((result, state), row)
+
+    def test_two_points_both_open_counts_demand_once(self):
+        self.assert_selected(two_points(), ("K7", "V1", "B-3"))
+
+    def test_two_points_both_closed(self):
+        result, state = two_points()
+        for bay in state["bays"]:
+            bay["available"] = False
+        self.assert_empty((result, state), "RESELECT_RESOURCE", "NO_FREE_BAY")
+
+    def test_unevaluated_only_retries(self):
+        result, state = normal()
+        result["candidates"] = []
+        result["unevaluated"] = [
+            {"call_ids": ["C-1042", "C-1043"], "reason": "DEADLINE_EXCEEDED"}
+        ]
+        self.assert_empty((result, state), "RETRY_MATCH")
+
+    def test_excluded_unevaluated_pair_waits(self):
+        result, state = partial()
+        result["candidates"] = []
+        state["request"]["excluded_combinations"] = [["C-1044", "C-1042"]]
+        self.assert_empty((result, state), "WAIT_NEXT_BATCH", "EXCLUDED_COMBINATION")
+
+    def test_rejected_reason_is_kept(self):
+        result, state = normal()
+        result["candidates"] = []
+        result["rejected"] = [
+            {"call_ids": ["C-1042", "C-1043"], "reason": "DETOUR_LIMIT"}
+        ]
+        self.assert_empty((result, state), "WAIT_NEXT_BATCH", "DETOUR_LIMIT")
+
+    def test_match_result_diagnostics_follow_pair_ids(self):
+        """탈락과 미평가를 나누지 않고 호출 쌍의 ID순으로 남긴다."""
+        for is_swapped in (False, True):
+            with self.subTest(is_swapped=is_swapped):
+                result, state = partial()
+                if is_swapped:
+                    rejected, unevaluated = result["rejected"], result["unevaluated"]
+                    result["rejected"], result["unevaluated"] = unevaluated, rejected
+                logged = [
+                    d.target_id
+                    for d in evaluate_selection(result, state).diagnostics
+                    if d.stage == "MATCH_RESULT"
+                ]
+                self.assertEqual(logged, ["C-1042+C-1044", "C-1043+C-1044"])
+
+    def test_empty_result_waits(self):
+        result, state = normal()
+        result["candidates"] = []
+        self.assert_empty((result, state), "WAIT_NEXT_BATCH")
+
+    def test_partial_follow_up_actions(self):
+        self.assert_selected(partial(), ("K7", "V1", "B-3"))
+        result, state = partial()
+        by_id(state["bays"], "bay_id", "B-3")["available"] = False
+        self.assert_empty((result, state), "RESELECT_RESOURCE")
+        for call_id, action in (
+            ("C-1043", "RETRY_MATCH"),
+            ("C-1042", "WAIT_NEXT_BATCH"),
+        ):
+            with self.subTest(canceled=call_id):
+                result, state = partial()
+                by_id(state["latest_calls"], "call_id", call_id)["status"] = "CANCELED"
+                self.assert_empty((result, state), action, "CALL_NOT_REQUESTED")
+
+
+class WholeResultTest(SelectionCase):
+    def test_receive_deadline_is_exclusive(self):
+        result, state = normal()
+        state["now"] = at("13:04:04")
+        self.assert_selected((result, state), ("K7", "V1", "B-3"))
+        state["now"] = at("13:04:05")
+        self.assert_empty((result, state), "DROP_RESULT", "LATE_RESULT")
 
     def test_time_order(self):
         for computed in ("13:03:59", "13:04:03"):
             with self.subTest(computed=computed):
                 result, state = normal()
                 result["computed_at"] = at(computed)
-                self.assert_rejected((result, state), "INVALID_TIME")
+                self.assert_empty((result, state), "DROP_RESULT", "INVALID_TIME")
 
     def test_missing_request(self):
         for value in ("absent", None):
@@ -353,7 +472,7 @@ class WholeResultTest(unittest.TestCase):
             del state["request"]
             if value is None:
                 state["request"] = None
-            self.assert_rejected((result, state), "MISSING_REQUEST")
+            self.assert_empty((result, state), "DROP_RESULT", "MISSING_REQUEST")
 
     def test_mismatched_job_contract_and_cost(self):
         for key, value, reason in (
@@ -366,12 +485,21 @@ class WholeResultTest(unittest.TestCase):
                     result, state = normal()
                     owner = result if target == "result" else state["request"]
                     owner[key] = value
-                    self.assert_rejected((result, state), reason)
+                    self.assert_empty((result, state), "DROP_RESULT", reason)
 
     def test_current_cost_changed(self):
         result, state = normal()
         state["route_cost_version"] = "MAP-4"
-        self.assert_rejected((result, state), "STALE_COST")
+        self.assert_empty((result, state), "DROP_RESULT", "STALE_COST")
+
+    def test_unidentifiable_job_is_an_error(self):
+        result, state = normal()
+        for broken in (None, [], {}, {**state, "job_id": " "}, {**state, "job_id": 17}):
+            with (
+                self.subTest(broken=type(broken)),
+                self.assertRaises(SelectionInputError),
+            ):
+                select(result, broken)
 
     def test_structure_errors_drop_everything(self):
         def edit(path, value):
@@ -454,8 +582,8 @@ class WholeResultTest(unittest.TestCase):
             with self.subTest(name):
                 result, state = normal()
                 break_input(result, state)
-                self.assert_rejected((result, state), "INVALID_INPUT")
-        self.assert_rejected((None, normal()[1]), "INVALID_INPUT")
+                self.assert_empty((result, state), "DROP_RESULT", "INVALID_INPUT")
+        self.assert_empty((None, normal()[1]), "DROP_RESULT", "INVALID_INPUT")
 
     def test_unknown_result_keys_drop_everything(self):
         """A의 응답은 검사기처럼 어느 깊이에서도 추가 필드를 받지 않는다."""
@@ -478,12 +606,17 @@ class WholeResultTest(unittest.TestCase):
                 for step in path:
                     target = target[step]
                 target[key] = value
-                self.assert_rejected((result, state), "INVALID_INPUT")
+                self.assert_empty((result, state), "DROP_RESULT", "INVALID_INPUT")
+
+    def test_file_link_in_state_is_allowed(self):
+        result, state = normal()
+        state["match_case"] = "normal"
+        self.assert_selected((result, state), ("K7", "V1", "B-3"))
 
     def test_one_party_cannot_have_two_calls(self):
         result, state = overlap()
         reuse_people(result, state, same_party=True)
-        self.assert_rejected((result, state), "INVALID_INPUT")
+        self.assert_empty((result, state), "DROP_RESULT", "INVALID_INPUT")
 
     def test_contradictory_result_references(self):
         def unknown_call(result, state):
@@ -536,28 +669,19 @@ class WholeResultTest(unittest.TestCase):
             with self.subTest(break_input.__name__):
                 result, state = normal()
                 break_input(result, state)
-                self.assert_rejected((result, state), "INVALID_RESULT")
+                self.assert_empty((result, state), "DROP_RESULT", "INVALID_RESULT")
 
     def test_bucket_limit(self):
         result, state = contest()
         state["request"]["max_candidates_per_bucket"] = 1
-        self.assert_rejected((result, state), "INVALID_RESULT")
+        self.assert_empty((result, state), "DROP_RESULT", "INVALID_RESULT")
 
 
-class CandidateTest(unittest.TestCase):
-    def assert_rejected(self, inputs, reason):
-        options, diagnostics = validated_options(inputs)
-        self.assertFalse(options)
-        self.assertIn(reason, [d.reason for d in diagnostics])
-
-    def assert_valid(self, inputs, candidate_id):
-        options, _ = validated_options(inputs)
-        self.assertEqual([o.candidate["candidate_id"] for o in options], [candidate_id])
-
-    def check(self, change, reason):
+class CandidateTest(SelectionCase):
+    def check(self, change, reason, action="WAIT_NEXT_BATCH"):
         result, state = normal()
         change(result, state)
-        self.assert_rejected((result, state), reason)
+        self.assert_empty((result, state), action, reason)
 
     def test_latest_call_changes(self):
         def latest(**values):
@@ -586,7 +710,7 @@ class CandidateTest(unittest.TestCase):
         result, state = normal()
         for call in state["latest_calls"]:
             call["wait_limit_at"] = at("13:04:03")
-        self.assert_valid((result, state), "K7")
+        self.assert_selected((result, state), ("K7", "V1", "B-3"))
 
     def test_request_snapshot_is_inconsistent(self):
         def change(result, state):
@@ -609,7 +733,7 @@ class CandidateTest(unittest.TestCase):
                 with self.subTest(call_id=call_id, **values):
                     result, state = overlap()
                     by_id(state["latest_calls"], "call_id", call_id).update(values)
-                    self.assert_valid((result, state), row[0])
+                    self.assert_selected((result, state), row)
 
     def test_excluded_pair_in_either_order(self):
         for pair in (["C-1042", "C-1043"], ["C-1043", "C-1042"]):
@@ -632,7 +756,9 @@ class CandidateTest(unittest.TestCase):
                 party = state["request"]["party_snapshots"][1]
                 owner = party if key in party else party["participants"][0]
                 owner[key] = value
-                self.assert_rejected((result, state), "PARTY_INELIGIBLE")
+                self.assert_empty(
+                    (result, state), "WAIT_NEXT_BATCH", "PARTY_INELIGIBLE"
+                )
 
     def test_seat_conditions(self):
         def parties(state):
@@ -661,10 +787,11 @@ class CandidateTest(unittest.TestCase):
         for _, party in calls:
             party["max_size"] = 4
         candidate = make_candidate(calls, "K1", ("C-1", "C-2"), "POINT-01", ["STOP-1"])
-        self.assert_rejected(
+        self.assert_empty(
             make_inputs(
                 calls, [candidate], [make_vehicle("V1", seats=4)], [make_bay("B-1")]
             ),
+            "WAIT_NEXT_BATCH",
             "SEAT_COUNT_INVALID",
         )
 
@@ -703,13 +830,13 @@ class CandidateTest(unittest.TestCase):
         result, state = normal()
         point = state["request"]["calls"][0]["pickup_candidates"][0]
         point["walk_seconds"] = 480
-        self.assert_valid((result, state), "K7")
+        self.assert_selected((result, state), ("K7", "V1", "B-3"))
 
     def test_pickup_must_be_in_the_future(self):
         result, state = normal()
         state["request"]["deadline"] = at("13:16:00")
         state["now"] = PICKUP_AT
-        self.assert_rejected((result, state), "PICKUP_INVALID")
+        self.assert_empty((result, state), "WAIT_NEXT_BATCH", "PICKUP_INVALID")
 
     def test_route_must_match_costs_and_people(self):
         def plan(result):
@@ -767,14 +894,71 @@ class CandidateTest(unittest.TestCase):
         result, state = normal()
         party = state["request"]["party_snapshots"][1]
         party["detour_limit_seconds"] = 120
-        self.assert_valid((result, state), "K7")
+        self.assert_selected((result, state), ("K7", "V1", "B-3"))
         party["detour_limit_seconds"] = 119
-        self.assert_rejected((result, state), "DETOUR_LIMIT")
+        self.assert_empty((result, state), "WAIT_NEXT_BATCH", "DETOUR_LIMIT")
 
     def test_invalid_candidate_keeps_valid_one(self):
         result, state = overlap()
         result["candidates"][1]["route_plan"]["stops"][0]["alight"].pop()
-        self.assert_valid((result, state), "K7")
+        self.assert_selected((result, state), ("K7", "V1", "B-3"))
+
+
+class ResourceTest(SelectionCase):
+    def test_vehicle_boundaries(self):
+        for values, reason in (
+            ({"eta": PICKUP_AT}, None),
+            ({"eta": at("13:15:01")}, "ETA_LATE"),
+            ({"free_seats": 2}, "INSUFFICIENT_SEATS"),
+            ({"eligible": False}, "VEHICLE_INELIGIBLE"),
+            ({"taxi_type": "LARGE"}, "VEHICLE_INELIGIBLE"),
+            ({"pickup_point_id": "POINT-02"}, "POINT_MISMATCH"),
+        ):
+            with self.subTest(**values):
+                result, state = normal()
+                state["vehicles"] = [{**state["vehicles"][0], **values}]
+                if reason is None:
+                    self.assert_selected((result, state), ("K7", "V1", "B-3"))
+                else:
+                    self.assert_empty((result, state), "RESELECT_RESOURCE", reason)
+                    self.assertIn("NO_ELIGIBLE_VEHICLE", reasons(result, state))
+
+    def test_bay_boundaries(self):
+        for values, reason in (
+            ({"free_until": at("13:16:00")}, None),
+            ({"free_until": at("13:15:59")}, "BAY_WINDOW_SHORT"),
+            (
+                {"free_from": at("13:15:01"), "free_until": at("13:20:00")},
+                "BAY_WINDOW_SHORT",
+            ),
+            ({"available": False}, "BAY_UNAVAILABLE"),
+            ({"pickup_point_id": "POINT-02"}, "POINT_MISMATCH"),
+        ):
+            with self.subTest(**values):
+                result, state = normal()
+                state["bays"] = [{**state["bays"][0], **values}]
+                if reason is None:
+                    self.assert_selected((result, state), ("K7", "V1", "B-3"))
+                else:
+                    self.assert_empty((result, state), "RESELECT_RESOURCE", reason)
+                    self.assertIn("NO_FREE_BAY", reasons(result, state))
+
+    def test_uncomputable_stop_has_no_bay(self):
+        for seconds in (10**12, 10**18):
+            with self.subTest(seconds=seconds):
+                result, state = normal()
+                state["required_stop_seconds"] = seconds
+                self.assert_empty(
+                    (result, state), "RESELECT_RESOURCE", "BAY_WINDOW_SHORT"
+                )
+
+    def test_vehicle_and_bay_ties(self):
+        result, state = normal()
+        state["vehicles"] += [make_vehicle("V0"), make_vehicle("V9", eta="13:14:39")]
+        state["bays"].append(make_bay("B-1"))
+        self.assert_selected((result, state), ("K7", "V9", "B-1"))
+        state["vehicles"].pop()
+        self.assert_selected((result, state), ("K7", "V0", "B-1"))
 
 
 def contest(
@@ -813,18 +997,7 @@ def contest(
     return make_inputs(calls, candidates, [make_vehicle("V1")], [make_bay("B-1")])
 
 
-class RankingTest(unittest.TestCase):
-    def assert_selected(self, inputs, *rows):
-        options, _ = validated_options(inputs)
-        feasible = [o for o in options if o.vehicles and o.bays]
-        self.assertEqual(
-            [
-                (o.candidate["candidate_id"], v, b)
-                for o, v, b in selection._choose_options(feasible)
-            ],
-            list(rows),
-        )
-
+class RankingTest(SelectionCase):
     def test_each_criterion_beats_the_following_ones(self):
         early, late = "13:17:00", "13:18:00"
         cases = {
@@ -845,6 +1018,7 @@ class RankingTest(unittest.TestCase):
         for name, inputs in cases.items():
             with self.subTest(name):
                 self.assert_selected(inputs, ("KB", "V1", "B-1"))
+                self.assertIn("VEHICLE_CONFLICT", reasons(*inputs))
 
     def test_full_tie_uses_call_ids_not_candidate_ids(self):
         result, state = contest()
@@ -856,6 +1030,12 @@ class RankingTest(unittest.TestCase):
         result, state = contest()
         state["latest_calls"][3]["wait_limit_at"] = at("13:17:00")
         self.assert_selected((result, state), ("KB", "V1", "B-1"))
+
+    def test_bay_shortage_is_reported(self):
+        result, state = contest()
+        state["vehicles"].append(make_vehicle("V2"))
+        self.assert_selected((result, state), ("KA", "V1", "B-1"))
+        self.assertIn("BAY_CONFLICT", reasons(result, state))
 
     def test_output_follows_rank(self):
         result, state = contest(sizes=(1, 1, 2, 1))
@@ -923,6 +1103,83 @@ class RankingTest(unittest.TestCase):
             [make_bay("B-1"), make_bay("B-2")],
         )
         self.assert_selected(inputs, ("XZ", "V3", "B-1"), ("YW", "V2", "B-2"))
+
+
+class ReproducibilityTest(SelectionCase):
+    def test_input_is_not_changed_and_repeat_is_equal(self):
+        for build in (normal, overlap, two_points, partial, contest):
+            with self.subTest(build.__name__):
+                inputs = build()
+                before = copy.deepcopy(inputs)
+                first = evaluate_selection(*inputs)
+                self.assertEqual(evaluate_selection(*inputs), first)
+                self.assertEqual(inputs, before)
+
+    def test_same_person_is_not_selected_twice(self):
+        result, state = overlap()
+        reuse_people(result, state, same_party=False)
+        self.assert_selected((result, state), ("K8", "V2", "A-2"))
+        self.assertIn("PARTICIPANT_CONFLICT", reasons(result, state))
+        # K8의 칸이 막히면 남은 후보를 쓴다.
+        by_id(state["bays"], "bay_id", "A-2")["available"] = False
+        self.assert_selected((result, state), ("K7", "V1", "B-3"))
+
+    def test_shared_person_does_not_block_unrelated_pair(self):
+        result, state = overlap()
+        reuse_people(result, state, same_party=False)
+        others = [make_call(name, ["STOP-1"]) for name in ("C-1", "C-2")]
+        request = state["request"]
+        for call, party in others:
+            request["calls"].append(call)
+            request["party_snapshots"].append(party)
+            latest = {**state["latest_calls"][0], "call_id": call["call_id"]}
+            state["latest_calls"].append(latest)
+        result["candidates"].append(
+            make_candidate(others, "K1", ("C-1", "C-2"), "POINT-01", ["STOP-1"])
+        )
+        self.assert_selected((result, state), ("K8", "V2", "A-2"), ("K1", "V1", "B-3"))
+
+    def test_pair_sharing_a_person_is_not_retried(self):
+        result, state = overlap()
+        reuse_people(result, state, same_party=False)
+        result["candidates"] = []
+        result["unevaluated"] = [
+            {"call_ids": ["C-1045", "C-1042"], "reason": "DEADLINE_EXCEEDED"}
+        ]
+        self.assert_empty((result, state), "WAIT_NEXT_BATCH", "SEAT_COUNT_INVALID")
+        result["unevaluated"].append(
+            {"call_ids": ["C-1045", "C-1043"], "reason": "DEADLINE_EXCEEDED"}
+        )
+        self.assert_empty((result, state), "RETRY_MATCH")
+
+    def test_array_order_does_not_matter(self):
+        for build in (normal, overlap, two_points, partial, contest):
+            with self.subTest(build.__name__):
+                expected = evaluate_selection(*build())
+                result, state = build()
+                request = state["request"]
+                for rows in (
+                    result["candidates"],
+                    result["rejected"],
+                    result["unevaluated"],
+                    state["latest_calls"],
+                    state["vehicles"],
+                    state["bays"],
+                    request["calls"],
+                    request["party_snapshots"],
+                    request["route_costs"],
+                    *(c["calls"] for c in result["candidates"]),
+                    *(c["pickup_candidates"] for c in request["calls"]),
+                ):
+                    rows.reverse()
+                self.assertEqual(evaluate_selection(result, state), expected)
+
+    def test_swapped_ids_follow_the_same_route(self):
+        result, state = overlap()
+        first, second = result["candidates"]
+        for key in ("candidate_id", "route_plan_id"):
+            first[key], second[key] = second[key], first[key]
+        self.assert_selected((result, state), ("K7", "V2", "A-2"))
 
 
 if __name__ == "__main__":

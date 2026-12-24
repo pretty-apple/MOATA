@@ -14,6 +14,16 @@ from datetime import datetime, timedelta
 CONTRACT_VERSION = "0.1"
 MAX_SEAT_COUNT = 3
 
+DROP_RESULT = "DROP_RESULT"
+PREPARE_PROPOSAL = "PREPARE_PROPOSAL"
+RESELECT_RESOURCE = "RESELECT_RESOURCE"
+RETRY_MATCH = "RETRY_MATCH"
+WAIT_NEXT_BATCH = "WAIT_NEXT_BATCH"
+
+
+class SelectionInputError(ValueError):
+    """B의 작업 ID조차 알 수 없어 선택 결과를 만들 수 없다."""
+
 
 @dataclass(frozen=True)
 class Diagnostic:
@@ -25,6 +35,12 @@ class Diagnostic:
     details: dict = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class Evaluation:
+    selection: dict
+    diagnostics: list[Diagnostic]
+
+
 class _DropResultError(Exception):
     def __init__(self, stage, target_id, reason, **details):
         super().__init__(reason)
@@ -33,6 +49,52 @@ class _DropResultError(Exception):
 
 class _FormatError(Exception):
     pass
+
+
+def select(result: dict, state: dict) -> dict:
+    """제안할 조·차량·칸을 고른다. state["request"]는 A에 보낸 원 요청이다."""
+    return evaluate_selection(result, state).selection
+
+
+def evaluate_selection(result: dict, state: dict) -> Evaluation:
+    """select와 같은 판정에 탈락 근거를 붙인다."""
+    job_id = state.get("job_id") if isinstance(state, dict) else None
+    if not isinstance(job_id, str) or not job_id.strip():
+        raise SelectionInputError("state.job_id가 필요합니다")
+    diagnostics = []
+    try:
+        result, state = _parse_inputs(result, state)
+        _check_job(result, state)
+        _check_references(result, state["request"])
+    except _DropResultError as error:
+        return _finish(job_id, DROP_RESULT, [], [error.diagnostic])
+
+    for row in sorted(result["rejected"] + result["unevaluated"], key=_pair):
+        diagnostics.append(
+            Diagnostic("MATCH_RESULT", "+".join(_pair(row)), row["reason"])
+        )
+    calls = _find_live_calls(state, diagnostics)
+    options = _find_options(result, state, calls, diagnostics)
+    selected = _choose_options([o for o in options if o.vehicles and o.bays])
+    if selected:
+        _explain_conflicts(options, selected, diagnostics)
+        action = PREPARE_PROPOSAL
+    elif options:
+        action = RESELECT_RESOURCE
+    elif _has_retryable_pair(result, state["request"], calls, diagnostics):
+        action = RETRY_MATCH
+    else:
+        action = WAIT_NEXT_BATCH
+    return _finish(job_id, action, selected, diagnostics)
+
+
+def _finish(job_id, action, selected, diagnostics):
+    rows = [
+        {"candidate_id": o.candidate["candidate_id"], "vehicle_id": v, "bay_id": b}
+        for o, v, b in selected
+    ]
+    selection = {"job_id": job_id, "action": action, "selected": rows}
+    return Evaluation(selection, diagnostics)
 
 
 # ---------- 입력 형식 ----------
@@ -613,6 +675,28 @@ def _rank(candidate, pair, members):
     )
 
 
+def _has_retryable_pair(result, request, calls, diagnostics):
+    excluded = {tuple(sorted(pair)) for pair in request["excluded_combinations"]}
+    is_retryable = False
+    for row in sorted(result["unevaluated"], key=_pair):
+        pair = _pair(row)
+        if pair in excluded:
+            diagnostics.append(
+                Diagnostic("UNEVALUATED", "+".join(pair), "EXCLUDED_COMBINATION")
+            )
+        elif row["reason"] != "DEADLINE_EXCEEDED" or any(
+            call_id not in calls for call_id in pair
+        ):
+            continue
+        elif _has_repeated_person([calls[call_id] for call_id in pair]):
+            diagnostics.append(
+                Diagnostic("UNEVALUATED", "+".join(pair), "SEAT_COUNT_INVALID")
+            )
+        else:
+            is_retryable = True
+    return is_retryable
+
+
 # ---------- 차량과 칸 ----------
 
 
@@ -793,6 +877,28 @@ def _can_match(choices):
         return False
 
     return all(place(row, set()) for row in range(len(choices)))
+
+
+def _explain_conflicts(options, selected, diagnostics):
+    chosen = [option for option, _, _ in selected]
+    chosen_ids = {option.candidate["candidate_id"] for option in chosen}
+    for option in options:
+        candidate_id = option.candidate["candidate_id"]
+        if candidate_id in chosen_ids or not (option.vehicles and option.bays):
+            continue
+        rivals = [o for o in chosen if not option.is_compatible(o)]
+        if any(not set(o.pair).isdisjoint(option.pair) for o in rivals):
+            reason = "CALL_CONFLICT"
+        elif rivals:
+            reason = "PARTICIPANT_CONFLICT"
+        elif not _can_match([o.vehicles for o in [*chosen, option]]):
+            reason = "VEHICLE_CONFLICT"
+        else:
+            reason = "BAY_CONFLICT"
+        winners = [o.candidate["candidate_id"] for o in rivals or chosen]
+        diagnostics.append(
+            Diagnostic("SELECTION", candidate_id, reason, {"selected": winners})
+        )
 
 
 # ---------- 공통 ----------

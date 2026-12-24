@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ApiError, clearToken, hasToken, request, type Operator } from './api/client.ts'
 import Account from './pages/Account.tsx'
+import { ApplicationDetail, ApplicationList } from './pages/Applications.tsx'
 import { AuditLog, AuditLogs } from './pages/Audit.tsx'
 import { DriverDetail, Drivers } from './pages/Drivers.tsx'
 import Login from './pages/Login.tsx'
@@ -12,6 +13,7 @@ const EXPIRED = '로그인이 끝났습니다. 다시 로그인해 주세요.'
 type Menu = { hash: string; name: string; permission?: string; hidden?: boolean; view: (id: string | undefined, operator: Operator) => ReactNode }
 
 const MENUS: Menu[] = [
+  { hash: 'applications', name: '기사·차량 심사', permission: 'DRIVER_REVIEW', view: (id) => (id ? <ApplicationDetail id={id} /> : <ApplicationList />) },
   { hash: 'drivers', name: '기사·차량', permission: 'DRIVER_READ', view: (id, operator) => (id ? <DriverDetail id={id} operator={operator} /> : <Drivers />) },
   { hash: 'trips', name: '운행', permission: 'TRIP_READ', hidden: true, view: (id, operator) => id && <Trip id={id} operator={operator} /> },
   { hash: 'audit', name: '작업 이력', permission: 'AUDIT_READ', view: (id) => (id ? <AuditLog id={id} /> : <AuditLogs />) },

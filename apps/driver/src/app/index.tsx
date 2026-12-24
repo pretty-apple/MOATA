@@ -1,5 +1,6 @@
-import { Button, Failure, Note, Screen, useTask } from '@moata/shared';
+import { Button, Failure, Screen, useTask } from '@moata/shared';
 
+import { ApplicationStatus } from '../features/application/status';
 import { api, useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
 
@@ -21,11 +22,7 @@ export default function Home() {
           <Button kind="soft" title="로그아웃" busy={busy} onPress={logOut} />
         </>
       }>
-      {tokens.approval_status === 'APPROVED' ? (
-        <Note title="심사를 통과했어요.">영업 화면을 준비하고 있어요.</Note>
-      ) : (
-        <Note title="자격과 차량을 등록하고 승인받으면 배차를 받을 수 있어요.">등록 화면을 준비하고 있어요.</Note>
-      )}
+      <ApplicationStatus />
     </Screen>
   );
 }

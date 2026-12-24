@@ -5,6 +5,8 @@ const LABELS: Record<string, string> = {
   IN_PROGRESS: '진행 중', COMPLETED: '완료', CANCELED: '취소', INTERRUPTED: '중단',
   MEDIUM: '중형', LARGE: '대형', DELUXE: '모범',
   SIGNUP: '가입 심사', VEHICLE_CHANGE: '차량 변경',
+  DRIVER_LICENSE: '운전면허증', TAXI_LICENSE: '택시운전자격증', VEHICLE_REGISTRATION: '차량등록증',
+  VERIFIED: '확인됨', RESUBMIT: '다시 받기',
   ACCEPTED: '수락', DECLINED: '거절',
   INQUIRY: '문의', REPORT: '신고', LOST: '분실물', FOUND: '습득물',
   RECEIVED: '접수', RESOLVED: '해결', NORMAL: '보통', HIGH: '높음', URGENT: '긴급',

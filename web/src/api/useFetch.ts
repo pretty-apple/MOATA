@@ -22,6 +22,7 @@ export function useFetch<T>(path: string) {
     setResult(undefined)
     setTries((n) => n + 1)
   }, [])
+  const reload = useCallback(() => setTries((n) => n + 1), [])
   const { data, error } = result?.path === path ? result : {}
-  return { data, error, retry, last: result?.data }
+  return { data, error, retry, reload, last: result?.data }
 }

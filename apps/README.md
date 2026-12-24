@@ -17,6 +17,8 @@ npm run android       # 처음 한 번, 네이티브 모듈이나 app.json을 �
 npm start             # 평소에는 이것만. 설치된 앱이 여기에 붙는다
 ```
 
+- 이미 `android/`, `ios/` 폴더가 있으면 네이티브 모듈, `app.json`, `app.config.js`, 지도 키를 바꾼 뒤 `npx expo prebuild --clean`을 먼저 실행한다. 안 하면 바뀐 설정이 앱에 들어가지 않는다.
+- 기사 앱 지도는 `apps/driver/.env.local`의 `NAVER_MAPS_CLIENT_ID`를 읽는다.
 - 인증번호는 `docker compose logs api`에 찍힌다.
 - 배차 기능 없이 승차 안내, 탑승 확인, 알림, 운영자 화면을 눌러 보려면 `docker compose exec api python tools/demo.py`로 가짜 데이터를 넣는다. 계정과 열어 볼 주소가 나온다. 실행할 때마다 새로 만들고, 로컬에서만 된다. 로컬에서는 AI 전화도 5초 뒤에 끝나는 가짜 통화다.
 - 서버 주소: 브라우저와 iOS 시뮬레이터는 내 컴퓨터의 8000번, Android 에뮬레이터는 `10.0.2.2:8000`. 실제 휴대폰은 `EXPO_PUBLIC_API_URL`에 서버 주소를 적는다.

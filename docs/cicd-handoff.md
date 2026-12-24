@@ -31,7 +31,7 @@ GitHub Actions 워크플로는 CI/CD 담당이 쓴다. 인프라는 아래 값·
 - 클러스터 안에서는 **네임스페이스 `nmm`의 Deployment·Service·HPA·PDB·Job·ConfigMap 편집만** (`AmazonEKSEditPolicy`)
 - **`pretty-apple/MOATA`의 `main` 브랜치에서만** 맡을 수 있다. PR·다른 브랜치에서 AWS를 써야 하면 인프라에 요청(신뢰 조건을 바꿔야 함)
 
-못 하는 것: 네임스페이스 만들기, TargetGroupBinding·ExternalSecret·ScaledObject·ServiceMonitor(이건 인프라 Terraform의 platform 층), 다른 네임스페이스.
+못 하는 것: 네임스페이스 만들기, ServiceAccount `api`(없으면 `api` 파드가 안 뜬다)·TargetGroupBinding·ExternalSecret·ScaledObject·ServiceMonitor(이건 인프라 Terraform의 platform 층), 다른 네임스페이스.
 `nmm`의 Secret은 권한상 건드릴 수 있지만(쿠버네티스 기본 edit 역할) 건드리지 않는다: `nmm-db`(DB 계정)와 `nmm-app`(JWT 서명 키·카카오 REST 키·Expo 토큰)은 External Secrets가 Secrets Manager에서 채운다.
 
 ## 배포 대상 (`k8s/`)
@@ -42,8 +42,9 @@ GitHub Actions 워크플로는 CI/CD 담당이 쓴다. 인프라는 아래 값·
 | `realtime` | `app` | HPA 2~40, 종료에 최대 60초 |
 | `worker-predict` | `app` | 1개 |
 | `worker-match` | `app` | 1개, `Recreate` (동시에 2개 금지) |
+| `worker-outbox` | `app` | 1개, `Recreate` (두 대면 이벤트 순서가 섞인다) |
 
-네 Deployment 모두 같은 이미지 하나를 쓴다(`services/Dockerfile`, 명령만 다름). 매니페스트의 이미지 이름은 자리표시자 `nmm-services`다.
+다섯 Deployment 모두 같은 이미지 하나를 쓴다(`services/Dockerfile`, 명령만 다름). 매니페스트의 이미지 이름은 자리표시자 `nmm-services`다.
 
 DB 마이그레이션은 Job `migrate`(`k8s/migrate/`, 같은 이미지로 `alembic upgrade head`)가 **앱보다 먼저** 한 번 돈다. 실패하면 앱을 올리지 않는다.
 
@@ -60,7 +61,7 @@ kubectl -n nmm delete job migrate --ignore-not-found     # Job은 고칠 수 없
 kubectl apply -k k8s/migrate/
 kubectl -n nmm wait --for=condition=complete job/migrate --timeout=5m   # 실패하면 여기서 멈춘다 (로그: kubectl -n nmm logs job/migrate)
 kubectl apply -k k8s/
-for d in api realtime worker-predict worker-match; do kubectl -n nmm rollout status deployment/$d --timeout=5m; done
+for d in api realtime worker-predict worker-match worker-outbox; do kubectl -n nmm rollout status deployment/$d --timeout=5m; done
 ```
 
 확인: `curl -fsS https://api.<도메인>/api/health` → `{"ok":true}`

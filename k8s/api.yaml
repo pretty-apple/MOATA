@@ -12,6 +12,7 @@ spec:
       labels:
         app: api
     spec:
+      serviceAccountName: api # S3 서류 버킷 권한 (platform 층이 만든다)
       nodeSelector:
         nmm/pool: app
       containers:

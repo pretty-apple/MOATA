@@ -67,3 +67,49 @@ spec:
   replicas: 1
   strategy:
     type: Recreate
+---
+# worker-outbox: DB의 outbox 표에 쌓인 이벤트를 Redis로 보낸다. 두 대가 나눠 보내면 순서가 섞여서 1대만 (Recreate)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-outbox
+spec:
+  selector:
+    matchLabels:
+      app: worker-outbox
+  template:
+    metadata:
+      labels:
+        app: worker-outbox
+    spec:
+      nodeSelector:
+        nmm/pool: app
+      containers:
+      - name: app
+        image: nmm-services
+        command:
+        - python
+        - worker_outbox.py
+        envFrom:
+        - configMapRef:
+            name: nmm-config
+        env:
+        - name: DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_USER
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_PASSWORD
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
+  replicas: 1
+  strategy:
+    type: Recreate

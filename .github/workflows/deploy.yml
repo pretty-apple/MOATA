@@ -93,7 +93,7 @@ jobs:
         run: |
           (cd k8s && kustomize edit set image "nmm-services=$IMAGE")
           kubectl apply -k k8s/
-          for d in api realtime worker-predict worker-match; do
+          for d in api realtime worker-predict worker-match worker-outbox; do
             kubectl -n "$NAMESPACE" rollout status "deployment/$d" --timeout=5m
           done
 

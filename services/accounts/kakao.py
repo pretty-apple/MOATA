@@ -2,10 +2,12 @@ import logging
 import os
 import re
 import secrets
+from datetime import date
 from urllib.parse import urlencode
 
 import httpx
 
+from accounts.schemas import past_date
 from core.http import ApiError
 from core.redis import forget, r
 
@@ -37,6 +39,15 @@ async def start() -> dict:
     return {"authorize_url": f"https://kauth.kakao.com/oauth/authorize?{query}", "state": state, "redirect_uri": _redirect_uri()}
 
 
+def _birth_date(account: dict) -> date | None:
+    if account.get("birthday_type") == "LUNAR":
+        return None
+    try:
+        return past_date(date.fromisoformat(account["birthyear"] + account["birthday"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 async def read_user(code: str | None, state: str, error: str | None) -> tuple[str, dict]:
     if not await r.getdel(f"kakao:state:{state}"):
         raise ApiError(401, "INVALID_OAUTH_STATE", "로그인을 다시 시작해 주세요.")
@@ -55,18 +66,20 @@ async def read_user(code: str | None, state: str, error: str | None) -> tuple[st
         found = re.search(r'"(?:error_code|code)"\s*:\s*"?(KOE\d{3}|-\d{1,4})\b', e.response.text) if isinstance(e, httpx.HTTPStatusError) else None
         log.error("카카오 로그인 실패: %s %s", type(e).__name__, found[1] if found else "")
         raise _unavailable() from None
-    return kakao_id, {"name": name, "phone": phone if re.fullmatch(r"010[0-9]{8}", phone) else None}
+    return kakao_id, {"name": name, "gender": {"female": "FEMALE", "male": "MALE"}.get(account.get("gender")),
+                      "birth_date": _birth_date(account), "phone": phone if re.fullmatch(r"010[0-9]{8}", phone) else None}
 
 
-async def new_ticket(kakao_id: str) -> str:
+async def new_ticket(kakao_id: str, phone: str | None) -> str:
     ticket = f"kt_{secrets.token_urlsafe(24)}"
-    await r.set(f"kakao:ticket:{ticket}", kakao_id, ex=TICKET_SECONDS)
+    await r.set(f"kakao:ticket:{ticket}", f"{kakao_id}:{phone or ''}", ex=TICKET_SECONDS)
     return ticket
 
 
-async def read_ticket(ticket: str) -> str:
-    if kakao_id := await r.get(f"kakao:ticket:{ticket}"):
-        return kakao_id
+async def read_ticket(ticket: str) -> tuple[str, str | None]:
+    if saved := await r.get(f"kakao:ticket:{ticket}"):
+        kakao_id, _, phone = saved.partition(":")
+        return kakao_id, phone or None
     raise ApiError(400, "INVALID_REQUEST", "카카오 로그인을 다시 해 주세요.")
 
 

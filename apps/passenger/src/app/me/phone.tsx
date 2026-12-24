@@ -15,8 +15,8 @@ export default function ChangePhone() {
     });
   return (
     <Screen
-      title="휴대폰 번호 바꾸기" subtitle="새 번호로 받은 인증번호 6자리를 입력하세요." onBack={() => router.back()}
-      footer={<Button title="번호 바꾸기" busy={busy} disabled={!form.ready} onPress={change} />}>
+      title="휴대폰 번호 인증" subtitle="사용할 번호로 받은 인증번호 6자리를 입력하세요." onBack={() => router.back()}
+      footer={<Button title="인증하고 저장하기" busy={busy} disabled={!form.ready} onPress={change} />}>
       <PhoneFields form={form} />
       <Failure>{error}</Failure>
     </Screen>

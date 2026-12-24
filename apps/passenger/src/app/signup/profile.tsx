@@ -1,10 +1,10 @@
-import { Button, Check, Field, Screen, Theme, color } from '@moata/shared';
+import { Button, Check, Failure, Field, Screen, Theme, color, useTask } from '@moata/shared';
 import { Redirect, useRouter } from 'expo-router';
 import { useContext } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { birthInput, isoDate } from '../../features/auth/format';
-import { useSignup } from '../../features/auth/signup';
+import { useCreateAccount, useSignup } from '../../features/auth/signup';
 
 const TERMS = [
   ['SERVICE', '서비스 이용약관 동의 (필수)'],
@@ -17,18 +17,26 @@ export default function Profile() {
   const router = useRouter();
   const theme = useContext(Theme);
   const { draft, update } = useSignup();
-  const { name, gender, birth, terms } = draft;
-  if (!draft.loginId) return <Redirect href="/signup" />;
+  const create = useCreateAccount();
+  const { busy, error, run } = useTask();
+  const { name, gender, birth, terms, kakaoTicket } = draft;
+  if (!draft.loginId && !kakaoTicket) return <Redirect href="/signup" />;
   const wrongBirth = birth.length === 12 && !isoDate(birth);
+  const ready = !!name.trim() && !!gender && !!isoDate(birth) && terms.SERVICE && terms.PRIVACY && terms.LOCATION;
 
   return (
     <Screen
-      label="회원가입 2 / 3" title="기본 정보와 약관" subtitle="동승 조건을 확인할 때 입력한 성별을 사용해요." progress={2 / 3} onBack={() => router.back()}
+      label={kakaoTicket ? '카카오로 가입' : '회원가입 2 / 3'} title="기본 정보와 약관" subtitle="동승 조건을 확인할 때 입력한 성별을 사용해요."
+      progress={kakaoTicket ? undefined : 2 / 3} onBack={() => (kakaoTicket ? router.dismissTo('/') : router.back())}
       footer={
-        <Button
-          title="휴대폰 인증하기" disabled={!name.trim() || !gender || !isoDate(birth) || !terms.SERVICE || !terms.PRIVACY || !terms.LOCATION}
-          onPress={() => router.push('/signup/phone')}
-        />
+        kakaoTicket ? (
+          <>
+            <Button title="가입하기" busy={busy} disabled={!ready} onPress={() => run(() => create({ kakao_ticket: kakaoTicket }))} />
+            <Button kind="soft" title="이미 모아타 계정이 있어요" disabled={busy} onPress={() => router.push('/link')} />
+          </>
+        ) : (
+          <Button title="휴대폰 인증하기" disabled={!ready} onPress={() => router.push('/signup/phone')} />
+        )
       }>
       <Field label="이름" value={name} onChangeText={(text) => update({ name: text })} maxLength={50} autoComplete="name" />
       <View>
@@ -55,6 +63,7 @@ export default function Profile() {
           <Check key={code} label={label} checked={terms[code]} onChange={(on) => update({ terms: { ...terms, [code]: on } })} />
         ))}
       </View>
+      <Failure>{error}</Failure>
     </Screen>
   );
 }

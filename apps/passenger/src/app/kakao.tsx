@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 
 import { api, type KakaoResult } from '../features/auth/api';
+import { birthInput } from '../features/auth/format';
 import { useSignup } from '../features/auth/signup';
 
 type Start = { authorize_url: string; state: string; redirect_uri: string };
@@ -36,8 +37,8 @@ export default function Kakao() {
       setStart(null);
       const { result, session, kakao_ticket, prefill } = await api.request<KakaoResult>('GET', `/customer/auth/kakao/callback?${query}`, { auth: false });
       if (session) return api.setTokens(session);
-      restart({ kakaoTicket: kakao_ticket, name: prefill?.name ?? '', phone: prefill?.phone ?? '' });
-      router.replace(result === 'LINK_REQUIRED' ? '/link' : '/signup');
+      restart({ kakaoTicket: kakao_ticket, name: prefill?.name ?? '', gender: prefill?.gender ?? '', birth: birthInput(prefill?.birth_date ?? ''), phone: prefill?.phone ?? '' });
+      router.replace(result === 'LINK_REQUIRED' ? '/link' : '/signup/profile');
     });
 
   if (!start)

@@ -60,15 +60,15 @@ export default function MyInfo() {
           <Failure>{saving.error}</Failure>
           <Rows
             items={[
-              ['아이디', me.login_id ?? '-'],
-              ['휴대폰 번호', me.phone],
+              ['아이디', me.login_id ?? '카카오로 가입'],
+              ['휴대폰 번호', me.phone ?? '등록 안 됨'],
               ['생년월일', me.birth_date.replaceAll('-', '. ')],
               ['성별', me.gender === 'FEMALE' ? '여성' : '남성'],
               ['카카오 연결', me.is_kakao_linked ? '연결됨' : '연결 안 됨'],
               ['미결제 금액', `${me.unpaid_amount_krw.toLocaleString('ko-KR')}원`],
             ]}
           />
-          <Button kind="soft" title="휴대폰 번호 바꾸기" onPress={() => router.push('/me/phone')} />
+          <Button kind="soft" title={me.phone ? '휴대폰 번호 바꾸기' : '휴대폰 번호 등록하기'} onPress={() => router.push('/me/phone')} />
           <Rows
             items={logins.map((login) => [
               `${new Date(login.issued_at).toLocaleString('ko-KR')}`,

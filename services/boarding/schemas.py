@@ -38,6 +38,16 @@ class ContactIn(BaseModel):
     confirmed_location: ConfirmedLocation | None = None
 
 
+class LocationIn(BaseModel):
+    lat: Lat
+    lng: Lng
+    note: text(200, 0) | None = None
+
+
+class SafeNumberIn(BaseModel):
+    trip_id: text(50)
+
+
 class GuideQuery(BaseModel):
     lat: Lat | None = None
     lng: Lng | None = None

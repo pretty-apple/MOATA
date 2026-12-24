@@ -21,7 +21,9 @@ def demo(api, tmp_path, monkeypatch):
     return made
 
 
-@pytest.mark.parametrize("env", [{}, {"SMS_TO_LOG": "1"}, {"SMS_TO_LOG": "1", "DOCUMENTS_BUCKET": "b", "DATABASE_URL": "postgresql://postgres/nmm"}])
+@pytest.mark.parametrize("env", [{}, {"SMS_TO_LOG": "1"}, {"SMS_TO_LOG": "1", "DOCUMENTS_BUCKET": "b", "DATABASE_URL": "postgresql://postgres/nmm"},
+                                 {"SMS_TO_LOG": "1", "DATABASE_URL": "postgresql://localhost/nmm?hostaddr=192.0.2.1&connect_timeout=1"},
+                                 {"SMS_TO_LOG": "1", "DATABASE_URL": "postgresql://localhost/nmm?connect_timeout=1", "PGHOSTADDR": "192.0.2.1"}])
 def test_refuses_outside_local(env):
     done = subprocess.run([sys.executable, "tools/demo.py"], env={"DATABASE_URL": "postgresql://db.example.com/nmm", **env},
                           capture_output=True, text=True)

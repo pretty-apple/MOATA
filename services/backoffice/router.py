@@ -2,14 +2,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from backoffice import service
-from backoffice.schemas import AuditQuery, DriverQuery, Page, PathId, PeriodQuery, RegistrationQuery
+from backoffice import field, service
+from backoffice.schemas import AuditQuery, DriverQuery, Page, PathId, PaymentTaskQuery, PeriodQuery, RegistrationQuery, ZoneQuery
 from core.http import ok
 from core.permissions import allowed
 
 router = APIRouter(prefix="/api/v1/admin")
 DriverReader = Annotated[str, Depends(allowed("DRIVER_READ"))]
-AUDIT, DRIVER, CASE, TRIP = ([Depends(allowed(name))] for name in ("AUDIT_READ", "DRIVER_READ", "CASE_READ", "TRIP_READ"))
+AUDIT, DRIVER, CASE, TRIP, PAYMENT = ([Depends(allowed(name))] for name in ("AUDIT_READ", "DRIVER_READ", "CASE_READ", "TRIP_READ", "PAYMENT_READ"))
 
 
 @router.get("/audit-logs", dependencies=AUDIT)
@@ -60,3 +60,13 @@ async def read_registrations(request: Request, driver_id: PathId, query: Annotat
 @router.get("/trips/{trip_id}", dependencies=TRIP)
 async def read_trip(request: Request, trip_id: PathId):
     return ok(request, await service.read_trip(trip_id), "운행 상세 조회를 완료했습니다.")
+
+
+@router.get("/pickup-zones", dependencies=TRIP)
+async def read_zones(request: Request, query: Annotated[ZoneQuery, Query()]):
+    return ok(request, await field.read_zones(query.event_venue_id), "승차장 운영 현황 조회를 완료했습니다.")
+
+
+@router.get("/payment-tasks", dependencies=PAYMENT)
+async def read_payment_tasks(request: Request, query: Annotated[PaymentTaskQuery, Query()]):
+    return ok(request, await field.read_payment_tasks(query), "환불·재확인 작업 목록 조회를 완료했습니다.")

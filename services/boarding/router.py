@@ -2,8 +2,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
 
-from boarding import contacts, guide, passengers
-from boarding.schemas import BoardingIn, ContactIn, GuideQuery, MessageIn, NoShowIn
+from boarding import contacts, guide, passengers, shares
+from boarding.schemas import BoardingIn, ContactIn, GuideQuery, LocationIn, MessageIn, NoShowIn, SafeNumberIn
 from core.auth import Customer, Driver
 from core.http import ok, text
 from core.idempotency import IdempotencyKey, fingerprint
@@ -44,3 +44,18 @@ async def read_messages(request: Request, user: Driver, call_id: str, after: tex
 @router.post("/driver/calls/{call_id}/messages", status_code=201)
 async def send_message(request: Request, user: Driver, call_id: str, key: IdempotencyKey, body: MessageIn):
     return ok(request, await contacts.send_message(user, call_id, body.body, key, await fingerprint(request)), "기사 메시지 보내기를 완료했습니다.")
+
+
+@router.post("/driver/calls/{call_id}/safe-number-calls", status_code=201)
+async def connect_safe_number(request: Request, user: Driver, call_id: str, key: IdempotencyKey, body: SafeNumberIn):
+    return ok(request, await shares.connect_safe_number(user, call_id, body.trip_id, key, await fingerprint(request)), "안심번호 연결을 완료했습니다.")
+
+
+@router.post("/customer/calls/{call_id}/location-shares", status_code=201)
+async def share_location(request: Request, user: Customer, call_id: str, body: LocationIn):
+    return ok(request, await shares.share_location(user, call_id, body), "내 위치 보내기를 완료했습니다.")
+
+
+@router.get("/public/share-links/{share_token}")
+async def read_guardian_page(request: Request, share_token: str):
+    return ok(request, await shares.read_guardian_page(share_token), "보호자 공유 화면 조회를 완료했습니다.")

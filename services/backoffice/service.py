@@ -6,7 +6,7 @@ from backoffice.schemas import AuditQuery, DriverQuery, Page, PeriodQuery, Regis
 from core.audit import audit
 from core.db import db
 from core.http import ApiError, utc_z
-from core.pages import driver_no, read_page
+from core.pages import case_no, driver_no, read_page
 from drivers.reviews import SUMMARY, summary
 
 AUDIT = "audit_id, operator_id, action, target_type, target_key, result, created_at"
@@ -127,7 +127,7 @@ async def read_cases(driver_id: str, query: PeriodQuery) -> dict:
             conn, query.page, query.size, "c.case_id, c.case_no, c.kind, c.category, left(c.original, 100), c.member_id, c.driver_id, c.assignee_id, c.priority,"
             " c.status, c.version, c.created_at, link.relation, signal.sanction_id",
             CASES + where, [driver_id] * 4 + values, "c.created_at desc, c.case_id",
-            lambda row: {"case_id": row[0], "case_no": f"Q-{row[1]:03d}", "kind": row[2], "category": row[3], "summary": row[4],
+            lambda row: {"case_id": row[0], "case_no": case_no(row[2], row[1]), "kind": row[2], "category": row[3], "summary": row[4],
                          "reporter_type": "CUSTOMER" if row[5] else "DRIVER", "reporter_id": row[5] or row[6], "assignee_id": row[7],
                          "priority": row[8], "status": row[9], "version": row[10], "created_at": utc_z(row[11]),
                          "relation": "REPORTER" if row[6] == driver_id else row[12] or "SUBJECT", "sanction_id": row[13]})

@@ -140,7 +140,7 @@ def test_new_paths_follow_spec():
     import api
     old = {"/api/health", "/api/requests", "/api/groups/{gid}/confirm"}
     new = set(api.app.openapi()["paths"]) - old
-    assert all(re.match(r"/api/v1/(customer|driver|admin)/", p) for p in new), new
+    assert all(re.match(r"/api/v1/(customer|driver|admin|public)/", p) for p in new), new
 
 
 def test_api_uses_common_errors():

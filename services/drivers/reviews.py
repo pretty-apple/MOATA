@@ -10,6 +10,7 @@ from core.outbox import add_event
 from core.pages import driver_no, read_page
 from drivers import files
 from drivers.applications import current_registration, invalid, plate_duplicated, vehicle_of
+from drivers.registrations import close_registrations
 from drivers.schemas import ApplicationQuery, DecisionIn
 
 SUMMARY = "a.application_id, a.type, a.driver_id, a.status, a.submitted_at, a.reviewed_at, a.version"
@@ -132,10 +133,7 @@ async def _register(conn: AsyncConnection, driver_id: str, application_id: str, 
     now = (await (await conn.execute("select clock_timestamp()")).fetchone())[0]
     if shift:
         await conn.execute("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = %s", (now, shift[0]))
-    await conn.execute(
-        "with old as (update registrations r set valid_to = %s from applications a where a.application_id = r.application_id and a.driver_id = %s"
-        " and r.valid_to is null returning r.vehicle_id) update vehicles set status = 'INACTIVE' where vehicle_id in (select vehicle_id from old)",
-        (now, driver_id))
+    await close_registrations(conn, driver_id, now)
     await conn.execute(
         "update vehicles set driver_id = %s, taxi_type = %s, capacity = %s, status = 'ACTIVE', registration_ref = %s where vehicle_id = %s",
         (driver_id, vehicle["taxi_type"], vehicle["capacity"], registration_ref, vehicle_id))

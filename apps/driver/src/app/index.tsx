@@ -1,4 +1,5 @@
 import { Button, Failure, Screen, useTask } from '@moata/shared';
+import { useRouter } from 'expo-router';
 import { ActivityIndicator } from 'react-native';
 
 import { useApplication } from '../features/application/api';
@@ -13,6 +14,7 @@ export default function Home() {
 }
 
 function Account() {
+  const router = useRouter();
   const { state, error, load } = useApplication();
   const leaving = useTask();
   const logOut = () =>
@@ -27,7 +29,9 @@ function Account() {
       footer={
         <>
           <Failure>{leaving.error}</Failure>
+          <Button kind="soft" title="고객센터" onPress={() => router.push('/support')} />
           <Button kind="soft" title="로그아웃" busy={leaving.busy} onPress={logOut} />
+          <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/withdraw')} />
         </>
       }>
       {error ? (

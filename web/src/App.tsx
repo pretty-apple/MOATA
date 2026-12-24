@@ -5,7 +5,9 @@ import { ApplicationDetail, ApplicationList } from './pages/Applications.tsx'
 import { AuditLog, AuditLogs } from './pages/Audit.tsx'
 import { DriverDetail, Drivers } from './pages/Drivers.tsx'
 import Login from './pages/Login.tsx'
+import PaymentTasks from './pages/PaymentTasks.tsx'
 import Trip from './pages/Trip.tsx'
+import Zones from './pages/Zones.tsx'
 
 const ROLES = { CUSTOMER_SUPPORT: '고객 지원', DRIVER_REVIEWER: '기사 심사', ADMIN: '관리자' }
 const EXPIRED = '로그인이 끝났습니다. 다시 로그인해 주세요.'
@@ -16,6 +18,8 @@ const MENUS: Menu[] = [
   { hash: 'applications', name: '기사·차량 심사', permission: 'DRIVER_REVIEW', view: (id) => (id ? <ApplicationDetail id={id} /> : <ApplicationList />) },
   { hash: 'drivers', name: '기사·차량', permission: 'DRIVER_READ', view: (id, operator) => (id ? <DriverDetail id={id} operator={operator} /> : <Drivers />) },
   { hash: 'trips', name: '운행', permission: 'TRIP_READ', hidden: true, view: (id, operator) => id && <Trip id={id} operator={operator} /> },
+  { hash: 'zones', name: '운영 현황', permission: 'TRIP_READ', view: () => <Zones /> },
+  { hash: 'payments', name: '환불·재확인', permission: 'PAYMENT_READ', view: () => <PaymentTasks /> },
   { hash: 'audit', name: '작업 이력', permission: 'AUDIT_READ', view: (id) => (id ? <AuditLog id={id} /> : <AuditLogs />) },
   { hash: 'account', name: '운영자 권한', view: (_, operator) => <Account operator={operator} /> },
 ]

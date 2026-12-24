@@ -89,9 +89,12 @@ class DriverSignup(BaseModel):
     terms: Terms
 
 
-class PasswordReset(BaseModel):
+class PhoneProof(BaseModel):
     phone: Annotated[str, Field(pattern=r"^010[0-9]{8}$")]
     proof: text(100)
+
+
+class PasswordReset(PhoneProof):
     password: Password
     password_confirm: OldPassword
 

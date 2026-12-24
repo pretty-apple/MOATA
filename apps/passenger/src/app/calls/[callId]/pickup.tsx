@@ -6,6 +6,7 @@ import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 import { api } from '../../../features/auth/api';
 import { AiCall } from '../../../features/pickup/ai-call';
 import { DriverMessages } from '../../../features/pickup/driver-messages';
+import { ShareLocation } from '../../../features/pickup/share-location';
 
 type Guide = {
   pickup: { name: string; bay_name: string };
@@ -71,6 +72,7 @@ function PickupGuide({ callId }: { callId: string }) {
           />
           {guide.is_path_blocked ? <Note title="걷는 길이 막혀 있어요">현장 안내를 따라 주세요.</Note> : null}
           {guide.vehicle_location ? null : <Note title="차량 위치는 아직 볼 수 없어요">승차 지점에서 차량 번호를 확인해 주세요.</Note>}
+          <ShareLocation callId={callId} />
           <AiCall callId={callId} />
         </>
       ) : busy ? (

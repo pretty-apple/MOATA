@@ -58,6 +58,16 @@ def test_operator_has_something_to_see(api, demo):
         assert api("GET", f"/admin/drivers/{demo['driver_id']}/{history}", token)["total_count"] >= 1, history
 
 
+def test_field_screens_have_something_to_see(api, demo):
+    token = demo["admin_token"]
+    [zone] = [z for z in api("GET", "/admin/pickup-zones", token)["zones"] if z["pickup_zone_id"] == demo["zone_id"]]
+    assert zone["waiting_passenger_count"] and zone["forecast_5m"] and zone["forecast_10m"]
+    assert demo["payment_id"] in [t["payment_id"] for t in api("GET", "/admin/payment-tasks", token)["items"]]
+    assert api("GET", f"/public/share-links/{demo['share_token']}")["vehicle"]["plate_number"]
+    api("POST", f"/customer/calls/{demo['call_id']}/location-shares", demo["passenger_token"], 201, json={"lat": 37.5154, "lng": 127.0731})
+    api("POST", f"/driver/trips/{demo['trip_id']}/found-items", demo["driver_token"], 201, json={"item_name": "우산"}, headers=key())
+
+
 def test_can_run_again(api, demo):
     from tools import demo as tool
     assert tool.create(api.conn)["login_id"] != demo["login_id"]

@@ -1,4 +1,4 @@
-import { Button, Check, Failure, Field, Screen, Theme, color, useTask, birthInput, isoDate } from '@moata/shared';
+import { Button, Check, Failure, Field, Screen, Theme, color, useTask, birthInput, isoDate, isOldEnough } from '@moata/shared';
 import { Redirect, useRouter } from 'expo-router';
 import { useContext } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -20,8 +20,9 @@ export default function Profile() {
   const { busy, error, run } = useTask();
   const { name, gender, birth, terms, kakaoTicket } = draft;
   if (!draft.loginId && !kakaoTicket) return <Redirect href="/signup" />;
-  const wrongBirth = birth.length === 12 && !isoDate(birth);
-  const ready = !!name.trim() && !!gender && !!isoDate(birth) && terms.SERVICE && terms.PRIVACY && terms.LOCATION;
+  const born = isoDate(birth);
+  const birthHint = birth.length < 12 ? '' : !born ? '생년월일을 확인해 주세요.' : isOldEnough(born) ? '' : '만 14세 이상만 가입할 수 있어요.';
+  const ready = !!name.trim() && !!gender && !!born && !birthHint && terms.SERVICE && terms.PRIVACY && terms.LOCATION;
 
   return (
     <Screen
@@ -55,7 +56,7 @@ export default function Profile() {
       </View>
       <Field
         label="생년월일" value={birth} onChangeText={(text) => update({ birth: birthInput(text) })} keyboardType="number-pad" placeholder="2001. 03. 15"
-        hint={wrongBirth ? '생년월일을 확인해 주세요.' : ''}
+        hint={birthHint}
       />
       <View style={styles.terms}>
         {TERMS.map(([code, label]) => (

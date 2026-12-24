@@ -85,7 +85,7 @@ async def send_code(phone: str, purpose: str, member_id: str | None, ip: str) ->
         p.expire(f"sms:code:{verification_id}", CODE_SECONDS)
         await p.execute()
     try:
-        await send_sms(phone, f"[모아타] 인증번호 {code}")
+        await send_sms(phone, f"[모아타] 인증번호 {code}\n타인에게 절대 알려주지 마세요.")
     except ApiError:
         await forget(f"sms:wait:{phone}", f"sms:code:{verification_id}")
         raise

@@ -127,7 +127,6 @@ function DecisionForm({ detail, reload }: { detail: Detail; reload: () => void }
       reload()
     } catch (e) {
       setError(e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.')
-    } finally {
       setBusy(false)
     }
   }

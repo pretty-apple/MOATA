@@ -325,7 +325,7 @@ def test_list(api, applied, operator):
     everything = ids()
     assert everything.index(a) < everything.index(b)
     assert ids(keyword=first["app"]["vehicle"]["plate_number"].replace(" ", "")) == [a]
-    assert a in ids(keyword=str(no)) and a in ids(keyword="도현") and ids(keyword="%") == []
+    assert a in ids(keyword=f"D-{no:04d}") and a in ids(keyword=str(no)) and a in ids(keyword="도현") and ids(keyword="%") == []
     assert b in ids(status="REJECTED") and a not in ids(status="REJECTED")
     assert a not in ids(type="VEHICLE_CHANGE")
     assert ids(**{"from": "2999-01-01T00:00:00Z"}) == [] and ids(to="2000-01-01T00:00:00Z") == []

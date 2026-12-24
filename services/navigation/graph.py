@@ -108,6 +108,8 @@ def _directions(tags: dict[str, str]) -> tuple[bool, bool]:
     oneway = tags.get("oneway")
     if oneway == "-1":
         return False, True
+    if oneway == "no":
+        return True, True
     is_oneway = (oneway in ("yes", "true", "1") or tags["highway"] == "motorway"
                  or tags.get("junction") == "roundabout")
     return True, not is_oneway

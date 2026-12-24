@@ -106,8 +106,8 @@ def find_path(graph, origin: LatLng, destination: LatLng, heading: int | None = 
 ```bash
 curl -L -o osrm/south-korea.osm.pbf https://download.geofabrik.de/asia/south-korea-latest.osm.pbf
 docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q && apt-get install -yq osmium-tool && \
-  osmium extract -O -b 126.76,37.42,127.19,37.70 /data/south-korea.osm.pbf -o /data/seoul.osm.pbf && \
-  osmium tags-filter -O /data/seoul.osm.pbf w/highway r/type=restriction -o /data/roads.osm"
+  osmium extract -O -b 126.76,37.42,127.19,37.70 /data/south-korea.osm.pbf -o /tmp/seoul.osm.pbf && \
+  osmium tags-filter -O /tmp/seoul.osm.pbf w/highway r/type=restriction -o /data/roads.osm"
 ```
 
 - [ ] **Step 2: 설정.** `api`에만 `NAV_GRAPH_FILE: /map/roads.osm`과 `volumes: ["./osrm:/map:ro"]`. `NAV_DEMO: ${NAV_DEMO:-}`는 3일차에 `api`에 넣는다. README에 Step 1을 적는다.
@@ -122,7 +122,7 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
   - `highway`: `motorway`~`tertiary`와 `_link`, `unclassified`, `residential`, `living_street`, `service`. `access`·`motor_vehicle`이 `no`·`private`이면 뺀다.
   - 도로는 여러 길이 만나는 점과 길의 양 끝에서만 나눈다. 중간 점은 `points`에 둔다.
   - 속도(km/h)는 숫자 `maxspeed`, 없으면 motorway 80, trunk 60, primary·secondary 50, tertiary 40, residential·unclassified 30, 나머지 15. 실제 주행을 고려해 80%를 쓰고, `traffic_signals`마다 2초를 더한다.
-  - `motorway`와 `junction=roundabout`은 일방통행으로 본다. 바로 되돌아가기는 막다른 길에서만 허용한다.
+  - `motorway`와 `junction=roundabout`은 `oneway=no`가 없으면 일방통행으로 본다. 바로 되돌아가기는 막다른 길에서만 허용한다.
   - 안쪽 길(`service`)은 목적지가 있는 단지만 들어간다. 경로가 없을 때만 단지에 들어갈 때마다 60초 벌점을 주고 다시 찾는다. 벌점은 예상 시간에 더하지 않는다.
   - `heading`과 90도 넘게 다른 도로는 출발 후보에서 뺀다. 남는 도로가 없으면 `heading`을 무시한다.
   - 첫 도로와 마지막 도로는 지나는 비율만큼만 계산한다. `deadline`을 넘으면 `TimeoutError`를 낸다.
@@ -140,7 +140,7 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
 **Interfaces — Produces:** `times_to(graph, origins: list[tuple[LatLng, int | None]], destination: LatLng, deadline=None) -> list[tuple[float, float] | None]` (좌표와 방향 → 미터, 초). 승차장에서 거꾸로 한 번만 탐색해 모든 기사를 계산한다.
 
 - [ ] **Step 1: 실패하는 테스트.** `test_no_left_turn`: 금지된 좌회전 대신 돌아간다. `test_only_straight_on`: 직진만 남는다. `test_astar_matches_dijkstra`: 모든 도로 쌍에서 초가 같다. `test_times_to_matches_find_path`: 기사별 값이 `find_path`와 같고, 갈 수 없는 기사만 `None`이다.
-- [ ] **Step 2: 실패 확인 후 구현.** `no_*`는 그 이동만 빼고 `only_*`는 지정 도로만 남긴다. A* 예상 시간은 "직선거리 ÷ 도로망 최고 속도"다. `via`가 도로인 제한은 개수를 로그에 남긴다: `# shortcut: via가 노드인 회전 제한만 처리한다, 기사 안내에 쓰기 전에 추가`.
+- [ ] **Step 2: 실패 확인 후 구현.** `no_*`는 그 이동만 빼고 `only_*`는 지정 도로만 남긴다. A* 예상 시간은 "직선거리 ÷ 도로망 최고 속도"다. 이번 시연은 `via`가 노드인 회전 제한만 지킨다. `via`가 도로인 제한은 개수만 로그에 남기며, 시연 경로가 어길 수 있다. 기사 안내에 쓰기 전에 후속 작업으로 구현하고 검증한다.
 - [ ] **Step 3: 통과 확인 후 커밋.** `feat(#이슈번호): 회전 금지와 A* 적용`
 
 ### Task 3: B용 함수
@@ -171,7 +171,7 @@ async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut
 
 **Files:** Create `services/tools/nav_check.py`. **Interfaces — Consumes:** `load_graph`, `find_path`.
 
-- [ ] **Step 1: 비교용 OSRM 준비.** `docker compose --profile osrm run --rm osrm-prep` 후 `docker compose --profile osrm up -d osrm`. macOS에서 5000번이 AirPlay와 충돌하면 시스템 설정에서 AirPlay 수신 모드를 끈다.
+- [ ] **Step 1: 비교용 OSRM 준비.** README의 "OSRM" 순서로 `osrm/seoul.osm.pbf`를 만든다. `docker compose --profile osrm run --rm osrm-prep` 후 `docker compose --profile osrm up -d osrm`. macOS에서 5000번이 AirPlay와 충돌하면 시스템 설정에서 AirPlay 수신 모드를 끈다.
 - [ ] **Step 2: 도구 작성.** 지역 안에서 고정 seed로 N쌍을 뽑아 성공 수, 우리만 실패한 수, 거리 비율(우리 ÷ OSRM)의 중앙값, 우리 엔진의 평균·최대 계산 시간, 비율이 0.77~1.3을 벗어난 상위 10건의 좌표를 출력한다.
 - [ ] **Step 3: 실행.** `docker compose run --rm --build -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_check 50` → 차이가 큰 경로를 지도와 로드뷰로 보고, 우리 쪽 오류면 테스트를 추가한 뒤 고친다.
 - [ ] **Step 4: 커밋.** `feat(#이슈번호): 길찾기 엔진 비교 도구 추가`
@@ -241,7 +241,7 @@ createAnnouncer(thresholds = [300, 100])  // → (maneuver, metersLeft) => strin
 
 - [ ] **Step 1: 2차 비교.** `nav_check`를 200쌍으로 실행하고 결과 숫자를 PR에 적는다.
 - [ ] **Step 2: OSRM 끄기.** `docker compose --profile osrm stop osrm` 후 `docker compose ps`에 `osrm`이 없다. `grep -rni osrm services/navigation`은 결과가 없다.
-- [ ] **Step 3: 완료 기준 확인.** OSRM이 꺼진 상태에서 `docker compose restart api` 후 아이폰과 안드로이드에서 모두 확인한다.
+- [ ] **Step 3: 완료 기준 확인.** OSRM이 꺼진 상태에서 `NAV_DEMO=1 docker compose up -d --force-recreate api`로 시연 설정을 켜고 API 컨테이너를 다시 만든 후 아이폰과 안드로이드에서 모두 확인한다.
   - [ ] 서버 테스트 전체, `apps`의 `npm run typecheck`와 `npm test` 통과
   - [ ] 기사 → B구역 3번 칸 → 잠실새내역 → 잠실역 → 석촌역 경로와 회전 안내
   - [ ] 이탈 후 재탐색

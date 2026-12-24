@@ -3,6 +3,7 @@ import time
 
 import pytest
 
+from navigation import engine
 from navigation.engine import find_path
 from navigation.graph import load_graph
 
@@ -199,3 +200,36 @@ def test_deadline_applies_while_snapping(build):
     graph = build(BLOCK, block())
     with pytest.raises(TimeoutError):
         find_path(graph, at(200, -305), at(500, 0), deadline=time.monotonic() - 1)
+
+
+@pytest.mark.parametrize("tags", [
+    {"highway": "motorway"}, {"junction": "roundabout"},
+])
+def test_explicit_two_way_beats_default_oneway(build, tags):
+    default = build(BLOCK, block(**tags))
+    assert way_ids(default, find_path(default, at(500, 0), at(-100, 0))) == [4, 2, 3]
+    two_way = build(BLOCK, block(**tags, oneway="no"))
+    assert way_ids(two_way, find_path(two_way, at(500, 0), at(-100, 0))) == [4, 1, 3]
+
+
+def test_deadline_passed_during_search_is_not_returned(build, monkeypatch):
+    graph = build(BLOCK, block())
+    make_path = engine._make_path
+    now = [0.0]
+
+    def finish_late(*args):
+        now[0] = 2.0
+        return make_path(*args)
+
+    monkeypatch.setattr(engine.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(engine, "_make_path", finish_late)
+    with pytest.raises(TimeoutError):
+        find_path(graph, at(-100, 0), at(500, 0), deadline=1.0)
+
+
+def test_deadline_applies_while_checking_one_way_ends(build):
+    nodes = {**BLOCK, "x": (0, -200)}
+    graph = build(nodes, {**block(), 5: ("xa", {"oneway": "yes"})})
+    start = next(e.id for e in graph.edges if e.way_id == 5)
+    with pytest.raises(TimeoutError):
+        engine._connects_outside_main(graph, {start: 0.5}, {}, time.monotonic() - 1)

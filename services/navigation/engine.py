@@ -26,7 +26,11 @@ def find_path(graph: Graph, origin: LatLng, destination: LatLng,
         return None
     found = (_search(graph, starts, ends, None, deadline)
              or _search(graph, starts, ends, SERVICE_ENTRY_PENALTY_SECONDS, deadline))
-    return found and _make_path(graph, found, starts[found[0]], ends[found[-1]])
+    if not found:
+        return None
+    path = _make_path(graph, found, starts[found[0]], ends[found[-1]])
+    _check_deadline(deadline)
+    return path
 
 
 def _check_deadline(deadline: float | None) -> None:
@@ -39,19 +43,20 @@ def _snap_both(graph: Graph, origin: LatLng, destination: LatLng,
     one_way_ends = graph.leads_in | graph.leads_out
     starts = _snap(graph, origin, one_way_ends, heading, deadline)
     ends = _snap(graph, destination, one_way_ends, None, deadline)
-    if _connects_outside_main(graph, starts, ends):
+    if _connects_outside_main(graph, starts, ends, deadline):
         return starts, ends
     return (_snap(graph, origin, graph.leads_in, heading, deadline),
             _snap(graph, destination, graph.leads_out, None, deadline))
 
 
 def _connects_outside_main(graph: Graph, starts: dict[int, float],
-                           ends: dict[int, float]) -> bool:
+                           ends: dict[int, float], deadline: float | None) -> bool:
     if any(ends.get(edge_id, -1) >= fraction for edge_id, fraction in starts.items()):
         return True
     stack = [edge_id for edge_id in starts if edge_id not in graph.main]
     seen: set[int] = set()
     while stack:
+        _check_deadline(deadline)
         for next_id in graph.next_edges[stack.pop()]:
             if next_id in ends:
                 return True

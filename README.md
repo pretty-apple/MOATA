@@ -91,8 +91,8 @@ EKS에서 크게(동시 접속 20만까지) 치는 방법은 [loadtest/README.md
 ```bash
 curl -L -o osrm/south-korea.osm.pbf https://download.geofabrik.de/asia/south-korea-latest.osm.pbf
 docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q && apt-get install -yq osmium-tool && \
-  osmium extract -O -b 126.76,37.42,127.19,37.70 /data/south-korea.osm.pbf -o /data/seoul.osm.pbf && \
-  osmium tags-filter -O /data/seoul.osm.pbf w/highway r/type=restriction -o /data/roads.osm"
+  osmium extract -O -b 126.76,37.42,127.19,37.70 /data/south-korea.osm.pbf -o /tmp/seoul.osm.pbf && \
+  osmium tags-filter -O /tmp/seoul.osm.pbf w/highway r/type=restriction -o /data/roads.osm"
 ```
 
 지도 데이터: © OpenStreetMap contributors

@@ -1,4 +1,3 @@
-"""여러 테스트가 같이 쓰는 준비: 임시 DB와 그 DB에 붙은 API 서버."""
 import os
 import uuid
 from contextlib import contextmanager
@@ -12,7 +11,6 @@ SECRET = "test-secret-test-secret-test-secret"
 
 @contextmanager
 def temp_db():
-    """마이그레이션을 모두 올린 빈 DB. 끝나면 지운다."""
     from alembic import command
     from alembic.config import Config
     base = os.environ["DATABASE_URL"]
@@ -39,8 +37,6 @@ def url():
 
 
 class Api:
-    """실제 DB와 Redis에 붙은 API. sql()로 표를 바로 보고 고친다."""
-
     def __init__(self, client, conn):
         self.client, self.conn = client, conn
 

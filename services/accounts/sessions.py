@@ -1,4 +1,3 @@
-"""승객·기사 로그인 세션과, 세 앱이 같이 쓰는 로그인 규칙."""
 import hashlib
 import logging
 from datetime import timedelta
@@ -32,7 +31,6 @@ def _tokens(app: str, user_id: str, session_id: str, refresh_token: str) -> dict
 async def open_session(conn: AsyncConnection, app: str, user_id: str, device: str | None = None) -> dict:
     session_id = f"ses_{uuid4().hex}"
     refresh_token, expires_at = create_token(f"{app}:refresh", user_id, session_id, REFRESH_LIFETIME)
-    # 비밀번호를 확인하는 사이에 탈퇴·정지했을 수 있다. 계정 줄을 잠그고 다시 본다
     cur = await conn.execute(
         f"insert into sessions (session_id, {OWNER[app]}, device, refresh_token_hash, expires_at)"
         f" select %s, u.{OWNER[app]}, %s, %s, %s from {ALIVE[app]} and u.{OWNER[app]} = %s for share",
@@ -49,7 +47,6 @@ async def rotate_session(conn: AsyncConnection, app: str, refresh_token: str) ->
     except ApiError:
         raise invalid from None
     new_token, expires_at = create_token(f"{app}:refresh", old["sub"], old["sid"], REFRESH_LIFETIME)
-    # 한 문장이라 같은 토큰을 동시에 써도 하나만 성공한다
     cur = await conn.execute(
         f"update sessions s set refresh_token_hash = %s, expires_at = %s from {ALIVE[app]}"
         f" and u.{OWNER[app]} = s.{OWNER[app]} and s.session_id = %s and s.refresh_token_hash = %s and s.revoked_at is null and s.expires_at > now()",
@@ -60,7 +57,6 @@ async def rotate_session(conn: AsyncConnection, app: str, refresh_token: str) ->
 
 
 async def revoke_sessions(conn: AsyncConnection, app: str, user_id: str, session_id: str | None = None) -> list[str]:
-    """세션(없으면 그 사람의 전부)을 폐기하고 그 기기의 푸시 토큰을 지운다. 커밋한 뒤 notify_revoked를 부른다."""
     cur = await conn.execute(
         f"update sessions set revoked_at = now() where {OWNER[app]} = %s and revoked_at is null"
         " and (%s::text is null or session_id = %s) returning session_id", (user_id, session_id, session_id))
@@ -70,7 +66,6 @@ async def revoke_sessions(conn: AsyncConnection, app: str, user_id: str, session
 
 
 async def notify_revoked(session_ids: list[str]) -> None:
-    """realtime 서버가 그 연결을 닫게 한다. 알림이 실패해도 폐기는 끝났고, 연결은 토큰 만료 때 닫힌다."""
     try:
         for session_id in session_ids:
             await r.publish(REVOKED, session_id)
@@ -79,9 +74,8 @@ async def notify_revoked(session_ids: list[str]) -> None:
 
 
 async def count_login(app: str, account: str) -> str:
-    """5분에 10번 넘게 시도하면 막는다. 로그인에 성공하면 돌려준 키를 지운다."""
     key = f"login:{app}:{keyed_hash(account)}"
-    async with r.pipeline() as p:  # 두 명령이 함께 실행돼야 만료 시각 없는 키가 남지 않는다
+    async with r.pipeline() as p:
         _, tries = await p.set(key, 0, ex=LOGIN_WINDOW, nx=True).incr(key).execute()
     if tries > MAX_LOGINS:
         raise ApiError(429, "TOO_MANY_ATTEMPTS", "로그인 시도가 많습니다. 잠시 후 다시 시도해 주세요.")

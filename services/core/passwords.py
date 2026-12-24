@@ -1,11 +1,10 @@
-"""비밀번호 저장과 확인 (표준 라이브러리 scrypt)."""
 import asyncio
 import hashlib
 import hmac
 import secrets
 
-MISSING = f"{'00' * 16}${'00' * 64}"  # 계정이 없을 때 대신 비교할 값. 응답 시간으로 가입 여부를 알 수 없게 한다
-_slots = asyncio.Semaphore(4)  # 한 번에 약 16MB를 쓴다. 로그인이 몰려도 파드 메모리를 넘지 않게 한다
+MISSING = f"{'00' * 16}${'00' * 64}"
+_slots = asyncio.Semaphore(4)
 
 
 def _scrypt(password: str, salt: bytes) -> bytes:

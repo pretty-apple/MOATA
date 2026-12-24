@@ -1,4 +1,3 @@
-"""계정·로그인 주소 (노션 API 명세서의 accounts, auth, phone-verifications)."""
 import re
 
 from fastapi import APIRouter, Request
@@ -13,13 +12,9 @@ from core.idempotency import IdempotencyKey, fingerprint
 router = APIRouter(prefix="/api/v1")
 
 
-# ── 승객 ───────────────────────────────────
-
 @router.post("/customer/phone-verifications", status_code=201)
 async def send_code(request: Request, body: PhoneIn, sent: Bearer):
-    # 가입 전에는 토큰이 없다. 나머지 용도는 누가 요청했는지 증표에 적어야 한다
     member_id = None if body.purpose == "SIGNUP" else await authenticate("customer", request, sent)
-    # ALB가 실제 접속 주소를 맨 뒤에 붙인다. 앞쪽은 보낸 사람이 꾸밀 수 있다
     ip = request.headers.get("x-forwarded-for", request.client.host).split(",")[-1].strip()
     return ok(request, await phone.send_code(body.phone, body.purpose, member_id, ip), "인증 문자 발송을 완료했습니다.")
 
@@ -81,7 +76,7 @@ async def log_out_customer(request: Request, user: Customer):
     return ok(request, await customer.log_out(user, request.state.session_id), "승객 로그아웃을 완료했습니다.")
 
 
-@router.get("/customer/auth/kakao/start")  # 명세에 없는 API: state를 발급할 곳이 필요하다
+@router.get("/customer/auth/kakao/start")
 async def start_kakao(request: Request):
     return ok(request, await kakao.start(), "카카오 로그인 시작을 완료했습니다.")
 
@@ -95,8 +90,6 @@ async def kakao_callback(request: Request, state: str, code: str | None = None, 
 async def link_kakao(request: Request, user: Customer, body: SocialLink):
     return ok(request, await customer.link_kakao(user, body), "카카오 계정 연결을 완료했습니다.")
 
-
-# ── 기사 ───────────────────────────────────
 
 @router.post("/driver/accounts", status_code=201)
 async def sign_up_driver(request: Request, key: IdempotencyKey, body: DriverSignup):
@@ -117,8 +110,6 @@ async def refresh_driver(request: Request, body: RefreshIn):
 async def log_out_driver(request: Request, user: Driver):
     return ok(request, await driver.log_out(user, request.state.session_id), "기사 로그아웃을 완료했습니다.")
 
-
-# ── 운영자 ─────────────────────────────────
 
 @router.post("/admin/auth/sessions")
 async def log_in_operator(request: Request, body: OperatorLogin):

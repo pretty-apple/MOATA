@@ -1,4 +1,3 @@
-"""기사 계정: 가입, 로그인, 로그아웃."""
 from uuid import UUID
 
 from psycopg.errors import UniqueViolation
@@ -14,7 +13,6 @@ from core.redis import forget
 
 
 async def _open(column: str, value: str, password: str, device: str | None = None) -> dict:
-    """비밀번호와 상태를 확인하고 세션을 연다. 비밀번호 계산은 느려서 그동안 DB 연결을 잡지 않는다."""
     async with db.connection() as conn:
         row = await (await conn.execute("select driver_id, password_hash, status, approval_status from drivers"
                                         f" where {column} = %s and status <> 'WITHDRAWN'", (value,))).fetchone()
@@ -27,7 +25,6 @@ async def _open(column: str, value: str, password: str, device: str | None = Non
 
 
 async def sign_up(body: DriverSignup, key: UUID, request_hash: str) -> dict:
-    # 기사 앱 화면(D02)에는 약관이 하나로 묶여 있어 SERVICE만 필수로 본다. 문자 인증을 할지는 팀이 정한다
     check_signup(body.password, body.password_confirm, body.terms, {"SERVICE"}, mismatch="INVALID_REQUEST")
     password_hash = await hash_password(body.password)
 
@@ -36,7 +33,7 @@ async def sign_up(body: DriverSignup, key: UUID, request_hash: str) -> dict:
                                  (body.phone, body.name, password_hash))
         driver_id = (await cur.fetchone())[0]
         await save_consents(conn, "driver", driver_id, body.terms)
-        return {"driver_id": driver_id}  # 토큰은 넣지 않는다. 이 값은 idempotency_keys에 남는다
+        return {"driver_id": driver_id}
 
     async with db.connection() as conn:
         try:
@@ -45,7 +42,7 @@ async def sign_up(body: DriverSignup, key: UUID, request_hash: str) -> dict:
             if e.diag.constraint_name != "drivers_phone_key":
                 raise
             raise ApiError(409, "PHONE_ALREADY_REGISTERED", "이미 가입한 번호입니다.") from None
-    return await _open("driver_id", driver_id, body.password)  # 같은 요청이 다시 와도 지금의 비밀번호와 상태를 본다
+    return await _open("driver_id", driver_id, body.password)
 
 
 async def log_in(body: DriverLogin) -> dict:

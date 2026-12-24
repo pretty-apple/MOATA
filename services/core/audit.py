@@ -1,4 +1,3 @@
-"""운영자 작업 이력 (audit_logs)."""
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 

@@ -1,4 +1,3 @@
-"""카카오 로그인: 인가 주소 만들기, 코드로 회원번호 확인, 가입·연결에 쓸 참조값."""
 import logging
 import os
 import re
@@ -13,7 +12,7 @@ from core.redis import forget, r
 log = logging.getLogger("uvicorn.error")
 
 STATE_SECONDS, TICKET_SECONDS = 600, 1800
-transport: httpx.AsyncBaseTransport | None = None  # 테스트에서 가짜 카카오 서버로 바꾼다
+transport: httpx.AsyncBaseTransport | None = None
 
 
 def _unavailable() -> ApiError:
@@ -28,7 +27,6 @@ def _key() -> str:
 
 
 def _redirect_uri() -> str:
-    # 앱이 이 주소로 가는 이동을 가로채므로 실제로 열리지 않아도 된다. 카카오 콘솔에 등록한 주소와 같아야 한다
     return os.getenv("KAKAO_REDIRECT_URI") or "http://localhost:8000/api/v1/customer/auth/kakao/callback"
 
 
@@ -40,7 +38,6 @@ async def start() -> dict:
 
 
 async def read_user(code: str | None, state: str, error: str | None) -> tuple[str, dict]:
-    """콜백 값을 확인하고 (카카오 회원번호, 가입 화면에 미리 채울 값)을 준다."""
     if not await r.getdel(f"kakao:state:{state}"):
         raise ApiError(401, "INVALID_OAUTH_STATE", "로그인을 다시 시작해 주세요.")
     if error or not code:

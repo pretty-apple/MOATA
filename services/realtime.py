@@ -23,18 +23,17 @@ RETRY_SECONDS = 1
 log = logging.getLogger("uvicorn.error")
 
 clients: set[WebSocket] = set()
-streams: dict[WebSocket, str] = {}  # /api/v1 연결과 세션 번호
+streams: dict[WebSocket, str] = {}
 relay_task: asyncio.Task | None = None
 subscribed = False
 
 
 async def close_session(session_id: str):
-    """로그아웃·탈퇴한 세션의 연결을 바로 닫는다. 앱은 4401을 받으면 토큰 갱신부터 한다."""
     for ws in [ws for ws, sid in streams.items() if sid == session_id]:
         streams.pop(ws, None)
         try:
             await ws.close(code=4401)
-        except Exception:  # 이미 끊긴 연결
+        except Exception:
             pass
 
 
@@ -46,7 +45,6 @@ async def relay():
         except Exception:
             log.exception("Redis 구독이 끊겨 다시 연결함")
         subscribed = False
-        # 끊긴 동안의 알림(로그아웃 포함)은 다시 오지 않는다. 앱이 다시 붙어 세션부터 확인하게 한다
         for ws in list(streams):
             streams.pop(ws, None)
             try:
@@ -132,17 +130,17 @@ async def stream(ws: WebSocket, app_name: str):
         return await ws.close(code=4408)
     except (ApiError, KeyError, TypeError, ValueError):
         return await ws.close(code=4401)
-    streams[ws] = claims["sid"]  # 확인하는 사이에 온 로그아웃도 놓치지 않게 먼저 적는다
+    streams[ws] = claims["sid"]
     try:
         await check_session(app_name, claims["sub"], claims["sid"])
         await ws.send_json({"type": "auth.ok", "data": {"connection_id": f"conn_{uuid.uuid4().hex}", "server_time": utc_z()}})
         async with asyncio.timeout(claims["exp"] - datetime.now(timezone.utc).timestamp()):
             while True:
                 await ws.receive_text()
-    except (ApiError, TimeoutError):  # 끝난 세션이거나 토큰이 만료됐다
+    except (ApiError, TimeoutError):
         if ws in streams:
             await ws.close(code=4401)
-    except (WebSocketDisconnect, RuntimeError):  # 앱이 끊었거나 close_session이 먼저 닫았다
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
         streams.pop(ws, None)

@@ -16,12 +16,12 @@ def client(monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "test-secret-test-secret-test-secret")
     monkeypatch.setattr(realtime, "AUTH_SECONDS", 0.3)
 
-    async def check(app, user_id, sid):  # 세션 확인은 test_accounts.py에서 실제 DB로 본다
+    async def check(app, user_id, sid):
         if sid == "ses_closed":
             raise ApiError(401, "UNAUTHORIZED", "")
     monkeypatch.setattr(realtime, "check_session", check)
 
-    class NoDb:  # 여기 테스트는 DB를 쓰지 않는다. 진짜 풀은 한 번 닫으면 다시 못 연다
+    class NoDb:
         async def open(self): pass
         async def close(self): pass
     monkeypatch.setattr(realtime, "db", NoDb())
@@ -91,7 +91,7 @@ def test_closes_when_token_expires(client):
 
 
 def test_logout_closes_only_that_session(client):
-    with client:  # 두 연결이 같은 이벤트 루프를 쓰게 한다
+    with client:
         with client.websocket_connect("/api/v1/customer/stream") as a, client.websocket_connect("/api/v1/customer/stream") as b:
             for ws, sid in ((a, "ses_a"), (b, "ses_b")):
                 ws.send_json(auth("customer", sid))
@@ -102,7 +102,6 @@ def test_logout_closes_only_that_session(client):
 
 
 def test_relay_reconnects(monkeypatch):
-    """Redis가 끊기면 연결을 닫아 앱이 다시 붙게 하고(그사이 놓친 알림이 있다), 다시 구독한다."""
     import asyncio
     calls, closed = [], []
 
@@ -121,7 +120,7 @@ def test_relay_reconnects(monkeypatch):
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(0.2):
                 await realtime.relay()
-        with pytest.raises(HTTPException):  # 구독하지 못하는 동안은 새 연결을 받지 않는다
+        with pytest.raises(HTTPException):
             await realtime.health()
     asyncio.run(run())
     assert len(calls) > 1 and closed == [1012]

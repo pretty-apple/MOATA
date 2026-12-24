@@ -1,4 +1,3 @@
-"""계정·로그인 API의 요청 형식."""
 from datetime import date
 from typing import Annotated, Literal
 

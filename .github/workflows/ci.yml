@@ -36,8 +36,8 @@ jobs:
       - run: pytest -q
         working-directory: services
         env:
-          DATABASE_URL: postgresql://nmm:nmm_local@localhost:5432/nmm # 없으면 DB 테스트를 건너뛴다
-          REDIS_URL: redis://localhost:6379/0 # 없으면 계정 테스트를 건너뛴다
+          DATABASE_URL: postgresql://nmm:nmm_local@localhost:5432/nmm
+          REDIS_URL: redis://localhost:6379/0
 
   image:
     if: github.event_name == 'pull_request' # 배포 때는 deploy job이 빌드한다

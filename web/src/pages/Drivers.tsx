@@ -65,7 +65,7 @@ function Searched({ filter, children }: { filter: ReactNode; children: (query: s
   return <><Filter onSearch={setQuery}>{filter}</Filter>{children(query)}</>
 }
 
-const TABS: { name: string; permission?: string; view: (path: string) => ReactNode }[] = [
+const TABS: { name: string; permission?: string; view: (path: string, operator: Operator) => ReactNode }[] = [
   {
     name: '차량 등록',
     view: (path) => (
@@ -85,10 +85,10 @@ const TABS: { name: string; permission?: string; view: (path: string) => ReactNo
   },
   {
     name: '심사',
-    view: (path) => (
+    view: (path, operator) => (
       <List<Application> path={`${path}/applications`}
         columns={{
-          '신청 ID': (a) => a.application_id,
+          '신청 ID': (a) => (operator.permissions.includes('DRIVER_REVIEW') ? <a href={`#applications/${a.application_id}`}>{a.application_id}</a> : a.application_id),
           종류: (a) => label(a.type),
           상태: (a) => label(a.status),
           제출: (a) => time(a.submitted_at),
@@ -184,7 +184,7 @@ export function DriverDetail({ id, operator }: { id: string; operator: Operator 
             <div className="tabs">
               {tabs.map((t) => <button key={t.name} className="tab" aria-pressed={t === tab} onClick={() => setTab(t)}>{t.name}</button>)}
             </div>
-            <div key={tab.name}>{tab.view(path)}</div>
+            <div key={tab.name}>{tab.view(path, operator)}</div>
           </section>
         </>
       )}

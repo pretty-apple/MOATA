@@ -14,7 +14,7 @@ export default function Account({ operator }: { operator: Operator }) {
     <>
       <h1>운영자 권한</h1>
       <p className="sub">로그인한 담당자가 할 수 있는 일을 확인합니다.</p>
-      <section className="card">
+      <section className="card narrow">
         <h2>현재 권한</h2>
         <dl>
           {PERMISSIONS.map(([code, label]) => {

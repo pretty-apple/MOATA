@@ -4,6 +4,7 @@ type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 type Options = { body?: unknown; auth?: boolean; accessToken?: string; idempotencyKey?: string };
 
 const TIMEOUT_MS = 15_000;
+const UPLOAD_TIMEOUT_MS = 90_000;
 
 export class ApiError extends Error {
   status: number;
@@ -26,14 +27,15 @@ export function createApi({ app, baseUrl, store, fetch: send = fetch }: { app: '
 
   async function call<T>(method: Method, path: string, { body, idempotencyKey }: Options, accessToken?: string): Promise<T> {
     const headers: Record<string, string> = {};
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const file = body instanceof FormData;
+    if (body !== undefined && !file) headers['Content-Type'] = 'application/json';
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
+    const timer = setTimeout(() => abort.abort(), file ? UPLOAD_TIMEOUT_MS : TIMEOUT_MS);
     let status = 0;
     try {
-      const response = await send(`${baseUrl}/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: abort.signal });
+      const response = await send(`${baseUrl}/api/v1${path}`, { method, headers, body: body === undefined || file ? body : JSON.stringify(body), signal: abort.signal });
       status = response.status;
       const envelope = await response.json();
       if (response.ok) return envelope.data;

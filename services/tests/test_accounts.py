@@ -399,18 +399,95 @@ def test_kakao_errors(api, kakao, monkeypatch):
     api("GET", "/customer/auth/kakao/start", None, 502, "KAKAO_UNAVAILABLE")
 
 
-def test_kakao_signup_then_login(api, sms, redis_, kakao):
+def test_kakao_rejection_logs_error_code(api, kakao, monkeypatch, caplog):
+    from accounts import kakao as module
+    body = {"code": "-01012345678", "error_description": "test-rest-key kakao-token", "error_code": "KOE010"}
+    monkeypatch.setattr(module, "transport", httpx.MockTransport(lambda request: httpx.Response(401, json=body)))
+    monkeypatch.setattr(module.log, "propagate", True)
+    kakao_login(api, 502, "KAKAO_UNAVAILABLE")
+    assert "KOE010" in caplog.text
+    assert not any(secret in caplog.text for secret in ("test-rest-key", "kakao-token", "01012345678"))
+
+
+def kakao_body(ticket, **kw):
+    return {"kakao_ticket": ticket, "name": "김윤서", "gender": "FEMALE", "birth_date": "2001-03-15", "terms": TERMS, **kw}
+
+
+def kakao_user(phone, **kw):
+    return {"id": int(phone), "kakao_account": {
+        "name": "김윤서", "gender": "female", "birthyear": "2001", "birthday": "0315", "birthday_type": "SOLAR",
+        "phone_number": f"+82 10-{phone[3:7]}-{phone[7:]}", **kw}}
+
+
+def test_kakao_signup_then_login(api, kakao):
     phone = new_phone()
-    kakao["user"] = {"id": int(phone), "kakao_account": {"name": "김윤서", "phone_number": f"+82 10-{phone[3:7]}-{phone[7:]}"}}
+    kakao["user"] = kakao_user(phone)
     data = kakao_login(api)
-    assert (data["result"], data["session"], data["prefill"]) == ("SIGNUP_REQUIRED", None, {"name": "김윤서", "phone": phone})
-    body = signup_body(phone, get_proof(api, sms, redis_, phone), kakao_ticket=data["kakao_ticket"])
-    me = api("POST", "/customer/accounts", None, 201, json=body, headers=key())
+    assert (data["result"], data["session"]) == ("SIGNUP_REQUIRED", None)
+    assert data["prefill"] == {"name": "김윤서", "gender": "FEMALE", "birth_date": "2001-03-15", "phone": phone}
+    me = api("POST", "/customer/accounts", None, 201, json=kakao_body(data["kakao_ticket"]), headers=key())
+    assert me["phone_verified"]
+    mine = api("GET", "/customer/accounts/me", me["access_token"])
+    assert (mine["login_id"], mine["phone"], mine["is_kakao_linked"]) == (None, f"010-****-{phone[7:]}", True)
     again = kakao_login(api)
     assert (again["result"], again["session"]["member_id"], again["kakao_ticket"]) == ("LOGGED_IN", me["member_id"], None)
-    assert api("GET", "/customer/auth/me", again["session"]["access_token"])["is_kakao_linked"]
     api("POST", "/customer/accounts/me/withdrawals", me["access_token"], json={"is_confirmed": True})
     assert kakao_login(api)["result"] == "SIGNUP_REQUIRED"
+
+
+def test_kakao_signup_without_phone_then_add_one(api, sms, redis_, kakao):
+    phone = new_phone()
+    kakao["user"] = {"id": int(phone)}
+    data = kakao_login(api)
+    assert data["prefill"] == {"name": None, "gender": None, "birth_date": None, "phone": None}
+    me = api("POST", "/customer/accounts", None, 201, json=kakao_body(data["kakao_ticket"]), headers=key())
+    assert not me["phone_verified"]
+    mine = api("GET", "/customer/accounts/me", me["access_token"])
+    assert (mine["phone"], mine["phone_verified"]) == (None, False)
+    api.sql("update members set identity_verified = true where member_id = %s", me["member_id"])
+    renamed = api("PATCH", "/customer/accounts/me", me["access_token"], json={"name": "김윤서"})
+    assert (renamed["phone"], renamed["identity_verified"]) == (None, True)
+    proof = get_proof(api, sms, redis_, phone, "PHONE_CHANGE", me["access_token"])
+    added = api("PATCH", "/customer/accounts/me", me["access_token"], json={"phone": phone, "proof": proof})
+    assert (added["phone"], added["phone_verified"]) == (f"010-****-{phone[7:]}", True)
+
+
+def test_kakao_signup_errors(api, kakao, join):
+    old = join()
+    phone = new_phone()
+    kakao["user"] = kakao_user(phone)
+    ticket = kakao_login(api)["kakao_ticket"]
+
+    def sign_up(status, error, **kw):
+        api("POST", "/customer/accounts", None, status, error, json=kakao_body(ticket, **kw), headers=key())
+    sign_up(400, "REQUIRED_TERMS_NOT_AGREED", terms=TERMS[:1])
+    sign_up(400, "INVALID_REQUEST", phone=new_phone())
+    sign_up(400, "INVALID_REQUEST", login_id="someone_1", password=PW, password_confirm=PW)
+    sign_up(400, "INVALID_REQUEST", kakao_ticket="kt_unknown")
+    sign_up(400, "INVALID_REQUEST", kakao_ticket=None)
+    api.sql("update members set phone = %s where member_id = %s", phone, old["member_id"])
+    sign_up(409, "PHONE_ALREADY_REGISTERED")
+
+
+def test_kakao_signup_retry_and_race(api, redis_, kakao):
+    kakao["user"] = kakao_user(new_phone())
+    body, h = kakao_body(kakao_login(api)["kakao_ticket"]), key()
+    first = api("POST", "/customer/accounts", None, 201, json=body, headers=h)
+    assert api("POST", "/customer/accounts", None, 201, json=body, headers=h)["member_id"] == first["member_id"]
+    api("POST", "/customer/accounts", None, 409, "PHONE_ALREADY_REGISTERED", json=body, headers=key())
+    redis_.delete(f"kakao:ticket:{body['kakao_ticket']}")
+    api("POST", "/customer/accounts", None, 400, "INVALID_REQUEST", json=body, headers=h)
+    kakao["user"] = {"id": int(new_phone())}
+    tickets = [kakao_login(api)["kakao_ticket"] for _ in range(2)]
+    api("POST", "/customer/accounts", None, 201, json=kakao_body(tickets[0]), headers=key())
+    api("POST", "/customer/accounts", None, 409, "SOCIAL_ACCOUNT_ALREADY_LINKED", json=kakao_body(tickets[1]), headers=key())
+
+
+@pytest.mark.parametrize("account", [{"birthday": "0230"}, {"birthday_type": "LUNAR"}, {"birthyear": None}, {"birthyear": "1800"}])
+def test_kakao_unusable_birthday_is_left_blank(api, kakao, account):
+    kakao["user"] = kakao_user(new_phone(), **account)
+    prefill = kakao_login(api)["prefill"]
+    assert (prefill["birth_date"], prefill["gender"]) == (None, "FEMALE")
 
 
 def test_kakao_link(api, kakao, join):

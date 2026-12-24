@@ -1,0 +1,66 @@
+import { Button, Check, Failure, Field, Note, useTask } from '@moata/shared';
+import { useState } from 'react';
+
+import { api } from '../auth/api';
+
+type Status = 'WAITING' | 'CHECKED_IN' | 'PIN_VERIFIED' | 'RECHECK' | 'BOARDED' | 'ALIGHTED' | 'NO_SHOW';
+type Result = { passengers: { participant_id: string; status: Status }[]; is_pin_checked?: boolean; is_representative_change_required?: boolean };
+const DONE: Partial<Record<Status, string>> = { BOARDED: '탔어요', ALIGHTED: '내렸어요', NO_SHOW: '안 탔어요' };
+
+export function Passengers({ callId, tripId, participantIds }: { callId: string; tripId: string; participantIds: string[] }) {
+  const [status, setStatus] = useState<Record<string, Status>>({});
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [pin, setPin] = useState('');
+  const [pinChecked, setPinChecked] = useState(false);
+  const [contacted, setContacted] = useState(false);
+  const [needsRepresentative, setNeedsRepresentative] = useState(false);
+  const { busy, error, run } = useTask();
+
+  const send = (path: 'boarding' | 'no-show', extra: object) =>
+    run(async () => {
+      const body = { trip_id: tripId, participant_ids: chosen, ...extra };
+      const result = await api.request<Result>('POST', `/driver/calls/${callId}/${path}`, { body });
+      setStatus((old) => ({ ...old, ...Object.fromEntries(result.passengers.map((p) => [p.participant_id, p.status])) }));
+      if (result.is_pin_checked) setPinChecked(true);
+      if (result.is_representative_change_required !== undefined) setNeedsRepresentative(result.is_representative_change_required);
+      setChosen([]);
+      setContacted(false);
+    });
+
+  return (
+    <>
+      {participantIds.map((id, i) => {
+        const done = DONE[status[id]];
+        return done ? (
+          <Note key={id} title={`승객 ${i + 1} · ${done}`} />
+        ) : (
+          <Check
+            key={id} label={`승객 ${i + 1}`} checked={chosen.includes(id)}
+            onChange={(on) => setChosen((old) => (on ? [...old, id] : old.filter((other) => other !== id)))}
+          />
+        );
+      })}
+      {needsRepresentative ? <Note title="대표가 타지 않았어요">일행이 새 대표를 정해야 출발할 수 있어요.</Note> : null}
+      {participantIds.every((id) => DONE[status[id]]) ? null : (
+        <>
+          {pinChecked ? null : (
+            <Field
+              label="일행 PIN 4자리" value={pin} onChangeText={(text) => setPin(text.replace(/[^0-9]/g, ''))}
+              keyboardType="number-pad" maxLength={4} hint="승객 화면에 보이는 번호를 물어보세요." ok
+            />
+          )}
+          <Button
+            title="고른 승객 탑승 확인" busy={busy} disabled={!chosen.length || (!pinChecked && pin.length !== 4)}
+            onPress={() => send('boarding', { pin: pinChecked ? null : pin })}
+          />
+          <Check label="승객에게 연락해 봤어요" checked={contacted} onChange={setContacted} />
+          <Button
+            kind="soft" title="고른 승객 미탑승 처리" busy={busy} disabled={!chosen.length}
+            onPress={() => send('no-show', { is_contact_attempted: contacted })}
+          />
+          <Failure>{error}</Failure>
+        </>
+      )}
+    </>
+  );
+}

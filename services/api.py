@@ -11,6 +11,7 @@ from core import http, metrics
 from core.db import db
 from core.redis import r
 from drivers.router import router as drivers_router
+from notifications.router import router as notifications_router
 from rides.router import router as rides_router
 
 
@@ -28,6 +29,7 @@ app.include_router(rides_router)
 app.include_router(accounts_router)
 app.include_router(drivers_router)
 app.include_router(backoffice_router)
+app.include_router(notifications_router)
 app.mount("/admin", StaticFiles(directory="admin", html=True, check_dir=False))
 
 

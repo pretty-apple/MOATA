@@ -158,9 +158,3 @@ reviews:
 
 chat:
   auto_reply: true
-
-knowledge_base:
-  jira:
-    usage: auto
-    project_keys:
-      - NMM

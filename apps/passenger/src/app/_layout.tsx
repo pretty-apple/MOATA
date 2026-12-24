@@ -16,6 +16,7 @@ export default function Layout() {
           <Stack.Screen name="me/index" />
           <Stack.Screen name="me/phone" />
           <Stack.Screen name="me/withdraw" />
+          <Stack.Screen name="calls/[callId]/pickup" />
         </Stack.Protected>
         <Stack.Protected guard={!tokens}>
           <Stack.Screen name="kakao" />

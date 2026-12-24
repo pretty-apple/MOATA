@@ -1,0 +1,63 @@
+import { Button, Failure, Note, Rows, Screen, useTask } from '@moata/shared';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator } from 'react-native';
+
+import { api } from '../../../features/auth/api';
+import { AiCall } from '../../../features/pickup/ai-call';
+
+type Guide = {
+  pickup: { name: string; bay_name: string };
+  sign_text: string | null;
+  walk_seconds: number | null;
+  vehicle: { plate_number: string; model: string | null; taxi_type: 'MEDIUM' | 'LARGE' | 'DELUXE'; color: string | null };
+  vehicle_location: { is_delayed: boolean } | null;
+  is_path_blocked: boolean;
+};
+const TAXI = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
+
+export default function Pickup() {
+  const { callId } = useLocalSearchParams<{ callId: string }>();
+  return <PickupGuide key={callId} callId={callId} />;
+}
+
+function PickupGuide({ callId }: { callId: string }) {
+  const router = useRouter();
+  const [guide, setGuide] = useState<Guide | null>(null);
+  const { busy, error, run } = useTask();
+  const load = () => run(async () => setGuide(await api.request<Guide>('GET', `/customer/calls/${callId}/pickup-guide`)));
+  useFocusEffect(useCallback(() => void load(), [callId]));
+
+  return (
+    <Screen title="승차 안내" subtitle="차량 번호를 확인하고 타세요." onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
+      {error ? (
+        <>
+          <Failure>{error}</Failure>
+          <Button kind="soft" title="다시 불러오기" busy={busy} onPress={load} />
+        </>
+      ) : null}
+      {guide ? (
+        <>
+          <Rows
+            items={[
+              ['승차 지점', `${guide.pickup.name} ${guide.pickup.bay_name}`],
+              ...(guide.sign_text ? [['표지판', guide.sign_text] as [string, string]] : []),
+              ...(guide.walk_seconds === null ? [] : [['걷는 시간', `약 ${Math.ceil(guide.walk_seconds / 60)}분`] as [string, string]]),
+            ]}
+          />
+          <Rows
+            items={[
+              ['차량 번호', guide.vehicle.plate_number],
+              ['차량', [guide.vehicle.color, guide.vehicle.model, TAXI[guide.vehicle.taxi_type]].filter(Boolean).join(' · ')],
+            ]}
+          />
+          {guide.is_path_blocked ? <Note title="걷는 길이 막혀 있어요">현장 안내를 따라 주세요.</Note> : null}
+          {guide.vehicle_location ? null : <Note title="차량 위치는 아직 볼 수 없어요">승차 지점에서 차량 번호를 확인해 주세요.</Note>}
+          <AiCall callId={callId} />
+        </>
+      ) : busy ? (
+        <ActivityIndicator accessibilityLabel="불러오는 중" />
+      ) : null}
+    </Screen>
+  );
+}

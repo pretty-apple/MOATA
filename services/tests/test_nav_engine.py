@@ -1,0 +1,235 @@
+import math
+import time
+
+import pytest
+
+from navigation import engine
+from navigation.engine import find_path
+from navigation.graph import load_graph
+
+LAT, LNG = 37.5, 127.0
+METERS_PER_DEGREE = 111_195
+
+
+def at(east, north):
+    lng_meters = METERS_PER_DEGREE * math.cos(math.radians(LAT))
+    return LAT + north / METERS_PER_DEGREE, LNG + east / lng_meters
+
+
+@pytest.fixture
+def build(tmp_path):
+    def _build(nodes, ways, signals=""):
+        ids = {name: i for i, name in enumerate(nodes, 1)}
+        xml = ["<osm>"]
+        for name, (east, north) in nodes.items():
+            lat, lng = at(east, north)
+            tag = '<tag k="highway" v="traffic_signals"/>' if name in signals else ""
+            xml.append(f'<node id="{ids[name]}" lat="{lat}" lon="{lng}">{tag}</node>')
+        for way_id, (names, tags) in ways.items():
+            refs = "".join(f'<nd ref="{ids[n]}"/>' for n in names)
+            tags = {"highway": "residential", **tags}
+            tags = "".join(f'<tag k="{k}" v="{v}"/>' for k, v in tags.items())
+            xml.append(f'<way id="{way_id}">{refs}{tags}</way>')
+        path = tmp_path / "roads.osm"
+        path.write_text("".join(xml) + "</osm>")
+        return load_graph(str(path))
+    return _build
+
+
+def way_ids(graph, path):
+    ways = [graph.edges[i].way_id for i in path.edge_ids]
+    return [w for i, w in enumerate(ways) if i == 0 or w != ways[i - 1]]
+
+
+BLOCK = {"w": (-300, 0), "a": (0, 0), "b": (400, 0), "e": (700, 0),
+         "c": (400, 400), "d": (0, 400)}
+
+
+def block(**direct):
+    return {1: ("ab", direct), 2: ("bcda", {}), 3: ("wa", {}), 4: ("be", {})}
+
+
+def test_shortest_path(build):
+    nodes = {"w": (-200, 0), "a": (0, 0), "b": (1000, 0), "e": (1200, 0),
+             "c": (500, 300)}
+    ways = {1: ("ab", {}), 2: ("acb", {"highway": "primary"}),
+            3: ("wa", {}), 4: ("be", {"maxspeed": "60"})}
+    graph = build(nodes, ways, signals="c")
+    path = find_path(graph, at(-100, 0), at(1100, 0))
+    assert way_ids(graph, path) == [3, 2, 4]
+    around = 2 * math.hypot(500, 300)
+    assert path.meters == pytest.approx(200 + around, abs=1)
+    seconds = 100 / (30 * .8 / 3.6) + around / (50 * .8 / 3.6) + 2
+    assert path.seconds == pytest.approx(seconds + 100 / (60 * .8 / 3.6), abs=.1)
+    assert path.points[0] == pytest.approx(at(-100, 0))
+    assert path.points[-1] == pytest.approx(at(1100, 0))
+
+
+@pytest.mark.parametrize("oneway, east, west", [
+    ("yes", [3, 1, 4], [4, 2, 3]),
+    ("-1", [3, 2, 4], [4, 1, 3]),
+])
+def test_oneway(build, oneway, east, west):
+    graph = build(BLOCK, block(oneway=oneway))
+    assert way_ids(graph, find_path(graph, at(-100, 0), at(500, 0))) == east
+    assert way_ids(graph, find_path(graph, at(500, 0), at(-100, 0))) == west
+
+
+def test_same_oneway_road_behind(build):
+    graph = build(BLOCK, block(oneway="yes"))
+    path = find_path(graph, at(300, 0), at(100, 0))
+    assert way_ids(graph, path) == [1, 2, 1]
+    assert path.meters == pytest.approx(100 + 1200 + 100, abs=1)
+    ahead = find_path(graph, at(100, 0), at(300, 0))
+    assert ahead.meters == pytest.approx(200, abs=1)
+
+
+def test_snaps_to_connected_road(build):
+    nodes = {**BLOCK, "x": (100, -40), "y": (200, -40)}
+    graph = build(nodes, {**block(), 9: ("xy", {"highway": "service"})})
+    path = find_path(graph, at(150, -35), at(500, 0))
+    assert way_ids(graph, path) == [1, 4]
+    assert path.points[0] == pytest.approx(at(150, 0))
+
+
+def test_heading(build):
+    graph = build({"w": (0, 0), "e": (1000, 0)}, {1: ("we", {})})
+    here, there = at(500, 0), at(800, 0)
+    assert find_path(graph, here, there).meters == pytest.approx(300, abs=1)
+    assert find_path(graph, here, there, heading=90).meters == pytest.approx(300, abs=1)
+    west = find_path(graph, here, there, heading=270)
+    assert west.meters == pytest.approx(500 + 800, abs=1)
+
+
+def test_heading_is_ignored_when_no_road_matches(build):
+    nodes = {"a": (0, 0), "b": (2000, 0), "c": (2000, 2000), "d": (0, 2000)}
+    graph = build(nodes, {1: ("abcda", {"oneway": "yes"})})
+    path = find_path(graph, at(1000, 0), at(1200, 0), heading=270)
+    assert path.meters == pytest.approx(200, abs=1)
+
+
+def test_too_far_returns_none(build):
+    graph = build(BLOCK, block())
+    assert find_path(graph, at(200, -295), at(500, 0))
+    assert find_path(graph, at(200, -305), at(500, 0)) is None
+    assert find_path(graph, at(500, 0), at(200, -305)) is None
+
+
+def test_no_service_shortcut(build):
+    graph = build(BLOCK, block(highway="service"))
+    west, inside, east = at(-100, 0), at(200, 0), at(500, 0)
+    assert way_ids(graph, find_path(graph, west, east)) == [3, 2, 4]
+    assert way_ids(graph, find_path(graph, west, inside)) == [3, 1]
+    assert way_ids(graph, find_path(graph, inside, east)) == [1, 4]
+
+
+def test_service_across_the_road_is_another_area(build):
+    nodes = {**BLOCK, "s": (400, -200)}
+    service = {"highway": "service"}
+    graph = build(nodes, {**block(**service), 5: ("bs", service)})
+    path = find_path(graph, at(-100, 0), at(400, -100))
+    assert way_ids(graph, path) == [3, 2, 5]
+
+
+def test_service_only_area_is_reachable(build):
+    nodes = {"w": (-300, 0), "a": (0, 0), "b": (400, 0), "e": (700, 0)}
+    ways = {1: ("ab", {"highway": "service"}), 3: ("wa", {}), 5: ("be", {})}
+    graph = build(nodes, ways)
+    path = find_path(graph, at(-100, 0), at(500, 0))
+    assert way_ids(graph, path) == [3, 1, 5]
+    seconds = 200 / (30 * .8 / 3.6) + 400 / (15 * .8 / 3.6)
+    assert path.seconds == pytest.approx(seconds, abs=.1)
+
+
+def test_uturn_only_at_dead_end(build):
+    nodes = {"w": (-500, 0), "a": (200, 0), "e": (900, 0), "n": (200, 50)}
+    graph = build(nodes, {1: ("wae", {}), 2: ("an", {})})
+    path = find_path(graph, at(100, 0), at(-100, 0), heading=90)
+    assert way_ids(graph, path) == [1, 2, 1]
+    assert path.meters == pytest.approx(100 + 50 + 50 + 300, abs=1)
+
+
+def test_private_road_is_excluded(build):
+    graph = build(BLOCK, block(access="private"))
+    path = find_path(graph, at(-100, 0), at(500, 0))
+    assert way_ids(graph, path) == [3, 2, 4]
+
+
+def test_deadline(build):
+    graph = build(BLOCK, block())
+    with pytest.raises(TimeoutError):
+        find_path(graph, at(-100, 0), at(500, 0), deadline=time.monotonic() - 1)
+
+
+def test_starts_on_oneway_that_only_leads_in(build):
+    nodes = {**BLOCK, "x": (0, -200)}
+    graph = build(nodes, {**block(), 5: ("xa", {"oneway": "yes"})})
+    path = find_path(graph, at(0, -100), at(500, 0))
+    assert way_ids(graph, path) == [5, 1, 4]
+    assert path.meters == pytest.approx(600, abs=1)
+
+
+def test_arrives_on_oneway_that_only_leads_out(build):
+    nodes = {**BLOCK, "x": (0, -200)}
+    graph = build(nodes, {**block(), 5: ("ax", {"oneway": "yes"})})
+    path = find_path(graph, at(-100, 0), at(0, -150))
+    assert way_ids(graph, path) == [3, 5]
+    assert path.meters == pytest.approx(250, abs=1)
+
+
+@pytest.mark.parametrize("names, origin, destination", [
+    ("xa", at(0, -150), at(0, -50)),
+    ("ax", at(0, -50), at(0, -150)),
+])
+def test_moves_within_one_way_dead_end(build, names, origin, destination):
+    nodes = {**BLOCK, "x": (0, -200)}
+    graph = build(nodes, {**block(), 5: (names, {"oneway": "yes"})})
+    path = find_path(graph, origin, destination)
+    assert way_ids(graph, path) == [5]
+    assert path.meters == pytest.approx(100, abs=1)
+
+
+def test_unreachable_oneway_uses_nearest_reachable_road(build):
+    nodes = {**BLOCK, "x": (0, -200)}
+    graph = build(nodes, {**block(), 5: ("xa", {"oneway": "yes"})})
+    path = find_path(graph, at(0, -50), at(0, -150))
+    assert path.points[-1] == pytest.approx(at(0, 0))
+
+
+def test_deadline_applies_while_snapping(build):
+    graph = build(BLOCK, block())
+    with pytest.raises(TimeoutError):
+        find_path(graph, at(200, -305), at(500, 0), deadline=time.monotonic() - 1)
+
+
+@pytest.mark.parametrize("tags", [
+    {"highway": "motorway"}, {"junction": "roundabout"},
+])
+def test_explicit_two_way_beats_default_oneway(build, tags):
+    default = build(BLOCK, block(**tags))
+    assert way_ids(default, find_path(default, at(500, 0), at(-100, 0))) == [4, 2, 3]
+    two_way = build(BLOCK, block(**tags, oneway="no"))
+    assert way_ids(two_way, find_path(two_way, at(500, 0), at(-100, 0))) == [4, 1, 3]
+
+
+def test_deadline_passed_during_search_is_not_returned(build, monkeypatch):
+    graph = build(BLOCK, block())
+    make_path = engine._make_path
+    now = [0.0]
+
+    def finish_late(*args):
+        now[0] = 2.0
+        return make_path(*args)
+
+    monkeypatch.setattr(engine.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(engine, "_make_path", finish_late)
+    with pytest.raises(TimeoutError):
+        find_path(graph, at(-100, 0), at(500, 0), deadline=1.0)
+
+
+def test_deadline_applies_while_checking_one_way_ends(build):
+    nodes = {**BLOCK, "x": (0, -200)}
+    graph = build(nodes, {**block(), 5: ("xa", {"oneway": "yes"})})
+    start = next(e.id for e in graph.edges if e.way_id == 5)
+    with pytest.raises(TimeoutError):
+        engine._connects_outside_main(graph, {start: 0.5}, {}, time.monotonic() - 1)

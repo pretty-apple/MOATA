@@ -91,10 +91,10 @@ export function Button({ title, onPress, kind = 'primary', small, busy, disabled
   );
 }
 
-export function Check({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+export function Check({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
   const theme = useContext(Theme);
   return (
-    <Pressable onPress={() => onChange(!checked)} role="checkbox" aria-checked={checked} style={styles.check}>
+    <Pressable onPress={() => onChange(!checked)} disabled={disabled} role="checkbox" aria-checked={checked} aria-disabled={disabled} style={[styles.check, disabled ? { opacity: 0.45 } : null]}>
       <View style={[styles.checkMark, checked ? { backgroundColor: theme.primary, borderColor: theme.primary } : null]}>
         {checked ? <Text style={styles.checkText}>✓</Text> : null}
       </View>

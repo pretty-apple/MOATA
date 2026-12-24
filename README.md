@@ -84,6 +84,19 @@ EKS에서 크게(동시 접속 20만까지) 치는 방법은 [loadtest/README.md
 수정: api가 확정마다 Postgres 연결을 새로 열던 것 → 연결 풀. 매칭 워커가 사람마다 Redis를 따로 부르던 것 → pipeline.
 남은 튐: 30초마다 조 600여 개가 한꺼번에 확정 요청을 보내는 순간. 실제로는 사람들이 몇 초에 걸쳐 누르므로 이보다 덜 몰린다.
 
+## 길찾기 지도 (선택)
+
+자체 길찾기(`services/navigation/`)가 읽는 서울 도로 파일이다. 없어도 다른 기능은 그대로 동작한다. 저장소 루트에서 실행한다(원본 약 295MB, 결과 `osrm/roads.osm` 약 175MB, 커밋되지 않음).
+
+```bash
+curl -L -o osrm/south-korea.osm.pbf https://download.geofabrik.de/asia/south-korea-latest.osm.pbf
+docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q && apt-get install -yq osmium-tool && \
+  osmium extract -O -b 126.76,37.42,127.19,37.70 /data/south-korea.osm.pbf -o /tmp/seoul.osm.pbf && \
+  osmium tags-filter -O /tmp/seoul.osm.pbf w/highway r/type=restriction -o /data/roads.osm"
+```
+
+지도 데이터: © OpenStreetMap contributors
+
 ## OSRM (선택)
 
 1. Geofabrik에서 `south-korea-latest.osm.pbf`를 받는다.

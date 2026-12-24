@@ -1,5 +1,11 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import type { Tokens } from '@moata/shared';
+import { ApiError, useIdempotencyKey, type Tokens } from '@moata/shared';
+import { useRouter } from 'expo-router';
+
+import { api } from './api';
+import { isoDate } from './format';
+
+const TERMS_VERSION = '1.0';
 
 const EMPTY = {
   loginId: '',
@@ -27,3 +33,23 @@ export function SignupProvider({ children }: { children: ReactNode }) {
 }
 
 export const useSignup = () => useContext(Context)!;
+
+export function useCreateAccount() {
+  const router = useRouter();
+  const { draft, update } = useSignup();
+  const keyFor = useIdempotencyKey();
+  return async (login: { kakao_ticket: string } | { login_id: string; password: string; password_confirm: string; phone: string; proof: string }) => {
+    const body = {
+      ...login, name: draft.name.trim(), gender: draft.gender, birth_date: isoDate(draft.birth),
+      terms: Object.entries(draft.terms).map(([terms_code, is_agreed]) => ({ terms_code, terms_version: TERMS_VERSION, is_agreed })),
+    };
+    try {
+      const tokens = await api.request<Tokens>('POST', '/customer/accounts', { auth: false, body, idempotencyKey: keyFor(body) });
+      update({ tokens, password: '', confirm: '', ...('phone' in login ? { phone: login.phone } : null) });
+      router.replace('/signup/done');
+    } catch (e) {
+      if (draft.kakaoTicket && e instanceof ApiError && e.code === 'PHONE_ALREADY_REGISTERED') return router.replace('/link');
+      throw e;
+    }
+  };
+}

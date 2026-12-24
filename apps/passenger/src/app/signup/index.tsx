@@ -25,7 +25,7 @@ export default function Account() {
 
   return (
     <Screen
-      label="회원가입 1 / 3" title="아이디와 비밀번호" subtitle="카카오로 시작해도 모아타 로그인 정보를 만들어요." progress={1 / 3} onBack={() => router.dismissTo('/')}
+      label="회원가입 1 / 3" title="아이디와 비밀번호" progress={1 / 3} onBack={() => router.dismissTo('/')}
       footer={<Button title="기본 정보 입력하기" busy={busy} disabled={!validId || password.length < 8 || password !== confirm} onPress={next} />}>
       <Field
         label="아이디" value={loginId} onChangeText={(text) => update({ loginId: text.trim().toLowerCase() })} maxLength={20} autoComplete="username-new" hint={hint} ok={known?.free}

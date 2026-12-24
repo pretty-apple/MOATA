@@ -8,7 +8,7 @@ x-app: &app
   env_file:
     - path: .env
       required: false
-  environment:
+  environment: &app-env
     REDIS_URL: redis://redis:6379/0
     DATABASE_URL: postgresql://nmm:${POSTGRES_PASSWORD:-nmm_local}@postgres:5432/nmm
     MATCH_INTERVAL: ${MATCH_INTERVAL:-30}
@@ -35,6 +35,10 @@ services:
   api:
     <<: *app
     command: uvicorn api:app --host 0.0.0.0 --port 8000
+    environment:
+      <<: *app-env
+      NAV_GRAPH_FILE: /map/roads.osm
+    volumes: ["./osrm:/map:ro", "documents:/tmp/documents"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -113,3 +117,4 @@ services:
 
 volumes:
   pgdata:
+  documents:

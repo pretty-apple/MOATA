@@ -8,3 +8,9 @@ variable "kakao_app_id" {
   type        = string
   default     = ""
 }
+
+variable "osrm_host" {
+  description = "길찾기(OSRM) 서버 주소. 기본값은 공개 데모 서버라 많이 부르면 막힌다. 직접 띄우면 바꾼다"
+  type        = string
+  default     = "https://router.project-osrm.org"
+}

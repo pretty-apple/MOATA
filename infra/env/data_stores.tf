@@ -25,7 +25,7 @@ resource "aws_secretsmanager_secret_version" "db" {
 }
 
 # 앱 비밀값 nmm/app. JWT 서명 키만 Terraform이 만든다 (DB 비밀번호와 같은 대가: 상태 파일에 남음).
-# 카카오 REST 키·Expo 토큰은 발급받은 뒤 콘솔에서 채운다 → Terraform 상태에 남지 않게 이후 값은 무시한다.
+# 카카오·Expo·지도·공공데이터 같은 외부 API 키는 발급받은 뒤 콘솔에서 채운다 → Terraform 상태에 남지 않게 이후 값은 무시한다.
 resource "random_password" "jwt" {
   length  = 48
   special = false
@@ -38,7 +38,7 @@ resource "aws_secretsmanager_secret" "app" {
 
 resource "aws_secretsmanager_secret_version" "app" {
   secret_id     = aws_secretsmanager_secret.app.id
-  secret_string = jsonencode({ jwt_secret = random_password.jwt.result, kakao_rest_key = "", expo_access_token = "" })
+  secret_string = jsonencode({ jwt_secret = random_password.jwt.result, kakao_rest_api_key = "", expo_access_token = "" })
   lifecycle {
     ignore_changes = [secret_string]
   }

@@ -170,9 +170,10 @@ run "objects" {
   assert {
     condition = (
       yamldecode(kubectl_manifest.app_secret.yaml_body).spec.target.name == "nmm-app" &&
-      toset([for d in yamldecode(kubectl_manifest.app_secret.yaml_body).spec.data : "${d.secretKey}=${d.remoteRef.key}:${d.remoteRef.property}"]) == toset(["JWT_SECRET=nmm/app:jwt_secret", "KAKAO_REST_KEY=nmm/app:kakao_rest_key", "EXPO_ACCESS_TOKEN=nmm/app:expo_access_token"])
+      yamldecode(kubectl_manifest.app_secret.yaml_body).spec.dataFrom[0].extract.key == "nmm/app" &&
+      yamldecode(kubectl_manifest.app_secret.yaml_body).spec.dataFrom[0].rewrite[0].transform.template == "{{ .value | upper }}"
     )
-    error_message = "ExternalSecret: nmm/app → Secret nmm-app의 JWT_SECRET·KAKAO_REST_KEY·EXPO_ACCESS_TOKEN"
+    error_message = "ExternalSecret: nmm/app의 모든 칸 → Secret nmm-app의 대문자 이름 (jwt_secret → JWT_SECRET)"
   }
 }
 
@@ -204,6 +205,10 @@ run "kakao_app_id" {
   assert {
     condition     = yamldecode(kubectl_manifest.config.yaml_body).data.KAKAO_APP_ID == "1234"
     error_message = "카카오 앱 ID는 ConfigMap nmm-config로 들어간다"
+  }
+  assert {
+    condition     = yamldecode(kubectl_manifest.config.yaml_body).data.OSRM_HOST == "https://router.project-osrm.org"
+    error_message = "OSRM_HOST는 비밀이 아니라 ConfigMap nmm-config로 들어간다"
   }
 }
 

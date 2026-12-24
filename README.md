@@ -13,6 +13,7 @@ docker compose down                                        # 끄기 (데이터 �
 ```
 
 - API 문서: http://localhost:8000/docs
+- 관리자 웹: http://localhost:8000/admin/ ([web/README.md](web/README.md))
 - 실시간: ws://localhost:8001/ws
 
 ## `/api/v1` API를 만들 때
@@ -60,7 +61,8 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres confirmed_g
 | OSRM | `osrm` (profile) | 지도 데이터 준비 후 |
 | 가상 기사·승객 시뮬레이터 | `services/tools/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |
-| 승객·기사 앱 (React Native) | `apps/` | 비어 있음 |
+| 승객·기사 앱 (React Native) | `apps/` | 가입·로그인, 승객 내 정보. 실행은 [apps/README.md](apps/README.md) |
+| 관리자 웹 (React + Vite) | `web/` | 로그인, 권한 보기. api가 `/admin/`으로 보여 줌 |
 | AWS (VPC·EKS·RDS…) | `infra/`, `k8s/` | Terraform 세 층과 앱 매니페스트. 실행 순서는 [infra/README.md](infra/README.md), 배포 담당에게는 [docs/cicd-handoff.md](docs/cicd-handoff.md) |
 
 ## 부하 테스트
@@ -94,6 +96,6 @@ EKS에서 크게(동시 접속 20만까지) 치는 방법은 [loadtest/README.md
 - 매칭: OR-Tools로 하차 순서·경로 비용까지 보고 조 편성
 - 예측: 공공데이터(공연·날씨·택시 수요)로 학습한 모델을 S3에서 읽기
 - 기사 쪽: 기사 위치 GEO, 배차 수락 흐름
-- 계정·로그인 API는 있다(`services/accounts/`). 화면은 아직이다. 로컬에서 인증번호는 `docker compose logs api`에 찍히고, 운영자 계정은 `docker compose exec api python tools/create_operator.py OP-14 이하늘 ADMIN`으로 만든다
-- Redis Streams, Expo 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스(`web/`): 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
+- 계정·로그인 API는 있다(`services/accounts/`). 화면은 `apps/`와 `web/`에 있다. 로컬에서 인증번호는 `docker compose logs api`에 찍히고, 운영자 계정은 `docker compose exec api python tools/create_operator.py OP-14 이하늘 ADMIN`으로 만든다
+- Redis Streams, Expo 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스의 나머지 화면: 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
 - 2단계: AWS 바닥층(EKS) — 코드는 `infra/`·`k8s/`·`loadtest/`, 실행 순서는 [infra/README.md](infra/README.md)

@@ -3,6 +3,7 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.staticfiles import StaticFiles
 
 from accounts.router import router as accounts_router
 from core import http, metrics
@@ -23,6 +24,7 @@ http.install(app)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
 app.include_router(rides_router)
 app.include_router(accounts_router)
+app.mount("/admin", StaticFiles(directory="admin", html=True, check_dir=False))
 
 
 @app.middleware("http")

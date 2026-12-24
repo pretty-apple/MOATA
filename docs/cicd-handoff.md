@@ -3,7 +3,7 @@
 GitHub Actions 워크플로는 CI/CD 담당이 쓴다. 인프라는 아래 값·권한·규칙만 준다.
 
 - [`ci.yml`](../.github/workflows/ci.yml): `dev`·`main`으로 가는 PR마다 테스트, 이미지 빌드, 매니페스트·Terraform 검사
-- [`deploy.yml`](../.github/workflows/deploy.yml): `main`에 `services/`·`k8s/`·워크플로 변경이 합쳐지면 아래 "배포 순서"대로 배포
+- [`deploy.yml`](../.github/workflows/deploy.yml): `main`에 `services/`·`web/`·`k8s/`·워크플로 변경이 합쳐지면 아래 "배포 순서"대로 배포
 
 설계: [`aws-foundation-design.md`](aws-foundation-design.md) §5.8
 
@@ -52,7 +52,7 @@ DB 마이그레이션은 Job `migrate`(`k8s/migrate/`, 같은 이미지로 `alem
 
 ```bash
 cd services && pytest -q                     # 테스트 (Python 3.12, pip install -r requirements.txt)
-docker build --platform linux/amd64 -t $REGISTRY/nmm-services:$GITHUB_SHA services   # 노드가 x86
+docker build --platform linux/amd64 -t $REGISTRY/nmm-services:$GITHUB_SHA -f services/Dockerfile .   # 노드가 x86
 docker push $REGISTRY/nmm-services:$GITHUB_SHA
 aws eks update-kubeconfig --name nmm --region ap-northeast-2
 cd k8s && kustomize edit set image nmm-services=$REGISTRY/nmm-services:$GITHUB_SHA && cd ..

@@ -72,52 +72,56 @@ services/
 
 ## `apps/` (React Native + Expo)
 
-아직 코드가 없다. 아래는 전부 🔜이고, 화면 이름은 디자인이 정해지면 맞춘다.
+가입·로그인까지 있다(✅). 🔜는 아직 없고, 화면 이름은 디자인이 정해지면 맞춘다. 실행과 규칙은 [apps/README.md](../apps/README.md).
 
 ```text
 apps/
-├─ package.json              앱 2개와 공통 코드를 묶는 설정 (workspaces)
+├─ package.json              ✅ 앱 2개와 공통 코드를 묶는 설정 (workspaces)
 │
 ├─ passenger/                승객 앱
-│  ├─ app.config.ts          앱 이름, 권한, 카카오 키 설정
+│  ├─ app.json               ✅ 앱 이름, 권한
 │  └─ src/
 │     ├─ app/                화면 = 주소 (Expo Router)
-│     │  ├─ _layout.tsx
-│     │  ├─ login.tsx
-│     │  ├─ index.tsx        지도, 혼잡도
-│     │  ├─ request.tsx      목적지 입력, 동승 신청
-│     │  ├─ group/[id].tsx   조 제안, 동의, 확정
-│     │  └─ trip/[id].tsx    탑승, 요금
+│     │  ├─ _layout.tsx      ✅ 로그인해야 볼 수 있는 화면 구분
+│     │  ├─ index.tsx        ✅ 로그인, 🔜 지도, 혼잡도
+│     │  ├─ kakao.tsx, link.tsx  ✅ 카카오 로그인, 기존 계정 연결
+│     │  ├─ signup/          ✅ 가입 3단계와 완료
+│     │  ├─ me/              ✅ 내 정보, 번호 바꾸기, 탈퇴
+│     │  ├─ request.tsx      🔜 목적지 입력, 동승 신청
+│     │  ├─ group/[id].tsx   🔜 조 제안, 동의, 확정
+│     │  └─ trip/[id].tsx    🔜 탑승, 요금
 │     ├─ features/           기능별 화면 부품과 로직
-│     │  ├─ auth/
-│     │  ├─ ride-request/
-│     │  ├─ group/
-│     │  └─ trip/
-│     └─ components/         승객 앱에서만 쓰는 공통 UI
+│     │  ├─ auth/            ✅
+│     │  ├─ ride-request/    🔜
+│     │  ├─ group/           🔜
+│     │  └─ trip/            🔜
+│     └─ components/         🔜 승객 앱에서만 쓰는 공통 UI
 │
 ├─ driver/                   기사 앱
-│  ├─ app.config.ts
+│  ├─ app.json               ✅
 │  └─ src/
 │     ├─ app/
-│     │  ├─ _layout.tsx
-│     │  ├─ login.tsx
-│     │  ├─ index.tsx        근무 시작·종료
-│     │  ├─ offer/[id].tsx   배차 수락·거절
-│     │  └─ trip/[id].tsx    승차 구역, 경로, 운행 완료
+│     │  ├─ _layout.tsx      ✅
+│     │  ├─ index.tsx        ✅ 로그인, 🔜 근무 시작·종료
+│     │  ├─ signup.tsx       ✅
+│     │  ├─ offer/[id].tsx   🔜 배차 수락·거절
+│     │  └─ trip/[id].tsx    🔜 승차 구역, 경로, 운행 완료
 │     ├─ features/
-│     │  ├─ auth/
-│     │  ├─ shift/           근무 상태
-│     │  ├─ location/        백그라운드 위치 전송
-│     │  ├─ offer/
-│     │  └─ trip/
-│     └─ components/
+│     │  ├─ auth/            ✅
+│     │  ├─ shift/           🔜 근무 상태
+│     │  ├─ location/        🔜 백그라운드 위치 전송
+│     │  ├─ offer/           🔜
+│     │  └─ trip/            🔜
+│     └─ components/         🔜
 │
 └─ packages/shared/          두 앱이 같이 쓰는 코드
+   ├─ metro.js               ✅ 앱 묶기 설정, 브라우저로 볼 때 서버 연결
    └─ src/
-      ├─ api/                서버 호출, 요청·응답 타입
-      ├─ realtime/           WebSocket 연결, 재연결
-      ├─ auth/               토큰 저장·갱신
-      └─ ui/                 버튼, 색상, 글꼴
+      ├─ api.ts              ✅ 서버 호출, 토큰 갱신
+      ├─ session.ts          ✅ 토큰 저장
+      ├─ hooks.ts            ✅ 버튼 처리, 멱등키
+      ├─ ui.tsx              ✅ 버튼, 입력란, 색상
+      └─ realtime.ts         🔜 WebSocket 연결, 재연결
 ```
 
 ### 규칙
@@ -134,7 +138,7 @@ apps/
 
 ## `web/` (관리자 웹, React + Vite)
 
-아직 코드가 없다. 아래는 전부 🔜이다. `apps/` 밖에 따로 둔다.
+운영자 로그인과 권한 보기까지 있다. `apps/` 밖에 따로 둔다. 실행은 [web/README.md](../web/README.md).
 
 ```text
 web/
@@ -142,19 +146,14 @@ web/
 ├─ vite.config.ts            base: "/admin/"
 ├─ index.html
 └─ src/
-   ├─ main.tsx
-   ├─ pages/                 화면
-   ├─ features/              기능별 화면 부품과 로직
-   ├─ components/            공통 UI
-   └─ api/                   서버 호출
+   ├─ main.tsx, App.tsx      ✅ 로그인 상태, 메뉴
+   ├─ pages/                 ✅ 화면
+   ├─ features/              🔜 기능별 화면 부품과 로직
+   ├─ components/            🔜 공통 UI
+   └─ api/                   ✅ 서버 호출
 ```
 
 ### 규칙
 
 - 빌드한 파일은 `api`가 `/admin`으로 보여 준다. ALB는 `/admin*`을 이미 `api`로 보낸다(`infra/env/alb.tf`).
 - 관리자 API는 `services/admin/`에 두고 주소는 `/api/v1/admin/...`으로 한다. 권한은 화면이 아니라 서버에서 검사한다.
-
-### 만들 때 같이 고칠 것
-
-- 이미지 빌드: 지금은 `docker build services`라서 `web/`이 이미지에 들어가지 않는다. `Dockerfile`, `docker-compose.yml`, `ci.yml`, `deploy.yml`을 같이 바꾼다
-- `deploy.yml`의 `paths`에 `web/**` 추가. 없으면 `web/`만 바뀌었을 때 배포되지 않는다

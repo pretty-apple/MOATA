@@ -100,7 +100,7 @@ kubectl get nodepools,ec2nodeclasses    # app, loadgen
 $ECR = terraform -chdir=infra/base output -raw ecr_repository_url
 $IMG = "${ECR}:$(git rev-parse --short HEAD)"
 aws ecr get-login-password --region ap-northeast-2 | docker login --username AWS --password-stdin $ECR.Split("/")[0]
-docker build --platform linux/amd64 -t $IMG services
+docker build --platform linux/amd64 -t $IMG -f services/Dockerfile .
 docker push $IMG
 # DB 표를 먼저 만든다. 실패하면 앱을 올리지 않는다 (로그: kubectl -n nmm logs job/migrate)
 kubectl -n nmm delete job migrate --ignore-not-found

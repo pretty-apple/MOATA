@@ -4,7 +4,7 @@ name: Deploy
 on:
   push:
     branches: [main]
-    paths: ["services/**", "k8s/**", ".github/workflows/**"]
+    paths: ["services/**", "web/**", ".dockerignore", "k8s/**", ".github/workflows/**"]
   workflow_dispatch:
     inputs:
       rollback_tag:
@@ -65,7 +65,7 @@ jobs:
       - name: 이미지 빌드·push
         if: ${{ !inputs.rollback_tag }}
         run: |
-          docker build --platform linux/amd64 -t "$IMAGE" services
+          docker build --platform linux/amd64 -t "$IMAGE" -f services/Dockerfile .
           docker push "$IMAGE"
 
       - name: 롤백할 이미지가 있는지 확인

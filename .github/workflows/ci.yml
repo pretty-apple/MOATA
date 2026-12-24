@@ -45,7 +45,24 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: docker build --platform linux/amd64 services
+      - run: docker build --platform linux/amd64 -f services/Dockerfile . # 관리자 웹(web/) 빌드도 여기서 검사된다
+
+  apps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
 
   manifests:
     runs-on: ubuntu-latest

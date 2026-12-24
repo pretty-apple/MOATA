@@ -1,0 +1,10 @@
+{
+  "name": "moata-apps",
+  "private": true,
+  "workspaces": ["passenger", "driver", "packages/*"],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "overrides": { "react": "19.3.0", "react-dom": "19.3.0" }
+}

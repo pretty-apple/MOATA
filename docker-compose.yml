@@ -3,7 +3,7 @@
 name: nmm
 
 x-app: &app
-  build: ./services
+  build: { context: ., dockerfile: services/Dockerfile }
   # 외부 API 키. 같은 이름이 있으면 아래 environment 값이 이긴다
   env_file:
     - path: .env

@@ -1,0 +1,70 @@
+import { ApiError, Button, Failure, Screen, useTask } from '@moata/shared';
+import { useRouter } from 'expo-router';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { WebView } from 'react-native-webview';
+
+import { api, type KakaoResult } from '../features/auth/api';
+import { useSignup } from '../features/auth/signup';
+
+type Start = { authorize_url: string; state: string; redirect_uri: string };
+
+/** 카카오 로그인 창. 카카오가 돌아올 주소로 보내면 열지 않고 그 안의 값만 서버에 넘긴다. */
+export default function Kakao() {
+  const router = useRouter();
+  const { restart } = useSignup();
+  const { error, run } = useTask();
+  const [start, setStart] = useState<Start | null>(null);
+  const answered = useRef(false);
+
+  const begin = () =>
+    run(async () => {
+      answered.current = false;
+      setStart(await api.request<Start>('GET', '/customer/auth/kakao/start', { auth: false }));
+    });
+  useEffect(() => void begin(), []); // 화면을 열 때 한 번
+
+  const fail = () =>
+    run(async () => {
+      answered.current = true;
+      setStart(null);
+      throw new ApiError(0, 'KAKAO_UNAVAILABLE', '카카오 로그인을 다시 시작해 주세요.');
+    });
+
+  const finish = (query: string) =>
+    run(async () => {
+      setStart(null);
+      const { result, session, kakao_ticket, prefill } = await api.request<KakaoResult>('GET', `/customer/auth/kakao/callback?${query}`, { auth: false });
+      if (session) return api.setTokens(session);
+      restart({ kakaoTicket: kakao_ticket, name: prefill?.name ?? '', phone: prefill?.phone ?? '' });
+      router.replace(result === 'LINK_REQUIRED' ? '/link' : '/signup');
+    });
+
+  if (!start)
+    return (
+      <Screen label="카카오 로그인" title="카카오로 시작하기" onBack={() => router.dismissTo('/')} footer={error ? <Button title="다시 시도" onPress={begin} /> : null}>
+        {error ? <Failure>{error}</Failure> : <ActivityIndicator accessibilityLabel="불러오는 중" />}
+      </Screen>
+    );
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#ffffff' }}>
+      <WebView
+        source={{ uri: start.authorize_url }}
+        onError={() => answered.current || fail()}
+        onHttpError={({ nativeEvent }) => nativeEvent.statusCode < 500 || answered.current || fail()}
+        incognito // 다른 사람이 쓴 카카오 로그인이 남지 않게 한다
+        onShouldStartLoadWithRequest={({ url }) => {
+          if (url.split('?')[0] !== start.redirect_uri) return true;
+          if (!answered.current) {
+            answered.current = true;
+            const query = url.split('?')[1]?.split('#')[0] ?? '';
+            if (query.split('&').includes(`state=${start.state}`)) finish(query);
+            else fail(); // 내가 시작한 로그인의 답이 아니다
+          }
+          return false;
+        }}
+      />
+    </SafeAreaView>
+  );
+}

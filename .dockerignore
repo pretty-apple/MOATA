@@ -1,0 +1,9 @@
+# 이미지에 들어가는 것은 services/와 web/뿐이다
+*
+!services
+!web
+**/node_modules
+**/dist
+**/__pycache__
+**/.pytest_cache
+**/.env*

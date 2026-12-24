@@ -27,6 +27,7 @@ export async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string
     throw new ApiError(0, '인터넷 연결을 확인하고 다시 시도해 주세요.')
   }
   const envelope = await response.json().catch(() => null)
+  if (response.status === 401 && token && token === sessionStorage.getItem(KEY)) window.dispatchEvent(new Event('moata-expired'))
   if (!response.ok || !envelope) throw new ApiError(response.status, envelope?.message ?? '잠시 후 다시 시도해 주세요.')
   return envelope.data
 }

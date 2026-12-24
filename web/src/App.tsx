@@ -1,23 +1,36 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ApiError, clearToken, hasToken, request, type Operator } from './api/client.ts'
 import Account from './pages/Account.tsx'
 import { ApplicationDetail, ApplicationList } from './pages/Applications.tsx'
+import { AuditLog, AuditLogs } from './pages/Audit.tsx'
+import { DriverDetail, Drivers } from './pages/Drivers.tsx'
 import Login from './pages/Login.tsx'
+import Trip from './pages/Trip.tsx'
 
 const ROLES = { CUSTOMER_SUPPORT: '고객 지원', DRIVER_REVIEWER: '기사 심사', ADMIN: '관리자' }
 const EXPIRED = '로그인이 끝났습니다. 다시 로그인해 주세요.'
 
-function onHashChange(notify: () => void) {
-  addEventListener('hashchange', notify)
-  return () => removeEventListener('hashchange', notify)
+type Menu = { hash: string; name: string; permission?: string; hidden?: boolean; view: (id: string | undefined, operator: Operator) => ReactNode }
+
+const MENUS: Menu[] = [
+  { hash: 'applications', name: '기사·차량 심사', permission: 'DRIVER_REVIEW', view: (id) => (id ? <ApplicationDetail id={id} /> : <ApplicationList />) },
+  { hash: 'drivers', name: '기사·차량', permission: 'DRIVER_READ', view: (id, operator) => (id ? <DriverDetail id={id} operator={operator} /> : <Drivers />) },
+  { hash: 'trips', name: '운행', permission: 'TRIP_READ', hidden: true, view: (id, operator) => id && <Trip id={id} operator={operator} /> },
+  { hash: 'audit', name: '작업 이력', permission: 'AUDIT_READ', view: (id) => (id ? <AuditLog id={id} /> : <AuditLogs />) },
+  { hash: 'account', name: '운영자 권한', view: (_, operator) => <Account operator={operator} /> },
+]
+
+function subscribe(changed: () => void) {
+  window.addEventListener('hashchange', changed)
+  return () => window.removeEventListener('hashchange', changed)
 }
 
 export default function App() {
-  const [section, id] = useSyncExternalStore(onHashChange, () => location.hash).slice(1).split('/')
   const [operator, setOperator] = useState<Operator | null>(null)
   const [loading, setLoading] = useState(hasToken)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const hash = useSyncExternalStore(subscribe, () => window.location.hash)
 
   const leave = useCallback((message: string) => {
     clearToken()
@@ -25,8 +38,6 @@ export default function App() {
     setError('')
     setNotice(message)
   }, [])
-
-  const expire = useCallback(() => leave(EXPIRED), [leave])
 
   const load = useCallback(
     () =>
@@ -55,6 +66,12 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [operator, leave])
 
+  useEffect(() => {
+    const expired = () => leave(EXPIRED)
+    window.addEventListener('moata-expired', expired)
+    return () => window.removeEventListener('moata-expired', expired)
+  }, [leave])
+
   async function logOut() {
     setError('')
     try {
@@ -78,15 +95,16 @@ export default function App() {
     )
   if (!operator) return <Login key={notice} notice={notice} onLogin={(next) => { setNotice(''); setOperator(next) }} />
 
-  const reviewing = section === 'applications' && operator.permissions.includes('DRIVER_REVIEW')
+  const [name, id] = hash.slice(1).split('/')
+  const menus = MENUS.filter((m) => !m.permission || operator.permissions.includes(m.permission))
+  const menu = menus.find((m) => m.hash === name && (id || !m.hidden)) ?? menus.find((m) => m.hash === 'account')!
 
   return (
     <div className="console">
       <aside>
         <p className="brand">모아타</p>
         <nav aria-label="운영 메뉴">
-          {operator.permissions.includes('DRIVER_REVIEW') && <a href="#applications" aria-current={reviewing ? 'page' : undefined}>기사·차량 심사</a>}
-          <a href="#account" aria-current={reviewing ? undefined : 'page'}>운영자 권한</a>
+          {menus.filter((m) => !m.hidden).map((m) => <a key={m.hash} href={`#${m.hash}`} aria-current={m === menu ? 'page' : undefined}>{m.name}</a>)}
         </nav>
         <div className="me">
           <strong>{operator.display_name}</strong>
@@ -96,9 +114,7 @@ export default function App() {
       </aside>
       <main>
         {error && <p role="alert" className="error">{error}</p>}
-        {!reviewing ? <Account operator={operator} />
-          : id ? <ApplicationDetail key={id} id={id} onExpired={expire} />
-          : <ApplicationList onExpired={expire} />}
+        <div key={`${menu.hash}/${id}`}>{menu.view(id, operator)}</div>
       </main>
     </div>
   )

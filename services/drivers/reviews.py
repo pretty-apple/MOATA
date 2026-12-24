@@ -7,6 +7,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
+from core.pages import driver_no, read_page
 from drivers import files
 from drivers.applications import current_registration, invalid, plate_duplicated, vehicle_of
 from drivers.schemas import ApplicationQuery, DecisionIn
@@ -18,7 +19,7 @@ def _not_found() -> ApiError:
     return ApiError(404, "APPLICATION_NOT_FOUND", "신청을 찾을 수 없습니다.")
 
 
-def _summary(row: tuple) -> dict:
+def summary(row: tuple) -> dict:
     return {"application_id": row[0], "type": row[1], "driver_id": row[2], "status": row[3], "submitted_at": utc_z(row[4]),
             "reviewed_at": row[5] and utc_z(row[5]), "version": row[6]}
 
@@ -28,7 +29,7 @@ async def read_list(query: ApplicationQuery) -> dict:
     if keyword := (query.keyword or "").replace(" ", ""):
         where.append("(d.driver_no::text = %s or position(%s in replace(d.name, ' ', '')) > 0"
                      " or position(%s in replace(a.request_data ->> 'plate_number', ' ', '')) > 0)")
-        values += [keyword] * 3
+        values += [driver_no(keyword), keyword, keyword]
     for condition, value in (("a.type = %s", query.type), ("a.status = %s", query.status),
                              ("a.submitted_at >= %s", query.start), ("a.submitted_at < %s", query.to)):
         if value is not None:
@@ -36,10 +37,7 @@ async def read_list(query: ApplicationQuery) -> dict:
             values.append(value)
     source = f"from applications a join drivers d using (driver_id) where {' and '.join(where)}"
     async with db.connection() as conn:
-        total = (await (await conn.execute(f"select count(*) {source}", values)).fetchone())[0]
-        cur = await conn.execute(f"select {SUMMARY} {source} order by a.submitted_at, a.application_id limit %s offset %s",
-                                 [*values, query.size, (query.page - 1) * query.size])
-        return {"items": [_summary(row) for row in await cur.fetchall()], "page": query.page, "size": query.size, "total_count": total}
+        return await read_page(conn, query.page, query.size, SUMMARY, source, values, "a.submitted_at, a.application_id", summary)
 
 
 async def read_detail(operator_id: str, application_id: str) -> dict:
@@ -57,7 +55,7 @@ async def read_detail(operator_id: str, application_id: str) -> dict:
             " union all select a.* from applications a join p on a.application_id = p.previous_application_id)"
             " select application_id, status, reason, submitted_at, reviewed_at from p order by submitted_at desc", (row[8],))).fetchall()
         await audit(conn, operator_id, "APPLICATION_READ", None, "APPLICATION", application_id)
-    return {**_summary(row), "driver_name": row[9], "taxi_license_no": row[10], "reason": row[11], "requested_vehicle": vehicle_of(row[7]),
+    return {**summary(row), "driver_name": row[9], "taxi_license_no": row[10], "reason": row[11], "requested_vehicle": vehicle_of(row[7]),
             "current_vehicle": current and {"plate_number": current[1], "taxi_type": current[2], "capacity": current[3]},
             "documents": [{"document_id": d[0], "kind": d[1], "url": await files.link(d[2]), "is_owner_matched": d[3], "result": d[4]} for d in documents],
             "previous_applications": [{"application_id": p[0], "status": p[1], "reason": p[2], "submitted_at": utc_z(p[3]),

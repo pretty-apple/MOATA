@@ -98,6 +98,7 @@ def upgrade():
           name           text not null,
           location       geography(point, 4326) not null,
           access_note    text not null default '',
+          sign_text      text,
           status         text not null,
           updated_at     timestamptz not null default now()
         )""")

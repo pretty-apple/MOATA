@@ -264,6 +264,7 @@ def upgrade():
           status              text not null default 'ASSIGNED'
                               check (status in ('ASSIGNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELED', 'INTERRUPTED')),
           assigned_at         timestamptz not null default now(),
+          boarding_deadline_at timestamptz,
           started_at          timestamptz,
           ended_at            timestamptz,
           interruption_reason text,

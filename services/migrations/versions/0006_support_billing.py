@@ -262,6 +262,7 @@ def upgrade():
           action      text not null check (action in ('WARNING', 'SUSPENSION', 'CALL_LIMIT')),
           status      text not null check (status in ('ISSUED', 'ACTIVE', 'EXPIRED', 'REVOKED')),
           reason      text not null,
+          user_reason text,
           starts_at   timestamptz not null default now(),
           ends_at     timestamptz,
           revoked_at  timestamptz,

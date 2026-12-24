@@ -813,5 +813,117 @@ def contest(
     return make_inputs(calls, candidates, [make_vehicle("V1")], [make_bay("B-1")])
 
 
+class RankingTest(unittest.TestCase):
+    def assert_selected(self, inputs, *rows):
+        options, _ = validated_options(inputs)
+        feasible = [o for o in options if o.vehicles and o.bays]
+        self.assertEqual(
+            [
+                (o.candidate["candidate_id"], v, b)
+                for o, v, b in selection._choose_options(feasible)
+            ],
+            list(rows),
+        )
+
+    def test_each_criterion_beats_the_following_ones(self):
+        early, late = "13:17:00", "13:18:00"
+        cases = {
+            "seats": contest(sizes=(1, 1, 2, 1), wait_limits=(early, late, late, late)),
+            "deadline": contest(
+                wait_limits=(late, late, late, early), orders=("23", "32")
+            ),
+            "detour": contest(
+                requested=("13:03:20",) * 2 + ("13:03:10",) * 2, orders=("32", "23")
+            ),
+            "total_wait": contest(
+                requested=("13:03:00", "13:03:10", "13:03:05", "13:03:06")
+            ),
+            "requested": contest(
+                requested=("13:03:03", "13:03:07", "13:03:08", "13:03:02")
+            ),
+        }
+        for name, inputs in cases.items():
+            with self.subTest(name):
+                self.assert_selected(inputs, ("KB", "V1", "B-1"))
+
+    def test_full_tie_uses_call_ids_not_candidate_ids(self):
+        result, state = contest()
+        self.assert_selected((result, state), ("KA", "V1", "B-1"))
+        result["candidates"][0]["candidate_id"] = "ZZ"
+        self.assert_selected((result, state), ("ZZ", "V1", "B-1"))
+
+    def test_latest_wait_limit_is_used_when_earlier(self):
+        result, state = contest()
+        state["latest_calls"][3]["wait_limit_at"] = at("13:17:00")
+        self.assert_selected((result, state), ("KB", "V1", "B-1"))
+
+    def test_output_follows_rank(self):
+        result, state = contest(sizes=(1, 1, 2, 1))
+        state["vehicles"].append(make_vehicle("V2"))
+        state["bays"].append(make_bay("B-2"))
+        self.assert_selected((result, state), ("KB", "V1", "B-1"), ("KA", "V2", "B-2"))
+
+    def test_leaves_the_only_resource_for_a_later_pair(self):
+        # KA가 마감에서 앞서고 승차는 30초 늦다. KA에는 V1·V2와 B-1·B-2가 모두
+        # 맞고 V1과 B-1이 더 앞서지만, KB에는 V1과 B-1만 맞는다.
+        early, late = "13:17:00", "13:18:00"
+        result, state = contest(
+            wait_limits=(early, early, late, late),
+            pickups=(at("13:15:30"), PICKUP_AT),
+        )
+        state["vehicles"] = [
+            make_vehicle("V1", eta="13:14:00"),
+            make_vehicle("V2", eta="13:15:20"),
+        ]
+        state["bays"] = [
+            {**make_bay("B-1"), "free_until": at("13:17:00")},
+            {
+                **make_bay("B-2"),
+                "free_from": at("13:15:30"),
+                "free_until": at("13:17:00"),
+            },
+        ]
+        self.assert_selected((result, state), ("KA", "V2", "B-2"), ("KB", "V1", "B-1"))
+
+    def test_three_pairs_are_selected_together(self):
+        calls = [make_call(f"C-{n}", ["STOP-1"]) for n in range(1, 7)]
+        candidates = [
+            make_candidate(
+                calls, f"K{n}", (f"C-{n}", f"C-{n + 1}"), "POINT-01", ["STOP-1"]
+            )
+            for n in (1, 3, 5)
+        ]
+        inputs = make_inputs(
+            calls,
+            candidates,
+            [make_vehicle(f"V{n}") for n in (1, 2, 3)],
+            [make_bay(f"B-{n}") for n in (1, 2, 3)],
+        )
+        self.assert_selected(
+            inputs, ("K1", "V1", "B-1"), ("K3", "V2", "B-2"), ("K5", "V3", "B-3")
+        )
+
+    def test_five_people_beat_the_best_single_pair(self):
+        calls = [
+            make_call("X", ["STOP-1", "STOP-1"], detour_limit=2000),
+            make_call("Y", ["STOP-1"], detour_limit=2000),
+            make_call("Z", ["STOP-3"], detour_limit=2000),
+            make_call("W", ["STOP-2"], detour_limit=2000),
+        ]
+        candidates = [
+            make_candidate(calls, "XY", ("X", "Y"), "POINT-01", ["STOP-1"]),
+            make_candidate(calls, "XZ", ("X", "Z"), "POINT-01", ["STOP-3", "STOP-1"]),
+            make_candidate(calls, "YW", ("Y", "W"), "POINT-01", ["STOP-2", "STOP-1"]),
+        ]
+        # 2석 차량이 더 빨리 온다. 3명인 XZ는 3석 차량을 받아야 한다.
+        inputs = make_inputs(
+            calls,
+            candidates,
+            [make_vehicle("V2", seats=2, eta="13:10:00"), make_vehicle("V3")],
+            [make_bay("B-1"), make_bay("B-2")],
+        )
+        self.assert_selected(inputs, ("XZ", "V3", "B-1"), ("YW", "V2", "B-2"))
+
+
 if __name__ == "__main__":
     unittest.main()

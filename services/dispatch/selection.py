@@ -703,6 +703,98 @@ def _keep_usable(candidate, resources, id_key, find_problem, diagnostics):
     return usable
 
 
+# ---------- 조합 비교 ----------
+
+
+def _choose_options(options):
+    """총인원이 가장 많고, 같으면 순위 목록이 가장 앞선 배정을 고른다.
+
+    순위대로 '넣는 쪽'부터 탐색하므로 총인원이 같은 안 중 처음 찾은 것이 순위도 앞선다.
+    최악의 경우 후보 수에 지수적이다. 지점·인원별 상한이 있는 v0.1 배치를 전제로 한다.
+    """
+    options = sorted(options, key=lambda option: option.rank)
+    best, best_seats = [], 0
+
+    def explore(rest, chosen, seats):
+        nonlocal best, best_seats
+        if seats > best_seats:
+            best, best_seats = chosen, seats
+        for position, option in enumerate(rest):
+            if seats + _limit_seats(rest[position:], chosen) <= best_seats:
+                return
+            if _is_assignable([*chosen, option]):
+                explore(
+                    [
+                        other
+                        for other in rest[position + 1 :]
+                        if option.is_compatible(other)
+                    ],
+                    [*chosen, option],
+                    seats + option.candidate["seat_count"],
+                )
+
+    explore(options, [], 0)
+    vehicles = _match([option.vehicles for option in best])
+    bays = _match([option.bays for option in best])
+    return list(zip(best, vehicles, bays))
+
+
+def _limit_seats(rest, chosen):
+    """남은 후보로 더 태울 수 있는 인원의 상한. 자원 수와 호출 수로 어림한다."""
+    calls = {call_id for option in rest for call_id in option.pair}
+    slots = len(calls) // 2
+    for name in ("vehicles", "bays"):
+        used = [getattr(option, name) for option in chosen]
+        resources = {r for ids in used for r in ids}
+        resources |= {r for option in rest for r in getattr(option, name)}
+        slots = min(slots, len(resources) - len(chosen))
+    seats = sorted((o.candidate["seat_count"] for o in rest), reverse=True)
+    return sum(seats[:slots])
+
+
+def _is_assignable(chosen):
+    return _can_match([option.vehicles for option in chosen]) and _can_match(
+        [option.bays for option in chosen]
+    )
+
+
+def _match(choices):
+    """행마다 서로 다른 ID를 하나씩 준다. 앞 행부터 가장 앞선 ID를 쓴다.
+
+    전부 배정할 수 있는 입력만 받는다.
+    """
+    chosen = []
+    for position, ids in enumerate(choices):
+        rest = choices[position + 1 :]
+        chosen.append(
+            next(
+                resource
+                for resource in ids
+                if resource not in chosen
+                and _can_match(
+                    [[r for r in row if r not in (*chosen, resource)] for row in rest]
+                )
+            )
+        )
+    return chosen
+
+
+def _can_match(choices):
+    owner = {}
+
+    def place(row, visited):
+        for resource in choices[row]:
+            if resource in visited:
+                continue
+            visited.add(resource)
+            if resource not in owner or place(owner[resource], visited):
+                owner[resource] = row
+                return True
+        return False
+
+    return all(place(row, set()) for row in range(len(choices)))
+
+
 # ---------- 공통 ----------
 
 

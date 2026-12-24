@@ -399,6 +399,16 @@ def test_kakao_errors(api, kakao, monkeypatch):
     api("GET", "/customer/auth/kakao/start", None, 502, "KAKAO_UNAVAILABLE")
 
 
+def test_kakao_rejection_logs_error_code(api, kakao, monkeypatch, caplog):
+    from accounts import kakao as module
+    body = {"code": "-01012345678", "error_description": "test-rest-key kakao-token", "error_code": "KOE010"}
+    monkeypatch.setattr(module, "transport", httpx.MockTransport(lambda request: httpx.Response(401, json=body)))
+    monkeypatch.setattr(module.log, "propagate", True)
+    kakao_login(api, 502, "KAKAO_UNAVAILABLE")
+    assert "KOE010" in caplog.text
+    assert not any(secret in caplog.text for secret in ("test-rest-key", "kakao-token", "01012345678"))
+
+
 def test_kakao_signup_then_login(api, sms, redis_, kakao):
     phone = new_phone()
     kakao["user"] = {"id": int(phone), "kakao_account": {"name": "김윤서", "phone_number": f"+82 10-{phone[3:7]}-{phone[7:]}"}}

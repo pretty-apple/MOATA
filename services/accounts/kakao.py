@@ -52,7 +52,8 @@ async def read_user(code: str | None, state: str, error: str | None) -> tuple[st
         kakao_id, account = str(int(user["id"])), user.get("kakao_account") or {}
         name, phone = account.get("name"), re.sub(r"^82", "0", re.sub(r"[^0-9]", "", account.get("phone_number") or ""))
     except (httpx.HTTPError, AttributeError, KeyError, TypeError, ValueError) as e:
-        log.error("카카오 로그인 실패: %s", type(e).__name__)
+        found = re.search(r'"(?:error_code|code)"\s*:\s*"?(KOE\d{3}|-\d{1,4})\b', e.response.text) if isinstance(e, httpx.HTTPStatusError) else None
+        log.error("카카오 로그인 실패: %s %s", type(e).__name__, found[1] if found else "")
         raise _unavailable() from None
     return kakao_id, {"name": name, "phone": phone if re.fullmatch(r"010[0-9]{8}", phone) else None}
 

@@ -18,6 +18,10 @@ export default function Share({ token }: { token: string }) {
   useEffect(() => {
     if (ended) return
     let current = true
+    const fail = () => {
+      setFailed(true)
+      setShared((old) => (old && new Date(old.expires_at) <= new Date() ? null : old))
+    }
     const load = async () => {
       try {
         const response = await fetch(`/api/v1/public/share-links/${encodeURIComponent(token)}`, { signal: AbortSignal.timeout(15_000) })
@@ -26,10 +30,12 @@ export default function Share({ token }: { token: string }) {
         if (response.status === 404 || response.status === 410) {
           setShared(null)
           setEnded(envelope.message)
-        } else if (response.ok) setShared(envelope.data)
-        setFailed(!response.ok)
+        } else if (response.ok) {
+          setShared(envelope.data)
+          setFailed(false)
+        } else fail()
       } catch {
-        if (current) setFailed(true)
+        if (current) fail()
       }
     }
     void load()

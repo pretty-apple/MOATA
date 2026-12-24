@@ -321,9 +321,14 @@ def test_list(api, applied, operator):
     no = api.sql("select driver_no from drivers where driver_id = %s", first["driver_id"])[0][0]
 
     def ids(**params):
-        found = api("GET", "/admin/applications", op["access_token"], params={"size": 100, **params})
-        assert found["total_count"] == len(found["items"])
-        return [i["application_id"] for i in found["items"]]
+        items, page = [], 1
+        while True:
+            found = api("GET", "/admin/applications", op["access_token"], params={"size": 100, "page": page, **params})
+            items, page = items + found["items"], page + 1
+            if len(found["items"]) < 100:
+                break
+        assert found["total_count"] == len(items)
+        return [i["application_id"] for i in items]
     a, b = first["app"]["application_id"], second["app"]["application_id"]
     everything = ids()
     assert everything.index(a) < everything.index(b)

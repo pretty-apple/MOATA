@@ -92,7 +92,7 @@ LatLng = tuple[float, float]
 @dataclass(frozen=True)
 class Edge: id: int; way_id: int; name: str; start: int; end: int; points: tuple[LatLng, ...]; meters: float; seconds: float; service_area: int | None
 @dataclass
-class Graph: edges: list[Edge]; next_edges: list[list[int]]; prev_edges: list[list[int]]; main: set[int]; leads_in: set[int]; leads_out: set[int]; cells: dict  # main: 서로 오갈 수 있는 가장 큰 도로 묶음. leads_in·leads_out: main으로 들어가기만·나가기만 하는 일방통행. cells: 가까운 도로를 찾는 격자
+class Graph: edges: list[Edge]; next_edges: list[list[int]]; prev_edges: list[list[int]]; main: set[int]; leads_in: set[int]; leads_out: set[int]; cells: dict; turn_states: list[int]; turns: dict[int, list[int]]; uturns: set[tuple[int, int]]  # main: 서로 오갈 수 있는 가장 큰 도로 묶음. leads_in·leads_out: main으로 들어가기만·나가기만 하는 일방통행. cells: 가까운 도로를 찾는 격자. turn_states·turns·uturns: 교차로 유턴을 알아보는 상태와 벌점 줄 이동
 @dataclass(frozen=True)
 class Path: meters: float; seconds: float; points: list[LatLng]; edge_ids: list[int]
 def load_graph(path: str) -> Graph
@@ -123,6 +123,7 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
   - 도로는 여러 길이 만나는 점과 길의 양 끝에서만 나눈다. 중간 점은 `points`에 둔다.
   - 속도(km/h)는 숫자 `maxspeed`, 없으면 motorway 80, trunk 60, primary·secondary 50, tertiary 40, residential·unclassified 30, 나머지 15. 실제 주행을 고려해 80%를 쓰고, `traffic_signals`마다 2초를 더한다.
   - `motorway`와 `junction=roundabout`은 `oneway=no`가 없으면 일방통행으로 본다. 바로 되돌아가기는 막다른 길에서만 허용한다.
+  - 양쪽 차로가 나뉜 큰길(tertiary 이상)에서 60m 안에 150도 이상 돌아 반대 차로로 가면 교차로 유턴으로 보고 60초 벌점을 준다. 예상 시간에는 더하지 않는다. 지도에 따로 그려진 유턴 연결로(`_link`)와 한 도로가 그대로 굽은 곳은 벌점이 없다. (2026-12-24 결정)
   - 안쪽 길(`service`)은 목적지가 있는 단지만 들어간다. 경로가 없을 때만 단지에 들어갈 때마다 60초 벌점을 주고 다시 찾는다. 벌점은 예상 시간에 더하지 않는다.
   - `heading`과 90도 넘게 다른 도로는 출발 후보에서 뺀다. 남는 도로가 없으면 `heading`을 무시한다.
   - 첫 도로와 마지막 도로는 지나는 비율만큼만 계산한다. `deadline`을 넘으면 `TimeoutError`를 낸다.
@@ -132,6 +133,14 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
 ---
 
 ## 2일차
+
+### Task 1B: 실제 경로 10개 눈으로 보기
+
+2일차 구현 전에 한다. 회전 금지는 아직 없으므로 금지된 좌회전은 기록만 하고 Task 2가 끝난 뒤 같은 10개를 다시 본다.
+
+- [x] **Step 1: 그리기.** 시연 경로 3개(종합운동장 → 잠실새내역 → 잠실역 → 석촌역)를 포함한 10개를 지도에 그린다. 화면 파일은 확인용이며 커밋하지 않는다.
+- [x] **Step 2: 확인.** 역주행, 끊긴 길, 주차장·아파트 단지 가로지르기, 이상하게 먼 우회를 찾아 사용자에게 보고한다.
+- [x] **Step 3: 고치기.** 엔진 오류는 실패하는 테스트를 먼저 추가하고 고친다. OSM 데이터 오류는 기록만 한다.
 
 ### Task 2: 회전 금지, A*, 여러 기사 ETA
 
@@ -174,7 +183,8 @@ async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut
 - [ ] **Step 1: 비교용 OSRM 준비.** README의 "OSRM" 순서로 `osrm/seoul.osm.pbf`를 만든다. `docker compose --profile osrm run --rm osrm-prep` 후 `docker compose --profile osrm up -d osrm`. macOS에서 5000번이 AirPlay와 충돌하면 시스템 설정에서 AirPlay 수신 모드를 끈다.
 - [ ] **Step 2: 도구 작성.** 지역 안에서 고정 seed로 N쌍을 뽑아 성공 수, 우리만 실패한 수, 거리 비율(우리 ÷ OSRM)의 중앙값, 우리 엔진의 평균·최대 계산 시간, 비율이 0.77~1.3을 벗어난 상위 10건의 좌표를 출력한다.
 - [ ] **Step 3: 실행.** `docker compose run --rm --build -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_check 50` → 차이가 큰 경로를 지도와 로드뷰로 보고, 우리 쪽 오류면 테스트를 추가한 뒤 고친다.
-- [ ] **Step 4: 커밋.** `feat(#이슈번호): 길찾기 엔진 비교 도구 추가`
+- [ ] **Step 4: 시간 확인.** 같은 경로의 예상 시간도 OSRM과 비교한다. OSRM에도 실시간 교통이 없으므로 참고값이다. OSM에는 빠진 신호등이 많아 보인다(서울역 → 종합운동장 약 15km에서 1개). 신호등 중복 제거보다 속도 비율 80%를 먼저 검토하고, 바꿀 값은 사용자가 고른다.
+- [ ] **Step 5: 커밋.** `feat(#이슈번호): 길찾기 엔진 비교 도구 추가`
 
 ### Task 4B: 앱에 네이버 지도 띄우기
 
@@ -211,7 +221,7 @@ createAnnouncer(thresholds = [300, 100])  // → (maneuver, metersLeft) => strin
 ```
 
 - [ ] **Step 1: 실패하는 서버 테스트.** `test_maneuvers`: 90도 우회전 → `right`, 좌회전 → `left`, 되돌아가기 → `uturn`, 휘어졌지만 갈림길이 없으면 안내 없음, 마지막은 `arrive`. `test_demo_is_off_by_default`: `NAV_DEMO`가 없으면 시연 주소가 없다. `test_demo_needs_driver_token`: 토큰이 없으면 401. `test_mock_trip_shape`: 모든 `stops`에 `stop_id`, `sequence`, `lat`, `lng`, `passengers`가 있다.
-- [ ] **Step 2: 구현.** 갈림길에서 꺾인 각도가 30도 미만이면 직진(안내 없음), 150도 이상이면 유턴. 목 데이터는 피그마를 따른다: B구역 3번 칸 `37.5154,127.0731`, 하차 순서 잠실새내역(민지) → 잠실역(윤서) → 석촌역(지호). 역 좌표는 `roads.osm` 위에서 도로에 붙는지 확인하고 넣는다. `ASSIGNED`, `state_version` 12.
+- [ ] **Step 2: 구현.** 갈림길에서 꺾인 각도가 30도 미만이면 직진(안내 없음), 150도 이상이면 유턴. 목 데이터는 피그마를 따른다: B구역 3번 칸 `37.5154,127.0731`, 하차 순서 잠실새내역(민지) → 잠실역(윤서) → 석촌역(지호). 잠실새내역은 길 남쪽 `37.5113,127.0863`, 잠실역은 송파대로 남쪽 방향 `37.5122,127.1007`을 쓴다(2026-12-24 결정). 나머지 역 좌표는 `roads.osm` 위에서 도로에 붙는지, 반대 차로에 붙어 유턴하지 않는지 확인하고 넣는다. `ASSIGNED`, `state_version` 12.
 - [ ] **Step 3: 실패하는 앱 테스트.** `apps/driver`에 승객 앱과 같은 방식의 `test` 스크립트를 추가한다.
   - 옆으로 10m 떨어진 점의 `offMeters`는 9~11이다.
   - 왕복 경로에서 `prevAlong`이 100이면 결과 `along`은 100~200이다.
@@ -255,7 +265,13 @@ createAnnouncer(thresholds = [300, 100])  // → (maneuver, metersLeft) => strin
 
 1. 이미 있는 `trips` 표(마이그레이션 0005)에 맞춰 도착·탑승·출발·하차·종료 API 만들기
 2. 기사용 경로 API 추가(팀 합의 먼저)
-3. 통제 도로와 실시간 속도 반영
+3. 실시간 속도 반영. 경로는 계속 자체 엔진이 계산하고 외부에서는 도로별 속도만 가져온다
+   1. 서울시 실시간 도로 소통 정보나 ITS 중 하나를 고른다. 제공 도로 범위, 갱신 주기, 호출 한도, 이용 조건을 먼저 확인한다
+   2. API의 도로 번호를 OSM 도로와 위치·방향으로 짝짓고, 잠실~강남에서 맞게 짝지은 비율을 잰다. 가장 어려운 부분이다
+   3. 속도를 주기적으로 받아 저장하고 경로와 배차 ETA에 똑같이 쓴다. 값이 없거나 오래됐으면 지금의 고정 비율을 쓴다
+   4. 바뀐 속도에서도 A*가 가장 빠른 길을 찾는지, 막히는 시간의 예상 시간이 실제와 가까워졌는지 확인한다
+   5. 쌓인 기록으로 요일·시간대별 속도를 만들어 먼 구간의 예상 시간에 쓴다
+   6. 통제 도로를 뺀다
 4. 지원 지역 넓히기. 메모리와 계산 시간을 다시 잰다
 5. 실제 GPS와 백그라운드 위치 연결(위치 전송은 B 담당)
 6. 일방통행·회전 금지 위반 0건과 동승 테스트를 통과한 뒤 실제 안내에 쓰기

@@ -51,6 +51,11 @@ async def connect_safe_number(request: Request, user: Driver, call_id: str, key:
     return ok(request, await shares.connect_safe_number(user, call_id, body.trip_id, key, await fingerprint(request)), "안심번호 연결을 완료했습니다.")
 
 
+@router.get("/driver/calls/{call_id}/location-shares")
+async def read_locations(request: Request, user: Driver, call_id: str):
+    return ok(request, await shares.read_locations(user, call_id), "승객 위치 조회를 완료했습니다.")
+
+
 @router.post("/customer/calls/{call_id}/location-shares", status_code=201)
 async def share_location(request: Request, user: Customer, call_id: str, body: LocationIn):
     return ok(request, await shares.share_location(user, call_id, body), "내 위치 보내기를 완료했습니다.")

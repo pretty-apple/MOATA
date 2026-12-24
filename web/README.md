@@ -1,6 +1,6 @@
 # 관리자 웹
 
-React + Vite. 지금은 운영자 로그인과 권한 보기까지 있다.
+React + Vite. 운영자 로그인과 권한, 기사·차량 심사, 기사·차량 검색과 이력, 운행 상세, 작업 이력이 있다. 메뉴는 `src/App.tsx`의 `MENUS`에 한 줄로 더한다.
 
 ```powershell
 cd web

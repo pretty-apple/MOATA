@@ -108,3 +108,12 @@ test('응답이 JSON이 아니어도 ApiError로 알린다', async () => {
   });
   await assert.rejects(api.request('GET', '/x', { auth: false }), (e: ApiError) => e.status === 502 && e.message.length > 0);
 });
+
+test('파일은 JSON으로 바꾸지 않고 형식도 직접 적지 않는다', async () => {
+  const { api, state } = setup(async () => json(200, tokens(2)), tokens(2));
+  await api.load();
+  const body = new FormData();
+  await api.request('POST', '/files', { body });
+  assert.equal(state.sent[0].init.body, body);
+  assert.equal((state.sent[0].init.headers as Record<string, string>)['Content-Type'], undefined);
+});

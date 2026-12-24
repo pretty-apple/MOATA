@@ -1,0 +1,46 @@
+import { ApiError } from '@moata/shared';
+import { getDocumentAsync } from 'expo-document-picker';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { Platform } from 'react-native';
+
+import { api } from '../auth/api';
+import type { Application, Kind, Vehicle } from './documents';
+
+export type Registration = Vehicle & { registration_id: string; valid_from: string; pending_application_id: string | null };
+export type Uploaded = { document_id: string; name: string };
+type State = { application: Application | null; vehicle: Registration | null };
+
+const MAX_BYTES = 10 * 1024 * 1024;
+
+export function useApplication() {
+  const [state, setState] = useState<State | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      const [application, vehicle] = await Promise.all([
+        api.request<Application | null>('GET', '/driver/applications/current'),
+        api.request<Registration | null>('GET', '/driver/vehicle-registrations/current'),
+      ]);
+      setState({ application, vehicle });
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.');
+    }
+  }, []);
+  useFocusEffect(useCallback(() => void load(), [load]));
+  return { state, error, load };
+}
+
+export async function pickAndUpload(kind: Kind): Promise<Uploaded | null> {
+  const picked = await getDocumentAsync({ type: ['image/jpeg', 'image/png', 'application/pdf'] });
+  if (picked.canceled) return null;
+  const { uri, name, mimeType, size, file } = picked.assets[0];
+  if (size && size > MAX_BYTES) throw new ApiError(413, 'FILE_TOO_LARGE', '10MB보다 작은 파일을 골라 주세요.');
+  const body = new FormData();
+  body.append('kind', kind);
+  if (Platform.OS === 'web' && file) body.append('file', file, name);
+  else body.append('file', { uri, name, type: mimeType ?? 'application/octet-stream' } as never);
+  const { document_id } = await api.request<{ document_id: string }>('POST', '/driver/documents', { body });
+  return { document_id, name };
+}

@@ -1,0 +1,62 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Request
+
+from backoffice import service
+from backoffice.schemas import AuditQuery, DriverQuery, Page, PathId, PeriodQuery, RegistrationQuery
+from core.http import ok
+from core.permissions import allowed
+
+router = APIRouter(prefix="/api/v1/admin")
+DriverReader = Annotated[str, Depends(allowed("DRIVER_READ"))]
+AUDIT, DRIVER, CASE, TRIP = ([Depends(allowed(name))] for name in ("AUDIT_READ", "DRIVER_READ", "CASE_READ", "TRIP_READ"))
+
+
+@router.get("/audit-logs", dependencies=AUDIT)
+async def read_audit_logs(request: Request, query: Annotated[AuditQuery, Query()]):
+    return ok(request, await service.read_audit_logs(query), "작업 이력 목록 조회를 완료했습니다.")
+
+
+@router.get("/audit-logs/{audit_id}", dependencies=AUDIT)
+async def read_audit_log(request: Request, audit_id: PathId):
+    return ok(request, await service.read_audit_log(audit_id), "작업 이력 상세 조회를 완료했습니다.")
+
+
+@router.get("/drivers", dependencies=DRIVER)
+async def read_drivers(request: Request, query: Annotated[DriverQuery, Query()]):
+    return ok(request, await service.read_drivers(query), "기사·차량 검색을 완료했습니다.")
+
+
+@router.get("/drivers/{driver_id}")
+async def read_driver(request: Request, operator_id: DriverReader, driver_id: PathId):
+    return ok(request, await service.read_driver(operator_id, driver_id), "기사 상세 조회를 완료했습니다.")
+
+
+@router.get("/drivers/{driver_id}/applications", dependencies=DRIVER)
+async def read_applications(request: Request, driver_id: PathId, query: Annotated[Page, Query()]):
+    return ok(request, await service.read_applications(driver_id, query), "기사 심사 이력 조회를 완료했습니다.")
+
+
+@router.get("/drivers/{driver_id}/calls", dependencies=DRIVER)
+async def read_calls(request: Request, driver_id: PathId, query: Annotated[PeriodQuery, Query()]):
+    return ok(request, await service.read_calls(driver_id, query), "기사 호출 응답 이력 조회를 완료했습니다.")
+
+
+@router.get("/drivers/{driver_id}/cases", dependencies=CASE)
+async def read_cases(request: Request, driver_id: PathId, query: Annotated[PeriodQuery, Query()]):
+    return ok(request, await service.read_cases(driver_id, query), "기사 신고 이력 조회를 완료했습니다.")
+
+
+@router.get("/drivers/{driver_id}/trips", dependencies=DRIVER)
+async def read_trips(request: Request, driver_id: PathId, query: Annotated[PeriodQuery, Query()]):
+    return ok(request, await service.read_trips(driver_id, query), "기사 운행 이력 조회를 완료했습니다.")
+
+
+@router.get("/drivers/{driver_id}/vehicle-registrations", dependencies=DRIVER)
+async def read_registrations(request: Request, driver_id: PathId, query: Annotated[RegistrationQuery, Query()]):
+    return ok(request, await service.read_registrations(driver_id, query), "차량 등록 이력 조회를 완료했습니다.")
+
+
+@router.get("/trips/{trip_id}", dependencies=TRIP)
+async def read_trip(request: Request, trip_id: PathId):
+    return ok(request, await service.read_trip(trip_id), "운행 상세 조회를 완료했습니다.")

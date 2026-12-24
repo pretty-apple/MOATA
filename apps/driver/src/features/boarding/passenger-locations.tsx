@@ -9,22 +9,23 @@ type Shared = { location_share_id: string; participant_id: string; lat: number; 
 
 export function PassengerLocations({ callId, participantIds }: { callId: string; participantIds: string[] }) {
   const [items, setItems] = useState<Shared[]>([]);
+  const loading = useTask();
   const opening = useTask();
+  const load = () =>
+    loading.run(async () => {
+      try {
+        setItems((await api.request<{ items: Shared[] }>('GET', `/driver/calls/${callId}/location-shares`)).items);
+      } catch (e) {
+        if (e instanceof ApiError && [403, 404].includes(e.status)) setItems([]);
+        throw e;
+      }
+    });
 
   useFocusEffect(
     useCallback(() => {
-      let current = true;
-      const load = () =>
-        api.request<{ items: Shared[] }>('GET', `/driver/calls/${callId}/location-shares`).then(
-          (found) => current && setItems(found.items),
-          (e) => current && e instanceof ApiError && [403, 404].includes(e.status) && setItems([]),
-        );
       void load();
       const timer = setInterval(load, 5000);
-      return () => {
-        current = false;
-        clearInterval(timer);
-      };
+      return () => clearInterval(timer);
     }, [callId]),
   );
 
@@ -32,7 +33,7 @@ export function PassengerLocations({ callId, participantIds }: { callId: string;
     <>
       {items.map((one) => (
         <Fragment key={one.participant_id}>
-          <Note title={`승객 ${participantIds.indexOf(one.participant_id) + 1} 위치 · ${new Date(one.shared_at).toLocaleTimeString('ko-KR', { timeStyle: 'short' })}`}>
+          <Note title={`${participantIds.includes(one.participant_id) ? `승객 ${participantIds.indexOf(one.participant_id) + 1}` : '승객'} 위치 · ${new Date(one.shared_at).toLocaleTimeString('ko-KR', { timeStyle: 'short' })}`}>
             {`${one.note ? `${one.note}\n` : ''}배정된 승차 지점과 시각은 그대로예요.`}
           </Note>
           <Button
@@ -41,7 +42,7 @@ export function PassengerLocations({ callId, participantIds }: { callId: string;
           />
         </Fragment>
       ))}
-      <Failure>{opening.error}</Failure>
+      <Failure>{opening.error || (items.length ? loading.error : '')}</Failure>
     </>
   );
 }

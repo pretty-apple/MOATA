@@ -16,7 +16,7 @@
 |---|---|---|
 | 1일차 | 도로망, 일방통행, 다익스트라 | 우리 엔진으로 잠실 → 강남역 경로가 나온다 |
 | 2일차 | 회전 금지, A*, B용 함수 2개, OSRM과 1차 비교, 앱에 네이버 지도 띄우기 | B의 예시 입력에 답하고, 아이폰과 안드로이드에서 빈 지도가 뜬다 |
-| 3일차 | 회전 안내, D07·D10 화면, 모의 주행, 음성 | 석촌역까지 안내가 끊기지 않는다 |
+| 3일차 | 회전 안내, D07·D10 화면, 모의 주행, 음성, 실제 GPS(앱을 켜 둔 상태) | 석촌역까지 안내가 끊기지 않고, 실제 휴대폰 위치가 지도에 따라온다 |
 | 4일차 | 재탐색, 2차 비교, OSRM을 끈 전체 확인 | OSRM 없이 시연이 끝까지 돌아간다 |
 
 **늦어지면 빼는 순서:** 음성(글자만 표시) → A*(다익스트라로 유지) → 비교 200건(50건으로). 회전 금지, 재탐색, OSRM을 끈 확인은 빼지 않는다.
@@ -26,7 +26,7 @@
 ### 이번 4일에 하지 않는 것
 
 - 지원 지역 밖 경로: `NO_ROUTE`로 답한다. 지역은 파일만 바꿔 넓힌다.
-- 실제 GPS 주행과 백그라운드 위치, 탑승·하차·종료 API와 DB, 실시간 교통·통제 도로, AWS 배포(도로 파일이 없으므로 `ERROR`로 답한다)
+- 백그라운드 위치, 탑승·하차·종료 API와 DB, 실시간 교통·통제 도로, AWS 배포(도로 파일이 없으므로 `ERROR`로 답한다)
 - 실제 도로 주행 안내: 동승 테스트 전에는 운전에 쓰지 않는다.
 
 ### 시작 전에 확인할 것
@@ -125,7 +125,7 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
   - `motorway`와 `junction=roundabout`은 `oneway=no`가 없으면 일방통행으로 본다. 바로 되돌아가기는 막다른 길에서만 허용한다.
   - 양쪽 차로가 나뉜 큰길(tertiary 이상)에서 60m 안에 150도 이상 돌아 반대 차로로 가면 교차로 유턴으로 보고 60초 벌점을 준다. 예상 시간에는 더하지 않는다. 지도에 따로 그려진 유턴 연결로(`_link`)와 한 도로가 그대로 굽은 곳은 벌점이 없다. (2026-12-24 결정)
   - 안쪽 길(`service`)은 목적지가 있는 단지만 들어간다. 경로가 없을 때만 단지에 들어갈 때마다 60초 벌점을 주고 다시 찾는다. 벌점은 예상 시간에 더하지 않는다.
-  - `heading`과 90도 넘게 다른 도로는 출발 후보에서 뺀다. 남는 도로가 없으면 `heading`을 무시한다.
+  - `heading`을 알면 50m 안에서 방향 차이가 90도 이하인 도로에 붙인다. 그런 도로가 없으면 `heading`을 무시한다. (2026-12-25 결정)
   - 첫 도로와 마지막 도로는 지나는 비율만큼만 계산한다. `deadline`을 넘으면 `TimeoutError`를 낸다.
 - [ ] **Step 5: 확인.** 실제 `roads.osm`에서 `(37.5154, 127.0731)` → `(37.4979, 127.0276)`의 경로와 걸린 시간을 출력한다.
 - [ ] **Step 6: 커밋.** `feat(#이슈번호): OSM 도로망과 길찾기 엔진 추가`
@@ -142,15 +142,24 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
 - [x] **Step 2: 확인.** 역주행, 끊긴 길, 주차장·아파트 단지 가로지르기, 이상하게 먼 우회를 찾아 사용자에게 보고한다.
 - [x] **Step 3: 고치기.** 엔진 오류는 실패하는 테스트를 먼저 추가하고 고친다. OSM 데이터 오류는 기록만 한다.
 
-### Task 2: 회전 금지, A*, 여러 기사 ETA
+### Task 2: 회전 금지, A*, 경유지 연결
 
 **Files:** Modify `graph.py`, `engine.py`, `test_nav_engine.py`.
 
-**Interfaces — Produces:** `times_to(graph, origins: list[tuple[LatLng, int | None]], destination: LatLng, deadline=None) -> list[tuple[float, float] | None]` (좌표와 방향 → 미터, 초). 승차장에서 거꾸로 한 번만 탐색해 모든 기사를 계산한다.
+**사용자 결정 (2026-12-24):** 기사 ETA는 기사마다 `find_path`를 실행한다. 여러 도로에 걸친 회전 금지도 지금 넣는다. 110km/h를 넘는 `maxspeed`는 무시한다. A*를 넣는다. 경유지에서는 오던 방향으로 계속 간다. 시간대별 회전 금지는 항상 금지로 본다.
 
-- [ ] **Step 1: 실패하는 테스트.** `test_no_left_turn`: 금지된 좌회전 대신 돌아간다. `test_only_straight_on`: 직진만 남는다. `test_astar_matches_dijkstra`: 모든 도로 쌍에서 초가 같다. `test_times_to_matches_find_path`: 기사별 값이 `find_path`와 같고, 갈 수 없는 기사만 `None`이다.
-- [ ] **Step 2: 실패 확인 후 구현.** `no_*`는 그 이동만 빼고 `only_*`는 지정 도로만 남긴다. A* 예상 시간은 "직선거리 ÷ 도로망 최고 속도"다. 이번 시연은 `via`가 노드인 회전 제한만 지킨다. `via`가 도로인 제한은 개수만 로그에 남기며, 시연 경로가 어길 수 있다. 기사 안내에 쓰기 전에 후속 작업으로 구현하고 검증한다.
-- [ ] **Step 3: 통과 확인 후 커밋.** `feat(#이슈번호): 회전 금지와 A* 적용`
+**Interfaces — Produces:** `find_path`가 앞 구간의 끝 상태를 받아 이어서 출발할 수 있고, `Path`가 자기 끝 상태를 준다. 끝 상태는 마지막 도로, 그 도로에서의 위치, 탐색 상태(유턴·회전 금지를 지나는 중인지)다. `Path.end`(`RoadEnd`)를 다음 `find_path`의 `origin`에 그대로 넣는다.
+
+- [x] **Step 1: 실패하는 테스트.**
+  - `test_no_left_turn`: 금지된 좌회전 대신 돌아간다. `test_only_straight_on`: 직진만 남는다.
+  - `test_restriction_across_roads`: `via`가 도로인 `no_*`와 `only_*`를 지킨다. 같은 `via` 도로라도 다른 도로에서 들어온 차는 막지 않는다.
+  - `test_restriction_does_not_open_uturn`: 회전 금지로 나갈 길이 없어져도 되돌아가기가 새로 생기지 않는다.
+  - `test_conditional_restriction_always_applies`: `restriction:conditional`은 시간과 관계없이 금지다.
+  - `test_bad_maxspeed`: `maxspeed=200`인 `residential`은 30km/h에 80%를 곱한 속도다.
+  - `test_astar_matches_dijkstra`: 모든 도로 쌍에서 초가 같다. 도착 좌표가 도로에서 떨어진 경우, 유턴 벌점, 내부 도로 벌점을 포함한다.
+  - `test_continues_from_waypoint`: 경유지 뒤에도 같은 도로를 같은 방향으로 이어 가고, 경유지를 끼고 금지된 회전이나 벌점 없는 유턴을 하지 않는다.
+- [x] **Step 2: 실패 확인 후 구현.** 순서는 도로 연결 → 회전 금지 → `prev_edges`, 유턴 상태, `main`·`leads_in`·`leads_out`이다. `via`가 도로인 금지는 기존 `turn_states` 방식을 활용한다. `from`·`via`·`to` 중 하나라도 없는 관계(4,418개 중 539개, 이 중 `via` 없음 152개)는 적용할 수 없으므로 개수만 로그에 남긴다. A* 예상 시간은 "도로에 맞춘 도착점까지의 직선거리 ÷ 도로망 최고 속도"다.
+- [x] **Step 3: 확인 후 커밋.** Task 1B의 경로 10개를 다시 보고 전후 차이를 적는다. `feat(#이슈번호): 회전 금지와 A* 적용`
 
 ### Task 3: B용 함수
 
@@ -173,7 +182,10 @@ async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut
   - `test_failures`: 지역 밖 → `NO_ROUTE`, `TimeoutError` → `TIMEOUT`, 도로 파일 없음 → `ERROR`. 모두 거리가 `None`이다.
   - `test_eta`: 13:04:02Z 출발, 638초 → `"2026-12-24T13:14:40Z"`.
   - `test_one_driver_fails`: 상태가 `["OK", "NO_ROUTE"]`이고 순서가 유지된다.
-- [ ] **Step 2: 실패 확인 후 구현.** 도로망은 처음 쓸 때 한 번만 읽는다. 계산은 `asyncio.to_thread`로 돌려 다른 요청을 막지 않는다. 경유지에 도착한 방향을 다음 구간의 출발 방향으로 쓴다.
+  - `test_eta_matches_route`: 기사별 거리와 시간이 같은 좌표·방향의 `calculate_route`와 같다.
+  - `test_eta_time_limit`: 제한 시간이 끝나면 먼저 계산한 가까운 기사는 `OK`, 남은 기사는 `TIMEOUT`이고 결과는 입력 순서다.
+- [ ] **Step 2: 실패 확인 후 구현.** 도로망은 처음 쓸 때 한 번만 읽는다. 계산은 `asyncio.to_thread`로 돌려 다른 요청을 막지 않는다. 경유지에서는 앞 구간의 끝 상태를 넘겨 이어 간다. ETA는 승차장과 직선거리가 가까운 기사부터 계산하고 30명이 3초를 함께 쓴다.
+- [ ] **Step 2B: 성능 확인.** 실제 `roads.osm`과 `api` 컨테이너에서 승차장 5km·10km 안의 기사 30명을 고정 seed로 뽑아 각각 3번 잰다. 첫 도로망 읽기 시간은 따로 적는다. 목표는 3초 이내이며 이 Mac에서 컨테이너 없이 잰 값은 10km에 약 2~2.6초(다익스트라)였다. 넘으면 임의로 바꾸지 말고 사용자에게 보고한다. 다음 후보는 후보 반경·인원 줄이기(B와 합의), 승차장에서 거꾸로 한 번 계산하기 순서다.
 - [ ] **Step 3: 통과 확인 후 커밋.** `feat(#이슈번호): 경로와 기사 도착 시간 함수 추가`. B에게 위치와 형식을 알린다.
 
 ### Task 4: OSRM과 1차 비교
@@ -192,9 +204,9 @@ async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut
 
 **Files:** Modify `apps/driver/package.json`, 앱 설정(`app.json` 또는 `app.config.ts`), `apps/package-lock.json`. Create `apps/driver/src/features/navigation/map.tsx`.
 
-- [ ] **Step 1: 도구 준비.** 2026-12-24에 iOS 26.4.1 시뮬레이터와 CocoaPods 1.17.0을 설치했다. 남은 것은 Android다. SDK와 에뮬레이터 폴더는 있지만 빌드해 보지 않았다. README는 JDK 17을 요구하고 지금은 21이므로 빌드가 실패하면 17을 쓴다.
-- [ ] **Step 2: 키.** 네이버 클라우드에서 Maps 앱을 만들고 `Dynamic Map`만 선택한 뒤 iOS·Android 앱 ID에 `com.moata.driver`를 등록한다. 키는 사용자가 `.env`에 넣는다.
-- [ ] **Step 3: 라이브러리.** `apps/driver`에서 `npx expo install @mj-studio/react-native-naver-map expo-speech`. 설정은 라이브러리 공식 문서를 보고 따른다. React Native 0.88.2와 맞는지는 아직 확인하지 않았으므로 빌드로 확인한다.
+- [x] **Step 1: 도구 준비.** iOS 26.4.1 시뮬레이터, CocoaPods 1.17.0, JDK 17, Android 에뮬레이터가 있다. 기본 Java는 21이므로 Android 빌드 때만 `JAVA_HOME=$(/usr/libexec/java_home -v 17)`을 쓴다. 두 플랫폼 모두 아직 빌드해 보지 않았다.
+- [ ] **Step 2: 키.** 루트 `.env`에 들어 있다(2026-12-24 확인). Expo는 루트 `.env`를 읽지 않으므로 `NAVER_MAPS_CLIENT_ID`만 git에서 제외되는 `apps/driver/.env.local`로 옮긴다. Secret은 앱에 넣지 않는다. 콘솔에서 `Dynamic Map`과 앱 ID `com.moata.driver`(iOS·Android)를 확인한다.
+- [ ] **Step 3: 라이브러리.** `apps/driver`에서 `npx expo install @mj-studio/react-native-naver-map expo-speech`. 설정은 라이브러리 공식 문서를 보고 따른다. 라이브러리 2.11.1은 React Native 0.85.1로 개발됐고 우리 앱은 0.88.2다. 맞는지는 아직 확인하지 않았으므로 빌드로 확인한다.
 - [ ] **Step 4: 확인.** `npm run ios`, `npm run android`에서 잠실이 가운데인 지도가 보인다. `apps`에서 `npm run typecheck`가 통과한다.
 - [ ] **Step 5: 커밋.** `feat(#이슈번호): 기사 앱에 네이버 지도 추가`
 
@@ -235,6 +247,18 @@ createAnnouncer(thresholds = [300, 100])  // → (maneuver, metersLeft) => strin
   - 경로를 못 받으면 "경로를 찾지 못했어요"와 `다시 시도`를 보인다.
 - [ ] **Step 6: 확인 후 커밋.** 한 플랫폼에서 석촌역까지 진행하고, 다른 플랫폼에서도 화면이 뜨는지 본다. `feat(#이슈번호): 기사 앱 길 안내 화면 추가`
 
+### Task 5B: 실제 GPS 연결
+
+Task 5가 끝난 뒤 한다. 앱을 켜 둔 상태만 다룬다. 서버로 위치를 보내는 것은 B 담당이라 넣지 않는다.
+
+**Files:** Modify `apps/driver/package.json`, `apps/driver/app.json`, `apps/package-lock.json`, `trip/[id].tsx`.
+
+- [ ] **Step 1: 설치.** `apps/driver`에서 `npx expo install expo-location`. `app.json`에 플러그인과 위치 권한 문구를 넣고 iOS와 Android 앱을 다시 빌드한다.
+- [ ] **Step 2: 연결.** 길 안내를 시작할 때 권한을 묻고, 받은 위치를 모의 주행과 같은 처리에 넘긴다. 정확도가 50m보다 나쁜 위치는 버린다. 화면을 나가면 위치 받기를 멈춘다. 모의 주행은 개발용으로 남긴다.
+- [ ] **Step 3: 권한 거부.** 권한이 없거나 위치를 못 받을 때의 화면은 피그마에 있는지 먼저 보고, 없으면 사용자에게 묻는다.
+- [ ] **Step 4: 확인.** 실제 휴대폰을 들고 걸으며 차량 표시와 남은 거리가 따라오는지 본다. 운전하면서 확인하지 않는다. 아이폰 실물에는 Xcode에 Apple ID로 로그인해 앱 서명을 해야 설치할 수 있다.
+- [ ] **Step 5: 커밋.** `feat(#이슈번호): 길 안내에 실제 GPS 연결`
+
 ---
 
 ## 4일차
@@ -273,5 +297,5 @@ createAnnouncer(thresholds = [300, 100])  // → (maneuver, metersLeft) => strin
    5. 쌓인 기록으로 요일·시간대별 속도를 만들어 먼 구간의 예상 시간에 쓴다
    6. 통제 도로를 뺀다
 4. 지원 지역 넓히기. 메모리와 계산 시간을 다시 잰다
-5. 실제 GPS와 백그라운드 위치 연결(위치 전송은 B 담당)
+5. 백그라운드 위치 연결(위치 전송은 B 담당)
 6. 일방통행·회전 금지 위반 0건과 동승 테스트를 통과한 뒤 실제 안내에 쓰기

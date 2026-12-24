@@ -3,7 +3,6 @@ import asyncio
 import json
 import os
 import uuid
-from pathlib import Path
 
 import psycopg
 import pytest
@@ -14,24 +13,6 @@ from core.outbox import add_event, publish_pending
 from core.redis import STREAM_EVENTS
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
-
-
-@pytest.fixture(scope="module")
-def url():
-    from alembic import command
-    from alembic.config import Config
-    base = os.environ["DATABASE_URL"]
-    name = f"test_{uuid.uuid4().hex[:8]}"
-    with psycopg.connect(base, autocommit=True) as conn:
-        conn.execute(f"create database {name}")
-    os.environ["DATABASE_URL"] = base.rsplit("/", 1)[0] + "/" + name
-    try:
-        command.upgrade(Config(str(Path(__file__).parents[1] / "alembic.ini")), "head")
-        yield os.environ["DATABASE_URL"]
-    finally:
-        os.environ["DATABASE_URL"] = base
-        with psycopg.connect(base, autocommit=True) as conn:
-            conn.execute(f"drop database {name} with (force)")
 
 
 class FakeRedis:

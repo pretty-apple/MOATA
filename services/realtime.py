@@ -4,28 +4,66 @@
 shortcut: 지금은 모든 이벤트를 모든 앱에 보낸다. 앱이 붙으면 사용자·조별로 나눠 보낸다.
 """
 import asyncio
+import logging
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 
 from core import metrics
-from core.auth import read_access_token
+from core.auth import check_session, read_token
+from core.db import db
 from core.http import ApiError, utc_z
-from core.redis import EVENTS, get_redis
+from core.redis import EVENTS, REVOKED, get_redis
 
 AUTH_SECONDS = 5
+RETRY_SECONDS = 1
+
+log = logging.getLogger("uvicorn.error")
 
 clients: set[WebSocket] = set()
-streams: set[WebSocket] = set()  # /api/v1 연결 (토큰 확인을 통과한 것만)
+streams: dict[WebSocket, str] = {}
 relay_task: asyncio.Task | None = None
+subscribed = False
+
+
+async def close_session(session_id: str):
+    for ws in [ws for ws, sid in streams.items() if sid == session_id]:
+        streams.pop(ws, None)
+        try:
+            await ws.close(code=4401)
+        except Exception:
+            pass
 
 
 async def relay():
+    global subscribed
+    while True:
+        try:
+            await _relay()
+        except Exception:
+            log.exception("Redis 구독이 끊겨 다시 연결함")
+        subscribed = False
+        for ws in list(streams):
+            streams.pop(ws, None)
+            try:
+                await ws.close(code=1012)
+            except Exception:
+                pass
+        await asyncio.sleep(RETRY_SECONDS)
+
+
+async def _relay():
+    global subscribed
     async with get_redis().pubsub() as ps:
-        await ps.subscribe(EVENTS)
+        await ps.subscribe(EVENTS, REVOKED)
+        subscribed = True
         async for msg in ps.listen():
             if msg["type"] != "message":
+                continue
+            if msg["channel"] == REVOKED:
+                await close_session(msg["data"])
                 continue
             for ws in list(clients):
                 try:
@@ -38,6 +76,7 @@ async def relay():
 @asynccontextmanager
 async def lifespan(app):
     global relay_task
+    await db.open()
     relay_task = asyncio.create_task(relay())
     yield
     relay_task.cancel()
@@ -47,6 +86,7 @@ async def lifespan(app):
             await ws.close(code=1012)
         except Exception:
             pass
+    await db.close()
 
 
 app = FastAPI(title="nmm realtime", lifespan=lifespan)
@@ -56,7 +96,7 @@ metrics.ws_connections.set_function(lambda: len(clients) + len(streams))
 
 @app.get("/ws-health")  # ALB가 /ws* 만 realtime으로 보낸다
 async def health():
-    if relay_task is None or relay_task.done():
+    if relay_task is None or relay_task.done() or not subscribed:
         raise HTTPException(503, "Redis 구독이 끊겼어요")
     return {"ok": True, "clients": len(clients) + len(streams)}
 
@@ -83,22 +123,27 @@ async def stream(ws: WebSocket, app_name: str):
             first = await ws.receive_json()
         if first["type"] != "auth":
             raise ValueError("첫 메시지가 auth가 아님")
-        read_access_token(app_name, first["data"]["access_token"])
+        claims = read_token(app_name, first["data"]["access_token"])
     except WebSocketDisconnect:
         return
     except TimeoutError:
         return await ws.close(code=4408)
     except (ApiError, KeyError, TypeError, ValueError):
         return await ws.close(code=4401)
-    streams.add(ws)
+    streams[ws] = claims["sid"]
     try:
+        await check_session(app_name, claims["sub"], claims["sid"])
         await ws.send_json({"type": "auth.ok", "data": {"connection_id": f"conn_{uuid.uuid4().hex}", "server_time": utc_z()}})
-        while True:
-            await ws.receive_text()
-    except WebSocketDisconnect:
+        async with asyncio.timeout(claims["exp"] - datetime.now(timezone.utc).timestamp()):
+            while True:
+                await ws.receive_text()
+    except (ApiError, TimeoutError):
+        if ws in streams:
+            await ws.close(code=4401)
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
-        streams.discard(ws)
+        streams.pop(ws, None)
 
 
 @app.websocket("/api/v1/customer/stream")  # ALB가 이 두 주소를 realtime으로 보낸다

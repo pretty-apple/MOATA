@@ -23,7 +23,10 @@ services/
 │  ├─ db.py               ✅ DB 연결 풀
 │  ├─ metrics.py          ✅ 모니터링 지표
 │  ├─ http.py             ✅ 응답·오류 형식
-│  ├─ auth.py             ✅ 앱별 토큰 검사
+│  ├─ auth.py             ✅ 앱별 토큰과 세션 검사
+│  ├─ passwords.py        ✅ 비밀번호 저장·확인
+│  ├─ permissions.py      ✅ 운영자 역할별 권한
+│  ├─ audit.py            ✅ 운영자 작업 이력 저장
 │  ├─ idempotency.py      ✅ 중복 요청 방지
 │  └─ outbox.py           ✅ 놓치면 안 되는 이벤트 저장·발행
 │
@@ -37,7 +40,15 @@ services/
 ├─ prediction/            혼잡 예측
 │  └─ service.py          ✅ predict()
 │
-├─ auth/                  🔜 카카오 로그인
+├─ accounts/              계정과 로그인
+│  ├─ router.py           ✅ 승객·기사·운영자 주소
+│  ├─ schemas.py          ✅ 요청 형식
+│  ├─ customer.py         ✅ 승객 가입·로그인·내 정보·탈퇴
+│  ├─ driver.py           ✅ 기사 가입·로그인
+│  ├─ operator.py         ✅ 운영자 로그인
+│  ├─ sessions.py         ✅ 세션, 로그인 횟수 제한, 약관
+│  ├─ phone.py            ✅ 문자 인증 (SOLAPI)
+│  └─ kakao.py            ✅ 카카오 로그인
 ├─ dispatch/              🔜 기사 위치, 배차 수락
 ├─ fares/                 🔜 요금 분할
 ├─ places/                🔜 장소 검색, 길찾기
@@ -45,7 +56,7 @@ services/
 ├─ admin/                 🔜 백오피스 API
 │
 ├─ migrations/            ✅ Alembic
-├─ tools/                 ✅ simulator.py, loadtest.py
+├─ tools/                 ✅ simulator.py, loadtest.py, create_operator.py
 └─ tests/                 ✅ test_*.py
 ```
 

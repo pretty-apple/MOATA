@@ -4,7 +4,6 @@ import { useRouter } from 'expo-router';
 import { useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
 
-// 로그인 여부가 바뀌면 이 화면으로 돌아온다 (_layout.tsx). 홈(지도, 동승 신청)은 아직 없다. 만들 때 이 화면을 바꾼다
 export default function Home() {
   const router = useRouter();
   const { tokens } = useSession();

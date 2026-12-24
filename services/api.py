@@ -24,7 +24,6 @@ http.install(app)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
 app.include_router(rides_router)
 app.include_router(accounts_router)
-# 관리자 웹(web/). 파일은 이미지를 빌드할 때 들어온다. 이미지 밖에서 띄우면 폴더가 없으므로 시작할 때 검사하지 않는다
 app.mount("/admin", StaticFiles(directory="admin", html=True, check_dir=False))
 
 

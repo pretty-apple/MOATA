@@ -10,7 +10,6 @@ import { useSignup } from '../features/auth/signup';
 
 type Start = { authorize_url: string; state: string; redirect_uri: string };
 
-/** 카카오 로그인 창. 카카오가 돌아올 주소로 보내면 열지 않고 그 안의 값만 서버에 넘긴다. */
 export default function Kakao() {
   const router = useRouter();
   const { restart } = useSignup();
@@ -23,7 +22,7 @@ export default function Kakao() {
       answered.current = false;
       setStart(await api.request<Start>('GET', '/customer/auth/kakao/start', { auth: false }));
     });
-  useEffect(() => void begin(), []); // 화면을 열 때 한 번
+  useEffect(() => void begin(), []);
 
   const fail = () =>
     run(async () => {
@@ -53,14 +52,14 @@ export default function Kakao() {
         source={{ uri: start.authorize_url }}
         onError={() => answered.current || fail()}
         onHttpError={({ nativeEvent }) => nativeEvent.statusCode < 500 || answered.current || fail()}
-        incognito // 다른 사람이 쓴 카카오 로그인이 남지 않게 한다
+        incognito
         onShouldStartLoadWithRequest={({ url }) => {
           if (url.split('?')[0] !== start.redirect_uri) return true;
           if (!answered.current) {
             answered.current = true;
             const query = url.split('?')[1]?.split('#')[0] ?? '';
             if (query.split('&').includes(`state=${start.state}`)) finish(query);
-            else fail(); // 내가 시작한 로그인의 답이 아니다
+            else fail();
           }
           return false;
         }}

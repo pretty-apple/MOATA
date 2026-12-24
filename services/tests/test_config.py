@@ -32,5 +32,5 @@ def test_routes_have_prefix():
     api_paths = set(api.app.openapi()["paths"])
     assert {"/api/health", "/api/requests", "/api/groups/{gid}/confirm"} <= api_paths
     assert "/requests" not in api_paths
-    assert "/admin" in {getattr(r, "path", None) for r in api.app.routes}  # 관리자 웹(web/)
+    assert "/admin" in {getattr(r, "path", None) for r in api.app.routes}
     assert {"/ws", "/ws-health"} <= {r.path for r in realtime.app.routes}

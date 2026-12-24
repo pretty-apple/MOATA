@@ -7,7 +7,6 @@ import { digits, phoneInput } from './format';
 
 type Sent = { id: string; phone: string; expiresAt: number; resendAt: number };
 
-/** 문자 인증. check()는 번호와 증표를 주고, 이미 확인한 번호면 다시 묻지 않는다. */
 export function usePhoneCheck(purpose: 'SIGNUP' | 'PHONE_CHANGE', initialPhone = '') {
   const [phone, setPhone] = useState(phoneInput(initialPhone));
   const [code, setCode] = useState('');
@@ -33,7 +32,6 @@ export function usePhoneCheck(purpose: 'SIGNUP' | 'PHONE_CHANGE', initialPhone =
       setSent({ id: data.verification_id, phone: number, expiresAt: Date.now() + data.expires_in_seconds * 1000, resendAt: Date.now() + data.resend_after_seconds * 1000 });
     });
 
-  /** use가 증표를 거절하면(시간이 지났거나 이미 씀) 버리고 다시 인증하게 한다. */
   async function check<T>(use: (proof: { phone: string; proof: string }) => Promise<T>): Promise<T> {
     if (!proved.current) {
       const { proof } = await api.request<{ proof: string }>('POST', `/customer/phone-verifications/${sent!.id}/verify`, { auth: false, body: { code } });
@@ -54,7 +52,7 @@ export function usePhoneCheck(purpose: 'SIGNUP' | 'PHONE_CHANGE', initialPhone =
   function changePhone(text: string) {
     setPhone(phoneInput(text));
     proved.current = null;
-    setSent(null); // 번호를 바꾸면 이전 번호로 받은 인증번호는 쓸 수 없다
+    setSent(null);
     setCode('');
   }
 
@@ -87,7 +85,6 @@ export function PhoneFields({ form }: { form: ReturnType<typeof usePhoneCheck> }
                 <Text style={styles.digit}>{form.code[i] ?? ''}</Text>
               </View>
             ))}
-            {/* 문자 자동 채우기가 되도록 칸 6개 위에 투명한 입력란 하나를 얹는다 */}
             <TextInput
               accessibilityLabel="인증번호 6자리" value={form.code} onChangeText={(text) => form.setCode(digits(text).slice(0, 6))}
               keyboardType="number-pad" autoComplete="sms-otp" textContentType="oneTimeCode" autoFocus caretHidden style={styles.code}

@@ -4,7 +4,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 export const color = { ink: '#122440', sub: '#62728a', line: '#dbe3ee', ok: '#007d5a', bad: '#c9384b' };
 
-/** 앱마다 다른 색. 승객은 파랑, 기사는 초록이다. */
 export const Theme = createContext({ primary: '#205ff5', tint: '#edf4ff', field: '#ffffff', fieldLine: color.line });
 
 type ScreenProps = { label?: string; title?: string; subtitle?: string; onBack?: () => void; progress?: number; footer?: ReactNode; children?: ReactNode };
@@ -114,7 +113,6 @@ export function Note({ title, children }: { title: string; children?: string }) 
   );
 }
 
-/** 실패한 까닭. 빈 글자면 아무것도 보이지 않는다. */
 export function Failure({ children }: { children: string }) {
   return children ? <Text role="alert" style={styles.failure}>{children}</Text> : null;
 }

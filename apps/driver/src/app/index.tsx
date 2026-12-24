@@ -3,7 +3,6 @@ import { Button, Failure, Note, Screen, useTask } from '@moata/shared';
 import { api, useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
 
-// 로그인 여부가 바뀌면 이 화면으로 돌아온다 (_layout.tsx). 자격·차량 등록과 영업 화면은 아직 없다. 만들 때 이 화면을 바꾼다
 export default function Home() {
   const { tokens } = useSession();
   const { busy, error, run } = useTask();

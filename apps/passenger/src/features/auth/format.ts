@@ -10,7 +10,6 @@ export function birthInput(text: string): string {
   return [d.slice(0, 4), d.slice(4, 6), d.slice(6)].filter(Boolean).join('. ');
 }
 
-/** 화면의 생년월일을 서버 형식(2001-03-15)으로 바꾼다. 없는 날짜나 앞으로 올 날짜면 null. */
 export function isoDate(text: string): string | null {
   const d = digits(text);
   const iso = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`;

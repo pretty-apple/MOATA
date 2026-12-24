@@ -29,7 +29,6 @@ export default function Phone() {
           update({ tokens, phone: proved.phone, password: '', confirm: '' });
           router.replace('/signup/done');
         } catch (e) {
-          // 카카오로 왔는데 이미 가입한 번호면 그 계정에 연결할 수 있다
           if (draft.kakaoTicket && e instanceof ApiError && e.code === 'PHONE_ALREADY_REGISTERED') return router.replace('/link');
           throw e;
         }

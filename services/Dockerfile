@@ -1,4 +1,3 @@
-# 저장소 맨 위에서 빌드한다: docker build -f services/Dockerfile .
 FROM node:22-slim AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./

@@ -22,7 +22,7 @@ export default function Link() {
       try {
         await api.request('POST', '/customer/auth/social-links', { accessToken, body: { kakao_ticket: draft.kakaoTicket, is_agreed: agreed } });
       } catch (e) {
-        await api.request('DELETE', '/customer/auth/sessions/current', { accessToken }).catch(() => {}); // 쓰지 않을 로그인을 남기지 않는다
+        await api.request('DELETE', '/customer/auth/sessions/current', { accessToken }).catch(() => {});
         throw e;
       }
       await api.setTokens(session);

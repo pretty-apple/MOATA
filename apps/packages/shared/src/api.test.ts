@@ -7,7 +7,6 @@ const json = (status: number, data: unknown, error: string | null = null) =>
   new Response(JSON.stringify({ status_code: status, message: '안내', data, error }), { status });
 const tokens = (n: number): Tokens => ({ access_token: `a${n}`, refresh_token: `r${n}` });
 
-/** 가짜 서버: access가 good이면 통과하고, 갱신은 refresh에 맡긴다. */
 function setup(refresh: (body: { refresh_token: string }) => Response | Promise<Response>, saved: Tokens | null = tokens(1)) {
   let release = () => {};
   const gate = new Promise<void>((done) => (release = done));
@@ -26,7 +25,7 @@ function setup(refresh: (body: { refresh_token: string }) => Response | Promise<
         return refresh(JSON.parse(String(init!.body)));
       }
       const auth = (init!.headers as Record<string, string>).Authorization;
-      if (String(url).endsWith('/slow')) await gate; // 답이 늦게 오는 요청
+      if (String(url).endsWith('/slow')) await gate;
       return auth === `Bearer ${state.good}` ? json(200, 'ok') : json(401, null, 'UNAUTHORIZED');
     },
   });
@@ -88,7 +87,7 @@ test('답을 기다리는 사이에 다른 계정으로 로그인하면 그 계�
   const { api, state } = setup(async () => json(200, tokens(2)));
   await api.load();
   const slow = api.request('POST', '/slow');
-  await api.setTokens(tokens(2)); // 다른 사람이 로그인했다
+  await api.setTokens(tokens(2));
   state.release();
   await assert.rejects(slow, (e: ApiError) => e.status === 401);
   assert.equal(state.sent.length, 1);

@@ -1,7 +1,6 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import type { Tokens } from '@moata/shared';
 
-/** 가입 단계 사이에 들고 다니는 값. 비밀번호가 있어서 메모리에만 두고, 화면 주소에도 넣지 않는다. */
 const EMPTY = {
   loginId: '',
   password: '',
@@ -12,7 +11,7 @@ const EMPTY = {
   phone: '',
   terms: { SERVICE: false, PRIVACY: false, LOCATION: false, MARKETING: false },
   kakaoTicket: null as string | null,
-  tokens: null as Tokens | null, // 가입 완료 화면을 본 뒤에 로그인한다
+  tokens: null as Tokens | null,
 };
 type Draft = typeof EMPTY;
 

@@ -9,8 +9,8 @@ const EXPIRED = '로그인이 끝났습니다. 다시 로그인해 주세요.'
 export default function App() {
   const [operator, setOperator] = useState<Operator | null>(null)
   const [loading, setLoading] = useState(hasToken)
-  const [error, setError] = useState('') // 로그인했는데 서버에 닿지 않을 때
-  const [notice, setNotice] = useState('') // 로그인 화면에 보일 안내
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
 
   const leave = useCallback((message: string) => {
     clearToken()
@@ -36,12 +36,10 @@ export default function App() {
     void load()
   }
 
-  // 새로 고침해도 로그인을 이어 간다
   useEffect(() => {
     if (hasToken()) void load()
   }, [load])
 
-  // 서버의 로그인이 끝나는 시각에 화면도 닫는다
   useEffect(() => {
     if (!operator) return
     const timer = setTimeout(() => leave(EXPIRED), new Date(operator.expires_at).getTime() - Date.now())

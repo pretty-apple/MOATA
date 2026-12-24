@@ -1,4 +1,3 @@
-/** 서버 호출과 운영자 로그인 상태. 토큰은 이 탭에만 두고, 8시간이 지나면 다시 로그인한다. */
 export type Operator = { operator_id: string; display_name: string; role: 'CUSTOMER_SUPPORT' | 'DRIVER_REVIEWER' | 'ADMIN'; permissions: string[]; expires_at: string }
 
 const KEY = 'moata-admin-token'

@@ -2,6 +2,7 @@ import { Button, Check, Failure, Field, Note, useTask } from '@moata/shared';
 import { useState } from 'react';
 
 import { api } from '../auth/api';
+import { SafeCall } from './safe-call';
 
 type Status = 'WAITING' | 'CHECKED_IN' | 'PIN_VERIFIED' | 'RECHECK' | 'BOARDED' | 'ALIGHTED' | 'NO_SHOW';
 type Result = { passengers: { participant_id: string; status: Status }[]; is_pin_checked?: boolean; is_representative_change_required?: boolean };
@@ -58,6 +59,7 @@ export function Passengers({ callId, tripId, participantIds }: { callId: string;
             title="고른 승객 탑승 확인" busy={busy} disabled={!chosen.length || (!pinChecked && pin.length !== 4)}
             onPress={() => send('boarding', { pin: pinChecked ? null : pin })}
           />
+          <SafeCall callId={callId} tripId={tripId} />
           <Check label="승객에게 연락해 봤어요" checked={contacted} onChange={setContacted} />
           {confirming ? (
             <>

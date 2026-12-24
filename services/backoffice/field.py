@@ -8,23 +8,23 @@ ZONES = """select z.zone_id, z.name, st_y(z.location::geometry), st_x(z.location
     (select jsonb_object_agg(f.horizon_min, jsonb_build_object('wait_seconds', round(f.wait_min * 60)::int,
        'remaining_capacity', round(f.capacity_left_est)::int, 'waiting_passenger_count', round(f.waiting_est)::int))
      from (select distinct on (horizon_min) * from forecasts where zone_id = z.zone_id and horizon_min in (5, 10)
-           and as_of > now() - interval '5 minutes' order by horizon_min, as_of desc) f)
-    from zones z left join lateral (select * from zone_metrics where zone_id = z.zone_id order by bucket_at desc limit 1) m on true
-    where z.event_venue_id = %s order by z.name, z.zone_id"""
+           and as_of > now() - interval '5 minutes' order by horizon_min, as_of desc) f), v.event_venue_id, v.name
+    from zones z join event_venues v using (event_venue_id) left join lateral (select * from zone_metrics where zone_id = z.zone_id order by bucket_at desc limit 1) m on true
+    where %s::text is null or event_venue_id = %s order by v.name, event_venue_id, z.name, z.zone_id"""
 TASK = "task_id, payment_id, kind, amount, status, requested_by_type, operator_id, queued_at, completed_at, fail_reason"
 
 
 def _zone(row: tuple) -> dict:
     forecast = row[10] or {}
-    return {"pickup_zone_id": row[0], "name": row[1], "lat": row[2], "lng": row[3], "is_closed": row[4] == "CLOSED",
+    return {"event_venue_id": row[11], "event_venue_name": row[12], "pickup_zone_id": row[0], "name": row[1], "lat": row[2], "lng": row[3], "is_closed": row[4] == "CLOSED",
             "waiting_passenger_count": row[5], "entering_vehicle_count": row[6],
             "free_bay_count": None if row[7] is None else max(row[9] - row[7], 0), "congestion_level": None, "wait_seconds": None,
             "forecast_5m": forecast.get("5"), "forecast_10m": forecast.get("10")}
 
 
-async def read_zones(event_venue_id: str) -> dict:
+async def read_zones(event_venue_id: str | None) -> dict:
     async with db.connection() as conn:
-        rows = await (await conn.execute(ZONES, (event_venue_id,))).fetchall()
+        rows = await (await conn.execute(ZONES, (event_venue_id, event_venue_id))).fetchall()
     measured = min((row[8] for row in rows if row[8]), default=None)
     return {"measured_at": measured and utc_z(measured), "zones": [_zone(row) for row in rows]}
 

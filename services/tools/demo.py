@@ -93,7 +93,7 @@ def create(conn: psycopg.Connection) -> dict:
             joined = add("trip_parties", trip_id=trip, accepted_proposal_id=proposal, call_id=call, pin_ref=pin_ref, current_rep_id=participants[0])
             for participant in participants:
                 add("trip_passengers", trip_party_id=joined, participant_id=participant, pickup_stop_id=stop, status=rider)
-            return {"proposal": proposal, "call_id": call, "trip_id": trip, "participant_ids": participants, "pin": boarding_pin(pin_ref)}
+            return {"proposal": proposal, "call_id": call, "trip_id": trip, "joined": joined, "participant_ids": participants, "pin": boarding_pin(pin_ref)}
 
         yesterday = now - timedelta(days=1)
         past = ride(yesterday, "COMPLETED", "ALIGHTED", duty_status="OFFLINE", offline_at=yesterday + timedelta(hours=1))
@@ -101,6 +101,20 @@ def create(conn: psycopg.Connection) -> dict:
         zone = add("zones", event_venue_id=add("event_venues", name="잠실종합운동장"), name="동문 승차장", location=POINT, status="OPEN", sign_text="동문 파란 안내판")
         add("reservations", bay_id=add("bays", zone_id=zone, bay_no="3", status="OPEN"), proposal_id=current.pop("proposal"), start_at=now,
             end_at=now + timedelta(hours=1), expires_at=now + timedelta(hours=1), seat_count=2, status="RESERVED")
+        add("zone_metrics", zone_id=zone, bucket_at=now - timedelta(minutes=1), waiting=12, inbound=4, occupied_bays=0, boarded=9)
+        for minutes, waiting in ((5, 10), (10, 7)):
+            add("forecasts", zone_id=zone, as_of=now, horizon_min=minutes, model_ver="demo", waiting_est=waiting, wait_min=waiting / 2, capacity_left_est=3)
+
+        def passenger(joined: str) -> str:
+            return conn.execute("select ride_id from trip_passengers where trip_party_id = %s and participant_id in"
+                                " (select participant_id from party_members where member_id = %s)", (joined, members[0])).fetchone()[0]
+        share_token = uuid.uuid4().hex
+        add("share_links", ride_id=passenger(current.pop("joined")), expires_at=now + timedelta(hours=3), scope=["MY_LOCATION", "VEHICLE"], link_ref=share_token)
+        order = add("orders", trip_party_id=past["joined"], policy_id=policy, base_fare=15000, final_fare=15000, status="BILLED", billed_at=yesterday)
+        share = add("order_shares", order_id=order, ride_id=passenger(past["joined"]), amount=7500, effective_amount=7500, basis="{}")
+        payment = add("payments", order_id=order, share_id=share, attempt_no=1, amount=7500, method="CARD", status="APPROVED", approved_at=yesterday,
+                      payment_type="INITIAL", idempotency_key=uuid.uuid4().hex)
+        add("payment_tasks", payment_id=payment, kind="REFUND", amount=7500, requested_by_type="CUSTOMER", reason="가짜 환불 요청", request_key=uuid.uuid4().hex)
         case = add("cases", member_id=members[0], kind="REPORT", category="DRIVING", original="가짜 신고예요. 급하게 출발했어요.")
         add("case_links", case_id=case, driver_id=driver, trip_id=past["trip_id"], relation="SUBJECT")
 
@@ -118,7 +132,8 @@ def create(conn: psycopg.Connection) -> dict:
                       request_data=Jsonb({**car, "plate_number": f"서울 98바 {n:04}", "taxi_license_no": f"서울-{n:02}-0002"}))
         for kind in KINDS:
             add("documents", driver_id=applicant, application_id=waiting, kind=kind, storage_ref=asyncio.run(files.save(applicant, picture())))
-    return {"login_id": f"demo{n}_1", "driver_phone": phone, "driver_id": driver, "application_id": waiting, **current}
+    return {"login_id": f"demo{n}_1", "driver_phone": phone, "driver_id": driver, "application_id": waiting, "zone_id": zone, "payment_id": payment,
+            "share_token": share_token, **current}
 
 
 if __name__ == "__main__":
@@ -136,4 +151,5 @@ if __name__ == "__main__":
   로그인한 탭에서 이 주소를 열어요
   http://localhost:8082/calls/{made['call_id']}?tripId={made['trip_id']}&participantIds={','.join(made['participant_ids'])}
   PIN {made['pin']}
-운영자 웹 http://localhost:8000/admin/   계정 {OPERATOR}""")
+운영자 웹 http://localhost:8000/admin/   계정 {OPERATOR}
+보호자 공유 http://localhost:8000/admin/share.html#{made['share_token']}""")

@@ -4,4 +4,5 @@ export * from './hooks';
 export * from './phone-check';
 export * from './push';
 export * from './session';
+export * from './stream';
 export * from './ui';

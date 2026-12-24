@@ -240,7 +240,9 @@ def test_admin_pickup_zones(api, operator):  # noqa: F811
     assert (c["pickup_zone_id"], c["is_closed"], c["waiting_passenger_count"], c["free_bay_count"]) == (empty, True, None, None)
     assert page["measured_at"] == "2026-12-24T13:00:00Z"
     assert api("GET", "/admin/pickup-zones", token, params={"event_venue_id": "venue_none"}) == {"measured_at": None, "zones": []}
-    api("GET", "/admin/pickup-zones", token, 400, "INVALID_REQUEST")
+    everywhere = {z["pickup_zone_id"]: z for z in api("GET", "/admin/pickup-zones", token)["zones"]}
+    assert everywhere[zone] == b and (b["event_venue_id"], b["event_venue_name"]) == (venue, api.sql("select name from event_venues where event_venue_id = %s", venue)[0][0])
+    api("GET", "/admin/pickup-zones", token, 400, "INVALID_REQUEST", params={"event_venue_id": "v" * 51})
 
 
 @pytest.fixture

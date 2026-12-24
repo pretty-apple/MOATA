@@ -38,7 +38,7 @@ class RegistrationQuery(Page):
 
 
 class ZoneQuery(BaseModel):
-    event_venue_id: text(50)
+    event_venue_id: text(50) | None = None
 
 
 class PaymentTaskQuery(Page):

@@ -115,3 +115,13 @@ def test_only_14_and_older_can_join(api):
 def test_sms_warns_not_to_share(api, sms):  # noqa: F811
     api("POST", "/customer/phone-verifications", None, 201, json={"phone": new_phone(), "purpose": "SIGNUP"})
     assert "알려주지 마세요" in sms[-1][1] and len(sms[-1][1].encode("euc-kr")) <= 90
+
+
+def test_reset_opens_a_locked_login(api, sms, redis_, join):  # noqa: F811
+    me = join()
+    body = {"login_id": me["login_id"], "password": "wrong-password"}
+    for _ in range(10):
+        api("POST", "/customer/auth/sessions", None, 401, "INVALID_CREDENTIALS", json=body)
+    api("POST", "/customer/auth/sessions", None, 429, "TOO_MANY_ATTEMPTS", json=body)
+    reset(api, me["phone"], get_proof(api, sms, redis_, me["phone"], "PASSWORD_RESET"))
+    api("POST", "/customer/auth/sessions", json={**body, "password": NEW_PW})

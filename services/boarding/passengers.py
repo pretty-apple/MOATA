@@ -34,6 +34,19 @@ async def _passengers(conn: AsyncConnection, trip_party_id: str) -> list[dict]:
     return [{"participant_id": p, "status": status, "boarded_at": at and utc_z(at)} for p, status, at in rows]
 
 
+def _needs_representative(trip: Any, passengers: list[dict]) -> bool:
+    absent = {p["participant_id"] for p in passengers if p["status"] == "NO_SHOW"}
+    return trip.current_rep_id in absent and len(absent) < len(passengers)
+
+
+async def read_boarding(driver_id: str, call_id: str) -> dict:
+    async with db.connection() as conn:
+        trip = await driver_trip(conn, driver_id, call_id)
+        passengers = await _passengers(conn, trip.trip_party_id)
+    return {"call_id": call_id, "trip_id": trip.trip_id, "call_status": trip.call_status, "passengers": passengers,
+            "is_pin_checked": trip.pin_checked_at is not None, "is_representative_change_required": _needs_representative(trip, passengers)}
+
+
 async def _locked_trip(conn: AsyncConnection, driver_id: str, call_id: str, trip_id: str) -> Any:
     await lock(conn, call_id)
     trip = await driver_trip(conn, driver_id, call_id)
@@ -94,7 +107,6 @@ async def mark_no_show(driver_id: str, call_id: str, body: NoShowIn) -> dict:
         if not trip.is_deadline_passed:
             raise ApiError(409, "BOARDING_DEADLINE_NOT_PASSED", "승차 마감까지 기다려 주세요.")
         data = await _process(conn, trip, call_id, ids, "NO_SHOW", "CONTACT_ATTEMPTED" if body.is_contact_attempted else None)
-        absent = {p["participant_id"] for p in data["passengers"] if p["status"] == "NO_SHOW"}
         return {**data, "passengers": [{"participant_id": p["participant_id"], "status": p["status"]}
                                        for p in data["passengers"] if p["participant_id"] in ids],
-                "is_representative_change_required": trip.current_rep_id in absent and len(absent) < len(data["passengers"])}
+                "is_representative_change_required": _needs_representative(trip, data["passengers"])}

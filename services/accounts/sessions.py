@@ -14,6 +14,7 @@ from core.redis import REVOKED, r
 log = logging.getLogger("uvicorn.error")
 
 REFRESH_LIFETIME = timedelta(days=30)
+REFRESH_GRACE = timedelta(seconds=60)
 MAX_LOGINS, LOGIN_WINDOW = 10, 300
 COMMON_PASSWORDS = {
     "12345678", "123456789", "1234567890", "12345678910", "abcdefgh", "qwerty12", "87654321", "password", "password1", "password123",
@@ -53,11 +54,21 @@ async def rotate_session(conn: AsyncConnection, app: str, refresh_token: str) ->
     except ApiError:
         raise invalid from None
     new_token, expires_at = create_token(f"{app}:refresh", old["sub"], old["sid"], REFRESH_LIFETIME)
+    used = _hash(refresh_token)
     cur = await conn.execute(
-        f"update sessions s set refresh_token_hash = %s, expires_at = %s from {ALIVE[app]}"
-        f" and u.{OWNER[app]} = s.{OWNER[app]} and s.session_id = %s and s.refresh_token_hash = %s and s.revoked_at is null and s.expires_at > now()",
-        (_hash(new_token), expires_at, old["sid"], _hash(refresh_token)))
+        "update sessions s set refresh_token_hash = %s, expires_at = %s, previous_token_hash = %s,"
+        " rotated_at = case when s.refresh_token_hash = %s then now() else s.rotated_at end"
+        f" from {ALIVE[app]} and u.{OWNER[app]} = s.{OWNER[app]} and s.session_id = %s and s.revoked_at is null and s.expires_at > now()"
+        " and (s.refresh_token_hash = %s or (s.previous_token_hash = %s and s.rotated_at > now() - %s))",
+        (_hash(new_token), expires_at, used, used, old["sid"], used, used, REFRESH_GRACE))
     if cur.rowcount == 0:
+        reused = await (await conn.execute(
+            "select 1 from sessions where session_id = %s and refresh_token_hash <> %s and rotated_at <= now() - %s and revoked_at is null",
+            (old["sid"], used, REFRESH_GRACE))).fetchone()
+        if reused:
+            revoked = await revoke_sessions(conn, app, old["sub"], old["sid"])
+            await conn.commit()
+            await notify_revoked(revoked)
         raise invalid
     return _tokens(app, old["sub"], old["sid"], new_token)
 
@@ -79,8 +90,12 @@ async def notify_revoked(session_ids: list[str]) -> None:
         log.exception("세션 폐기 알림을 보내지 못함")
 
 
+def login_key(app: str, account: str) -> str:
+    return f"login:{app}:{keyed_hash(account)}"
+
+
 async def count_login(app: str, account: str) -> str:
-    key = f"login:{app}:{keyed_hash(account)}"
+    key = login_key(app, account)
     async with r.pipeline() as p:
         _, tries = await p.set(key, 0, ex=LOGIN_WINDOW, nx=True).incr(key).execute()
     if tries > MAX_LOGINS:

@@ -381,3 +381,9 @@ def test_s3(monkeypatch):
     assert calls[1] == (("get_object",), {"Params": {"Bucket": "bucket", "Key": ref}, "ExpiresIn": 300})
     with pytest.raises(ApiError):
         files.read_local("token")
+
+
+def test_unused_uploads_are_capped(api, folder, join_driver):  # noqa: F811
+    me = join_driver()
+    api.sql("insert into documents (driver_id, kind, storage_ref) select %s, 'DRIVER_LICENSE', 'x' from generate_series(1, 30)", me["driver_id"])
+    upload(api, me["access_token"], "DRIVER_LICENSE", 429, "TOO_MANY_ATTEMPTS")

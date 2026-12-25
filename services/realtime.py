@@ -20,6 +20,7 @@ from core.redis import EVENTS, REVOKED, STREAM_EVENTS, get_redis
 
 AUTH_SECONDS = 5
 RETRY_SECONDS = 1
+DELIVER_RETRY_SECONDS = 0.5
 SEND_SECONDS = 5
 READERS = {
     "CALL": ("customer", "select member_id from calls join party_members using (party_id)"
@@ -70,6 +71,17 @@ async def deliver(text: str):
     await asyncio.gather(*[_send(ws, text) for ws in list(streams) if getattr(ws.state, "user", None) in users])
 
 
+async def deliver_with_retry(text: str):
+    for left in (2, 1, 0):
+        try:
+            return await deliver(text)
+        except Exception:
+            if not left:
+                raise
+            log.exception("이벤트를 보내지 못해 다시 시도함")
+            await asyncio.sleep(DELIVER_RETRY_SECONDS)
+
+
 async def relay():
     global subscribed
     while True:
@@ -99,7 +111,7 @@ async def _relay():
                 await close_session(msg["data"])
                 continue
             if msg["channel"] == STREAM_EVENTS:
-                await deliver(msg["data"])
+                await deliver_with_retry(msg["data"])
                 continue
             for ws in list(clients):
                 try:

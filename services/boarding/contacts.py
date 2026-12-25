@@ -1,11 +1,10 @@
 import os
-import re
-import unicodedata
 from uuid import UUID
 
 from psycopg import AsyncConnection
 
 from boarding.current import WAITING, call_not_found, current, driver_trip, invalid, lock
+from boarding.privacy import has_contact
 from boarding.schemas import ContactIn
 from core.db import db
 from core.http import ApiError, utc_z
@@ -13,7 +12,6 @@ from core.idempotency import once
 from core.outbox import add_event
 
 FAKE_CALL = os.getenv("FAKE_AI_CALL") == "1"
-PRIVATE = re.compile(r"(?<!\d)(?:(?:\+?82|0)(?:[\s\-.()/·_~]*\d){7,10}|\d{4}[\s\-.()/·_~]?\d{4})(?!\d)|\S@\S")
 MESSAGE = "message_id, sender_type, body, status, sent_at"
 ATTEMPT = "a.request_id, p.call_id, a.channel, a.status, a.message, a.approved_at, a.result, a.is_wait_accepted, a.ended_at"
 
@@ -39,6 +37,8 @@ async def read_messages(driver_id: str, call_id: str, after: str | None) -> dict
 
 
 async def send_message(driver_id: str, call_id: str, body: str, key: UUID, request_hash: str) -> dict:
+    if has_contact(body):
+        raise invalid()
     async with db.connection() as conn:
         return await once(conn, driver_id, key, request_hash, lambda: _send_message(conn, driver_id, call_id, body))
 
@@ -92,12 +92,11 @@ async def request_contact(member_id: str, call_id: str, body: ContactIn, key: UU
 
 async def _request_contact(conn: AsyncConnection, member_id: str, call_id: str, body: ContactIn) -> dict:
     place = body.confirmed_location
-    said = [unicodedata.normalize("NFKC", text) for text in (body.message, place and place.description or "")]
     if not await (await conn.execute(
             "select 1 from calls join party_members using (party_id) where call_id = %s and member_id = %s and invite_status = 'ACCEPTED'",
             (call_id, member_id))).fetchone():
         raise call_not_found()
-    if not body.is_approved or not body.message or any(PRIVATE.search(text) for text in said):
+    if not body.is_approved or not body.message or has_contact(body.message) or has_contact(place and place.description):
         raise ApiError(400, "MESSAGE_NOT_APPROVED", "전달할 문구를 확인해 주세요.")
 
     await lock(conn, call_id)

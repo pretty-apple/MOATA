@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useSearch } from '../api/useSearch.ts'
 import { Filter, List } from '../components.tsx'
 import { label, time } from '../labels.ts'
 
@@ -22,19 +22,19 @@ function Choice({ name, title, codes }: { name: string; title: string; codes: st
 }
 
 export default function PaymentTasks() {
-  const [query, setQuery] = useState('')
+  const { query, turn, onSearch } = useSearch()
   return (
     <>
       <h1>환불·재확인</h1>
       <p className="sub">환불과 결제 재확인 작업이 어디까지 됐는지 봅니다.</p>
       <section className="card">
-        <Filter onSearch={setQuery}>
+        <Filter onSearch={onSearch}>
           <Choice name="kind" title="종류" codes={KINDS} />
           <Choice name="status" title="상태" codes={STATUSES} />
           <label>작업·결제 ID<input name="keyword" maxLength={50} /></label>
         </Filter>
         <List<Task>
-          key={query}
+          key={turn}
           path="/payment-tasks"
           query={query}
           columns={{

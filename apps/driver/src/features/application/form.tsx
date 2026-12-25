@@ -1,5 +1,5 @@
 import { Button, Check, Failure, Field, Note, Screen, useIdempotencyKey, useTask } from '@moata/shared';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../auth/api';
@@ -9,9 +9,9 @@ import { KINDS, TAXI_TYPES } from './labels';
 
 const PLATE = /^[가-힣]{2}\s*[0-9]{2,3}\s*[가-힣]\s*[0-9]{4}$/;
 
-type Props = State & { onBack?: () => void; onSent: () => void; onLogOut?: () => void };
+type Props = State & { onBack?: () => void; onSent: () => void; extra?: ReactNode };
 
-export function ApplicationForm({ application, vehicle, onBack, onSent, onLogOut }: Props) {
+export function ApplicationForm({ application, vehicle, onBack, onSent, extra }: Props) {
   const type = vehicle ? 'VEHICLE_CHANGE' : 'SIGNUP';
   const previous = application?.type === type && (application.status === 'NEEDS_INFO' || application.status === 'REJECTED') ? application : null;
   const [page, setPage] = useState<'LICENSE' | 'VEHICLE'>(type === 'SIGNUP' ? 'LICENSE' : 'VEHICLE');
@@ -64,7 +64,7 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, onLogOut
           ) : (
             <Button title="등록 신청하기" busy={submit.busy} disabled={!ready || upload.busy} onPress={send} />
           )}
-          {onLogOut ? <Button kind="plain" title="로그아웃" disabled={submit.busy || upload.busy} onPress={onLogOut} /> : null}
+          {extra}
         </>
       }>
       {previous?.reason ? <Note title={previous.status === 'REJECTED' ? '반려된 이유' : '보완할 내용'}>{previous.reason}</Note> : null}

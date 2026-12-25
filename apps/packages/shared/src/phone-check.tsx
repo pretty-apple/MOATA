@@ -57,7 +57,7 @@ export function usePhoneCheck(api: Api, purpose: 'SIGNUP' | 'PHONE_CHANGE' | 'PA
   return { phone, changePhone: (text: string) => setPhone(phoneInput(text)), reset, code, setCode, sent, now, sending, send, check, ready: !!sent && code.length === 6 };
 }
 
-export function PhoneFields({ form, busy }: { form: ReturnType<typeof usePhoneCheck>; busy: boolean }) {
+export function PhoneFields({ form, busy, blocked }: { form: ReturnType<typeof usePhoneCheck>; busy: boolean; blocked?: boolean }) {
   const theme = useContext(Theme);
   const { sent, now, sending } = form;
   const left = sent ? Math.max(0, Math.ceil((sent.expiresAt - now) / 1000)) : 0;
@@ -66,7 +66,7 @@ export function PhoneFields({ form, busy }: { form: ReturnType<typeof usePhoneCh
     <>
       <Field
         label="휴대폰 번호" value={form.phone} onChangeText={form.changePhone} editable={!sending.busy && !sent} keyboardType="phone-pad" autoComplete="tel" placeholder="010 1234 5678"
-        right={sent ? <Button small kind="soft" title="번호 바꾸기" disabled={busy || sending.busy} onPress={form.reset} /> : <Button small kind="soft" title="문자 받기" busy={sending.busy} disabled={digits(form.phone).length !== 11} onPress={form.send} />}
+        right={sent ? <Button small kind="soft" title="번호 바꾸기" disabled={busy || sending.busy} onPress={form.reset} /> : <Button small kind="soft" title="문자 받기" busy={sending.busy} disabled={blocked || digits(form.phone).length !== 11} onPress={form.send} />}
       />
       <Failure>{sending.error}</Failure>
       {sent ? (

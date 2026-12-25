@@ -70,9 +70,9 @@ async def send_code(phone: str, purpose: str, member_id: str | None, ip: str) ->
     if not re.fullmatch(r"010[0-9]{8}", phone):
         raise ApiError(400, "INVALID_PHONE", "휴대폰 번호를 확인해 주세요.")
     too_early = ApiError(429, "RESEND_TOO_EARLY", "잠시 후 다시 요청해 주세요.")
-    if not await r.set(f"sms:wait:{phone}", 1, ex=RESEND_SECONDS, nx=True):
+    if await _count(f"sms:ip:{ip}", 3600) > MAX_PER_IP_HOUR or not await r.set(f"sms:wait:{phone}", 1, ex=RESEND_SECONDS, nx=True):
         raise too_early
-    if await _count(f"sms:ip:{ip}", 3600) > MAX_PER_IP_HOUR or await _count(f"sms:day:{phone}", 86400) > MAX_PER_PHONE_DAY:
+    if await _count(f"sms:day:{phone}", 86400) > MAX_PER_PHONE_DAY:
         raise too_early
 
     verification_id, code = f"ver_{uuid4().hex}", f"{secrets.randbelow(10**6):06d}"

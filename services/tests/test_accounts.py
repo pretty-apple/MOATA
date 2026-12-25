@@ -127,6 +127,14 @@ def test_sms_limit_per_ip_ignores_forged_address(api, redis_):
         headers={"X-Forwarded-For": "1.2.3.4, 203.0.113.9"})
 
 
+def test_sms_ip_limit_does_not_block_the_phone(api, sms, redis_):
+    phone = new_phone()
+    body = {"phone": phone, "purpose": "SIGNUP"}
+    redis_.set("sms:ip:203.0.113.10", 100, ex=60)
+    api("POST", "/customer/phone-verifications", None, 429, "RESEND_TOO_EARLY", json=body, headers={"X-Forwarded-For": "203.0.113.10"})
+    api("POST", "/customer/phone-verifications", None, 201, json=body)
+
+
 def test_solapi_request(monkeypatch):
     import asyncio
     import hashlib
@@ -280,12 +288,26 @@ def test_refresh_rotates(api, join, join_driver):
     new = refresh(me["refresh_token"])
     assert new["member_id"] == me["member_id"]
     api("GET", "/customer/auth/me", new["access_token"])
-    for bad in (me["refresh_token"], me["access_token"], "abc", join_driver()["refresh_token"]):
+    for bad in (me["access_token"], "abc", join_driver()["refresh_token"]):
         refresh(bad, 401, "INVALID_REFRESH_TOKEN")
     api("GET", "/customer/auth/me", new["refresh_token"], 401, "UNAUTHORIZED")
     with ThreadPoolExecutor(5) as pool:
         codes = list(pool.map(lambda _: api.client.post("/api/v1/customer/auth/tokens", json={"refresh_token": new["refresh_token"]}).status_code, range(5)))
-    assert sorted(codes) == [200, 401, 401, 401, 401]
+    assert codes == [200] * 5
+
+
+def test_refresh_after_lost_answer_then_reuse(api, join):
+    me = join()
+
+    def refresh(token, status=200, error=None):
+        return api("POST", "/customer/auth/tokens", None, status, error, json={"refresh_token": token})
+    refresh(me["refresh_token"])
+    again = refresh(me["refresh_token"])
+    api("GET", "/customer/auth/me", again["access_token"])
+    api.sql("update sessions set rotated_at = now() - interval '2 minutes' where member_id = %s", me["member_id"])
+    refresh(me["refresh_token"], 401, "INVALID_REFRESH_TOKEN")
+    refresh(again["refresh_token"], 401, "INVALID_REFRESH_TOKEN")
+    api("GET", "/customer/auth/me", again["access_token"], 401, "UNAUTHORIZED")
 
 
 def test_logout(api, join):
@@ -516,7 +538,8 @@ def test_kakao_link(api, kakao, join):
         return api("POST", "/customer/auth/social-links", who["access_token"], status, error, json={"kakao_ticket": ticket, "is_agreed": agreed})
     link(me, data["kakao_ticket"], 400, "LINK_CONSENT_REQUIRED", agreed=False)
     assert link(me, data["kakao_ticket"])["provider"] == "KAKAO"
-    link(me, data["kakao_ticket"], 400, "INVALID_REQUEST")
+    assert link(me, data["kakao_ticket"])["provider"] == "KAKAO"
+    link(other, data["kakao_ticket"], 409, "SOCIAL_ACCOUNT_ALREADY_LINKED")
     kakao_ticket = redis_ticket(api, kakao["user"]["id"])
     link(me, kakao_ticket)
     link(other, redis_ticket(api, kakao["user"]["id"]), 409, "SOCIAL_ACCOUNT_ALREADY_LINKED")

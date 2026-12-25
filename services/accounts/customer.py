@@ -7,7 +7,7 @@ from psycopg.errors import UniqueViolation
 from accounts import kakao, phone
 from accounts.schemas import CustomerEdit, CustomerLogin, CustomerSignup, PasswordReset, PhoneProof, SocialLink, Withdrawal
 from accounts.sessions import (
-    check_new_password, check_terms, count_login, notify_revoked, open_session, revoke_sessions, rotate_session, save_consents)
+    check_new_password, check_terms, count_login, login_key, notify_revoked, open_session, revoke_sessions, rotate_session, save_consents)
 from core.auth import unauthorized
 from core.db import db
 from core.http import ApiError, utc_z
@@ -170,7 +170,7 @@ async def find_login_id(body: PhoneProof) -> dict:
 
 
 async def reset_password(body: PasswordReset, key: UUID, request_hash: str) -> dict:
-    revoked = []
+    revoked, unlocked = [], []
 
     async def work():
         row = await (await conn.execute(
@@ -183,12 +183,15 @@ async def reset_password(body: PasswordReset, key: UUID, request_hash: str) -> d
         check_new_password(body.password, body.password_confirm, row[1], body.phone)
         await conn.execute("update local_accounts set password_hash = %s where member_id = %s", (await hash_password(body.password), row[0]))
         revoked.extend(await revoke_sessions(conn, "customer", row[0]))
+        unlocked.append(login_key("customer", row[1]))
         await phone.use_up_proof(body.proof)
         return {"reset_at": utc_z()}
 
     async with db.connection() as conn:
         done = await once(conn, "password-reset:customer", key, request_hash, work)
     await notify_revoked(revoked)
+    if unlocked:
+        await forget(*unlocked)
     return done
 
 
@@ -297,5 +300,4 @@ async def link_kakao(member_id: str, body: SocialLink) -> dict:
                                         (kakao_id, member_id))).fetchone()
         if not row:
             raise ApiError(409, "SOCIAL_ACCOUNT_ALREADY_LINKED", "다른 계정에 연결된 카카오 계정입니다.")
-    await kakao.drop_ticket(body.kakao_ticket)
     return {"provider": "KAKAO", "linked_at": utc_z(row[0])}

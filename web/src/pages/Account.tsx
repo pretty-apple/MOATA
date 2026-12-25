@@ -6,6 +6,7 @@ const PERMISSIONS = [
   ['DRIVER_READ', '기사·차량 열람'],
   ['DRIVER_REVIEW', '기사·차량 심사'],
   ['TRIP_READ', '운행 열람'],
+  ['PAYMENT_READ', '환불·재확인 열람'],
   ['AUDIT_READ', '작업 이력 열람'],
 ]
 

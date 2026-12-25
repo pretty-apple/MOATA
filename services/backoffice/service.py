@@ -119,10 +119,11 @@ async def read_calls(driver_id: str, query: PeriodQuery) -> dict:
                          "requested_at": utc_z(row[4]), "replied_at": _at(row[5])})
 
 
-async def read_cases(driver_id: str, query: PeriodQuery) -> dict:
+async def read_cases(operator_id: str, driver_id: str, query: PeriodQuery) -> dict:
     where, values = _matching(("c.created_at >= %s", query.start), ("c.created_at < %s", query.to))
     async with db.connection() as conn:
         await _check_driver(conn, driver_id)
+        await audit(conn, operator_id, "DRIVER_CASES_READ", None, "DRIVER", driver_id)
         return await read_page(
             conn, query.page, query.size, "c.case_id, c.case_no, c.kind, c.category, left(c.original, 100), c.member_id, c.driver_id, c.assignee_id, c.priority,"
             " c.status, c.version, c.created_at, link.relation, signal.sanction_id",
@@ -160,12 +161,13 @@ async def read_registrations(driver_id: str, query: RegistrationQuery) -> dict:
                          "valid_from": utc_z(row[4]), "valid_to": _at(row[5])})
 
 
-async def read_trip(trip_id: str) -> dict:
+async def read_trip(operator_id: str, trip_id: str) -> dict:
     async with db.connection() as conn:
         row = await (await conn.execute(
             f"select {TRIP}, t.plate_shown, s.registration_id, t.interruption_reason {TRIPS} where t.trip_id = %s", (trip_id,))).fetchone()
         if not row:
             raise ApiError(404, "TRIP_NOT_FOUND", "운행을 찾을 수 없습니다.")
+        await audit(conn, operator_id, "TRIP_READ", None, "TRIP", trip_id)
         stops = await (await conn.execute(
             "select sequence, kind, name, arrived_at from trip_stops where trip_id = %s order by sequence", (trip_id,))).fetchall()
     return {**_trip_view(row), "shown_plate_number": row[10], "registration_id": row[11], "interruption_reason": row[12],

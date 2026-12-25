@@ -118,8 +118,9 @@ def test_read_hides_others_notice(api, join):  # noqa: F811
     mine, other = join(), join()
     notice = notify(api, other["member_id"])
     own = notify(api, mine["member_id"])
-    for wrong in (notice, "ntf_none", f"{own}%00"):
+    for wrong in (notice, "ntf_none"):
         api("PATCH", f"{NOTICES}/{wrong}", mine["access_token"], 404, "NOTIFICATION_NOT_FOUND", json={"is_read": True})
+    api("PATCH", f"{NOTICES}/{own}%00", mine["access_token"], 400, "INVALID_REQUEST", json={"is_read": True})
     assert api.sql("select read_at from notices where notice_id in (%s, %s)", notice, own) == [(None,), (None,)]
 
 

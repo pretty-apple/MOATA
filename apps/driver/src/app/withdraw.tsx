@@ -6,6 +6,7 @@ import { api } from '../features/auth/api';
 
 export default function Withdraw() {
   const router = useRouter();
+  const back = () => (router.canGoBack() ? router.back() : router.replace('/'));
   const [reason, setReason] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const { busy, error, run } = useTask();
@@ -16,10 +17,10 @@ export default function Withdraw() {
     });
   return (
     <Screen
-      title="회원 탈퇴" onBack={() => router.back()}
+      title="회원 탈퇴" onBack={back}
       footer={
         <>
-          <Button kind="soft" title="계속 이용하기" onPress={() => router.back()} />
+          <Button kind="soft" title="계속 이용하기" onPress={back} />
           <Button title="탈퇴하기" busy={busy} disabled={!confirmed} onPress={withdraw} />
         </>
       }>

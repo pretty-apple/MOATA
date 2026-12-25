@@ -34,7 +34,7 @@ export function useStream(app: 'customer' | 'driver', api: Api, onEvent: (event:
       opened.onmessage = ({ data }) => latest.current(JSON.parse(data));
       opened.onclose = () => {
         clearInterval(ping);
-        if (!stopped) retry = setTimeout(connect, RETRY_MS);
+        if (!stopped) retry = setTimeout(connect, RETRY_MS * (1 + Math.random()));
       };
     };
     void connect();

@@ -1,4 +1,4 @@
-# 팀원이 맡는 역할. 클러스터 안에서 무엇을 할 수 있는지는 env 층의 접근 항목(보기·로그·부하 테스트)이 정한다.
+# 팀원이 맡는 역할. 클러스터 안에서 무엇을 할 수 있는지는 env 층의 접근 항목(보기·로그)과 platform 층 Role(Grafana 포트 포워드)이 정한다.
 resource "aws_iam_role" "team" {
   name = "nmm-team"
   assume_role_policy = jsonencode({

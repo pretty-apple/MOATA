@@ -1,4 +1,4 @@
-# 팀원이 loadtest 네임스페이스에 TestRun을 만들면 k6-operator가 부하 발생기 노드에 러너를 띄운다
+# 인프라 담당이 loadtest 네임스페이스에 TestRun을 만들면 k6-operator가 부하 발생기 노드에 러너를 띄운다
 resource "helm_release" "k6_operator" {
   name             = "k6-operator"
   namespace        = "k6-operator-system"

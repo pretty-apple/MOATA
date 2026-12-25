@@ -1,0 +1,131 @@
+import asyncio
+import logging
+import os
+import threading
+import time
+from datetime import timedelta
+from functools import cache
+
+from core.http import utc_z
+from navigation.engine import RoadEnd, find_path
+from navigation.graph import Graph, LatLng, distance_meters, load_graph
+from navigation.schemas import (
+    Coordinate, Leg, PickupEta, PickupEtasIn, PickupEtasOut, RouteIn, RouteOut)
+
+log = logging.getLogger("uvicorn.error")
+
+TIME_LIMIT_SECONDS = 3
+SOUTH, NORTH = 37.42, 37.70
+WEST, EAST = 126.76, 127.19
+
+_load_lock = threading.Lock()
+
+
+@cache
+def _load(path: str) -> Graph:
+    return load_graph(path)
+
+
+def _graph() -> Graph:
+    with _load_lock:
+        return _load(os.environ["NAV_GRAPH_FILE"])
+
+
+async def prepare() -> None:
+    if not os.environ.get("NAV_GRAPH_FILE"):
+        log.warning("NAV_GRAPH_FILE이 없어 길찾기를 쓸 수 없음")
+        return
+    try:
+        await asyncio.to_thread(_graph)
+    except Exception:
+        log.exception("도로 파일을 읽지 못함")
+
+
+def _where(point: Coordinate) -> LatLng:
+    return point.lat, point.lng
+
+
+def _in_region(point: Coordinate) -> bool:
+    return SOUTH <= point.lat <= NORTH and WEST <= point.lng <= EAST
+
+
+async def calculate_route(req: RouteIn) -> RouteOut:
+    try:
+        return await asyncio.to_thread(_calculate_route, req)
+    except TimeoutError:
+        return RouteOut(status="TIMEOUT")
+    except Exception:
+        log.exception("경로 계산 실패")
+        return RouteOut(status="ERROR")
+
+
+def _calculate_route(req: RouteIn) -> RouteOut:
+    graph = _graph()
+    deadline = time.monotonic() + TIME_LIMIT_SECONDS
+    stops = [req.origin, *req.waypoints, req.destination]
+    if not all(map(_in_region, stops)):
+        return RouteOut(status="NO_ROUTE")
+    here: LatLng | RoadEnd = _where(req.origin)
+    heading = req.origin.heading_degrees
+    legs: list[Leg] = []
+    line: list[LatLng] = []
+    for start, stop in zip(stops, stops[1:]):
+        path = find_path(graph, here, _where(stop), heading, deadline)
+        if path is None:
+            return RouteOut(status="NO_ROUTE")
+        legs.append(Leg(from_=start.point_id, to=stop.point_id,
+                        distance_meters=round(path.meters),
+                        duration_seconds=round(path.seconds)))
+        for point in path.points:
+            if not line or point != line[-1]:
+                line.append(point)
+        here, heading = path.end, None
+    return RouteOut(
+        status="OK",
+        distance_meters=sum(leg.distance_meters for leg in legs),
+        duration_seconds=sum(leg.duration_seconds for leg in legs),
+        legs=legs,
+        polyline=[Coordinate(lat=lat, lng=lng) for lat, lng in line])
+
+
+async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
+    return await asyncio.to_thread(_estimate_pickup_etas, req)
+
+
+def _estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
+    results = [PickupEta(driver_id=c.driver_id, vehicle_id=c.vehicle_id,
+                         pickup_point_id=req.pickup.pickup_point_id, status="ERROR")
+               for c in req.candidates]
+    try:
+        graph = _graph()
+    except Exception:
+        log.exception("도로 파일을 읽지 못함")
+        return PickupEtasOut(results=results)
+    deadline = time.monotonic() + TIME_LIMIT_SECONDS
+    pickup = _where(req.pickup)
+    nearest_first = sorted(range(len(results)), key=lambda i: distance_meters(
+        _where(req.candidates[i]), pickup))
+    for i in nearest_first:
+        candidate, result = req.candidates[i], results[i]
+        if not _in_region(candidate) or not _in_region(req.pickup):
+            result.status = "NO_ROUTE"
+            continue
+        try:
+            path = find_path(graph, _where(candidate), pickup,
+                             candidate.heading_degrees, deadline)
+            if path is None:
+                result.status = "NO_ROUTE"
+                continue
+            seconds = round(path.seconds)
+            eta = utc_z(req.depart_at + timedelta(seconds=seconds))
+        except TimeoutError:
+            result.status = "TIMEOUT"
+            continue
+        except Exception:
+            log.exception("기사 도착 시간 계산 실패")
+            continue
+        result.status = "OK"
+        result.distance_meters = round(path.meters)
+        result.duration_seconds = seconds
+        result.eta = eta
+    return PickupEtasOut(results=results)

@@ -336,13 +336,18 @@ def test_wait_is_kept_only_when_asked_to_wait(aws, purpose, said, kept):
     assert understand(purpose).is_wait_accepted is kept
 
 
-@pytest.mark.parametrize("report", [{"is_clear": False}, {"quote": " "}, {"summary": ""}, {"summary": "가" * 201}])
+@pytest.mark.parametrize("report", [{"is_clear": False}, {"quote": " "}, {"quote": "5번 표지판 앞이요"}, {"summary": ""}, {"summary": "가" * 201}])
 @pytest.mark.parametrize("purpose,again", [
     ("ASK_TO_WAIT", "기다려 주실 수 있는지 한 번만 더 짧게 말씀해 주세요."), ("ROAD_BLOCKED", "지금 어디에 계신지 한 번만 더 짧게 말씀해 주세요.")])
 def test_unclear_answer_uses_fixed_question(aws, report, purpose, again):
     aws(**report)
     done = understand(purpose)
     assert (done.is_clear, done.summary, done.is_wait_accepted, done.follow_up_question) == (False, None, None, again)
+
+
+def test_short_report_without_quote_is_unclear(aws):
+    aws(content=[{"toolUse": {"input": {"is_clear": False}}}])
+    assert understand().is_clear is False
 
 
 def test_long_summary_is_kept(aws):

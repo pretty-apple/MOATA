@@ -50,7 +50,7 @@ export function VoiceRequest({ callId }: { callId: string }) {
     await hush();
     await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
     if (ANDROID) await Speech.getAvailableVoicesAsync();
-    if (mine !== talk.current || !focused.current) return;
+    if (mine !== talk.current) return;
     if (asked) spoken.add(idOf(asked));
     Speech.speak(words, { language: ANDROID ? 'ko' : 'ko-KR' });
   };
@@ -111,12 +111,13 @@ export function VoiceRequest({ callId }: { callId: string }) {
     const body = new FormData();
     body.append('turn', String(asked.turn));
     fill(body);
+    const mine = talk.current;
     round.current++;
     try {
       const done = await api.request<Answered>('POST', `/driver/contact-requests/${asked.request_id}/answers`, { body });
       setQuestion(null);
       setSent(done.summary ?? '');
-      if (done.summary && fromVoice && focused.current) void say(`승객에게 이렇게 전했어요. ${done.summary}`).catch(() => {});
+      if (done.summary && fromVoice && mine === talk.current) void say(`승객에게 이렇게 전했어요. ${done.summary}`).catch(() => {});
     } catch (e) {
       if (e instanceof ApiError && e.code === 'CONTACT_ALREADY_ENDED') setQuestion(null);
       throw e;

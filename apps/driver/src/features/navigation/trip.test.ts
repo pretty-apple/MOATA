@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { nextManeuver, pointAt, sliceRoute, type Maneuver, type Route } from './guide.ts';
+import { nextManeuver, pointAt, sliceRoute, spokenText, type Maneuver, type Route } from './guide.ts';
 import { arrivalTime, simulate, startTrip, tripReducer, type TripAction, type TripState } from './trip.ts';
 
 const METERS = 111_195;
@@ -85,4 +85,25 @@ test('경로선을 구간만큼 자른다', () => {
   assert.equal(sliceRoute(bent, 0, 1000).length, 3);
   assert.equal(nextManeuver(route.maneuvers, 0, 0)!.maneuver.along_meters, 1000);
   assert.ok(pointAt(route, 0).lng === at(0).lng);
+});
+
+test('새 안내가 있을 때만 말할 내용이 바뀌고 같은 안내를 반복하지 않는다', () => {
+  const turn: Maneuver = { ...arrive(500), type: 'turn', modifier: 'left', point_id: null };
+  const on: Route = { ...route, maneuvers: [turn, ...route.maneuvers] };
+  let state = startTrip(on);
+  assert.equal(state.say, null);
+  const said: string[] = [];
+  for (let i = 0; i < 100; i++) {
+    const before = state.say;
+    state = tripReducer(state, { type: 'tick' });
+    if (state.say !== before) said.push(state.say!.text);
+  }
+  assert.deepEqual(said, ['290m 앞에서 좌회전하세요', '90m 앞에서 좌회전하세요', '목적지에 도착했습니다']);
+  assert.equal(run(state, confirm(0, 10_000)).say, null);
+  assert.equal(run(state, confirm(2, 10_000)).say, state.say);
+});
+
+test('거리 단위를 우리말로 읽는다', () => {
+  assert.equal(spokenText('300m 앞에서 좌회전하세요'), '300미터 앞에서 좌회전하세요');
+  assert.equal(spokenText('1.3km 앞에 목적지가 있습니다'), '1.3킬로미터 앞에 목적지가 있습니다');
 });

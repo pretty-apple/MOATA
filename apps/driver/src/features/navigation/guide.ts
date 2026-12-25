@@ -136,6 +136,8 @@ export function instructionText({ type, modifier }: Maneuver, metersLeft: number
   return metersLeft < 10 ? `잠시 후 ${action}` : `${distanceText(metersLeft)} 앞에서 ${action}`;
 }
 
+export const spokenText = (text: string) => text.replace(/(\d)km/, '$1킬로미터').replace(/(\d)m/, '$1미터');
+
 export function moveGuide(guide: Guide, route: Route, position: Position): { guide: Guide; announce: string | null } {
   if (position.accuracy > MAX_ACCURACY_METERS) return { guide, announce: null };
   const { along } = snapToRoute(route, position, guide.along, guide.legIndex);

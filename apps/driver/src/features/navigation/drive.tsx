@@ -8,6 +8,7 @@ import { distanceText, hasArrived, instructionText, legEnd, legStart, nextManeuv
 import { NavigationMap } from './map';
 import { Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, TabBar, Tip, TopBar } from './parts';
 import { arrivalTime, startTrip, tripReducer } from './trip';
+import { useForeground, useVoice } from './voice';
 
 const KOREA_MS = 9 * 3600_000;
 const clock = (ms: number) => new Date(ms + KOREA_MS).toISOString().slice(11, 16);
@@ -25,16 +26,18 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
   const [guiding, setGuiding] = useState(false);
   const [wide, setWide] = useState(false);
   const [speed, setSpeed] = useState(0);
-  const { stage, guide, position, confirmedAt } = state;
+  const { stage, guide, position, confirmedAt, say } = state;
+  const foreground = useForeground();
+  useVoice(say, foreground);
   const { stops, pickup } = trip;
   const finished = stage > stops.length;
   const arrived = !finished && hasArrived(route.maneuvers, guide.along, guide.legIndex);
 
   useEffect(() => {
-    if (!speed || finished) return;
+    if (!speed || finished || !foreground) return;
     const timer = setInterval(() => dispatch({ type: 'tick' }), 1000 / speed);
     return () => clearInterval(timer);
-  }, [speed, finished]);
+  }, [speed, finished, foreground]);
 
   useEffect(() => {
     if (stage) setWide(!arrived);

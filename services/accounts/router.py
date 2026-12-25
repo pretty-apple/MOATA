@@ -88,7 +88,7 @@ async def log_out_customer(request: Request, user: Customer):
 
 @router.get("/customer/auth/kakao/start")
 async def start_kakao(request: Request):
-    return ok(request, await kakao.start(), "카카오 로그인 시작을 완료했습니다.")
+    return ok(request, await kakao.start("customer"), "카카오 로그인 시작을 완료했습니다.")
 
 
 @router.get("/customer/auth/kakao/callback")
@@ -109,6 +109,21 @@ async def sign_up_driver(request: Request, key: IdempotencyKey, body: DriverSign
 @router.post("/driver/auth/sessions")
 async def log_in_driver(request: Request, body: DriverLogin):
     return ok(request, await driver.log_in(body), "기사 로그인을 완료했습니다.")
+
+
+@router.get("/driver/auth/kakao/start")
+async def start_driver_kakao(request: Request):
+    return ok(request, await kakao.start("driver"), "카카오 로그인 시작을 완료했습니다.")
+
+
+@router.get("/driver/auth/kakao/callback")
+async def driver_kakao_callback(request: Request, state: str, code: str | None = None, error: str | None = None):
+    return ok(request, await driver.kakao_callback(code, state, error), "카카오 로그인 콜백을 완료했습니다.")
+
+
+@router.post("/driver/auth/social-links")
+async def link_driver_kakao(request: Request, user: Driver, body: SocialLink):
+    return ok(request, await driver.link_kakao(user, body), "카카오 계정 연결을 완료했습니다.")
 
 
 @router.post("/driver/auth/tokens")

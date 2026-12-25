@@ -25,6 +25,7 @@ export default function Layout() {
         </Stack.Protected>
         <Stack.Protected guard={!tokens}>
           <Stack.Screen name="signup" />
+          <Stack.Screen name="kakao" />
           <Stack.Screen name="password" />
         </Stack.Protected>
       </Stack>

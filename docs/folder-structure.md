@@ -106,7 +106,7 @@ apps/
 │     ├─ app/
 │     │  ├─ _layout.tsx      ✅
 │     │  ├─ index.tsx        ✅ 로그인, 🔜 근무 시작·종료
-│     │  ├─ signup.tsx       ✅
+│     │  ├─ signup.tsx, kakao.tsx  ✅ 회원가입, 카카오 로그인과 계정 연결
 │     │  ├─ offer/[id].tsx   🔜 배차 수락·거절
 │     │  └─ trip/[id].tsx    🔜 승차 구역, 경로, 운행 완료
 │     ├─ features/

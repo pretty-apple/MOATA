@@ -82,11 +82,18 @@ class RefreshIn(BaseModel):
 
 class DriverSignup(BaseModel):
     name: text(50)
-    phone: Annotated[str, Field(pattern=r"^010[0-9]{8}$")]
-    proof: text(100)
-    password: Password
-    password_confirm: OldPassword
+    phone: Annotated[str, Field(pattern=r"^010[0-9]{8}$")] | None = None
+    proof: text(100) | None = None
+    password: Password | None = None
+    password_confirm: OldPassword | None = None
     terms: Terms
+    kakao_ticket: text(100) | None = None
+
+    @model_validator(mode="after")
+    def _one_way(self) -> Self:
+        if any([self.password, self.password_confirm]) if self.kakao_ticket else not all([self.phone, self.proof, self.password, self.password_confirm]):
+            raise ValueError("비밀번호 가입과 카카오 가입 중 하나만 된다")
+        return self
 
 
 class PhoneProof(BaseModel):

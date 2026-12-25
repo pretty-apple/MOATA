@@ -182,6 +182,23 @@ def test_location_share(api, ride):  # noqa: F811
     api("POST", path, b.token, 409, "ASSIGNMENT_NOT_READY", json=body)
 
 
+def test_driver_reads_shared_locations(api, ride):  # noqa: F811
+    x, other = ride(), person(api, "driver")
+    a, b = x.people
+    path, mine = f"/driver/calls/{x.call.id}/location-shares", f"/customer/calls/{x.call.id}/location-shares"
+    assert api("GET", path, x.driver.token) == {"items": []}
+    api("POST", mine, a.token, 201, json={"lat": 37.1, "lng": 127.1})
+    second = api("POST", mine, b.token, 201, json={"lat": 37.2, "lng": 127.2})
+    last = api("POST", mine, a.token, 201, json={"lat": 37.3, "lng": 127.3, "note": "3번 표지판 앞"})
+    items = api("GET", path, x.driver.token)["items"]
+    assert items == [{**last, "participant_id": a.participant, "lat": 37.3, "lng": 127.3, "note": "3번 표지판 앞"},
+                     {**second, "participant_id": b.participant, "lat": 37.2, "lng": 127.2, "note": None}]
+    api("GET", path, other.token, 403, "NOT_ASSIGNED_DRIVER")
+    api("GET", "/driver/calls/call_none/location-shares", x.driver.token, 404, "CALL_NOT_FOUND")
+    board(api, x, [a])
+    assert [i["participant_id"] for i in api("GET", path, x.driver.token)["items"]] == [b.participant]
+
+
 def test_safe_number(api, ride, monkeypatch):  # noqa: F811
     from boarding import shares
     x, other, h = ride(), person(api, "driver"), key()

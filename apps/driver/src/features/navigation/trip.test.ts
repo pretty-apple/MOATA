@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { nextManeuver, pointAt, sliceRoute, type Maneuver, type Route } from './guide.ts';
+import { arrivalTime, simulate, startTrip, tripReducer, type TripAction, type TripState } from './trip.ts';
+
+const METERS = 111_195;
+const at = (east: number) => ({ lat: 37.5, lng: 127 + east / (METERS * Math.cos((37.5 * Math.PI) / 180)) });
+const arrive = (along: number): Maneuver =>
+  ({ type: 'arrive', modifier: null, name: '', ...at(along), along_meters: along, point_id: `p${along}` });
+const route: Route = { polyline: [at(0), at(4000)], maneuvers: [arrive(1000), arrive(2000), arrive(3000), arrive(4000)] };
+
+const run = (state: TripState, ...actions: TripAction[]) => actions.reduce((s, a) => tripReducer(s, a), state);
+const confirm = (leg: number, at: number): TripAction => ({ type: 'confirm', leg, at });
+const begin = () => startTrip(route);
+
+function drive(state: TripState, ticks: number) {
+  for (let i = 0; i < ticks; i++) state = tripReducer(state, { type: 'move', position: simulate(state) });
+  return state;
+}
+
+test('승차장 도착, 민지, 윤서, 지호, 종료 순서로만 간다', () => {
+  let state = begin();
+  assert.equal(state.stage, 0);
+  for (const stage of [1, 2, 3, 4]) {
+    state = run(state, confirm(stage - 1, stage * 10_000));
+    assert.equal(state.stage, stage);
+    assert.equal(state.guide.legIndex, Math.min(stage, 3));
+  }
+  assert.deepEqual(state.confirmedAt, [10_000, 20_000, 30_000, 40_000]);
+  assert.equal(run(state, confirm(4, 90_000)), state);
+});
+
+test('하차 확인을 두 번 눌러도 한 명만 내린다', () => {
+  const minji = run(begin(), confirm(0, 10_000));
+  assert.equal(run(minji, confirm(1, 20_000), confirm(1, 20_050)).stage, 2);
+  assert.equal(run(minji, confirm(1, 20_000), confirm(2, 20_300)).stage, 2);
+  assert.equal(run(minji, confirm(1, 20_000), confirm(2, 21_000)).stage, 3);
+});
+
+test('도착 전에도 확인할 수 있고, 누르지 않으면 넘어가지 않는다', () => {
+  const early = drive(begin(), 3);
+  assert.equal(run(early, confirm(0, 10_000)).stage, 1);
+  const waiting = drive(begin(), 200);
+  assert.equal(waiting.stage, 0);
+  assert.ok(Math.abs(waiting.guide.along - 1000) < 1);
+  assert.deepEqual(drive(waiting, 1).position?.lng, waiting.position?.lng);
+});
+
+test('모의 주행은 갱신마다 1초, 시속 40km로 움직인다', () => {
+  const first = drive(begin(), 1);
+  const second = drive(first, 1);
+  assert.equal(second.position!.time - first.position!.time, 1000);
+  assert.ok(Math.abs(second.guide.along - first.guide.along - 40 / 3.6) < 0.1);
+});
+
+test('승차장부터 마지막 하차까지 모의 주행이 끊기지 않는다', () => {
+  let state = begin();
+  for (const stage of [0, 1, 2, 3]) {
+    state = drive(state, 100);
+    assert.ok(Math.abs(state.guide.along - (stage + 1) * 1000) < 1);
+    state = run(state, confirm(stage, (stage + 1) * 10_000));
+  }
+  assert.equal(state.stage, 4);
+});
+
+test('종료 뒤에는 위치를 받아도 바뀌지 않는다', () => {
+  let state = begin();
+  for (const leg of [0, 1, 2, 3]) state = run(state, confirm(leg, (leg + 1) * 10_000));
+  assert.equal(run(state, { type: 'move', position: { ...at(100), accuracy: 5, heading: 90, time: 0 } }), state);
+});
+
+test('남은 거리의 비율로 도착 시각을 구한다', () => {
+  const legs = [{ distance_meters: 1000, duration_seconds: 100 }, { distance_meters: 1000, duration_seconds: 200 }];
+  assert.equal(arrivalTime(legs, route.maneuvers, 500, 0, 0, 0), 50_000);
+  assert.equal(arrivalTime(legs, route.maneuvers, 500, 0, 1, 0), 250_000);
+  assert.equal(arrivalTime(legs, route.maneuvers, 1500, 1, 1, 0), 100_000);
+});
+
+test('경로선을 구간만큼 자른다', () => {
+  const part = sliceRoute(route, 1000, 3000);
+  assert.equal(part.length, 2);
+  assert.ok(Math.abs(part[0].lng - at(1000).lng) < 1e-9 && Math.abs(part[1].lng - at(3000).lng) < 1e-9);
+  const bent: Route = { ...route, polyline: [at(0), at(500), at(1500), at(4000)] };
+  assert.equal(sliceRoute(bent, 0, 1000).length, 3);
+  assert.equal(nextManeuver(route.maneuvers, 0, 0)!.maneuver.along_meters, 1000);
+  assert.ok(pointAt(route, 0).lng === at(0).lng);
+});

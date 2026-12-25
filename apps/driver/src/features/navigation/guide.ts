@@ -1,4 +1,4 @@
-type LatLng = { lat: number; lng: number };
+export type LatLng = { lat: number; lng: number };
 export type Maneuver = LatLng & {
   type: 'turn' | 'fork' | 'arrive';
   modifier: 'left' | 'right' | 'uturn' | null;
@@ -53,13 +53,19 @@ export function pointAt(route: Route, along: number): LatLng & { heading: number
   return { ...between(segment, meters), heading: segment.heading };
 }
 
+export function sliceRoute(route: Route, from: number, to: number): LatLng[] {
+  const inside = segments(route).filter((s) => s.start > from && s.start < to).map((s) => s.from);
+  return [pointAt(route, from), ...inside, pointAt(route, to)].map(({ lat, lng }) => ({ lat, lng }));
+}
+
 const arrivals = (maneuvers: Maneuver[]) => maneuvers.filter((m) => m.type === 'arrive');
-const legStart = (maneuvers: Maneuver[], legIndex: number) => arrivals(maneuvers)[legIndex - 1]?.along_meters ?? 0;
+export const legStart = (maneuvers: Maneuver[], legIndex: number) => arrivals(maneuvers)[legIndex - 1]?.along_meters ?? 0;
+export const legEnd = (maneuvers: Maneuver[], legIndex: number) => arrivals(maneuvers)[legIndex].along_meters;
 
 export function snapToRoute(route: Route, position: Position, prevAlong: number, legIndex: number): Progress {
   const all = segments(route);
   const first = legStart(route.maneuvers, legIndex);
-  const last = arrivals(route.maneuvers)[legIndex].along_meters;
+  const last = legEnd(route.maneuvers, legIndex);
 
   function search(ahead: number): Progress | undefined {
     const low = Math.max(first, prevAlong - BACK_METERS);

@@ -430,6 +430,8 @@ def test_mock_trip_shape(api, monkeypatch):
     assert [stop["name"] for stop in trip["stops"]] == ["잠실새내역", "잠실역", "석촌역"]
     assert [p["display_name"] for stop in trip["stops"] for p in stop["passengers"]] == [
         "민지", "윤서", "지호"]
+    assert (trip["passenger_count"], trip["party_count"]) == (3, 2)
+    assert trip["pickup_at"].endswith("Z")
     for stop in trip["stops"]:
         assert {"stop_id", "sequence", "lat", "lng", "passengers"} <= stop.keys()
 

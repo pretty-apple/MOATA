@@ -1,14 +1,18 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import ValidationError
+from starlette.datastructures import UploadFile
 
 from boarding import contacts, guide, passengers, shares
-from boarding.schemas import BoardingIn, ContactIn, GuideQuery, LocationIn, MessageIn, NoShowIn, SafeNumberIn
+from boarding.current import invalid
+from boarding.schemas import AnswerIn, BoardingIn, ContactIn, GuideQuery, LocationIn, MessageIn, NoShowIn, SafeNumberIn
 from core.auth import Customer, Driver
 from core.http import ok, text
 from core.idempotency import IdempotencyKey, fingerprint
 
 router = APIRouter(prefix="/api/v1")
+AUDIO_SECONDS, FORM_BYTES = 15, 4096
 
 
 @router.post("/customer/calls/{call_id}/contact-requests", status_code=202)
@@ -49,6 +53,32 @@ async def read_messages(request: Request, user: Driver, call_id: str, after: tex
 @router.post("/driver/calls/{call_id}/messages", status_code=201)
 async def send_message(request: Request, user: Driver, call_id: str, key: IdempotencyKey, body: MessageIn):
     return ok(request, await contacts.send_message(user, call_id, body.body, key, await fingerprint(request)), "기사 메시지 보내기를 완료했습니다.")
+
+
+@router.get("/driver/calls/{call_id}/contact-requests")
+async def read_questions(request: Request, user: Driver, call_id: str):
+    return ok(request, await contacts.read_questions(user, call_id), "승객 질문 조회를 완료했습니다.")
+
+
+@router.post("/driver/contact-requests/{request_id}/answers")
+async def answer_question(request: Request, user: Driver, request_id: str):
+    length = request.headers.get("content-length", "")
+    if (not length.isdecimal() or int(length) > AUDIO_SECONDS * 48000 * 2 + FORM_BYTES
+            or not request.headers.get("content-type", "").startswith("multipart/form-data")):
+        raise invalid()
+    try:
+        async with request.form(max_files=1, max_fields=3) as form:
+            file = form.get("audio")
+            body = AnswerIn(turn=form.get("turn"), choice=form.get("choice"), sample_rate=form.get("sample_rate"))
+            audio = await file.read() if isinstance(file, UploadFile) else None
+    except (HTTPException, ValidationError):
+        raise invalid() from None
+    if (audio is None) == (body.choice is None) or (audio is None) != (body.sample_rate is None):
+        raise invalid()
+    if audio is not None and (not audio or len(audio) % 2 or len(audio) > AUDIO_SECONDS * body.sample_rate * 2):
+        raise invalid()
+    return ok(request, await contacts.answer(user, request_id, body.turn, body.choice, audio, body.sample_rate or 0),
+              "승객 질문에 답하기를 완료했습니다.")
 
 
 @router.post("/driver/calls/{call_id}/safe-number-calls", status_code=201)

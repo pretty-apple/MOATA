@@ -1,0 +1,237 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
+import pytest
+from test_boarding import ASK, assign, key, make_shift, ride  # noqa: F401
+
+SOUND = b"\x01\x00" * 16000
+CLEAR = {"heard": "3번 표지판 앞이요", "is_clear": True, "summary": "3번 표지판 앞에 있어요.", "is_wait_accepted": None, "follow_up_question": None}
+UNCLEAR = {"heard": "어 거기요", "is_clear": False, "summary": None, "is_wait_accepted": None, "follow_up_question": "어느 표지판 앞에 계세요?"}
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    from boarding import voice
+    monkeypatch.setattr(voice, "FAKE", True)
+
+    class Ai:
+        answers, asked = [CLEAR], []
+
+        async def understand(self, *args):
+            self.asked.append(args)
+            answer = self.answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return voice.Answer(**answer)
+    fake = Ai()
+    fake.answers, fake.asked = [CLEAR], []
+    monkeypatch.setattr(voice, "understand", fake.understand)
+    return fake
+
+
+def ask(api, x, **change):
+    return api("POST", f"/customer/calls/{x.call.id}/contact-requests", x.people[0].token, 202, json={**ASK, **change}, headers=key())["request_id"]
+
+
+def seen(api, x, request_id):
+    return api("GET", f"/customer/contact-requests/{request_id}", x.people[0].token)
+
+
+def waiting(api, x, driver=None, status=200, error=None):
+    data = api("GET", f"/driver/calls/{x.call.id}/contact-requests", (driver or x.driver).token, status, error)
+    return data and data["items"]
+
+
+def answer(api, x, request_id, status=200, error=None, driver=None, sound=SOUND, **form):
+    if sound is not None:
+        form = {"sample_rate": "16000", **form}
+    return api("POST", f"/driver/contact-requests/{request_id}/answers", (driver or x.driver).token, status, error,
+               data={"turn": "1", **form}, files={"audio": ("a.pcm", sound)} if sound is not None else {"none": (None, "")})
+
+
+def age(api, request_id, seconds):
+    api.sql("update contact_attempts set approved_at = clock_timestamp() - make_interval(secs => %s), sent_at = null where request_id = %s",
+            seconds, request_id)
+
+
+def test_driver_hears_question_and_answers(api, ride, ai):  # noqa: F811
+    x = ride()
+    assert waiting(api, x) == []
+    request_id = ask(api, x)
+    [item] = waiting(api, x)
+    assert item.pop("expires_at").endswith("Z")
+    assert item == {"request_id": request_id, "purpose": "FIND_VEHICLE", "message": ASK["message"], "turn": 1, "follow_up_question": None}
+    assert seen(api, x, request_id)["status"] == "CONNECTING"
+    assert answer(api, x, request_id) == {
+        "request_id": request_id, "status": "COMPLETED", "summary": "3번 표지판 앞에 있어요.", "follow_up_question": None}
+    assert ai.asked == [(SOUND, 16000, "FIND_VEHICLE", ASK["message"], None)]
+    done = seen(api, x, request_id)
+    assert (done["status"], done["result"]["summary"], done["result"]["is_wait_accepted"]) == ("COMPLETED", "3번 표지판 앞에 있어요.", None)
+    assert waiting(api, x) == []
+    answer(api, x, request_id, 409, "CONTACT_ALREADY_ENDED")
+    ask(api, x)
+
+
+def test_unclear_answer_is_asked_once_more(api, ride, ai):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    age(api, request_id, 100)
+    ai.answers = [UNCLEAR, UNCLEAR]
+    first = answer(api, x, request_id)
+    assert (first["status"], first["summary"], first["follow_up_question"]) == ("IN_CALL", None, "어느 표지판 앞에 계세요?")
+    [item] = waiting(api, x)
+    assert (item["turn"], item["follow_up_question"]) == (2, "어느 표지판 앞에 계세요?")
+    assert (seen(api, x, request_id)["status"], seen(api, x, request_id)["result"]) == ("IN_CALL", None)
+    answer(api, x, request_id, 409, "CONTACT_ALREADY_ENDED")
+    assert len(ai.asked) == 1
+    second = answer(api, x, request_id, turn="2")
+    assert (second["status"], second["summary"], second["follow_up_question"]) == (
+        "COMPLETED", "기사님의 답을 정확히 알아듣지 못했어요.", None)
+    assert ai.asked[1][4] == "어느 표지판 앞에 계세요?"
+    assert seen(api, x, request_id)["result"]["is_wait_accepted"] is None
+
+
+@pytest.mark.parametrize("purpose,choice,accepted,summary", [
+    ("ASK_TO_WAIT", "WAIT", True, "기사님이 기다리겠다고 했어요."),
+    ("ASK_TO_WAIT", "CANNOT_WAIT", False, "기사님이 기다리기 어렵다고 했어요."),
+    ("FIND_VEHICLE", "AT_PICKUP", None, "기사님이 승차 지점에 있다고 했어요."),
+    ("ROAD_BLOCKED", "ON_THE_WAY", None, "기사님이 가는 중이라고 했어요.")])
+def test_button_answer_needs_no_ai(api, ride, ai, purpose, choice, accepted, summary):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x, purpose=purpose)
+    assert answer(api, x, request_id, sound=None, choice=choice)["summary"] == summary
+    result = seen(api, x, request_id)["result"]
+    assert (result["summary"], result["is_wait_accepted"], ai.asked) == (summary, accepted, [])
+
+
+def test_time_limit(api, ride, ai):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    age(api, request_id, 125)
+    assert waiting(api, x) == []
+    answer(api, x, request_id, 409, "CONTACT_ALREADY_ENDED")
+    assert (seen(api, x, request_id)["status"], ai.asked) == ("CONNECTING", [])
+    age(api, request_id, 155)
+    late = seen(api, x, request_id)
+    assert (late["status"], late["result"]["summary"]) == ("NO_ANSWER", None)
+    again = ask(api, x)
+    age(api, again, 155)
+    ask(api, x)
+
+
+def test_answer_in_time_is_kept_when_ai_is_slow(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    request_id = ask(api, x)
+
+    async def slow(*_):
+        age(api, request_id, 140)
+        return voice.Answer(**CLEAR)
+    monkeypatch.setattr(voice, "understand", slow)
+    assert answer(api, x, request_id)["status"] == "COMPLETED"
+
+
+def move(api, x):
+    api.sql("update trip_parties set left_at = now() where trip_id = %s", x.trip.id)
+    driver = make_shift(api)
+    assign(api, x.call, driver)
+    return driver
+
+
+def test_new_driver_cannot_see_or_answer_old_question(api, ride, ai):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    answer(api, x, request_id, 403, "NOT_ASSIGNED_DRIVER", driver=make_shift(api))
+    new = move(api, x)
+    assert waiting(api, x, new) == []
+    waiting(api, x, x.driver, 403, "NOT_ASSIGNED_DRIVER")
+    answer(api, x, request_id, 404, "CONTACT_REQUEST_NOT_FOUND", driver=new)
+    answer(api, x, "cta_none", 404, "CONTACT_REQUEST_NOT_FOUND")
+    assert ai.asked == []
+
+
+def test_answer_is_dropped_when_driver_changes_meanwhile(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    request_id = ask(api, x)
+
+    async def moving(*_):
+        move(api, x)
+        return voice.Answer(**CLEAR)
+    monkeypatch.setattr(voice, "understand", moving)
+    answer(api, x, request_id, 403, "NOT_ASSIGNED_DRIVER")
+    assert api.sql("select status, result from contact_attempts where request_id = %s", request_id) == [("CONNECTING", None)]
+
+
+def test_ai_failure_can_be_retried_at_once(api, ride, ai):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    request_id = ask(api, x)
+    ai.answers = [voice.Unavailable(), CLEAR]
+    answer(api, x, request_id, 503, "VOICE_UNAVAILABLE")
+    assert waiting(api, x)[0]["turn"] == 1
+    assert answer(api, x, request_id)["status"] == "COMPLETED"
+
+
+def test_two_answers_at_once_use_ai_once(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    request_id = ask(api, x)
+    started, go = Event(), Event()
+    calls = []
+
+    async def held(*_):
+        import asyncio
+        calls.append(1)
+        started.set()
+        await asyncio.to_thread(go.wait, 10)
+        return voice.Answer(**CLEAR)
+    monkeypatch.setattr(voice, "understand", held)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(answer, api, x, request_id)
+        assert started.wait(10)
+        try:
+            answer(api, x, request_id, 409, "ANSWER_IN_PROGRESS")
+        finally:
+            go.set()
+        assert first.result(10)["status"] == "COMPLETED"
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("change", [
+    {"heard": "010-1234-5678로 전화하세요"}, {"summary": "공일공 일이삼사 오육칠팔이에요"},
+    {"is_clear": False, "follow_up_question": "공일공일이삼사오육칠팔 맞나요?"}])
+def test_contact_in_answer_is_hidden(api, ride, ai, change):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    ai.answers = [{**CLEAR, **change}]
+    done = answer(api, x, request_id)
+    assert (done["status"], done["summary"], done["follow_up_question"]) == ("COMPLETED", "연락처가 들어 있어 전하지 못했어요.", None)
+    assert seen(api, x, request_id)["result"]["summary"] == "연락처가 들어 있어 전하지 못했어요."
+    assert api.sql("select follow_up_question from contact_attempts where request_id = %s", request_id) == [(None,)]
+
+
+@pytest.mark.parametrize("form", [
+    {"sound": None}, {"choice": "AT_PICKUP"}, {"sound": None, "choice": "WAIT"}, {"sound": None, "choice": "NOPE"}, {"turn": "3"}, {"turn": ""},
+    {"sample_rate": "7999"}, {"sample_rate": "48001"}, {"sample_rate": "x"}, {"sound": b""}, {"sound": b"\x00" * 3},
+    {"sound": b"\x00" * (16000 * 2 * 15 + 2)}, {"sound": b"\x00" * 1_500_000, "sample_rate": "48000"}])
+def test_bad_answer_is_refused(api, ride, ai, form):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    answer(api, x, request_id, 400, "INVALID_REQUEST", **form)
+    assert ai.asked == [] and waiting(api, x)[0]["turn"] == 1
+
+
+def test_longest_answer_is_accepted(api, ride, ai):  # noqa: F811
+    x = ride()
+    answer(api, x, ask(api, x), sound=b"\x00" * (48000 * 2 * 15), sample_rate="48000")
+
+
+@pytest.mark.parametrize("text,found", [
+    ("공일공 일이삼사 오육칠팔입니다", True), ("공일공 일이삼사 오육칠팔이에요", True), ("공일공일이삼사오육칠팔이고요", True),
+    ("영일영, 이삼사오, 육칠팔구", True), ("공이 일이삼사 오육칠팔", True), ("010 일이삼사 5678이에요", True),
+    ("3번 표지판 앞이에요", False), ("일이 분만 기다려 주세요", False), ("이삼 분 뒤에 도착해요", False), ("사거리 오른쪽 이 층 주차장이요", False),
+    ("서울 32바 4829 이에요", False), ("이일이 끝나면 오 분 뒤 가요", False), ("오후 10시 20분에 3번 출구요", False)])
+def test_spoken_phone_number(text, found):
+    from boarding.privacy import has_contact
+    assert has_contact(text) is found

@@ -73,8 +73,8 @@ def api():
 
 @pytest.fixture(autouse=True)
 def no_fakes(monkeypatch):
-    from boarding import contacts, shares
-    monkeypatch.setattr(contacts, "FAKE_CALL", False)
+    from boarding import shares, voice
+    monkeypatch.setattr(voice, "FAKE", False)
     monkeypatch.setattr(shares, "FAKE_SAFE_NUMBER", False)
 
 

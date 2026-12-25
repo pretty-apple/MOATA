@@ -4,7 +4,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { useFocusEffect } from 'expo-router';
 import * as Speech from 'expo-speech';
 import { useCallback, useRef, useState } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import { api } from '../auth/api';
 import { MAX_SECONDS, shrink } from './pcm';
@@ -88,9 +88,11 @@ export function VoiceRequest({ callId }: { callId: string }) {
       focused.current = true;
       quietly();
       const polling = setInterval(quietly, 3000);
+      const away = AppState.addEventListener('change', (state) => state === 'background' && stop());
       return () => {
         focused.current = false;
         clearInterval(polling);
+        away.remove();
         stop();
         void hush();
       };
@@ -162,7 +164,7 @@ export function VoiceRequest({ callId }: { callId: string }) {
       await hush();
       if (!stream || !(await requestRecordingPermissionsAsync()).granted) throw new ApiError(0, 'NO_MIC', '마이크를 쓸 수 없어요. 버튼으로 답해 주세요.');
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      if (mine !== talk.current) return;
+      if (mine !== talk.current || AppState.currentState === 'background') return;
       sound.current = { on: true, chunks: [], sampleRate: 0, channels: 1 };
       try {
         await stream.start();

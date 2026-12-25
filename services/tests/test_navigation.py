@@ -1,4 +1,5 @@
 import asyncio
+import math
 from datetime import datetime, timezone
 
 import pytest
@@ -6,7 +7,9 @@ from pydantic import ValidationError
 
 from navigation import service
 from navigation.engine import find_path
+from navigation.graph import distance_meters
 from navigation.schemas import PickupEtasIn, RouteIn
+from test_boarding import person
 from test_nav_engine import (
     AROUND, BLOCK, CROSS, CROSS_WAYS, DIVIDED, at, block, build, divided)
 
@@ -68,7 +71,7 @@ def test_waypoint_order_and_total(use_map):
     assert line[0] == pytest.approx(at(-100, 0))
     assert line[-1] == pytest.approx(at(-200, 0))
     assert all(a != b for a, b in zip(line, line[1:]))
-    assert out.maneuvers == []
+    assert [m.point_id for m in out.maneuvers if m.type == "arrive"] == ["p0", "p1", "p2"]
 
 
 def test_waypoint_keeps_restriction(use_map):
@@ -241,3 +244,191 @@ def test_candidate_count(count, valid):
     else:
         with pytest.raises(ValidationError):
             PickupEtasIn(**body)
+
+
+def guides(out):
+    assert out.status == "OK"
+    assert out.maneuvers[-1].type == "arrive"
+    return [(m.type, m.modifier, m.name, m.along_meters) for m in out.maneuvers
+            if m.type != "arrive"]
+
+
+NAMED_CROSS = {way_id: (names, {"name": f"길{way_id}"})
+               for way_id, (names, _) in CROSS_WAYS.items()}
+
+
+@pytest.mark.parametrize("to, expected", [
+    ((0, 200), [("turn", "left", "길2", 200)]),
+    ((0, -200), [("turn", "right", "길4", 200)]),
+    ((200, 0), []),
+])
+def test_turns(use_map, to, expected):
+    use_map(CROSS, NAMED_CROSS)
+    assert guides(route(at(-200, 0), at(*to), heading=90)) == expected
+
+
+@pytest.mark.parametrize("ways", [
+    {1: ("abc", {})}, {1: ("ab", {"name": "길"}), 2: ("bc", {"name": "이름이 바뀐 길"})}])
+def test_bend_is_not_a_turn(use_map, ways):
+    use_map({"a": (0, 0), "b": (300, 0), "c": (300, 300)}, ways)
+    assert guides(route(at(100, 0), at(300, 200), heading=90)) == []
+
+
+@pytest.mark.parametrize("incoming, rules", [
+    ({"oneway": "yes"}, []),
+    ({}, [("no_left_turn", 1, "o", 2)]),
+])
+def test_turn_where_other_exits_are_banned(use_map, incoming, rules):
+    graph = use_map(CROSS, {1: ("wo", {}), 2: ("no", incoming), 4: ("os", {"name": "샛길"})},
+                    restrictions=rules)
+    [enter] = [e for e in graph.edges if e.way_id == 1 and e.points[-1] == pytest.approx(at(0, 0))]
+    assert [graph.edges[i].way_id for i in graph.next_edges[enter.id]] == [4]
+    assert guides(route(at(-200, 0), at(0, -200), heading=90)) == [
+        ("turn", "right", "샛길", 200)]
+
+
+@pytest.mark.parametrize("side, modifier", [(80, "left"), (-80, "right")])
+@pytest.mark.parametrize("name", ["", "샛길"])
+def test_fork(use_map, side, modifier, name):
+    nodes = {"w": (-300, 0), "o": (0, 0), "e": (300, 0), "f": (300, side)}
+    use_map(nodes, {1: ("woe", {"name": "큰길"}), 2: ("of", {"name": name})})
+    assert guides(route(at(-200, 0), at(290, side), heading=90)) == [
+        ("fork", modifier, name, 200)]
+    assert guides(route(at(-200, 0), at(290, 0), heading=90)) == []
+
+
+def test_no_fork_when_the_road_ends(use_map):
+    nodes = {"w": (-300, 0), "o": (0, 0), "f": (300, 80), "s": (0, -300)}
+    use_map(nodes, {1: ("wo", {"name": "큰길"}), 2: ("of", {"name": "샛길"}), 3: ("os", {})})
+    assert guides(route(at(-200, 0), at(290, 78), heading=90)) == []
+
+
+def test_uturn_across_roads_is_one(use_map):
+    use_map(DIVIDED, divided())
+    assert guides(route(at(-100, 0), at(-100, 20), heading=90)) == [
+        ("turn", "uturn", "큰길", 100)]
+
+
+@pytest.mark.parametrize("name", ["옆 골목", ""])
+def test_turning_into_another_road_is_not_a_uturn(use_map, name):
+    back = {"highway": "primary", "name": name, "oneway": "yes"}
+    use_map(DIVIDED, divided() | {2: ("xpby", back)})
+    assert guides(route(at(-100, 0), at(-100, 20), heading=90)) == [
+        ("turn", "left", "가로길", 100), ("turn", "left", name, 120)]
+
+
+def test_sharp_turn_into_another_road_is_not_a_uturn(use_map):
+    nodes = {"w": (-300, 0), "o": (0, 0), "e": (300, 0), "f": (-300, 80)}
+    use_map(nodes, {1: ("woe", {"name": "큰길"}), 2: ("of", {"name": "샛길"})})
+    assert guides(route(at(-200, 0), at(-200, 53), heading=90)) == [
+        ("turn", "left", "샛길", 200)]
+
+
+@pytest.mark.parametrize("name, degrees, expected", [
+    ("큰길", 40, []), ("큰길", 50, ["left"]), ("다른 길", 40, ["left"])])
+def test_slight_bend_on_the_same_road(use_map, name, degrees, expected):
+    far = math.cos(math.radians(degrees)) * 300, math.sin(math.radians(degrees)) * 300
+    use_map({"w": (-300, 0), "o": (0, 0), "f": far, "s": (0, -300)},
+            {1: ("wo", {"name": "큰길"}), 2: ("of", {"name": name}), 3: ("os", {})})
+    to = at(far[0] * .9, far[1] * .9)
+    assert [m[1] for m in guides(route(at(-200, 0), to, heading=90))] == expected
+
+
+def test_uturn_at_dead_end(use_map):
+    use_map({"w": (0, 0), "e": (1000, 0)}, {1: ("we", {"name": "막다른 길"})})
+    assert guides(route(at(500, 0), at(300, 0), heading=90)) == [
+        ("turn", "uturn", "막다른 길", 500)]
+
+
+def test_far_apart_turns_stay_two(use_map):
+    nodes = {"w": (-300, 0), "a": (0, 0), "e": (300, 0),
+             "b": (0, -100), "x": (-300, -100), "y": (300, -100)}
+    use_map(nodes, {1: ("wae", {"name": "큰길"}), 2: ("ab", {"name": "샛길"}),
+                    3: ("xby", {"name": "큰길"})})
+    assert guides(route(at(-200, 0), at(-200, -100), heading=90)) == [
+        ("turn", "right", "샛길", 200), ("turn", "right", "큰길", 300)]
+
+
+def test_bend_between_turns_is_counted(use_map):
+    nodes = {"w": (-300, 0), "a": (0, 0), "e": (300, 0), "b": (0, -5),
+             "c": (19, -27), "x": (24, -13), "d": (-15, -121)}
+    use_map(nodes, {1: ("wae", {"name": "큰길"}), 2: ("ab", {}), 3: ("bc", {}),
+                    4: ("xcd", {"name": "큰길"})})
+    turns = guides(route(at(-200, 0), at(-10, -107), heading=90))
+    assert [(kind, modifier) for kind, modifier, *_ in turns] == [
+        ("turn", "right"), ("turn", "right")]
+
+
+def test_along_with_waypoints(use_map):
+    use_map(BLOCK, block())
+    out = route(at(-100, 0), at(200, 0), at(400, 200), at(100, 400), at(500, 0), heading=90)
+    line = [(p.lat, p.lng) for p in out.polyline]
+    marks = [0.0]
+    for a, b in zip(line, line[1:]):
+        marks.append(marks[-1] + distance_meters(a, b))
+    alongs = [m.along_meters for m in out.maneuvers]
+    assert alongs == sorted(alongs)
+    for m in out.maneuvers:
+        assert min(abs(mark - m.along_meters) for p, mark in zip(line, marks)
+                   if distance_meters(p, (m.lat, m.lng)) < 1) <= 1
+    arrivals = [m for m in out.maneuvers if m.type == "arrive"]
+    assert [m.point_id for m in arrivals] == ["p0", "p1", "p2", "p3"]
+    assert arrivals[-1].along_meters == pytest.approx(marks[-1], abs=1)
+    assert all(m.point_id is None for m in out.maneuvers if m.type != "arrive")
+
+
+@pytest.fixture
+def server(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import api
+    monkeypatch.setenv("JWT_SECRET", "test-secret-test-secret-test-secret")
+    return TestClient(api.app)
+
+
+DEMO = [("GET", "/api/v1/driver/nav-demo/trip"), ("POST", "/api/v1/driver/nav-demo/route")]
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "true"])
+@pytest.mark.parametrize("method, path", DEMO)
+def test_demo_is_off_by_default(server, monkeypatch, method, path, value):
+    monkeypatch.delenv("NAV_DEMO", raising=False)
+    if value is not None:
+        monkeypatch.setenv("NAV_DEMO", value)
+    res = server.request(method, path)
+    assert (res.status_code, res.json()["error"]) == (404, "NOT_FOUND")
+
+
+@pytest.mark.parametrize("method, path", DEMO)
+def test_demo_needs_driver_token(server, monkeypatch, method, path):
+    from core.auth import create_access_token
+    monkeypatch.setenv("NAV_DEMO", "1")
+    customer, _ = create_access_token("customer", "mem_1", "ses_1")
+    for headers in ({}, {"Authorization": f"Bearer {customer}"}):
+        res = server.request(method, path, headers=headers)
+        assert (res.status_code, res.json()["error"]) == (401, "UNAUTHORIZED")
+
+
+def test_mock_trip_shape(api, monkeypatch):
+    monkeypatch.setenv("NAV_DEMO", "1")
+    trip = api("GET", "/driver/nav-demo/trip", person(api, "driver").token)
+    assert (trip["status"], trip["state_version"]) == ("ASSIGNED", 12)
+    assert (trip["pickup"]["lat"], trip["pickup"]["lng"]) == (37.5154, 127.0731)
+    assert [stop["sequence"] for stop in trip["stops"]] == [1, 2, 3]
+    assert [stop["name"] for stop in trip["stops"]] == ["잠실새내역", "잠실역", "석촌역"]
+    assert [p["display_name"] for stop in trip["stops"] for p in stop["passengers"]] == [
+        "민지", "윤서", "지호"]
+    for stop in trip["stops"]:
+        assert {"stop_id", "sequence", "lat", "lng", "passengers"} <= stop.keys()
+
+
+def test_demo_route(api, use_map, monkeypatch):
+    use_map(CROSS, NAMED_CROSS)
+    monkeypatch.setenv("NAV_DEMO", "1")
+    body = {"depart_at": DEPART, "origin": point("start", at(-200, 0), heading_degrees=90),
+            "destination": point("end", at(0, 200))}
+    out = api("POST", "/driver/nav-demo/route", person(api, "driver").token,
+              json=body)
+    assert (out["status"], out["legs"][0]["from"]) == ("OK", "start")
+    assert [(m["type"], m["modifier"], m["point_id"]) for m in out["maneuvers"]] == [
+        ("turn", "left", None), ("arrive", None, "end")]

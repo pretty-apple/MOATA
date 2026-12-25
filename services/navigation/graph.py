@@ -308,11 +308,11 @@ def _uturn_patterns(edges, next_edges, divided, links) -> set[tuple[int, ...]]:
 
 
 def _turn_degrees(before: Edge, after: Edge) -> float:
-    turn = _bearing(*after.points[:2]) - _bearing(*before.points[-2:])
+    turn = bearing(*after.points[:2]) - bearing(*before.points[-2:])
     return abs((turn + 180) % 360 - 180)
 
 
-def _bearing(a: LatLng, b: LatLng) -> float:
+def bearing(a: LatLng, b: LatLng) -> float:
     lng_scale = math.cos(math.radians(a[0]))
     return math.degrees(math.atan2((b[1] - a[1]) * lng_scale, b[0] - a[0]))
 

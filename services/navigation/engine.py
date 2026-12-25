@@ -145,7 +145,7 @@ def _search(graph: Graph, starts: dict[int, float], ends: dict[int, float],
     ENTER, ARRIVE = 0, 1
     lat_seconds = METERS_PER_DEGREE / graph.top_speed
     lng_seconds = lat_seconds * graph.min_lng_scale
-    targets = [_cut(edges[i], fraction, 1)[0] for i, fraction in ends.items()]
+    targets = [cut(edges[i], fraction, 1)[0] for i, fraction in ends.items()]
 
     def remaining(point: LatLng) -> float:
         if not use_astar:
@@ -221,13 +221,13 @@ def _make_path(graph: Graph, states: list[int], start: float,
         finish = end if i == last else 1.0
         meters += edge.meters * (finish - begin)
         seconds += edge.seconds * (finish - begin)
-        piece = _cut(edge, begin, finish)
+        piece = cut(edge, begin, finish)
         points += piece[1:] if points and points[-1] == piece[0] else piece
     return Path(meters, seconds, points, edge_ids,
                 RoadEnd(edge_ids[-1], end, states[-1]))
 
 
-def _cut(edge: Edge, begin: float, finish: float) -> list[LatLng]:
+def cut(edge: Edge, begin: float, finish: float) -> list[LatLng]:
     if begin == 0 and finish == 1:
         return list(edge.points)
     marks = [0.0]

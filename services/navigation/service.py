@@ -9,8 +9,9 @@ from functools import cache
 from core.http import utc_z
 from navigation.engine import RoadEnd, find_path
 from navigation.graph import Graph, LatLng, distance_meters, load_graph
+from navigation.guidance import make_maneuvers
 from navigation.schemas import (
-    Coordinate, Leg, PickupEta, PickupEtasIn, PickupEtasOut, RouteIn, RouteOut)
+    Coordinate, Leg, Maneuver, PickupEta, PickupEtasIn, PickupEtasOut, RouteIn, RouteOut)
 
 log = logging.getLogger("uvicorn.error")
 
@@ -69,6 +70,8 @@ def _calculate_route(req: RouteIn) -> RouteOut:
     heading = req.origin.heading_degrees
     legs: list[Leg] = []
     line: list[LatLng] = []
+    maneuvers: list[Maneuver] = []
+    driven = 0.0
     for start, stop in zip(stops, stops[1:]):
         path = find_path(graph, here, _where(stop), heading, deadline)
         if path is None:
@@ -76,6 +79,8 @@ def _calculate_route(req: RouteIn) -> RouteOut:
         legs.append(Leg(from_=start.point_id, to=stop.point_id,
                         distance_meters=round(path.meters),
                         duration_seconds=round(path.seconds)))
+        maneuvers += make_maneuvers(graph, path, stop.point_id, driven)
+        driven += path.meters
         for point in path.points:
             if not line or point != line[-1]:
                 line.append(point)
@@ -85,7 +90,8 @@ def _calculate_route(req: RouteIn) -> RouteOut:
         distance_meters=sum(leg.distance_meters for leg in legs),
         duration_seconds=sum(leg.duration_seconds for leg in legs),
         legs=legs,
-        polyline=[Coordinate(lat=lat, lng=lng) for lat, lng in line])
+        polyline=[Coordinate(lat=lat, lng=lng) for lat, lng in line],
+        maneuvers=maneuvers)
 
 
 async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:

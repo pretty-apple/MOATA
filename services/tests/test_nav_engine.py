@@ -493,7 +493,7 @@ def test_astar_matches_dijkstra(build):
     assert graph.turn_states and graph.uturns
     spots = [at(x, y) for x, y in [(75, 20), (225, 225), (375, 310), (700, 700),
                                    (20, 400), (375, 290), (-90, -120), (600, 75)]]
-    middles = [engine._cut(edge, 0.5, 1)[0] for edge in graph.edges]
+    middles = [engine.cut(edge, 0.5, 1)[0] for edge in graph.edges]
     pairs = [(a, b) for a in middles for b in middles]
     pairs += [(a, b) for a in spots for b in spots + middles]
     for origin, destination in pairs:

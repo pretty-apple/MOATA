@@ -19,6 +19,7 @@ const NEAR_METERS = 60;
 const FAR_METERS = 300;
 const SIMILAR_METERS = 5;
 const ARRIVE_METERS = 30;
+const TURN_AROUND_METERS = 20;
 const ANNOUNCE_METERS = [100, 300];
 
 const radians = (degrees: number) => (degrees * Math.PI) / 180;
@@ -92,7 +93,9 @@ export function nextManeuver(maneuvers: Maneuver[], along: number, legIndex: num
   if (!arrival) return null;
   const from = legIndex ? maneuvers.indexOf(arrivals(maneuvers)[legIndex - 1]) + 1 : 0;
   const leg = maneuvers.slice(from, maneuvers.indexOf(arrival) + 1);
-  const maneuver = leg.find((m) => m.along_meters >= along) ?? arrival;
+  const start = legStart(maneuvers, legIndex);
+  const turning = leg[0].modifier === 'uturn' && leg[0].along_meters === start && along - start < TURN_AROUND_METERS;
+  const maneuver = turning ? leg[0] : leg.find((m) => m.along_meters >= along) ?? arrival;
   return { maneuver, metersLeft: Math.max(0, maneuver.along_meters - along) };
 }
 
@@ -123,6 +126,7 @@ export function instructionText({ type, modifier }: Maneuver, metersLeft: number
     return metersLeft <= ARRIVE_METERS ? '목적지에 도착했습니다' : `${distanceText(metersLeft)} 앞에 목적지가 있습니다`;
   }
   const action = ACTIONS[type][modifier ?? 'right'];
+  if (!metersLeft) return action;
   return metersLeft < 10 ? `잠시 후 ${action}` : `${distanceText(metersLeft)} 앞에서 ${action}`;
 }
 

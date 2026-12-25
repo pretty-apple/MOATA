@@ -176,3 +176,19 @@ test('경로 위 위치와 진행 방향을 만든다', () => {
   near((pointAt(turning, 700).lat - at(600, -100).lat) * METERS, 0);
   near(pointAt(turning, 9999).lat * 1e5, at(600, -300).lat * 1e5);
 });
+
+test('승차장에서 바로 하는 유턴은 돌아서 출발할 때까지 안내한다', () => {
+  const on = route([[0, 0], [300, 0], [0, 0]],
+    [arrive(300), maneuver(300, { modifier: 'uturn' }), maneuver(500), arrive(600)]);
+  let guide = advanceLeg({ ...startGuide(), along: 300 }, on);
+  const step = (east: number, heading: number) => {
+    const moved = moveGuide(guide, on, here(east, 0, { heading }));
+    guide = moved.guide;
+    return [nextManeuver(on.maneuvers, guide.along, 1)!.maneuver.modifier, moved.announce];
+  };
+  assert.deepEqual(step(300, 90), ['uturn', '유턴하세요']);
+  assert.deepEqual(step(305, 90), ['uturn', null]);
+  near(guide.along, 300);
+  assert.deepEqual(step(289, 270), ['uturn', null]);
+  assert.equal(step(275, 270)[0], 'right');
+});

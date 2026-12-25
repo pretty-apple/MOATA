@@ -516,6 +516,29 @@ def test_continues_from_waypoint(build):
     assert same.meters == pytest.approx(0, abs=.01)
 
 
+STUB = {"w": (-300, 0), "a": (0, 0), "e": (300, 0), "m": (0, 110), "s": (0, 130),
+        "x": (40, 110)}
+
+
+@pytest.mark.parametrize("highway, side, to, meters, turned", [
+    ("service", {}, (200, 0), 300, True),
+    ("service", {4: ("mx", {"highway": "service"})}, (200, 0), 300, True),
+    ("service", {}, (0, 50), 50, True),
+    ("service", {}, (0, 120), 20, False),
+    ("residential", {}, (200, 0), 360, False),
+])
+def test_turns_at_stop_before_dead_end(build, highway, side, to, meters, turned):
+    graph = build(STUB, {1: ("wa", {}), 2: ("ae", {}),
+                         3: ("ams", {"highway": highway})} | side)
+    first = find_path(graph, at(-200, 0), at(0, 100), 90)
+    path = find_path(graph, first.end, at(*to))
+    assert path.meters == pytest.approx(meters, abs=1)
+    assert path.points[0] == first.points[-1]
+    assert path.turns_at_start is turned
+    seconds = find_path(graph, first.end, at(*to), use_astar=False).seconds
+    assert path.seconds == pytest.approx(seconds)
+
+
 def test_waypoint_does_not_reset_restriction(build):
     graph = build(VIA, VIA_WAYS, restrictions=[("no_left_turn", 1, [2], 5)])
     first = find_path(graph, at(-100, 0), at(50, 0), 90)

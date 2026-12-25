@@ -307,6 +307,10 @@ def _uturn_patterns(edges, next_edges, divided, links) -> set[tuple[int, ...]]:
     return patterns
 
 
+def is_reverse(before: Edge, after: Edge) -> bool:
+    return after.points == before.points[::-1]
+
+
 def _turn_degrees(before: Edge, after: Edge) -> float:
     turn = bearing(*after.points[:2]) - bearing(*before.points[-2:])
     return abs((turn + 180) % 360 - 180)

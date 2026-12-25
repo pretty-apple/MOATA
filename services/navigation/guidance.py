@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from navigation.engine import Path, cut
 from navigation.graph import (
     STRAIGHT_MAX_DEGREES, UTURN_MAX_CROSSING_METERS, UTURN_MIN_DEGREES, Edge, Graph,
-    bearing, cell_of)
+    bearing, cell_of, is_reverse)
 from navigation.schemas import Maneuver
 
 ANGLE_METERS = 20
@@ -34,6 +34,10 @@ def make_maneuvers(graph: Graph, path: Path, point_id: str,
         along += after.meters
 
     maneuvers = []
+    if path.turns_at_start:
+        lat, lng = path.points[0]
+        maneuvers.append(Maneuver(type="turn", modifier="uturn", name=edges[0].name,
+                                  lat=lat, lng=lng, along_meters=round(start_meters)))
     while turns:
         first = turns[0]
         size = _uturn_size(turns)
@@ -51,7 +55,7 @@ def make_maneuvers(graph: Graph, path: Path, point_id: str,
 
 
 def _turn_at(graph: Graph, before: Edge, after: Edge) -> tuple[str, float] | None:
-    if _is_reverse(before, after):
+    if is_reverse(before, after):
         return "turn", 180.0
     touching = [graph.edges[i] for i in graph.cells.get(cell_of(before.points[-1]), ())
                 if before.end in (graph.edges[i].start, graph.edges[i].end)]
@@ -66,7 +70,7 @@ def _turn_at(graph: Graph, before: Edge, after: Edge) -> tuple[str, float] | Non
         return None
     same_road = [_degrees(before, e) for e in touching
                  if e.start == before.end and e.name == before.name
-                 and not _is_reverse(before, e)]
+                 and not is_reverse(before, e)]
     ahead = [d for d in same_road if abs(d) < SAME_ROAD_MAX_DEGREES]
     return ("fork", degrees - min(ahead, key=abs)) if ahead else None
 
@@ -81,17 +85,13 @@ def _uturn_size(turns: list[Turn]) -> int:
         total += abs(turn.degrees)
         if (min(total, abs(_degrees(first.before, turn.after))) >= UTURN_MIN_DEGREES
                 and (_same_name(first.before, turn.after)
-                     or _is_reverse(first.before, turn.after))):
+                     or is_reverse(first.before, turn.after))):
             return size
     return 0
 
 
 def _same_name(before: Edge, after: Edge) -> bool:
     return before.name != "" and before.name == after.name
-
-
-def _is_reverse(before: Edge, after: Edge) -> bool:
-    return after.points == before.points[::-1]
 
 
 def _degrees(before: Edge, after: Edge) -> float:

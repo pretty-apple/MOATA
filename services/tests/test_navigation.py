@@ -340,6 +340,18 @@ def test_uturn_at_dead_end(use_map):
         ("turn", "uturn", "막다른 길", 500)]
 
 
+def test_uturn_at_stop_before_dead_end(use_map):
+    use_map({"w": (-300, 0), "a": (0, 0), "e": (300, 0), "s": (0, 130)},
+            {1: ("wa", {}), 2: ("ae", {"name": "큰길"}), 3: ("as", {"highway": "service"})})
+    out = route(at(-200, 0), at(0, 100), at(200, 0), heading=90)
+    assert [(m.type, m.modifier, m.along_meters) for m in out.maneuvers] == [
+        ("turn", "left", 200), ("arrive", None, 300), ("turn", "uturn", 300),
+        ("turn", "left", 400), ("arrive", None, 600)]
+    assert out.distance_meters == 600
+    line = [(p.lat, p.lng) for p in out.polyline]
+    assert sum(map(distance_meters, line, line[1:])) == pytest.approx(600, abs=1)
+
+
 def test_far_apart_turns_stay_two(use_map):
     nodes = {"w": (-300, 0), "a": (0, 0), "e": (300, 0),
              "b": (0, -100), "x": (-300, -100), "y": (300, -100)}

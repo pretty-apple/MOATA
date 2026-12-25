@@ -1,10 +1,10 @@
 import heapq
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from navigation.graph import (
-    METERS_PER_DEGREE, Edge, Graph, LatLng, cell_of, distance_meters)
+    METERS_PER_DEGREE, Edge, Graph, LatLng, cell_of, distance_meters, is_reverse)
 
 MAX_SNAP_METERS = 300
 MAX_HEADING_SNAP_METERS = 50
@@ -26,6 +26,7 @@ class Path:
     points: list[LatLng]
     edge_ids: list[int]
     end: RoadEnd
+    turns_at_start: bool = False
 
 
 def find_path(graph: Graph, origin: LatLng | RoadEnd, destination: LatLng,
@@ -41,7 +42,10 @@ def find_path(graph: Graph, origin: LatLng | RoadEnd, destination: LatLng,
                         use_astar))
     if not found:
         return None
-    path = _make_path(graph, found, starts[found[0]], ends)
+    path = None
+    if isinstance(origin, RoadEnd):
+        path = _turn_at_stop(graph, found, origin, ends)
+    path = path or _make_path(graph, found, starts[found[0]], ends)
     _check_deadline(deadline)
     return path
 
@@ -206,6 +210,26 @@ def _search(graph: Graph, starts: dict[int, float], ends: dict[int, float],
             heapq.heappush(queue, (arrival, ARRIVE, state, False, arrival))
         leave(state, cost + seconds, False)
     return None
+
+
+def _turn_at_stop(graph: Graph, states: list[int], origin: RoadEnd,
+                  ends: dict[int, float]) -> Path | None:
+    edges = [graph.edges[_edge_of(graph, state)] for state in states]
+    for size in range(1, len(edges) // 2 + 1):
+        there, back = edges[:size], edges[size:size * 2]
+        if any(edge.service_area is None for edge in there):
+            return None
+        if all(map(is_reverse, there, reversed(back))):
+            break
+    else:
+        return None
+    start = 1 - origin.fraction
+    rest = states[size * 2 - 1:]
+    if len(rest) == 1 and ends[_edge_of(graph, rest[0])] < start:
+        return None
+    path = _make_path(graph, rest, start, ends)
+    here = cut(there[0], origin.fraction, 1)[0]
+    return replace(path, points=[here, *path.points[1:]], turns_at_start=True)
 
 
 def _make_path(graph: Graph, states: list[int], start: float,

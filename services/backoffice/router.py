@@ -9,7 +9,9 @@ from core.permissions import allowed
 
 router = APIRouter(prefix="/api/v1/admin")
 DriverReader = Annotated[str, Depends(allowed("DRIVER_READ"))]
-AUDIT, DRIVER, CASE, TRIP, PAYMENT = ([Depends(allowed(name))] for name in ("AUDIT_READ", "DRIVER_READ", "CASE_READ", "TRIP_READ", "PAYMENT_READ"))
+CaseReader = Annotated[str, Depends(allowed("CASE_READ"))]
+TripReader = Annotated[str, Depends(allowed("TRIP_READ"))]
+AUDIT, DRIVER, TRIP, PAYMENT = ([Depends(allowed(name))] for name in ("AUDIT_READ", "DRIVER_READ", "TRIP_READ", "PAYMENT_READ"))
 
 
 @router.get("/audit-logs", dependencies=AUDIT)
@@ -42,9 +44,9 @@ async def read_calls(request: Request, driver_id: PathId, query: Annotated[Perio
     return ok(request, await service.read_calls(driver_id, query), "기사 호출 응답 이력 조회를 완료했습니다.")
 
 
-@router.get("/drivers/{driver_id}/cases", dependencies=CASE)
-async def read_cases(request: Request, driver_id: PathId, query: Annotated[PeriodQuery, Query()]):
-    return ok(request, await service.read_cases(driver_id, query), "기사 신고 이력 조회를 완료했습니다.")
+@router.get("/drivers/{driver_id}/cases")
+async def read_cases(request: Request, operator_id: CaseReader, driver_id: PathId, query: Annotated[PeriodQuery, Query()]):
+    return ok(request, await service.read_cases(operator_id, driver_id, query), "기사 신고 이력 조회를 완료했습니다.")
 
 
 @router.get("/drivers/{driver_id}/trips", dependencies=DRIVER)
@@ -57,9 +59,9 @@ async def read_registrations(request: Request, driver_id: PathId, query: Annotat
     return ok(request, await service.read_registrations(driver_id, query), "차량 등록 이력 조회를 완료했습니다.")
 
 
-@router.get("/trips/{trip_id}", dependencies=TRIP)
-async def read_trip(request: Request, trip_id: PathId):
-    return ok(request, await service.read_trip(trip_id), "운행 상세 조회를 완료했습니다.")
+@router.get("/trips/{trip_id}")
+async def read_trip(request: Request, operator_id: TripReader, trip_id: PathId):
+    return ok(request, await service.read_trip(operator_id, trip_id), "운행 상세 조회를 완료했습니다.")
 
 
 @router.get("/pickup-zones", dependencies=TRIP)

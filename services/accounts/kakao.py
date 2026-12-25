@@ -9,7 +9,7 @@ import httpx
 
 from accounts.schemas import past_date
 from core.http import ApiError
-from core.redis import forget, r
+from core.redis import r
 
 log = logging.getLogger("uvicorn.error")
 
@@ -81,7 +81,3 @@ async def read_ticket(ticket: str) -> tuple[str, str | None]:
         kakao_id, _, phone = saved.partition(":")
         return kakao_id, phone or None
     raise ApiError(400, "INVALID_REQUEST", "카카오 로그인을 다시 해 주세요.")
-
-
-async def drop_ticket(ticket: str) -> None:
-    await forget(f"kakao:ticket:{ticket}")

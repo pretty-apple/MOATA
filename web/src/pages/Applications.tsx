@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { ApiError, request } from '../api/client.ts'
 import { useFetch } from '../api/useFetch.ts'
+import { useSearch } from '../api/useSearch.ts'
 import { Facts, Failed, Filter, List } from '../components.tsx'
 import { label, time } from '../labels.ts'
 
@@ -23,21 +24,21 @@ const options = (codes: string[]) => codes.map((code) => <option key={code} valu
 const vehicleText = (vehicle: Vehicle | null) => vehicle && `${vehicle.plate_number} · ${label(vehicle.taxi_type)} · ${vehicle.capacity}명`
 
 export function ApplicationList() {
-  const [search, setSearch] = useState({ query: 'status=SUBMITTED', turn: 0 })
+  const { query, turn, onSearch } = useSearch('status=SUBMITTED')
   return (
     <>
       <h1>기사·차량 심사</h1>
       <p className="sub">기사 가입과 차량 변경 신청을 확인하고 결정합니다.</p>
       <section className="card">
-        <Filter onSearch={(query) => setSearch(({ turn }) => ({ query, turn: turn + 1 }))}>
+        <Filter onSearch={onSearch}>
           <label>검색어<input name="keyword" maxLength={50} placeholder="기사번호, 이름, 차량번호" /></label>
           <label>종류<select name="type"><option value="">전체</option>{options(['SIGNUP', 'VEHICLE_CHANGE'])}</select></label>
           <label>상태<select name="status" defaultValue="SUBMITTED"><option value="">전체</option>{options(['SUBMITTED', 'NEEDS_INFO', 'APPROVED', 'REJECTED'])}</select></label>
         </Filter>
         <List<Summary>
-          key={search.turn}
+          key={turn}
           path="/applications"
-          query={search.query}
+          query={query}
           columns={{
             '신청 시각': (a) => <a href={`#applications/${a.application_id}`}>{time(a.submitted_at)}</a>,
             종류: (a) => label(a.type),

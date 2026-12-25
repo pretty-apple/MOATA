@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import type { Operator } from '../api/client.ts'
 import { useFetch } from '../api/useFetch.ts'
+import { useSearch } from '../api/useSearch.ts'
 import { Facts, Failed, Filter, List, Period } from '../components.tsx'
 import { label, time } from '../labels.ts'
 
@@ -29,20 +30,20 @@ function Choice({ name, title, codes }: { name: string; title: string; codes: st
 }
 
 export function Drivers() {
-  const [query, setQuery] = useState('')
+  const { query, turn, onSearch } = useSearch()
   return (
     <>
       <h1>기사·차량</h1>
       <p className="sub">기사번호, 이름, 차량번호로 기사를 찾습니다.</p>
       <section className="card">
-        <Filter onSearch={setQuery}>
+        <Filter onSearch={onSearch}>
           <label>검색어<input name="keyword" maxLength={50} placeholder="D-0077, 이름, 차량번호" /></label>
           <label>소속<input name="affiliation" maxLength={50} /></label>
           <Choice name="account_status" title="계정" codes={ACCOUNT} />
           <Choice name="duty_status" title="근무" codes={DUTY} />
         </Filter>
         <List<Driver>
-          key={query}
+          key={turn}
           path="/drivers"
           query={query}
           columns={{
@@ -61,8 +62,8 @@ export function Drivers() {
 }
 
 function Searched({ filter, children }: { filter: ReactNode; children: (query: string) => ReactNode }) {
-  const [query, setQuery] = useState('')
-  return <><Filter onSearch={setQuery}>{filter}</Filter>{children(query)}</>
+  const { query, turn, onSearch } = useSearch()
+  return <><Filter onSearch={onSearch}>{filter}</Filter><Fragment key={turn}>{children(query)}</Fragment></>
 }
 
 const TABS: { name: string; permission?: string; view: (path: string, operator: Operator) => ReactNode }[] = [
@@ -71,7 +72,7 @@ const TABS: { name: string; permission?: string; view: (path: string, operator: 
     view: (path) => (
       <Searched filter={<label>이때 등록된 차량<input type="datetime-local" name="at" max="9999-12-30T00:00" /></label>}>
         {(query) => (
-          <List<Registration> key={query} path={`${path}/vehicle-registrations`} query={query}
+          <List<Registration> path={`${path}/vehicle-registrations`} query={query}
             columns={{
               차량번호: (r) => r.plate_number,
               차종: (r) => label(r.taxi_type),
@@ -101,7 +102,7 @@ const TABS: { name: string; permission?: string; view: (path: string, operator: 
     view: (path) => (
       <Searched filter={<Period />}>
         {(query) => (
-          <List<Trip> key={query} path={`${path}/trips`} query={query}
+          <List<Trip> path={`${path}/trips`} query={query}
             columns={{
               운행번호: (t) => <a href={`#trips/${t.trip_id}`}>{t.trip_no}</a>,
               상태: (t) => label(t.status),
@@ -120,7 +121,7 @@ const TABS: { name: string; permission?: string; view: (path: string, operator: 
     view: (path) => (
       <Searched filter={<Period />}>
         {(query) => (
-          <List<Call> key={query} path={`${path}/calls`} query={query}
+          <List<Call> path={`${path}/calls`} query={query}
             columns={{
               '제안 ID': (c) => c.proposal_id,
               차수: (c) => c.attempt_no,
@@ -139,7 +140,7 @@ const TABS: { name: string; permission?: string; view: (path: string, operator: 
     view: (path) => (
       <Searched filter={<Period />}>
         {(query) => (
-          <List<Case> key={query} path={`${path}/cases`} query={query}
+          <List<Case> path={`${path}/cases`} query={query}
             columns={{
               접수번호: (c) => c.case_no,
               종류: (c) => label(c.kind),

@@ -1,3 +1,4 @@
+import asyncio
 from typing import Annotated, get_args
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -14,6 +15,7 @@ from drivers.schemas import ApplicationIn, ApplicationQuery, DecisionIn, Kind
 
 MAX_BYTES = 10 * 1024 * 1024
 FORM_BYTES = 64 * 1024
+uploading = asyncio.Semaphore(4)
 
 router = APIRouter(prefix="/api/v1")
 Reviewer = Annotated[str, Depends(allowed("DRIVER_REVIEW"))]
@@ -30,19 +32,22 @@ async def upload_document(request: Request, user: Driver):
         raise applications.invalid()
     if int(length) > MAX_BYTES + FORM_BYTES:
         raise _too_large()
+    await applications.check_unused(user)
     try:
         async with request.form(max_files=1, max_fields=1) as form:
             kind, file = form.get("kind"), form.get("file")
             if kind not in get_args(Kind) or not isinstance(file, UploadFile):
                 raise applications.invalid()
-            data = await file.read()
+            async with uploading:
+                data = await file.read()
+                if len(data) > MAX_BYTES:
+                    raise _too_large()
+                if files.suffix(data) not in ((".jpg", ".png") if kind == "DRIVER_PHOTO" else (".jpg", ".png", ".pdf")):
+                    raise ApiError(415, "UNSUPPORTED_FILE_TYPE", "지원하지 않는 파일입니다.")
+                saved = await applications.save_document(user, kind, data)
     except HTTPException:
         raise applications.invalid() from None
-    if len(data) > MAX_BYTES:
-        raise _too_large()
-    if files.suffix(data) not in ((".jpg", ".png") if kind == "DRIVER_PHOTO" else (".jpg", ".png", ".pdf")):
-        raise ApiError(415, "UNSUPPORTED_FILE_TYPE", "지원하지 않는 파일입니다.")
-    return ok(request, await applications.save_document(user, kind, data), "심사 서류 업로드를 완료했습니다.")
+    return ok(request, saved, "심사 서류 업로드를 완료했습니다.")
 
 
 @router.post("/driver/applications", status_code=201)

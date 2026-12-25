@@ -26,6 +26,11 @@ async def read_guide(request: Request, user: Customer, call_id: str, query: Anno
     return ok(request, await guide.read_guide(user, call_id, query), "승차 안내 조회를 완료했습니다.")
 
 
+@router.get("/driver/calls/{call_id}/boarding")
+async def read_boarding(request: Request, user: Driver, call_id: str):
+    return ok(request, await passengers.read_boarding(user, call_id), "승객 탑승 상태 조회를 완료했습니다.")
+
+
 @router.post("/driver/calls/{call_id}/boarding")
 async def board(request: Request, user: Driver, call_id: str, body: BoardingIn):
     return ok(request, await passengers.board(user, call_id, body), "승객 탑승 확인을 완료했습니다.")

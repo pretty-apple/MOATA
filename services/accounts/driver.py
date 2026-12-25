@@ -4,7 +4,7 @@ from psycopg.errors import UniqueViolation
 
 from accounts import phone
 from accounts.schemas import DriverLogin, DriverSignup, PasswordReset, Withdrawal
-from accounts.sessions import check_new_password, check_terms, count_login, notify_revoked, open_session, revoke_sessions, rotate_session, save_consents
+from accounts.sessions import check_new_password, check_terms, count_login, login_key, notify_revoked, open_session, revoke_sessions, rotate_session, save_consents
 from core.auth import unauthorized
 from core.db import db
 from core.http import ApiError, utc_z
@@ -85,7 +85,7 @@ async def log_out(driver_id: str, session_id: str) -> dict:
 
 async def reset_password(body: PasswordReset, key: UUID, request_hash: str) -> dict:
     check_new_password(body.password, body.password_confirm, body.phone)
-    revoked = []
+    revoked, unlocked = [], []
 
     async def work():
         row = await (await conn.execute("select driver_id from drivers where phone = %s and status <> 'WITHDRAWN' for update", (body.phone,))).fetchone()
@@ -94,12 +94,15 @@ async def reset_password(body: PasswordReset, key: UUID, request_hash: str) -> d
             raise phone.invalid_proof()
         await conn.execute("update drivers set password_hash = %s where driver_id = %s", (await hash_password(body.password), row[0]))
         revoked.extend(await revoke_sessions(conn, "driver", row[0]))
+        unlocked.append(login_key("driver", body.phone))
         await phone.use_up_proof(body.proof)
         return {"reset_at": utc_z()}
 
     async with db.connection() as conn:
         done = await once(conn, "password-reset:driver", key, request_hash, work)
     await notify_revoked(revoked)
+    if unlocked:
+        await forget(*unlocked)
     return done
 
 

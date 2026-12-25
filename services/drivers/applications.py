@@ -11,6 +11,7 @@ from drivers import files
 from drivers.schemas import ApplicationIn
 
 REQUIRED = {"SIGNUP": ["DRIVER_LICENSE", "DRIVER_PHOTO", "TAXI_LICENSE", "VEHICLE_REGISTRATION"], "VEHICLE_CHANGE": ["VEHICLE_REGISTRATION"]}
+MAX_UNUSED = 30
 VEHICLE = ("plate_number", "taxi_type", "capacity")
 
 
@@ -42,6 +43,13 @@ async def _view(conn: AsyncConnection, driver_id: str) -> dict | None:
     return {"application_id": row[0], "type": row[1], "status": row[2], "reason": row[3], "submitted_at": utc_z(row[4]),
             "reviewed_at": row[5] and utc_z(row[5]), "vehicle": vehicle_of(row[6]),
             "documents": [{"document_id": d[0], "kind": d[1], "result": d[2]} for d in await cur.fetchall()]}
+
+
+async def check_unused(driver_id: str) -> None:
+    async with db.connection() as conn:
+        unused = await (await conn.execute("select count(*) from documents where driver_id = %s and application_id is null", (driver_id,))).fetchone()
+    if unused[0] >= MAX_UNUSED:
+        raise ApiError(429, "TOO_MANY_ATTEMPTS", "올린 서류가 너무 많습니다. 고객센터에 문의해 주세요.")
 
 
 async def save_document(driver_id: str, kind: str, data: bytes) -> dict:

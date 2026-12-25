@@ -273,3 +273,12 @@ def test_trip_detail(api, add, get, approved, operator, trip):  # noqa: F811
     assert (seen["plate_number"], seen["shown_plate_number"], seen["registration_id"]) == (old["plate_number"], shown, old["registration_id"])
     assert (seen["interruption_reason"], seen["driver_id"], seen["passenger_count"]) == ("VEHICLE_BREAKDOWN", me["driver_id"], 1)
     get("trips/trip_none", 404, "TRIP_NOT_FOUND")
+
+
+def test_case_and_trip_reads_are_audited(api, get, approved, trip):  # noqa: F811
+    me = approved()
+    made = trip(me)
+    get(f"drivers/{me['driver_id']}/cases")
+    get(f"trips/{made['trip_id']}")
+    assert [i["action"] for i in get("audit-logs", target_type="DRIVER", target_id=me["driver_id"])["items"]] == ["DRIVER_CASES_READ"]
+    assert [i["action"] for i in get("audit-logs", target_type="TRIP", target_id=made["trip_id"])["items"]] == ["TRIP_READ"]

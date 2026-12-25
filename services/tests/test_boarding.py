@@ -396,3 +396,47 @@ def test_stream_reaches_only_the_people_concerned(api, ride, redis_, monkeypatch
         api.sql("update party_members set invite_status = 'ACCEPTED' where participant_id = %s", x.people[1].participant)
         publish("later", "CALL", x.call.id)
         assert declined.receive_json()["type"] == "later"
+
+
+@pytest.mark.parametrize("body", ["010,1234,5678 전화 주세요", "010:1234:5678", "010\u20131234\u20135678", "010\u20111234\u20115678", "010\u200b1234\u200b5678", "a @ b.com"])
+def test_driver_message_and_location_note_hide_contacts(api, ride, body):
+    x = ride()
+    api("POST", f"/driver/calls/{x.call.id}/messages", x.driver.token, 400, "INVALID_REQUEST", json={"body": body}, headers=key())
+    api("POST", f"/customer/calls/{x.call.id}/location-shares", x.people[0].token, 400, "INVALID_REQUEST",
+        json={"location": {"lat": 37.5, "lng": 127.0}, "note": body}, headers=key())
+
+
+@pytest.mark.parametrize("body", ["3번 출구 앞 12:30 도착", "차량 12가 3456 앞이에요", "2026-12-25 18:30에 봬요"])
+def test_driver_message_keeps_normal_numbers(api, ride, body):
+    x = ride()
+    api("POST", f"/driver/calls/{x.call.id}/messages", x.driver.token, 201, json={"body": body}, headers=key())
+
+
+def test_driver_reads_boarding_again(api, ride):
+    x, other = ride(), ride()
+    path, (a, b) = f"/driver/calls/{x.call.id}/boarding", x.people
+    before = api("GET", path, x.driver.token)
+    assert (before["trip_id"], before["call_status"], before["is_pin_checked"], before["is_representative_change_required"]) == (x.trip.id, "CONFIRMED", False, False)
+    assert before["passengers"] == [{"participant_id": p.participant, "status": "WAITING", "boarded_at": None} for p in (a, b)]
+    absent(api, x, [a])
+    seen = api("GET", path, x.driver.token)
+    assert seen["is_representative_change_required"] and [p["status"] for p in seen["passengers"]] == ["NO_SHOW", "WAITING"]
+    board(api, x, [b])
+    seen = api("GET", path, x.driver.token)
+    assert (seen["call_status"], seen["is_pin_checked"]) == ("BOARDED", True)
+    assert x.pin not in str(seen)
+    api("GET", path, other.driver.token, 403, "NOT_ASSIGNED_DRIVER")
+    api("GET", path, a.token, 401, "UNAUTHORIZED")
+    api("GET", "/driver/calls/call_none/boarding", x.driver.token, 404, "CALL_NOT_FOUND")
+
+
+def test_nul_in_path_is_refused(api, ride):
+    x = ride()
+    api("GET", "/driver/calls/a%00/boarding", x.driver.token, 400, "INVALID_REQUEST")
+    api("GET", "/customer/contact-requests/a%00", x.people[0].token, 400, "INVALID_REQUEST")
+
+
+def test_guide_closes_after_whole_party_no_show(api, ride):
+    x = ride()
+    absent(api, x, x.people)
+    api("GET", f"/customer/calls/{x.call.id}/pickup-guide", x.people[0].token, 409, "ASSIGNMENT_NOT_READY")

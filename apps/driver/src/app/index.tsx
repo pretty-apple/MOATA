@@ -22,18 +22,19 @@ function Account() {
       await api.request('DELETE', '/driver/auth/sessions/current');
       await api.setTokens(null);
     });
-  if (state && !state.application && !error) return <ApplicationForm {...state} onSent={load} onLogOut={logOut} />;
+  const account = (
+    <>
+      <Failure>{leaving.error}</Failure>
+      <Button kind="soft" title="고객센터" onPress={() => router.push('/support')} />
+      <Button kind="soft" title="로그아웃" busy={leaving.busy} onPress={logOut} />
+      <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/withdraw')} />
+    </>
+  );
+  if (state && !state.application && !error) return <ApplicationForm {...state} onSent={load} extra={account} />;
   return (
     <Screen
       label={state?.vehicle ? '기사 계정' : '등록 심사'} title={state?.application ? statusTitle(state) : '심사 상태'}
-      footer={
-        <>
-          <Failure>{leaving.error}</Failure>
-          <Button kind="soft" title="고객센터" onPress={() => router.push('/support')} />
-          <Button kind="soft" title="로그아웃" busy={leaving.busy} onPress={logOut} />
-          <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/withdraw')} />
-        </>
-      }>
+      footer={account}>
       {error ? (
         <>
           <Failure>{error}</Failure>

@@ -4,6 +4,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 
 from boarding.current import WAITING, call_not_found, current, driver_trip, invalid, lock
+from boarding.privacy import has_contact
 from boarding.schemas import LocationIn
 from core.db import db
 from core.http import ApiError, utc_z
@@ -14,6 +15,8 @@ FAKE_SAFE_NUMBER = os.getenv("FAKE_SAFE_NUMBER") == "1"
 
 
 async def share_location(member_id: str, call_id: str, body: LocationIn) -> dict:
+    if has_contact(body.note):
+        raise invalid()
     async with db.connection() as conn, conn.transaction():
         call = await (await conn.execute(
             "select exists (select 1 from party_members m where m.party_id = c.party_id and member_id = %s and invite_status = 'ACCEPTED')"

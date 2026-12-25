@@ -13,7 +13,7 @@ const LABELS: Record<string, string> = {
   REPORTER: '접수한 기사', SUBJECT: '신고 대상', CUSTOMER: '승객', DRIVER: '기사',
   PICKUP: '승차', DROPOFF: '하차',
   SUCCEEDED: '성공', FAILED: '실패',
-  LOGIN: '로그인', LOGOUT: '로그아웃', APPLICATION_READ: '심사 신청 조회', APPLICATION_DECIDE: '심사 결정', DRIVER_READ: '기사 조회',
+  LOGIN: '로그인', LOGOUT: '로그아웃', APPLICATION_READ: '심사 신청 조회', APPLICATION_DECIDE: '심사 결정', DRIVER_READ: '기사 조회', DRIVER_CASES_READ: '기사 신고 조회', TRIP_READ: '운행 조회', TRIP: '운행',
   REFUND: '환불', RECHECK: '결과 재확인', DUPLICATE_CORRECTION: '중복 결제 정정', CARD_CHANGE: '카드 변경',
   QUEUED: '대기', PROCESSING: '처리 중', CHECKING: '확인 중', SYSTEM: '시스템',
   OPERATOR: '운영자', APPLICATION: '심사 신청', CASE: '문의', API: '요청 주소',

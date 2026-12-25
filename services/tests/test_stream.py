@@ -124,3 +124,17 @@ def test_relay_reconnects(monkeypatch):
             await realtime.health()
     asyncio.run(run())
     assert len(calls) > 1 and closed == [1012]
+
+
+def test_short_database_error_keeps_the_event(monkeypatch):
+    import asyncio
+    tries = []
+
+    async def deliver(text):
+        tries.append(text)
+        if len(tries) < 3:
+            raise OSError
+    monkeypatch.setattr(realtime, "deliver", deliver)
+    monkeypatch.setattr(realtime, "DELIVER_RETRY_SECONDS", 0, raising=False)
+    asyncio.run(realtime.deliver_with_retry("event"))
+    assert tries == ["event"] * 3

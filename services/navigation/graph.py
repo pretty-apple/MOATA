@@ -227,7 +227,7 @@ def _apply_restrictions(edges, next_edges, reverse_of,
         if edge.way_id in used:
             edges_of[edge.way_id].append(edge.id)
 
-    banned = set()
+    at_nodes = []
     for rule in restrictions:
         trails = set()
         for start in (i for way_id in rule.from_ways for i in edges_of[way_id]):
@@ -240,7 +240,9 @@ def _apply_restrictions(edges, next_edges, reverse_of,
             for start, back in trails:
                 if back not in next_edges[start]:
                     next_edges[start].append(back)
-        banned |= _banned_trails(next_edges, rule, trails)
+        at_nodes.append((rule, trails))
+    banned = set().union(*(_banned_trails(next_edges, rule, trails)
+                           for rule, trails in at_nodes))
     for before, after in banned:
         if after in next_edges[before]:
             next_edges[before].remove(after)

@@ -16,10 +16,10 @@
 |---|---|---|
 | 1일차 | 도로망, 일방통행, 다익스트라 | 우리 엔진으로 잠실 → 강남역 경로가 나온다 |
 | 2일차 | 회전 금지, A*, B용 함수 2개, OSRM과 1차 비교, 앱에 네이버 지도 띄우기 | B의 예시 입력에 답하고, 아이폰과 안드로이드에서 빈 지도가 뜬다 |
-| 3일차 | 회전 안내, D07·D10 화면, 모의 주행, 음성, 실제 GPS(앱을 켜 둔 상태) | 석촌역까지 안내가 끊기지 않고, 실제 휴대폰 위치가 지도에 따라온다 |
+| 3일차 | 회전 안내, D07·D10 화면, 모의 주행, 음성, 실제 GPS(앱을 켜 둔 상태) | OSRM 없이 승차장부터 석촌역까지 회전 안내와 모의 주행이 끊기지 않는다 |
 | 4일차 | 재탐색, 2차 비교, OSRM을 끈 전체 확인 | OSRM 없이 시연이 끝까지 돌아간다 |
 
-**늦어지면 빼는 순서:** 음성(글자만 표시) → A*(다익스트라로 유지) → 비교 200건(50건으로). 회전 금지, 재탐색, OSRM을 끈 확인은 빼지 않는다.
+**늦어지면 미루는 순서:** 실물 휴대폰 확인 → 음성(글자만 표시) → 실제 GPS(4일차 재탐색 뒤로) → 비교 200건(50건으로). 회전 금지, 재탐색, OSRM을 끈 확인은 빼지 않는다.
 
 **2일차 끝 점검:** B용 함수가 아직 안 되면 지역을 잠실~강남역으로 줄이고 3일차로 넘어간다. OSRM으로 대신하지 않는다.
 
@@ -58,7 +58,7 @@
 1. 도착지가 같은 일방통행 도로의 뒤쪽이다 → 역주행하지 않고 돌아간다. (Task 1)
 2. 좌표가 끊긴 주차장 길 옆이다 → 나갈 수 없는 길에 붙지 않고 이어진 도로에 붙는다. (Task 1)
 3. 지원 지역 밖 좌표(부산 등) → 경계 도로에 붙이지 않고 `NO_ROUTE`다. (Task 3)
-4. 경로가 같은 길을 다시 지난다 → 현재 위치가 뒤쪽 구간으로 건너뛰지 않는다. (Task 5)
+4. 경로가 같은 길을 다시 지난다 → 현재 위치가 뒤쪽 구간으로 건너뛰지 않는다. (Task 5C)
 5. GPS가 한 번만 튄다 → 재탐색하지 않는다. (Task 6)
 
 ## 파일 구조
@@ -214,49 +214,118 @@ async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut
 
 ## 3일차
 
-### Task 5: 회전 안내와 D07·D10 화면
+**핵심 완료 기준:** OSRM 없이 자체 엔진으로 승차장부터 석촌역까지 회전 안내와 모의 주행이 끊기지 않는다. 음성과 실제 GPS는 그다음에 붙인다.
 
-**Files:** Create `guidance.py`, `demo.py`, `guide.ts`, `guide.test.ts`, `apps/driver/src/app/trip/[id].tsx`. Modify `map.tsx`, `service.py`, `services/api.py`, `apps/driver/src/app/_layout.tsx`, `index.tsx`, 서버 테스트 2개.
+**순서:** 5A 회전 제한 수정 → 5B 서버 회전 안내와 API → 5C 위치 처리 → 5D 지도와 D07·D10 → 5E 음성 → 5F 실제 GPS. 하나가 끝날 때마다 사용자에게 보고한다.
+
+**사용자 결정 (2026-12-25):**
+
+- D1: 비스듬히 갈라지는 길도 `fork`로 안내한다.
+- D2: 승차장 시연 좌표는 B의 예시와 같은 `37.5154,127.0731`을 그대로 쓴다. 경로는 약 124m 떨어진 도로에서 끝난다. 승차장 표시는 원래 좌표에 두고, 경로선을 그곳까지 억지로 잇지 않는다.
+- D3: 승차장에서도 오던 방향으로 출발한다. 약 130m 앞 막다른 곳의 유턴은 정상이고 `uturn`으로 안내한다.
+- D4: D07에서 아직 기능이 없는 버튼은 피그마 모양대로 두고 누를 수 없게 한다. 화면 읽기 기능에도 비활성으로 알린다.
+- D5: 실제 GPS는 시뮬레이터에 움직이는 위치를 넣어 확인한다. 실물 휴대폰은 그다음에 한다.
+
+### Task 5A: 여러 도로에 걸친 `only_*` 수정
+
+2일차 브랜치(`feature/27-navigation-day2`)에서 고쳐 2일차 PR에 넣는다. 합쳐진 뒤 `dev`에서 3일차 브랜치를 만든다.
+
+**오류 (2026-12-25 재현):** `from` 1 → `via` 2 → `to` 3이 `only_straight_on`인데, `via` 도로 중간의 샛길 4로 빠지는 `1 → 2 → 4`가 허용된다. `_apply_restrictions`가 `to`로 이어지는 마지막 점에서만 다른 길을 막기 때문이다.
+
+**Files:** Modify `services/navigation/graph.py`, `services/tests/test_nav_engine.py`.
+
+- [x] **Step 1: 실패하는 테스트.** `test_only_restriction_blocks_leaving_via_early`: 위 도로망에서 1에서 들어온 차는 4로 바로 빠지지 못한다. 4에서 2로 들어온 차와 2에서 출발한 차는 막지 않는다. `via` 도로가 두 개일 때도 같다.
+- [x] **Step 2: 구현.** `from`으로 들어와 `via`를 지나는 중이면 `to`까지 이어지는 도로만 남긴다. `to`까지 이어지는 길이 없으면 아무것도 막지 않는다.
+- [x] **Step 3: 확인 후 커밋.** 기존 길찾기 테스트가 모두 통과하고, 경로 10개의 전후 차이를 적는다. **결과(2026-12-25):** 경로 10개는 바뀌지 않았다. `fix(#27): 여러 도로에 걸친 직진 전용 제한 수정`
+
+### Task 5B: 회전 안내와 시연 API
+
+**Files:** Create `services/navigation/guidance.py`, `services/navigation/demo.py`. Modify `service.py`, `schemas.py`, `services/api.py`, `docker-compose.yml`(`api`에 `NAV_DEMO: ${NAV_DEMO:-}`), `services/tests/test_navigation.py`.
 
 **Interfaces — Produces:**
 
 ```python
-def make_maneuvers(graph: Graph, path: Path) -> list[dict]  # {type: "turn"|"arrive", modifier: "left"|"right"|"uturn"|None, name, lat, lng, along_meters}
-# GET /api/v1/driver/nav-demo/trip, POST /api/v1/driver/nav-demo/route (RouteIn → RouteOut). 공통 응답 형식과 Driver 토큰을 쓴다
+# Maneuver: type "turn" | "fork" | "arrive", modifier "left" | "right" | "uturn" | None,
+#           name: str, lat, lng, along_meters: int, point_id: str | None (arrive만)
+def make_maneuvers(graph: Graph, path: Path) -> list[Maneuver]
+# RouteOut.maneuvers: along_meters는 전체 경로의 출발점부터 잰다. 구간마다 마지막은 arrive다
+# GET  /api/v1/driver/nav-demo/trip
+# POST /api/v1/driver/nav-demo/route   RouteIn → RouteOut
 ```
+
+- [ ] **Step 1: 실패하는 테스트.**
+  - `test_turns`: 90도 우회전 → `right`, 좌회전 → `left`.
+  - `test_bend_is_not_a_turn`: 다른 도로가 만나지 않는 굽은 길은 안내가 없다.
+  - `test_turn_where_other_exits_are_banned`: 일방통행이나 회전 금지 때문에 갈 수 있는 길이 하나뿐이어도, 도로가 실제로 만나는 곳에서 꺾으면 안내한다.
+  - `test_fork`: 30도 미만으로 이름 있는 도로를 벗어나면 `fork`이고, 그 도로를 계속 가면 안내가 없다.
+  - `test_uturn_across_roads_is_one`: 큰길 → 짧은 연결 도로 → 반대 방향 큰길은 좌회전 두 번이 아니라 `uturn` 하나다. 막다른 길에서 되돌아가기도 `uturn`이다.
+  - `test_along_with_waypoints`: 경유지가 도로 중간에 있어도 `along_meters`가 polyline에서 잰 거리와 1m 이내로 같고, `arrive`가 구간마다 순서대로 나온다.
+  - `test_demo_is_off_by_default`: `NAV_DEMO`가 `1`이 아니면 404다. `test_demo_needs_driver_token`: 토큰이 없거나 승객 토큰이면 401이다.
+  - `test_mock_trip_shape`: 모든 `stops`에 `stop_id`, `sequence`, `lat`, `lng`, `passengers`가 있다.
+- [ ] **Step 2: 회전 안내 구현.** 갈림길인지는 `next_edges`의 개수가 아니라 그 점에서 실제로 만나는 도로로 판단한다. 각도는 교차점 앞뒤 20m로 잰다. 30도 이상이면 회전, 150도 이상이면 유턴이다. 60m 안에서 같은 쪽으로 연달아 꺾은 합이 150도 이상이면 유턴 하나로 합친다. 30도 미만이어도 가던 이름의 도로가 계속되는데 그 도로를 벗어날 때 `fork`를 낸다.
+- [ ] **Step 3: 시연 API 구현.** 응답 형식과 `Driver` 인증은 기존 라우터를 따른다. 목 데이터는 피그마를 따른다: B구역 3번 칸 `37.5154,127.0731`, 잠실새내역(민지) `37.5113,127.0863` → 잠실역(윤서) `37.5122,127.1007` → 석촌역(지호) `37.5054,127.1069`. 기사 출발점은 삼성역 근처 `37.5088,127.0631`(지금 승차장 좌표까지 약 2.8km). `ASSIGNED`, `state_version` 12. 경로는 승차장과 하차지 전체를 한 번에 계산한다.
+- [ ] **Step 4: 실제 도로 확인.** 시연 경로의 안내를 표로 출력해 사용자에게 보인다. 올림픽로 → 백제고분로(22m) → 올림픽로와 승차장 앞 막다른 곳은 각각 유턴 하나로 나와야 한다.
+- [ ] **Step 5: 커밋.** `feat(#이슈번호): 회전 안내와 내비 시연 API 추가`
+
+### Task 5C: 위치 처리 (화면 없이)
+
+모의 주행과 실제 GPS가 같은 함수를 쓰게 한다. 테스트는 기존처럼 `node --test`로 돌린다.
+
+**Files:** Create `apps/driver/src/features/navigation/guide.ts`, `guide.test.ts`.
+
+**Interfaces — Produces:**
 
 ```ts
-snapToRoute(polyline, pos, prevAlong = 0) // → { lat, lng, along, offMeters }
-nextManeuver(maneuvers, along)            // → { maneuver, metersLeft } | null
-instructionText(maneuver, metersLeft)     // → string
-createAnnouncer(thresholds = [300, 100])  // → (maneuver, metersLeft) => string | null
+type Position = { lat: number; lng: number; accuracy: number; heading: number | null; time: number };
+type Progress = { along: number; lat: number; lng: number; offMeters: number };
+snapToRoute(route, position, prevAlong, legIndex) // → Progress
+nextManeuver(maneuvers, along)                    // → { maneuver, metersLeft } | null
+instructionText(maneuver, metersLeft)             // → string
+startGuide(route)                                 // → { along: 0, legIndex: 0, announced: 비어 있음 }. 경로가 바뀌면 다시 부른다
+moveGuide(guide, route, position)                 // → { guide, announce: string | null }. 정확도 50m 초과는 그대로 돌려준다
 ```
 
-- [ ] **Step 1: 실패하는 서버 테스트.** `test_maneuvers`: 90도 우회전 → `right`, 좌회전 → `left`, 되돌아가기 → `uturn`, 휘어졌지만 갈림길이 없으면 안내 없음, 마지막은 `arrive`. `test_demo_is_off_by_default`: `NAV_DEMO`가 없으면 시연 주소가 없다. `test_demo_needs_driver_token`: 토큰이 없으면 401. `test_mock_trip_shape`: 모든 `stops`에 `stop_id`, `sequence`, `lat`, `lng`, `passengers`가 있다.
-- [ ] **Step 2: 구현.** 갈림길에서 꺾인 각도가 30도 미만이면 직진(안내 없음), 150도 이상이면 유턴. 목 데이터는 피그마를 따른다: B구역 3번 칸 `37.5154,127.0731`, 하차 순서 잠실새내역(민지) → 잠실역(윤서) → 석촌역(지호). 잠실새내역은 길 남쪽 `37.5113,127.0863`, 잠실역은 송파대로 남쪽 방향 `37.5122,127.1007`을 쓴다(2026-12-24 결정). 나머지 역 좌표는 `roads.osm` 위에서 도로에 붙는지, 반대 차로에 붙어 유턴하지 않는지 확인하고 넣는다. `ASSIGNED`, `state_version` 12.
-- [ ] **Step 3: 실패하는 앱 테스트.** `apps/driver`에 승객 앱과 같은 방식의 `test` 스크립트를 추가한다.
-  - 옆으로 10m 떨어진 점의 `offMeters`는 9~11이다.
-  - 왕복 경로에서 `prevAlong`이 100이면 결과 `along`은 100~200이다.
-  - `right`, 300 → `"300m 앞에서 우회전하세요"`. `arrive` → `"목적지에 도착했습니다"`.
-  - 320 → 290 → 250 → 90m로 줄면 안내가 290과 90에서 한 번씩만 나온다.
-- [ ] **Step 4: 구현.** 위치는 `prevAlong - 30m`~`+300m` 구간에서 먼저 찾고, 40m 이내가 없을 때만 전체에서 찾는다.
-- [ ] **Step 5: 화면.** 구현 전에 `get_design_context`로 D07(`577:4843`)과 D10(`577:5057`)을 읽는다. 피그마 지도 자리("예시 지도")에 네이버 지도를 넣고 경로선, 차량, 지점 이름을 표시한다.
-  - `길 안내 시작`: D07의 지도를 크게 펼치고 위에 회전 안내와 남은 거리를 표시한다. 음성은 `expo-speech`(`ko-KR`).
-  - `승차장 도착` → D10으로 바뀌고, `{이름} 하차 확인`을 누를 때마다 다음 하차지로 넘어간다. 석촌역 하차 뒤 `운행 종료`. 저장은 하지 않는다.
-  - 모의 주행은 1초마다 시속 40km로 움직인다. 시작 버튼은 개발용 빌드(`__DEV__`)에서만 보인다.
+- [ ] **Step 1: 실패하는 테스트.**
+  - 10m 옆의 점은 `offMeters`가 9~11이다. 정확도 51m인 위치는 진행 거리를 바꾸지 않고 50m는 바꾼다.
+  - 왕복 도로(갔던 길을 되돌아오는 경로)를 끝까지 따라가면 `along`이 계속 늘고 한 번에 30m 넘게 건너뛰지 않는다. 막다른 곳에서 유턴할 때도 같다.
+  - 유턴 뒤 20m 떨어진 반대 차로를 지날 때, 진행 방향이 반대인 차로에 붙지 않는다.
+  - 교차로에서 옆으로 25m 한 번 튀어도 다른 구간으로 넘어가지 않고 다음 위치에서 이어진다.
+  - 다음 하차지 구간의 도로가 더 가까워도 하차 확인 전에는 넘어가지 않는다.
+  - `right`, 300 → `"300m 앞에서 우회전하세요"`. `fork`·`right`, 300 → `"300m 앞에서 오른쪽 길로 가세요"`. `arrive` → `"목적지에 도착했습니다"`.
+  - 320 → 290 → 310 → 250 → 90m에서 안내는 290과 90에서 한 번씩만 나온다. 시작이 90m면 100m 안내만 한 번 나온다.
+  - `startGuide`를 다시 부르면 진행 거리와 안내 기록이 비고, 새 경로에서 같은 거리의 안내가 다시 나온다.
+- [ ] **Step 2: 구현.** 지금 구간 안의 `prevAlong - 30m`~`+300m`에서만 찾는다. 방향 값이 있으면 90도 넘게 다른 선은 뺀다. 거리 차이가 5m 이내인 후보는 `prevAlong`에 가까운 쪽, 같으면 앞쪽을 고른다. 40m 안에 없으면 진행 거리를 유지하고 `offMeters`만 알려 4일차 이탈 판단에 넘긴다. 전체 경로에서 다시 찾지 않는다.
+- [ ] **Step 3: 커밋.** `feat(#이슈번호): 경로 위 위치와 안내 계산 추가`
+
+### Task 5D: 지도와 D07·D10 화면
+
+**Files:** Create `apps/driver/src/app/trip/[id].tsx`. Modify `map.tsx`, `map.web.tsx`, `apps/driver/src/app/_layout.tsx`(로그인해야 열리는 쪽), `apps/driver/src/app/index.tsx`(개발용 진입 버튼).
+
+- [ ] **Step 1: 빌드 준비.** 프로젝트 폴더 이름이 바뀌었으므로 기존 네이티브 빌드가 깨지면 `npx expo prebuild --clean`부터 한다. `npx expo install expo-location expo-speech`를 지금 함께 넣고 위치 권한 문구도 적어 앱을 한 번만 다시 빌드한다. `expo-location`은 승객 앱과 같은 버전을 쓴다.
+- [ ] **Step 2: 지도.** `NavigationMap`이 경로선, 차량(위치와 방향), 승차장·하차지 이름을 받는다. 안내 중에는 지도가 차량을 따라간다. 웹 실행은 깨지지 않아야 한다.
+- [ ] **Step 3: 화면.** 구현 전에 피그마 D07(`577:4843`), D10(`577:5057`), D11(`577:5136`)을 읽는다. 상태는 `승차장 이동 → 하차 1 → 하차 2 → 하차 3 → 종료` 한 방향으로만 간다.
+  - `길 안내 시작`: D07의 지도를 크게 펼치고 위에 회전 안내와 남은 거리를 표시한다.
+  - `승차장 도착` → D10. `{이름} 하차 확인`마다 다음 구간으로 넘어간다. 두 번 눌러도 한 명만 내린다. 석촌역 하차 뒤 `운행 종료`. 서버에 저장하지 않는다.
   - 경로를 못 받으면 "경로를 찾지 못했어요"와 `다시 시도`를 보인다.
-- [ ] **Step 6: 확인 후 커밋.** 한 플랫폼에서 석촌역까지 진행하고, 다른 플랫폼에서도 화면이 뜨는지 본다. `feat(#이슈번호): 기사 앱 길 안내 화면 추가`
+- [ ] **Step 4: 모의 주행.** 개발용 빌드에서만 보인다. 1초마다 시속 40km로 경로 위 위치를 만들어 `moveGuide`에 넘기고, 확인용으로 5배속을 둔다. 구간 끝에서 멈추고 버튼을 기다린다. 차량 위치를 바꾸는 곳은 한 군데이고, 위치 출처는 `모의 주행`과 `GPS` 중 하나만 켜진다. 바꿀 때 이전 출처를 먼저 끈다.
+- [ ] **Step 5: 확인 후 커밋.** OSRM을 끈 상태로 한 플랫폼에서 석촌역까지 진행하고, 다른 플랫폼에서도 화면과 경로선이 뜨는지 본다. **여기까지가 3일차 핵심 완료다.** `feat(#이슈번호): 기사 앱 길 안내 화면 추가`
 
-### Task 5B: 실제 GPS 연결
+### Task 5E: 음성 안내
 
-Task 5가 끝난 뒤 한다. 앱을 켜 둔 상태만 다룬다. 서버로 위치를 보내는 것은 B 담당이라 넣지 않는다.
+- [ ] **Step 1: 연결.** `moveGuide`가 준 `announce`만 `expo-speech`(`ko-KR`)로 읽는다. 새 안내가 나오면 이전 음성을 멈춘다. 화면을 나가거나 앱이 뒤로 가거나 운행이 끝나면 멈춘다.
+- [ ] **Step 2: 확인 후 커밋.** 시연 경로에서 같은 안내가 두 번 나오지 않고, 화면을 나가면 바로 멈춘다. `feat(#이슈번호): 길 안내 음성 추가`
 
-**Files:** Modify `apps/driver/package.json`, `apps/driver/app.json`, `apps/package-lock.json`, `trip/[id].tsx`.
+### Task 5F: 실제 GPS 연결
 
-- [ ] **Step 1: 설치.** `apps/driver`에서 `npx expo install expo-location`. `app.json`에 플러그인과 위치 권한 문구를 넣고 iOS와 Android 앱을 다시 빌드한다.
-- [ ] **Step 2: 연결.** 길 안내를 시작할 때 권한을 묻고, 받은 위치를 모의 주행과 같은 처리에 넘긴다. 정확도가 50m보다 나쁜 위치는 버린다. 화면을 나가면 위치 받기를 멈춘다. 모의 주행은 개발용으로 남긴다.
-- [ ] **Step 3: 권한 거부.** 권한이 없거나 위치를 못 받을 때의 화면은 피그마에 있는지 먼저 보고, 없으면 사용자에게 묻는다.
-- [ ] **Step 4: 확인.** 실제 휴대폰을 들고 걸으며 차량 표시와 남은 거리가 따라오는지 본다. 운전하면서 확인하지 않는다. 아이폰 실물에는 Xcode에 Apple ID로 로그인해 앱 서명을 해야 설치할 수 있다.
+앱을 켜 둔 상태만 다룬다. 서버로 위치를 보내는 것은 B 담당이라 넣지 않는다.
+
+- [ ] **Step 1: 연결.** 길 안내를 시작할 때 권한을 묻고, 받은 위치를 `moveGuide`에 넘긴다. 정확도를 모르면 버린다. 멈춰 있거나 방향을 모르면 `heading`은 `null`이다. 화면을 나가거나 앱이 뒤로 가면 위치 받기를 멈추고, 돌아오면 다시 시작한다. 권한 창이 떠 있는 동안 화면을 나가도 위치 받기가 남지 않는다.
+- [ ] **Step 2: 권한 거부.** 피그마에서 해당 화면을 찾지 못했다. 승객 앱과 같은 문구("휴대폰 설정에서 위치 사용을 허용해 주세요.")를 쓰고 `다시 시도`를 둔다. 위치 기능이 꺼진 경우도 안내한다.
+- [ ] **Step 3: 시뮬레이터 확인.** 개발용 모의 주행이 아니라 실제 GPS 경로를 시험한다. iOS는 `xcrun simctl location booted start --speed=11 <좌표들>`, Android는 `adb emu geo fix <경도> <위도>`.
+- [ ] **Step 4: 실물 휴대폰.** 3일차 완료 기준에는 넣지 않는다. API는 `127.0.0.1:8000`에만 열려 있어 휴대폰에서 바로 접속할 수 없다.
+  - Android: USB로 연결해 `adb reverse tcp:8000 tcp:8000`을 쓰고 `EXPO_PUBLIC_API_URL=http://localhost:8000`으로 켠다. 서버 설정은 바꾸지 않는다.
+  - iPhone: 같은 Wi-Fi에서 Mac 주소로 접속해야 한다. 포트를 여는 방법은 사용자와 정하고, 시험이 끝나면 닫는다. 앱 서명과 `http` 접속이 막히는지도 확인해야 한다.
+  - 걸으며 차량 표시와 남은 거리가 따라오는지 본다. 운전하면서 확인하지 않는다.
 - [ ] **Step 5: 커밋.** `feat(#이슈번호): 길 안내에 실제 GPS 연결`
 
 ---
@@ -268,7 +337,7 @@ Task 5가 끝난 뒤 한다. 앱을 켜 둔 상태만 다룬다. 서버로 위�
 **Files:** Modify `guide.ts`, `guide.test.ts`, `trip/[id].tsx`. **Interfaces — Produces:** `createOffRouteDetector({ meters = 40, seconds = 5 })` → `(offMeters, accuracyMeters, timeMs) => boolean`
 
 - [ ] **Step 1: 실패하는 테스트.** 60m가 1초만 이어지면 `false`, 0~5초 이어지면 5초에 `true`, 정확도 80m면 계속 `false`.
-- [ ] **Step 2: 구현과 화면 연결.** 개발용 `경로 벗어나기`는 차를 60m 옆으로 옮긴다. 이탈하면 현재 위치와 방향으로 경로를 한 번만 요청한다. 실패하면 기존 경로를 지우지 않고 5초 뒤 다시 시도한다.
+- [ ] **Step 2: 구현과 화면 연결.** 개발용 `경로 벗어나기`는 차를 60m 옆으로 옮긴다. 이탈하면 현재 위치와 방향으로, 아직 가지 않은 승차장·하차지만 넣어 경로를 한 번만 요청한다. 새 경로를 받으면 `startGuide`로 진행 거리, 다음 회전, 음성 기록을 비우고 말하던 음성을 멈춘다. 기다리는 동안 하차 확인을 눌렀다면 늦게 온 경로는 버린다. 실패하면 기존 경로를 지우지 않고 5초 뒤 다시 시도한다.
 - [ ] **Step 3: 통과 확인 후 커밋.** `feat(#이슈번호): 경로 이탈과 재탐색 추가`
 
 ### Task 7: 2차 비교와 OSRM을 끈 전체 확인

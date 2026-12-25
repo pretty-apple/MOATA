@@ -371,6 +371,20 @@ def test_only_restriction_across_roads_blocks_leaving_early(build):
     assert way_ids(graph, find_path(graph, at(50, 0), south, 270)) == [2, 4]
 
 
+@pytest.mark.parametrize("via", [{2: "amb"}, {2: "amc", 8: "cb"}])
+def test_only_restriction_blocks_leaving_via_early(build, via):
+    nodes = {**VIA, "m": (50, 0), "c": (75, 0), "x": (50, -2000)}
+    ways = VIA_WAYS | {way_id: (names, {}) for way_id, names in via.items()}
+    graph = build(nodes, ways | {9: ("mx", {})},
+                  restrictions=[("only_straight_on", 1, list(via), 3)])
+    side, north = at(50, -500), at(100, 200)
+    there = list(via)
+    assert way_ids(graph, find_path(graph, at(-100, 0), side, 90)) == [
+        1, *there, 3, 6, 5, *there[::-1], 9]
+    assert way_ids(graph, find_path(graph, at(50, -50), north, 0)) == [9, *there, 5]
+    assert way_ids(graph, find_path(graph, at(20, 0), side, 90)) == [2, 9]
+
+
 def turns_at_o(graph, start):
     names = dict(enumerate(CROSS, 1))
     into = next(e.id for e in graph.edges
@@ -382,6 +396,12 @@ def test_only_u_turn(build):
     graph = build(CROSS, CROSS_WAYS, restrictions=[("only_u_turn", 1, "o", 1)])
     assert turns_at_o(graph, "w") == {"w"}
     assert turns_at_o(graph, "n") == {"w", "e", "s"}
+
+
+def test_restriction_order_does_not_matter(build):
+    rules = [("only_straight_on", 1, "o", 3), ("only_u_turn", 1, "o", 1)]
+    for restrictions in (rules, rules[::-1]):
+        assert turns_at_o(build(CROSS, CROSS_WAYS, restrictions=restrictions), "w") == set()
 
 
 def test_only_u_turn_does_not_go_straight_on_the_same_road(build):

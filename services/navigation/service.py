@@ -113,17 +113,19 @@ def _estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
         try:
             path = find_path(graph, _where(candidate), pickup,
                              candidate.heading_degrees, deadline)
+            if path is None:
+                result.status = "NO_ROUTE"
+                continue
+            seconds = round(path.seconds)
+            eta = utc_z(req.depart_at + timedelta(seconds=seconds))
         except TimeoutError:
             result.status = "TIMEOUT"
             continue
         except Exception:
             log.exception("기사 도착 시간 계산 실패")
             continue
-        if path is None:
-            result.status = "NO_ROUTE"
-            continue
         result.status = "OK"
         result.distance_meters = round(path.meters)
-        result.duration_seconds = round(path.seconds)
-        result.eta = utc_z(req.depart_at + timedelta(seconds=result.duration_seconds))
+        result.duration_seconds = seconds
+        result.eta = eta
     return PickupEtasOut(results=results)

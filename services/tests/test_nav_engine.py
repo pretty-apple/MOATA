@@ -37,9 +37,11 @@ def build(tmp_path):
                         else [("way", "via", way_id) for way_id in via])
             members = "".join(f'<member type="{t}" role="{role}" ref="{ref}"/>'
                               for t, role, ref in members)
+            rules = kind if isinstance(kind, dict) else {
+                key[0] if key else "restriction": kind}
+            rules = "".join(f'<tag k="{k}" v="{v}"/>' for k, v in rules.items())
             xml.append(f'<relation id="{number}">{members}<tag k="type" v="restriction"/>'
-                       f'<tag k="{key[0] if key else "restriction"}" v="{kind}"/>'
-                       '</relation>')
+                       f'{rules}</relation>')
         path = tmp_path / "roads.osm"
         path.write_text("".join(xml) + "</osm>")
         return load_graph(str(path))
@@ -361,6 +363,33 @@ def test_restriction_across_roads(build, kind, to):
     assert way_ids(graph, find_path(graph, at(-100, 0), at(200, 0), 90)) == [1, 2, 3]
 
 
+def test_only_restriction_across_roads_blocks_leaving_early(build):
+    graph = build(VIA, VIA_WAYS, restrictions=[("only_straight_on", 1, [2], 3)])
+    south = at(0, -500)
+    assert way_ids(graph, find_path(graph, at(-100, 0), south, 90)) == [
+        1, 2, 3, 6, 5, 2, 4]
+    assert way_ids(graph, find_path(graph, at(50, 0), south, 270)) == [2, 4]
+
+
+def turns_at_o(graph, start):
+    names = dict(enumerate(CROSS, 1))
+    into = next(e.id for e in graph.edges
+                if (names[e.start], names[e.end]) == (start, "o"))
+    return {names[graph.edges[i].end] for i in graph.next_edges[into]}
+
+
+def test_only_u_turn(build):
+    graph = build(CROSS, CROSS_WAYS, restrictions=[("only_u_turn", 1, "o", 1)])
+    assert turns_at_o(graph, "w") == {"w"}
+    assert turns_at_o(graph, "n") == {"w", "e", "s"}
+
+
+def test_only_u_turn_does_not_go_straight_on_the_same_road(build):
+    ways = {1: ("woe", {}), 2: ("on", {}), 4: ("os", {}), 5: ("ekn", {})}
+    graph = build(CROSS, ways, restrictions=[("only_u_turn", 1, "o", 1)])
+    assert turns_at_o(graph, "w") == {"w"}
+
+
 def test_restriction_across_two_roads_split_by_a_side_street(build):
     nodes = {**VIA, "m": (50, 0), "c": (75, 0), "x": (50, -2000)}
     ways = VIA_WAYS | {2: ("amc", {}), 8: ("cb", {}), 9: ("mx", {})}
@@ -388,6 +417,18 @@ def test_conditional_restriction_always_applies(build):
     graph = build(CROSS, CROSS_WAYS, restrictions=[rule])
     path = find_path(graph, at(-100, 0), at(0, 200), 90)
     assert way_ids(graph, path) == [1, 3, 5, 2]
+
+
+def test_conditional_restriction_next_to_a_plain_one(build):
+    rules = {"restriction": "no_right_turn",
+             "restriction:conditional": "no_left_turn @ (07:00-09:00)"}
+    graph = build(CROSS, CROSS_WAYS, restrictions=[(rules, 1, "o", 2)])
+    path = find_path(graph, at(-100, 0), at(0, 200), 90)
+    assert way_ids(graph, path) == [1, 3, 5, 2]
+    rules["restriction"] = "only_straight_on"
+    rules["restriction:conditional"] = "no_straight_on @ (07:00-09:00)"
+    graph = build(CROSS, CROSS_WAYS, restrictions=[(rules, 1, "o", 3)])
+    assert turns_at_o(graph, "w") == set()
 
 
 def test_restriction_to_missing_road_is_skipped(build):

@@ -1,5 +1,6 @@
 import logging
 import math
+import re
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -128,30 +129,26 @@ def _read_osm(path: str):
             refs = [int(nd.get("ref")) for nd in item.iter("nd")]
             ways.append((int(item.get("id")), [n for n in refs if n in nodes], tags))
         elif item.tag == "relation":
-            restriction = _read_restriction(item, tags)
-            if restriction:
-                restrictions.append(restriction)
-            else:
-                unusable += 1
+            found = _read_restrictions(item, tags)
+            restrictions += found
+            unusable += not found
         root.clear()
     if unusable:
         log.warning("회전 제한 %d개는 from·via·to 정보가 없어 적용하지 못함", unusable)
     return nodes, signals, ways, restrictions
 
 
-def _read_restriction(item: ET.Element, tags: dict[str, str]) -> Restriction | None:
-    rule = tags.get("restriction") or tags.get("restriction:conditional", "")
-    kind = rule.split("@")[0].strip()
+def _read_restrictions(item: ET.Element, tags: dict[str, str]) -> list[Restriction]:
+    rules = " ".join((tags.get("restriction", ""), tags.get("restriction:conditional", "")))
+    kinds = sorted(set(re.findall(r"\b(?:no|only)_\w+", rules)))
     members = defaultdict(list)
     for member in item.iter("member"):
         members[member.get("role"), member.get("type")].append(int(member.get("ref")))
-    restriction = Restriction(kind, set(members["from", "way"]), members["via", "node"],
-                              set(members["via", "way"]), set(members["to", "way"]))
-    has_via = restriction.via_nodes or restriction.via_ways
-    if (kind.startswith(("no_", "only_")) and restriction.from_ways and has_via
-            and restriction.to_ways):
-        return restriction
-    return None
+    from_ways, to_ways = set(members["from", "way"]), set(members["to", "way"])
+    via_nodes, via_ways = members["via", "node"], set(members["via", "way"])
+    if not (from_ways and to_ways and (via_nodes or via_ways)):
+        return []
+    return [Restriction(kind, from_ways, via_nodes, via_ways, to_ways) for kind in kinds]
 
 
 def _is_drivable(tags: dict[str, str]) -> bool:
@@ -232,14 +229,18 @@ def _apply_restrictions(edges, next_edges, reverse_of,
 
     banned = set()
     for rule in restrictions:
-        starts = [i for way_id in rule.from_ways for i in edges_of[way_id]]
-        for via in rule.via_nodes:
-            exits = {i for way_id in rule.to_ways for i in edges_of[way_id]
-                     if edges[i].start == via}
-            for start in starts:
-                if edges[start].end == via:
-                    banned |= _banned_exits(edges, next_edges, reverse_of, rule,
-                                            (start,), exits)
+        trails = set()
+        for start in (i for way_id in rule.from_ways for i in edges_of[way_id]):
+            for way_id in rule.to_ways:
+                trails |= {(start, i) for i in edges_of[way_id]
+                           if edges[start].end in rule.via_nodes
+                           and edges[i].start == edges[start].end
+                           and _turn_fits(edges, reverse_of, rule, start, i)}
+        if rule.kind == "only_u_turn":
+            for start, back in trails:
+                if back not in next_edges[start]:
+                    next_edges[start].append(back)
+        banned |= _banned_trails(next_edges, rule, trails)
     for before, after in banned:
         if after in next_edges[before]:
             next_edges[before].remove(after)
@@ -248,29 +249,34 @@ def _apply_restrictions(edges, next_edges, reverse_of,
     for rule in restrictions:
         if not rule.via_ways:
             continue
+        trails = set()
         stack = [(i,) for way_id in rule.from_ways for i in edges_of[way_id]]
         while stack:
             trail = stack.pop()
             following = next_edges[trail[-1]]
             if {edges[i].way_id for i in trail[1:]} == rule.via_ways:
-                exits = {i for i in following if edges[i].way_id in rule.to_ways}
-                across |= _banned_exits(edges, next_edges, reverse_of, rule,
-                                        trail, exits)
+                trails |= {(*trail, i) for i in following
+                           if edges[i].way_id in rule.to_ways}
             stack += [(*trail, i) for i in following
                       if edges[i].way_id in rule.via_ways and i not in trail]
+        across |= _banned_trails(next_edges, rule, trails)
     return across
 
 
-def _banned_exits(edges, next_edges, reverse_of, rule, trail, exits):
-    if rule.kind.startswith("only_"):
-        if not exits:
-            return set()
-        exits = set(next_edges[trail[-1]]) - exits
-    elif rule.kind == "no_u_turn" and len(trail) == 1:
-        start = trail[0]
-        exits = {i for i in exits if edges[i].way_id != edges[start].way_id
-                 or i == reverse_of.get(start)}
-    return {(*trail, i) for i in exits}
+def _turn_fits(edges, reverse_of, rule, start, after) -> bool:
+    return (not rule.kind.endswith("_u_turn") or after == reverse_of.get(start)
+            or edges[after].way_id != edges[start].way_id)
+
+
+def _banned_trails(next_edges, rule, trails) -> set[tuple[int, ...]]:
+    if rule.kind.startswith("no_"):
+        return trails
+    allowed = defaultdict(set)
+    for trail in trails:
+        for size in range(1, len(trail)):
+            allowed[trail[:size]].add(trail[size])
+    return {(*before, i) for before, onward in allowed.items()
+            for i in next_edges[before[-1]] if i not in onward}
 
 
 def _uturn_patterns(edges, next_edges, divided, links) -> set[tuple[int, ...]]:

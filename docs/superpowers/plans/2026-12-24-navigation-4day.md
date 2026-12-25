@@ -158,7 +158,7 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
   - `test_bad_maxspeed`: `maxspeed=200`인 `residential`은 30km/h에 80%를 곱한 속도다.
   - `test_astar_matches_dijkstra`: 모든 도로 쌍에서 초가 같다. 도착 좌표가 도로에서 떨어진 경우, 유턴 벌점, 내부 도로 벌점을 포함한다.
   - `test_continues_from_waypoint`: 경유지 뒤에도 같은 도로를 같은 방향으로 이어 가고, 경유지를 끼고 금지된 회전이나 벌점 없는 유턴을 하지 않는다.
-- [x] **Step 2: 실패 확인 후 구현.** 순서는 도로 연결 → 회전 금지 → `prev_edges`, 유턴 상태, `main`·`leads_in`·`leads_out`이다. `via`가 도로인 금지는 기존 `turn_states` 방식을 활용한다. `from`·`via`·`to` 중 하나라도 없는 관계(4,418개 중 539개, 이 중 `via` 없음 152개)는 적용할 수 없으므로 개수만 로그에 남긴다. A* 예상 시간은 "도로에 맞춘 도착점까지의 직선거리 ÷ 도로망 최고 속도"다.
+- [x] **Step 2: 실패 확인 후 구현.** 순서는 도로 연결 → 회전 금지 → `prev_edges`, 유턴 상태, `main`·`leads_in`·`leads_out`이다. `via`가 도로인 금지는 기존 `turn_states` 방식을 활용한다. `from`·`via`·`to` 중 하나라도 없는 관계(4,418개 중 539개, 이 중 `via` 없음 152개)는 적용할 수 없으므로 개수만 로그에 남긴다. 여러 도로에 걸친 `only_*`는 첫 도로부터 지정된 길을 벗어나지 못하게 한다. `only_u_turn`이 있는 곳(지도에 1곳)에서는 표지대로 되돌아가기만 허용한다. A* 예상 시간은 "도로에 맞춘 도착점까지의 직선거리 ÷ 도로망 최고 속도"다.
 - [x] **Step 3: 확인 후 커밋.** Task 1B의 경로 10개를 다시 보고 전후 차이를 적는다. `feat(#이슈번호): 회전 금지와 A* 적용`
 
 ### Task 3: B용 함수

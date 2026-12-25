@@ -185,6 +185,20 @@ def test_one_driver_error_keeps_the_rest(use_map, monkeypatch):
     assert [r.status for r in results] == ["ERROR", "OK"]
 
 
+def test_eta_past_the_last_date_is_error(use_map):
+    use_map(BLOCK, block())
+    body = PickupEtasIn(
+        depart_at="9999-12-31T23:59:59Z",
+        pickup={"pickup_point_id": "p", "lat": 37.5, "lng": at(500, 0)[1]},
+        candidates=[{"driver_id": name, "vehicle_id": "v", "lat": 37.5,
+                     "lng": at(east, 0)[1], "recorded_at": DEPART}
+                    for name, east in (("here", 500), ("away", -100))])
+    here, away = asyncio.run(service.estimate_pickup_etas(body)).results
+    assert (here.status, here.eta) == ("OK", "9999-12-31T23:59:59Z")
+    assert (away.status, away.distance_meters, away.duration_seconds, away.eta) == (
+        "ERROR", None, None, None)
+
+
 @pytest.mark.parametrize("nodes, ways, pickup, drivers", [
     (BLOCK, block(highway="service"), at(500, 0), [(at(-100, 0), None), (at(-200, 0), 270)]),
     (DIVIDED, divided() | {6: AROUND}, at(-100, 20), [(at(-100, 0), 90), (at(300, 0), None)]),

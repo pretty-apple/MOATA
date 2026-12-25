@@ -1,5 +1,5 @@
 from test_nav_engine import BLOCK, at, block, build
-from tools.nav_check import compare, random_pairs
+from tools.nav_check import compare, random_pairs, report
 
 
 def test_compare(build):
@@ -12,6 +12,18 @@ def test_compare(build):
     assert results[0].time_ratio == results[0].path.seconds / 60
     assert results[1].path is None and results[1].distance_ratio is None
     assert results[2].osrm is None and results[2].distance_ratio is None
+
+
+def test_report_skips_zero_distance_and_time(build, capsys):
+    graph = build(BLOCK, block())
+    same = at(100, 0), at(100, 0)
+    away = at(-100, 0), at(500, 0)
+    report(compare(graph, [same], lambda *pair: (0.0, 0.0)))
+    report(compare(graph, [same, away], lambda *pair: (300.0, 0.0)))
+    printed = capsys.readouterr().out
+    assert "1쌍: 둘 다 성공 1" in printed
+    assert "2쌍: 둘 다 성공 2" in printed
+    assert "중앙값 2.00" in printed
 
 
 def test_random_pairs_are_repeatable():

@@ -66,8 +66,10 @@ export function AiCall({ callId }: { callId: string }) {
       try {
         setContact(await sending);
       } catch (e) {
-        if (before) asked.set(callId, before);
-        else asked.delete(callId);
+        if (asked.get(callId) === sending) {
+          if (before) asked.set(callId, before);
+          else asked.delete(callId);
+        }
         throw e;
       }
       setRound(round + 1);

@@ -46,8 +46,8 @@ export function VoiceRequest({ callId }: { callId: string }) {
   };
 
   const read = async (asked: Question) => {
+    const mine = talk.current + 1;
     await hush();
-    const mine = talk.current;
     await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
     if (ANDROID) await Speech.getAvailableVoicesAsync();
     if (mine !== talk.current) return;
@@ -153,10 +153,11 @@ export function VoiceRequest({ callId }: { callId: string }) {
   const start = (asked: Question) =>
     run(async () => {
       spoken.add(idOf(asked));
+      const mine = talk.current + 1;
       await hush();
       if (!stream || !(await requestRecordingPermissionsAsync()).granted) throw new ApiError(0, 'NO_MIC', '마이크를 쓸 수 없어요. 버튼으로 답해 주세요.');
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      if (!focused.current) return;
+      if (mine !== talk.current) return;
       sound.current = { on: true, chunks: [], sampleRate: 0, channels: 1 };
       try {
         await stream.start();

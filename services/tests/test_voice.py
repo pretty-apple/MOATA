@@ -1,3 +1,4 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -272,3 +273,94 @@ def test_longest_answer_is_accepted(api, ride, ai):  # noqa: F811
 def test_spoken_phone_number(text, found):
     from boarding.privacy import has_contact
     assert has_contact(text) is found
+
+
+class Bedrock:
+    def __init__(self, content):
+        self.content, self.asked = content, []
+
+    def converse(self, **request):
+        self.asked.append(request)
+        return {"output": {"message": {"content": self.content}}}
+
+
+@pytest.fixture
+def aws(monkeypatch):
+    from boarding import voice
+    monkeypatch.setattr(voice, "FAKE", False)
+    monkeypatch.setattr(voice, "MODEL", "test-model")
+
+    def use(heard="3번 표지판 앞이요", content=None, **report):
+        async def hear(audio, sample_rate):
+            if isinstance(heard, Exception):
+                raise heard
+            return heard
+        bedrock = Bedrock([{"toolUse": {"input": {"is_clear": True, "summary": "기사님이 3번 표지판 앞에 있다고 했어요.", **report}}}] if content is None else content)
+        monkeypatch.setattr(voice, "_hear", hear)
+        monkeypatch.setattr(voice, "_bedrock", lambda: bedrock)
+        return bedrock
+    return use
+
+
+def understand(purpose="FIND_VEHICLE", follow_up=None):
+    from boarding import voice
+    return asyncio.run(voice.understand(SOUND, 16000, purpose, "어디에 계신가요?", follow_up))
+
+
+def test_ai_summary(aws):
+    bedrock = aws()
+    done = understand(follow_up="한 번만 더 말씀해 주세요.")
+    assert (done.heard, done.is_clear, done.summary, done.follow_up_question) == (
+        "3번 표지판 앞이요", True, "기사님이 3번 표지판 앞에 있다고 했어요.", None)
+    said = bedrock.asked[0]["messages"][0]["content"][0]["text"]
+    assert all(part in said for part in ("어디에 계신가요?", "한 번만 더 말씀해 주세요.", "3번 표지판 앞이요"))
+    assert bedrock.asked[0]["modelId"] == "test-model"
+
+
+@pytest.mark.parametrize("purpose,said,kept", [
+    ("ASK_TO_WAIT", True, True), ("ASK_TO_WAIT", False, False), ("ASK_TO_WAIT", None, None), ("FIND_VEHICLE", True, None), ("ROAD_BLOCKED", False, None)])
+def test_wait_is_kept_only_when_asked_to_wait(aws, purpose, said, kept):
+    aws(is_wait_accepted=said)
+    assert understand(purpose).is_wait_accepted is kept
+
+
+@pytest.mark.parametrize("report", [{"is_clear": False, "summary": ""}, {"summary": ""}, {"summary": "가" * 201}])
+@pytest.mark.parametrize("purpose,again", [
+    ("ASK_TO_WAIT", "기다려 주실 수 있는지 한 번만 더 짧게 말씀해 주세요."), ("ROAD_BLOCKED", "지금 어디에 계신지 한 번만 더 짧게 말씀해 주세요.")])
+def test_unclear_answer_uses_fixed_question(aws, report, purpose, again):
+    aws(**report)
+    done = understand(purpose)
+    assert (done.is_clear, done.summary, done.is_wait_accepted, done.follow_up_question) == (False, None, None, again)
+
+
+def test_long_summary_is_kept(aws):
+    aws(summary="가" * 200)
+    assert understand().summary == "가" * 200
+
+
+@pytest.mark.parametrize("heard", ["", "010-1234-5678로 전화 주세요", "공일공 일이삼사 오육칠팔이요"])
+def test_silence_and_contact_do_not_reach_the_model(aws, heard):
+    bedrock = aws(heard)
+    done = understand()
+    assert (done.heard, done.is_clear, bedrock.asked) == (heard, False, [])
+
+
+@pytest.mark.parametrize("change", [
+    {"heard": RuntimeError("끊김")}, {"content": [{"text": "네"}]}, {"content": []}, {"is_clear": None}, {"is_wait_accepted": "글쎄요"}])
+def test_broken_ai_is_unavailable(aws, change):
+    from boarding import voice
+    aws(**change)
+    with pytest.raises(voice.Unavailable):
+        understand("ASK_TO_WAIT")
+
+
+def test_question_is_open_only_when_ai_is_on(api, ride, aws, monkeypatch):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    aws(is_wait_accepted=True)
+    request_id = ask(api, x, purpose="ASK_TO_WAIT")
+    assert seen(api, x, request_id)["status"] == "CONNECTING"
+    answer(api, x, request_id)
+    assert seen(api, x, request_id)["result"]["is_wait_accepted"] is True
+    monkeypatch.setattr(voice, "MODEL", "")
+    assert seen(api, x, ask(api, x))["status"] == "FAILED"

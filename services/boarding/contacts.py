@@ -142,7 +142,7 @@ async def _request_contact(conn: AsyncConnection, member_id: str, call_id: str, 
         " st_setsrid(st_makepoint(%(lng)s::float8, %(lat)s::float8), 4326)::geography, %(note)s, clock_timestamp(), %(status)s, case when %(status)s = 'FAILED' then clock_timestamp() end"
         " from contact_attempts where session_id = %(session)s returning request_id",
         {"session": session[0], "purpose": body.purpose, "message": body.message, "lat": place and place.lat, "lng": place and place.lng,
-         "note": place and place.description, "status": "CONNECTING" if voice.FAKE else "FAILED"})).fetchone())[0]
+         "note": place and place.description, "status": "CONNECTING" if voice.is_on() else "FAILED"})).fetchone())[0]
     return await _read(conn, member_id, request_id)
 
 

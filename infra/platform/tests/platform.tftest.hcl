@@ -177,6 +177,22 @@ run "objects" {
   }
 }
 
+run "voice" {
+  command = apply
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.api_voice.policy).Statement[0].Action == "transcribe:StartStreamTranscription" &&
+      jsondecode(aws_iam_role_policy.api_voice.policy).Statement[1].Action == "bedrock:InvokeModel" &&
+      length(jsondecode(aws_iam_role_policy.api_voice.policy).Statement) == 2 &&
+      length(jsondecode(aws_iam_role_policy.api_voice.policy).Statement[1].Resource) == 7 &&
+      alltrue([for arn in jsondecode(aws_iam_role_policy.api_voice.policy).Statement[1].Resource : endswith(arn, "amazon.nova-lite-v1:0")]) &&
+      yamldecode(kubectl_manifest.config.yaml_body).data.VOICE_MODEL_ID == "apac.amazon.nova-lite-v1:0"
+    )
+    error_message = "api는 음성을 글로 바꾸는 일과 Nova Lite 한 모델만 부른다"
+  }
+}
+
 run "documents" {
   command = apply
 

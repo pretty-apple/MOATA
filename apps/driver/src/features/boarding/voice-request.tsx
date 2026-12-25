@@ -45,15 +45,18 @@ export function VoiceRequest({ callId }: { callId: string }) {
     await Speech.stop().catch(() => {});
   };
 
-  const read = async (asked: Question) => {
+  const say = async (words: string, asked?: Question) => {
     const mine = talk.current + 1;
     await hush();
     await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
     if (ANDROID) await Speech.getAvailableVoicesAsync();
-    if (mine !== talk.current) return;
-    spoken.add(idOf(asked));
-    Speech.speak(asked.turn === 1 ? `모아타 AI예요. 승객의 말을 전해 드릴게요. ${asked.message}` : textOf(asked), { language: ANDROID ? 'ko' : 'ko-KR' });
+    if (mine !== talk.current || !focused.current) return;
+    if (asked) spoken.add(idOf(asked));
+    Speech.speak(words, { language: ANDROID ? 'ko' : 'ko-KR' });
   };
+
+  const read = (asked: Question) =>
+    say(asked.turn === 1 ? `모아타 AI예요. 승객의 말을 전해 드릴게요. ${asked.message}` : textOf(asked), asked);
 
   const stop = () => {
     clearTimeout(timer.current);
@@ -104,7 +107,7 @@ export function VoiceRequest({ callId }: { callId: string }) {
   });
   mic.current = stream;
 
-  const send = async (asked: Question, fill: (body: FormData) => void) => {
+  const send = async (asked: Question, fromVoice: boolean, fill: (body: FormData) => void) => {
     const body = new FormData();
     body.append('turn', String(asked.turn));
     fill(body);
@@ -113,6 +116,7 @@ export function VoiceRequest({ callId }: { callId: string }) {
       const done = await api.request<Answered>('POST', `/driver/contact-requests/${asked.request_id}/answers`, { body });
       setQuestion(null);
       setSent(done.summary ?? '');
+      if (done.summary && fromVoice && focused.current) void say(`승객에게 이렇게 전했어요. ${done.summary}`).catch(() => {});
     } catch (e) {
       if (e instanceof ApiError && e.code === 'CONTACT_ALREADY_ENDED') setQuestion(null);
       throw e;
@@ -126,7 +130,7 @@ export function VoiceRequest({ callId }: { callId: string }) {
     run(async () => {
       spoken.add(idOf(asked));
       await hush();
-      await send(asked, (body) => body.append('choice', choice));
+      await send(asked, false, (body) => body.append('choice', choice));
     });
 
   const finish = (asked: Question) =>
@@ -141,7 +145,7 @@ export function VoiceRequest({ callId }: { callId: string }) {
       const file = new File(folder, `${asked.request_id}-${asked.turn}-${Date.now()}.pcm`);
       try {
         await file.write(data);
-        await send(asked, (body) => {
+        await send(asked, true, (body) => {
           body.append('sample_rate', String(sampleRate));
           body.append('audio', file as never);
         });

@@ -1,5 +1,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from threading import Event
 
 import pytest
@@ -297,7 +298,7 @@ def aws(monkeypatch):
             if isinstance(heard, Exception):
                 raise heard
             return heard
-        bedrock = Bedrock([{"toolUse": {"input": {"is_clear": True, "summary": "기사님이 3번 표지판 앞에 있다고 했어요.", **report}}}] if content is None else content)
+        bedrock = Bedrock([{"toolUse": {"input": {"quote": "3번 표지판 앞이요", "is_clear": True, "summary": "기사님이 3번 표지판 앞에 있다고 했어요.", **report}}}] if content is None else content)
         monkeypatch.setattr(voice, "_hear", hear)
         monkeypatch.setattr(voice, "_bedrock", lambda: bedrock)
         return bedrock
@@ -319,6 +320,15 @@ def test_ai_summary(aws):
     assert bedrock.asked[0]["modelId"] == "test-model"
 
 
+@pytest.mark.parametrize("purpose,asks_wait", [("ASK_TO_WAIT", True), ("FIND_VEHICLE", False), ("ROAD_BLOCKED", False)])
+def test_ai_is_asked_about_waiting_only_when_needed(aws, purpose, asks_wait):
+    bedrock = aws()
+    understand(purpose)
+    asked = bedrock.asked[0]
+    fields = asked["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]["properties"]
+    assert ("is_wait_accepted" in fields, "is_wait_accepted" in asked["system"][0]["text"]) == (asks_wait, asks_wait)
+
+
 @pytest.mark.parametrize("purpose,said,kept", [
     ("ASK_TO_WAIT", True, True), ("ASK_TO_WAIT", False, False), ("ASK_TO_WAIT", None, None), ("FIND_VEHICLE", True, None), ("ROAD_BLOCKED", False, None)])
 def test_wait_is_kept_only_when_asked_to_wait(aws, purpose, said, kept):
@@ -326,7 +336,7 @@ def test_wait_is_kept_only_when_asked_to_wait(aws, purpose, said, kept):
     assert understand(purpose).is_wait_accepted is kept
 
 
-@pytest.mark.parametrize("report", [{"is_clear": False, "summary": ""}, {"summary": ""}, {"summary": "가" * 201}])
+@pytest.mark.parametrize("report", [{"is_clear": False}, {"quote": " "}, {"summary": ""}, {"summary": "가" * 201}])
 @pytest.mark.parametrize("purpose,again", [
     ("ASK_TO_WAIT", "기다려 주실 수 있는지 한 번만 더 짧게 말씀해 주세요."), ("ROAD_BLOCKED", "지금 어디에 계신지 한 번만 더 짧게 말씀해 주세요.")])
 def test_unclear_answer_uses_fixed_question(aws, report, purpose, again):
@@ -366,3 +376,55 @@ def test_question_is_open_only_when_ai_is_on(api, ride, aws, monkeypatch):  # no
     assert seen(api, x, request_id)["result"]["is_wait_accepted"] is True
     monkeypatch.setattr(voice, "MODEL", "")
     assert seen(api, x, ask(api, x))["status"] == "FAILED"
+
+
+@pytest.fixture
+def transcribe(monkeypatch):
+    import aws_sdk_transcribe_streaming as sdk
+    from aws_sdk_transcribe_streaming.models import TranscriptResultStreamTranscriptEvent
+    from boarding import voice
+    monkeypatch.setattr(voice, "_session", lambda: SimpleNamespace(get_credentials=lambda: SimpleNamespace(
+        get_frozen_credentials=lambda: SimpleNamespace(access_key="a", secret_key="b", token="c"))))
+    used = []
+
+    def use(*words):
+        items = [SimpleNamespace(content=content, confidence=confidence) for content, confidence in words]
+        found = SimpleNamespace(is_partial=False, alternatives=[SimpleNamespace(transcript=" ".join(w[0] for w in words), items=items)])
+        event = TranscriptResultStreamTranscriptEvent(value=SimpleNamespace(transcript=SimpleNamespace(results=[found])))
+
+        async def events():
+            yield event
+
+        async def nothing(*_):
+            pass
+
+        async def output():
+            return None, events()
+
+        async def start(**_):
+            return SimpleNamespace(input_stream=SimpleNamespace(send=nothing, close=nothing), await_output=output)
+
+        def client(transport, **_):
+            used.append(transport)
+            return SimpleNamespace(start_stream_transcription=start)
+        monkeypatch.setattr(sdk, "AsyncTranscribeStreamingClient", client)
+        return used
+    return use
+
+
+def test_each_recording_uses_its_own_connection(transcribe):
+    from boarding import voice
+    used = transcribe(("네", 0.9), (".", None))
+
+    async def twice():
+        return [await voice._hear(SOUND, 16000) for _ in range(2)]
+    assert asyncio.run(twice()) == ["네 .", "네 ."]
+    assert used[0] is not used[1] and all(transport._closed for transport in used)
+
+
+@pytest.mark.parametrize("words,heard", [
+    ([("굽는", 0.04), ("앞에", 0.44), (".", None)], ""), ([("비상금", 0.16), ("앞에", 0.9), (".", None)], "비상금 앞에 ."), ([("네", None)], "네")])
+def test_badly_heard_answer_is_dropped(transcribe, words, heard):
+    from boarding import voice
+    transcribe(*words)
+    assert asyncio.run(voice._hear(SOUND, 16000)) == heard

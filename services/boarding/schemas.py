@@ -41,7 +41,7 @@ class ContactIn(BaseModel):
 class AnswerIn(BaseModel):
     turn: Annotated[int, Field(ge=1, le=2)]
     choice: Literal["WAIT", "CANNOT_WAIT", "AT_PICKUP", "ON_THE_WAY"] | None = None
-    sample_rate: Annotated[int, Field(ge=8000, le=48000)] | None = None
+    sample_rate: Annotated[int, Field(ge=8000, le=32000)] | None = None
 
 
 class LocationIn(BaseModel):

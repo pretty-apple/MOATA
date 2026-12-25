@@ -63,7 +63,7 @@ async def read_questions(request: Request, user: Driver, call_id: str):
 @router.post("/driver/contact-requests/{request_id}/answers")
 async def answer_question(request: Request, user: Driver, request_id: str):
     length = request.headers.get("content-length", "")
-    if (not length.isdecimal() or int(length) > AUDIO_SECONDS * 48000 * 2 + FORM_BYTES
+    if (not length.isdecimal() or int(length) > AUDIO_SECONDS * 32000 * 2 + FORM_BYTES
             or not request.headers.get("content-type", "").startswith("multipart/form-data")):
         raise invalid()
     try:

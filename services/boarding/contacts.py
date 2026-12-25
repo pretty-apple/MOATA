@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any
 from uuid import UUID
 
@@ -12,9 +13,9 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
-from core.redis import r
+from core.redis import forget, r
 
-ANSWER_SECONDS, AI_SECONDS = 120, 30
+ANSWER_SECONDS, AI_SECONDS, LATE_SECONDS = 120, 25, 30
 HERE = {"AT_PICKUP": ("기사님이 승차 지점에 있다고 했어요.", None), "ON_THE_WAY": ("기사님이 가는 중이라고 했어요.", None)}
 CHOICES = {
     "ASK_TO_WAIT": {"WAIT": ("기사님이 기다리겠다고 했어요.", True), "CANNOT_WAIT": ("기사님이 기다리기 어렵다고 했어요.", False)},
@@ -88,7 +89,7 @@ async def _end_unanswered(conn: AsyncConnection, where: str, value: str) -> None
     await conn.execute(
         "update contact_attempts set status = 'NO_ANSWER', ended_at = clock_timestamp() where status in ('CONNECTING', 'IN_CALL')"
         f" and coalesce(sent_at, approved_at) < clock_timestamp() - make_interval(secs => %s) and {where}",
-        (ANSWER_SECONDS + AI_SECONDS, value))
+        (ANSWER_SECONDS + LATE_SECONDS, value))
 
 
 async def read_contact(member_id: str, request_id: str) -> dict:
@@ -178,7 +179,7 @@ async def _question(conn: AsyncConnection, driver_id: str, request_id: str, turn
 
 async def answer(driver_id: str, request_id: str, turn: int, choice: str | None, audio: bytes | None, sample_rate: int) -> dict:
     key = f"voice:{request_id}:{driver_id}"
-    if not await r.set(key, 1, nx=True, ex=AI_SECONDS):
+    if not await r.set(key, 1, nx=True, ex=40):
         raise ApiError(409, "ANSWER_IN_PROGRESS", "앞에 보낸 답을 처리하고 있습니다.")
     try:
         async with db.connection() as conn:
@@ -186,7 +187,11 @@ async def answer(driver_id: str, request_id: str, turn: int, choice: str | None,
         if question.is_late:
             raise _contact_ended()
         if audio is not None:
-            heard = await voice.understand(audio, sample_rate, question.purpose, question.message, question.follow_up_question)
+            try:
+                async with asyncio.timeout(AI_SECONDS):
+                    heard = await voice.understand(audio, sample_rate, question.purpose, question.message, question.follow_up_question)
+            except TimeoutError:
+                raise voice.Unavailable() from None
         elif choice in CHOICES[question.purpose]:
             summary, is_wait_accepted = CHOICES[question.purpose][choice]
             heard = voice.Answer(is_clear=True, summary=summary, is_wait_accepted=is_wait_accepted)
@@ -197,7 +202,7 @@ async def answer(driver_id: str, request_id: str, turn: int, choice: str | None,
             await _question(conn, driver_id, request_id, turn)
             return await _save_answer(conn, request_id, turn, heard)
     finally:
-        await r.delete(key)
+        await forget(key)
 
 
 async def _save_answer(conn: AsyncConnection, request_id: str, turn: int, heard: voice.Answer) -> dict:
@@ -210,10 +215,12 @@ async def _save_answer(conn: AsyncConnection, request_id: str, turn: int, heard:
         else:
             summary = "기사님의 답을 정확히 알아듣지 못했어요."
         is_wait_accepted = None
-    await conn.execute(
+    saved = await conn.execute(
         "update contact_attempts set status = %(status)s, result = %(summary)s, is_wait_accepted = %(accepted)s,"
         " follow_up_question = coalesce(%(follow_up)s, follow_up_question),"
         " sent_at = case when %(status)s = 'IN_CALL' then clock_timestamp() else sent_at end,"
-        " ended_at = case when %(status)s = 'COMPLETED' then clock_timestamp() end where request_id = %(id)s",
+        " ended_at = case when %(status)s = 'COMPLETED' then clock_timestamp() end where request_id = %(id)s and status in ('CONNECTING', 'IN_CALL')",
         {"status": status, "summary": summary, "accepted": is_wait_accepted, "follow_up": follow_up, "id": request_id})
+    if not saved.rowcount:
+        raise _contact_ended()
     return {"request_id": request_id, "status": status, "summary": summary, "follow_up_question": follow_up}

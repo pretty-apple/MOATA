@@ -173,6 +173,35 @@ def test_ai_failure_can_be_retried_at_once(api, ride, ai):  # noqa: F811
     assert answer(api, x, request_id)["status"] == "COMPLETED"
 
 
+def test_slow_ai_is_stopped(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import contacts, voice
+    x = ride()
+    request_id = ask(api, x)
+
+    async def stuck(*_):
+        import asyncio
+        await asyncio.sleep(5)
+    monkeypatch.setattr(voice, "understand", stuck)
+    monkeypatch.setattr(contacts, "AI_SECONDS", 0.1)
+    answer(api, x, request_id, 503, "VOICE_UNAVAILABLE")
+
+
+def test_ended_question_does_not_come_back(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import contacts
+    x = ride()
+    request_id = ask(api, x)
+    check = contacts._question
+
+    async def ended_after_check(conn, *args):
+        found = await check(conn, *args)
+        if ai.asked:
+            api.sql("update contact_attempts set status = 'NO_ANSWER', ended_at = now() where request_id = %s", request_id)
+        return found
+    monkeypatch.setattr(contacts, "_question", ended_after_check)
+    answer(api, x, request_id, 409, "CONTACT_ALREADY_ENDED")
+    assert seen(api, x, request_id)["status"] == "NO_ANSWER"
+
+
 def test_two_answers_at_once_use_ai_once(api, ride, ai, monkeypatch):  # noqa: F811
     from boarding import voice
     x = ride()
@@ -213,8 +242,8 @@ def test_contact_in_answer_is_hidden(api, ride, ai, change):  # noqa: F811
 
 @pytest.mark.parametrize("form", [
     {"sound": None}, {"choice": "AT_PICKUP"}, {"sound": None, "choice": "WAIT"}, {"sound": None, "choice": "NOPE"}, {"turn": "3"}, {"turn": ""},
-    {"sample_rate": "7999"}, {"sample_rate": "48001"}, {"sample_rate": "x"}, {"sound": b""}, {"sound": b"\x00" * 3},
-    {"sound": b"\x00" * (16000 * 2 * 15 + 2)}, {"sound": b"\x00" * 1_500_000, "sample_rate": "48000"}])
+    {"sample_rate": "7999"}, {"sample_rate": "32001"}, {"sample_rate": "x"}, {"sound": b""}, {"sound": b"\x00" * 3},
+    {"sound": b"\x00" * (16000 * 2 * 15 + 2)}, {"sound": b"\x00" * 1_000_000, "sample_rate": "32000"}])
 def test_bad_answer_is_refused(api, ride, ai, form):  # noqa: F811
     x = ride()
     request_id = ask(api, x)
@@ -224,14 +253,16 @@ def test_bad_answer_is_refused(api, ride, ai, form):  # noqa: F811
 
 def test_longest_answer_is_accepted(api, ride, ai):  # noqa: F811
     x = ride()
-    answer(api, x, ask(api, x), sound=b"\x00" * (48000 * 2 * 15), sample_rate="48000")
+    answer(api, x, ask(api, x), sound=b"\x00" * (32000 * 2 * 15), sample_rate="32000")
 
 
 @pytest.mark.parametrize("text,found", [
     ("공일공 일이삼사 오육칠팔입니다", True), ("공일공 일이삼사 오육칠팔이에요", True), ("공일공일이삼사오육칠팔이고요", True),
     ("영일영, 이삼사오, 육칠팔구", True), ("공이 일이삼사 오육칠팔", True), ("010 일이삼사 5678이에요", True),
+    ("공일공에 일이삼사에 오육칠팔", True), ("공일공 일이삼사 다시 오육칠팔", True),
     ("3번 표지판 앞이에요", False), ("일이 분만 기다려 주세요", False), ("이삼 분 뒤에 도착해요", False), ("사거리 오른쪽 이 층 주차장이요", False),
-    ("서울 32바 4829 이에요", False), ("이일이 끝나면 오 분 뒤 가요", False), ("오후 10시 20분에 3번 출구요", False)])
+    ("서울 32바 4829 이에요", False), ("이일이 끝나면 오 분 뒤 가요", False), ("오후 10시 20분에 3번 출구요", False),
+    ("공원 이쪽 사거리에서 오른쪽 이층 일번 출구 사이 오 분이요", False)])
 def test_spoken_phone_number(text, found):
     from boarding.privacy import has_contact
     assert has_contact(text) is found

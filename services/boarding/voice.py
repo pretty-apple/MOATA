@@ -59,13 +59,13 @@ async def understand(audio: bytes, sample_rate: int, purpose: str, message: str,
         if not heard or has_contact(heard):
             return Answer(heard=heard, is_clear=False, follow_up_question=AGAIN[purpose])
         report = await asyncio.to_thread(_report, purpose, message, follow_up, heard)
+        summary = (report.summary or "").strip()
+        if not report.is_clear or not 0 < len(summary) <= 200:
+            return Answer(heard=heard, is_clear=False, follow_up_question=AGAIN[purpose])
+        return Answer(heard=heard, is_clear=True, summary=summary, is_wait_accepted=report.is_wait_accepted if purpose == "ASK_TO_WAIT" else None)
     except Exception as e:
         log.warning("AI 음성 처리 실패: %s", type(e).__name__)
         raise Unavailable() from None
-    summary = (report.summary or "").strip()
-    if not report.is_clear or not 0 < len(summary) <= 200:
-        return Answer(heard=heard, is_clear=False, follow_up_question=AGAIN[purpose])
-    return Answer(heard=heard, is_clear=True, summary=summary, is_wait_accepted=report.is_wait_accepted if purpose == "ASK_TO_WAIT" else None)
 
 
 def _fake(audio: bytes, sample_rate: int, purpose: str, follow_up: str | None) -> Answer:

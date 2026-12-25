@@ -4,6 +4,7 @@ import unicodedata
 CONTACT = re.compile(
     r"(?<!\d)(?:(?:\+?82|0)(?:[\s\-.()/·_~]*\d){7,10}|01[016-9]\D{0,3}\d{3,4}\D{0,3}\d{4}|\d{4}[\s\-.()/·_~]?\d{4})(?!\d)"
     r"|\S@\S|\S\s*@\s*[\w-]+\s*\.\s*[a-zA-Z]")
+SPOKEN_WORDS = {"하나": "1", "다섯": "5", "여섯": "6", "일곱": "7", "여덟": "8", "아홉": "9", "둘": "2", "셋": "3", "넷": "4"}
 SPOKEN_DIGITS = str.maketrans("공영일이삼사오육칠팔구", "00123456789")
 GAP = r"[\s\-.,]*"
 SPOKEN_PHONE = re.compile(
@@ -14,4 +15,5 @@ SPOKEN_PHONE = re.compile(
 
 def has_contact(text: str | None) -> bool:
     visible = "".join(c for c in unicodedata.normalize("NFKC", text or "") if unicodedata.category(c) != "Cf")
-    return bool(CONTACT.search(visible) or SPOKEN_PHONE.search(visible.translate(SPOKEN_DIGITS)))
+    spoken = re.sub("|".join(SPOKEN_WORDS), lambda found: SPOKEN_WORDS[found[0]], visible).translate(SPOKEN_DIGITS)
+    return bool(CONTACT.search(visible) or SPOKEN_PHONE.search(spoken))

@@ -26,6 +26,9 @@ RULES = """너는 택시 기사의 대답을 승객에게 전할 한 문장으�
 WAIT_RULES = RULES.format(rule="""- "네", "안 돼요"처럼 짧은 말도 답이다. 안 들린다거나 모르겠다는 말, 되묻는 말, 상관없는 말은 답이 아니다.
 - is_wait_accepted: 몇 분까지만이라도 기다리겠다고 하면 true, 전혀 못 기다린다고 하면 false. 어느 쪽인지 말하지 않았으면 쓰지 않는다.""", examples="""  예: "칠 분은 괜찮아요" → is_wait_accepted true, "기사님이 7분은 기다릴 수 있다고 했어요."
   예: "육 분은 무리고 사 분만요" → is_wait_accepted true, "기사님이 4분만 기다릴 수 있다고 했어요."
+  예: "팔 분 지나면 출발해야 해요" → is_wait_accepted true, "기사님이 8분 지나면 출발해야 한다고 했어요."
+  예: "이십 분은 못 있어요" → is_wait_accepted false, "기사님이 20분은 못 기다린다고 했어요."
+  예: "네 그럴게요" → is_wait_accepted true, "기사님이 기다리겠다고 했어요."
   예: "뒤에 차가 와서 못 서 있어요" → is_wait_accepted false, "기사님이 뒤에 차가 와서 기다리기 어렵다고 했어요."
   예: "뭐라고 하셨죠" → is_clear false""")
 PLACE_RULES = RULES.format(rule="""- 차가 있는 곳, 오는 중이거나 그쪽으로 가겠다는 말, 만날 곳, 못 오는 까닭은 답이다.

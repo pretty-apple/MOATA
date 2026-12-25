@@ -117,7 +117,7 @@ export function VoiceRequest({ callId }: { callId: string }) {
       const done = await api.request<Answered>('POST', `/driver/contact-requests/${asked.request_id}/answers`, { body });
       setQuestion(null);
       setSent(done.summary ?? '');
-      if (done.summary && fromVoice && mine === talk.current) void say(`승객에게 이렇게 전했어요. ${done.summary}`).catch(() => {});
+      if (done.summary && fromVoice && focused.current && mine === talk.current) void say(`승객에게 이렇게 전했어요. ${done.summary}`).catch(() => {});
     } catch (e) {
       if (e instanceof ApiError && e.code === 'CONTACT_ALREADY_ENDED') setQuestion(null);
       throw e;

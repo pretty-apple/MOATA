@@ -1,5 +1,5 @@
-import { useState } from 'react'
 import { useFetch } from '../api/useFetch.ts'
+import { useSearch } from '../api/useSearch.ts'
 import { Facts, Failed, Filter, List, Period } from '../components.tsx'
 import { label, time } from '../labels.ts'
 
@@ -9,13 +9,13 @@ type Detail = Log & { reason: string | null; before: object | null; after: objec
 const values = (data: object | null) => data && <pre>{JSON.stringify(data, null, 2)}</pre>
 
 export function AuditLogs() {
-  const [query, setQuery] = useState('')
+  const { query, turn, onSearch } = useSearch()
   return (
     <>
       <h1>작업 이력</h1>
       <p className="sub">운영자의 로그인, 조회, 변경, 접근 거부 기록을 확인합니다.</p>
       <section className="card">
-        <Filter onSearch={setQuery}>
+        <Filter onSearch={onSearch}>
           <label>
             종류
             <select name="action_group">
@@ -30,7 +30,7 @@ export function AuditLogs() {
           <Period />
         </Filter>
         <List<Log>
-          key={query}
+          key={turn}
           path="/audit-logs"
           query={query}
           columns={{

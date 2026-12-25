@@ -284,7 +284,7 @@ def test_pickup_guide(api, ride):
         "pickup": {"pickup_zone_id": x.trip.zone, "name": "B구역 · 동문", "bay_id": x.trip.bay, "bay_name": "3번 칸", "lat": 37.5154, "lng": 127.0731},
         "sign_text": "동문 파란 안내판", "walk_seconds": None, "walk_polyline": None,
         "vehicle": {"plate_number": x.driver.plate, "model": "쏘나타", "taxi_type": "MEDIUM", "color": "파란색"},
-        "vehicle_location": None, "is_path_blocked": False}
+        "driver": {"name": "김도현", "photo_url": None}, "vehicle_location": None, "is_path_blocked": False}
     assert 80 <= api("GET", f"{path}?lat=37.5164&lng=127.0731", x.people[0].token)["walk_seconds"] <= 110
     for bad in ("lat=37.5", "lng=127", "lat=91&lng=0", "lat=nan&lng=0"):
         api("GET", f"{path}?{bad}", x.people[0].token, 400, "INVALID_REQUEST")
@@ -292,6 +292,24 @@ def test_pickup_guide(api, ride):
     api("GET", "/customer/calls/call_none/pickup-guide", x.people[0].token, 404, "CALL_NOT_FOUND")
     waiting = make_call(api)
     api("GET", f"/customer/calls/{waiting.id}/pickup-guide", waiting.people[0].token, 409, "ASSIGNMENT_NOT_READY")
+
+
+def test_guide_shows_approved_driver_photo(api, ride, tmp_path, monkeypatch):
+    from drivers import files
+    monkeypatch.setattr(files, "FOLDER", tmp_path)
+    monkeypatch.setattr(files, "BUCKET", None)
+    x = ride()
+
+    def photo(name, status, days):
+        at = datetime.now(timezone.utc) - timedelta(days=days)
+        (tmp_path / name).write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode())
+        application = add(api, "applications", driver_id=x.driver.id, type="SIGNUP", request_data="{}", status=status, submitted_at=at, reviewed_at=at)
+        add(api, "documents", driver_id=x.driver.id, application_id=application, kind="DRIVER_PHOTO", storage_ref=name)
+    photo("old.png", "APPROVED", 3)
+    photo("new.png", "APPROVED", 2)
+    photo("bad.png", "REJECTED", 1)
+    driver = api("GET", f"/customer/calls/{x.call.id}/pickup-guide", x.people[1].token)["driver"]
+    assert driver["name"] == "김도현" and api.client.get(driver["photo_url"]).content.endswith(b"new.png")
 
 
 ASK = {"purpose": "FIND_VEHICLE", "message": "B구역 동문에 있는데 차량이 안 보여요. 서울 32바 4829 맞나요?", "is_approved": True}
@@ -378,3 +396,47 @@ def test_stream_reaches_only_the_people_concerned(api, ride, redis_, monkeypatch
         api.sql("update party_members set invite_status = 'ACCEPTED' where participant_id = %s", x.people[1].participant)
         publish("later", "CALL", x.call.id)
         assert declined.receive_json()["type"] == "later"
+
+
+@pytest.mark.parametrize("body", ["010,1234,5678 전화 주세요", "010:1234:5678", "010\u20131234\u20135678", "010\u20111234\u20115678", "010\u200b1234\u200b5678", "a @ b.com"])
+def test_driver_message_and_location_note_hide_contacts(api, ride, body):
+    x = ride()
+    api("POST", f"/driver/calls/{x.call.id}/messages", x.driver.token, 400, "INVALID_REQUEST", json={"body": body}, headers=key())
+    api("POST", f"/customer/calls/{x.call.id}/location-shares", x.people[0].token, 400, "INVALID_REQUEST",
+        json={"location": {"lat": 37.5, "lng": 127.0}, "note": body}, headers=key())
+
+
+@pytest.mark.parametrize("body", ["3번 출구 앞 12:30 도착", "차량 12가 3456 앞이에요", "2026-12-25 18:30에 봬요"])
+def test_driver_message_keeps_normal_numbers(api, ride, body):
+    x = ride()
+    api("POST", f"/driver/calls/{x.call.id}/messages", x.driver.token, 201, json={"body": body}, headers=key())
+
+
+def test_driver_reads_boarding_again(api, ride):
+    x, other = ride(), ride()
+    path, (a, b) = f"/driver/calls/{x.call.id}/boarding", x.people
+    before = api("GET", path, x.driver.token)
+    assert (before["trip_id"], before["call_status"], before["is_pin_checked"], before["is_representative_change_required"]) == (x.trip.id, "CONFIRMED", False, False)
+    assert before["passengers"] == [{"participant_id": p.participant, "status": "WAITING", "boarded_at": None} for p in (a, b)]
+    absent(api, x, [a])
+    seen = api("GET", path, x.driver.token)
+    assert seen["is_representative_change_required"] and [p["status"] for p in seen["passengers"]] == ["NO_SHOW", "WAITING"]
+    board(api, x, [b])
+    seen = api("GET", path, x.driver.token)
+    assert (seen["call_status"], seen["is_pin_checked"]) == ("BOARDED", True)
+    assert x.pin not in str(seen)
+    api("GET", path, other.driver.token, 403, "NOT_ASSIGNED_DRIVER")
+    api("GET", path, a.token, 401, "UNAUTHORIZED")
+    api("GET", "/driver/calls/call_none/boarding", x.driver.token, 404, "CALL_NOT_FOUND")
+
+
+def test_nul_in_path_is_refused(api, ride):
+    x = ride()
+    api("GET", "/driver/calls/a%00/boarding", x.driver.token, 400, "INVALID_REQUEST")
+    api("GET", "/customer/contact-requests/a%00", x.people[0].token, 400, "INVALID_REQUEST")
+
+
+def test_guide_closes_after_whole_party_no_show(api, ride):
+    x = ride()
+    absent(api, x, x.people)
+    api("GET", f"/customer/calls/{x.call.id}/pickup-guide", x.people[0].token, 409, "ASSIGNMENT_NOT_READY")

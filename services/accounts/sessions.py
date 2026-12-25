@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import re
 from datetime import timedelta
 from uuid import uuid4
 
@@ -13,7 +14,13 @@ from core.redis import REVOKED, r
 log = logging.getLogger("uvicorn.error")
 
 REFRESH_LIFETIME = timedelta(days=30)
+REFRESH_GRACE = timedelta(seconds=60)
 MAX_LOGINS, LOGIN_WINDOW = 10, 300
+COMMON_PASSWORDS = {
+    "12345678", "123456789", "1234567890", "12345678910", "abcdefgh", "qwerty12", "87654321", "password", "password1", "password123",
+    "password1234", "qwer1234", "1234qwer", "qwerty123", "qwerty1234",
+    "qwertyuiop",
+    "1q2w3e4r", "1q2w3e4r5t", "asdf1234", "abcd1234", "abc12345", "a1234567", "a12345678", "q1w2e3r4", "12341234", "iloveyou", "asdfasdf", "qwerqwer"}
 OWNER = {"customer": "member_id", "driver": "driver_id"}
 ALIVE = {"customer": "members u where u.status = 'ACTIVE'", "driver": "drivers u where u.status in ('PENDING', 'ACTIVE')"}
 
@@ -47,11 +54,21 @@ async def rotate_session(conn: AsyncConnection, app: str, refresh_token: str) ->
     except ApiError:
         raise invalid from None
     new_token, expires_at = create_token(f"{app}:refresh", old["sub"], old["sid"], REFRESH_LIFETIME)
+    used = _hash(refresh_token)
     cur = await conn.execute(
-        f"update sessions s set refresh_token_hash = %s, expires_at = %s from {ALIVE[app]}"
-        f" and u.{OWNER[app]} = s.{OWNER[app]} and s.session_id = %s and s.refresh_token_hash = %s and s.revoked_at is null and s.expires_at > now()",
-        (_hash(new_token), expires_at, old["sid"], _hash(refresh_token)))
+        "update sessions s set refresh_token_hash = %s, expires_at = %s, previous_token_hash = %s,"
+        " rotated_at = case when s.refresh_token_hash = %s then now() else s.rotated_at end"
+        f" from {ALIVE[app]} and u.{OWNER[app]} = s.{OWNER[app]} and s.session_id = %s and s.revoked_at is null and s.expires_at > now()"
+        " and (s.refresh_token_hash = %s or (s.previous_token_hash = %s and s.rotated_at > now() - %s))",
+        (_hash(new_token), expires_at, used, used, old["sid"], used, used, REFRESH_GRACE))
     if cur.rowcount == 0:
+        reused = await (await conn.execute(
+            "select 1 from sessions where session_id = %s and refresh_token_hash <> %s and rotated_at <= now() - %s and revoked_at is null",
+            (old["sid"], used, REFRESH_GRACE))).fetchone()
+        if reused:
+            revoked = await revoke_sessions(conn, app, old["sub"], old["sid"])
+            await conn.commit()
+            await notify_revoked(revoked)
         raise invalid
     return _tokens(app, old["sub"], old["sid"], new_token)
 
@@ -73,8 +90,12 @@ async def notify_revoked(session_ids: list[str]) -> None:
         log.exception("세션 폐기 알림을 보내지 못함")
 
 
+def login_key(app: str, account: str) -> str:
+    return f"login:{app}:{keyed_hash(account)}"
+
+
 async def count_login(app: str, account: str) -> str:
-    key = f"login:{app}:{keyed_hash(account)}"
+    key = login_key(app, account)
     async with r.pipeline() as p:
         _, tries = await p.set(key, 0, ex=LOGIN_WINDOW, nx=True).incr(key).execute()
     if tries > MAX_LOGINS:
@@ -82,11 +103,17 @@ async def count_login(app: str, account: str) -> str:
     return key
 
 
-def check_signup(password: str, confirm: str, terms: list[Term], required: set[str], mismatch: str = "PASSWORD_MISMATCH") -> None:
-    if not required <= {t.terms_code for t in terms if t.is_agreed}:
-        raise ApiError(400, "REQUIRED_TERMS_NOT_AGREED", "필수 약관에 동의해 주세요.")
+def check_new_password(password: str, confirm: str, *personal: str, mismatch: str = "PASSWORD_MISMATCH") -> None:
     if password != confirm:
         raise ApiError(400, mismatch, "비밀번호가 일치하지 않습니다.")
+    lowered = password.lower()
+    if lowered in COMMON_PASSWORDS or len(set(lowered)) == 1 or any(p in lowered or p in re.sub("[^0-9]", "", lowered) for p in personal):
+        raise ApiError(400, "WEAK_PASSWORD", "쉽게 알아낼 수 있는 비밀번호입니다. 다른 비밀번호를 써 주세요.")
+
+
+def check_terms(terms: list[Term], required: set[str]) -> None:
+    if not required <= {t.terms_code for t in terms if t.is_agreed}:
+        raise ApiError(400, "REQUIRED_TERMS_NOT_AGREED", "필수 약관에 동의해 주세요.")
 
 
 async def save_consents(conn: AsyncConnection, app: str, user_id: str, terms: list[Term]) -> None:

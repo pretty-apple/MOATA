@@ -27,7 +27,7 @@ Terms = Annotated[list[Term], Field(max_length=10)]
 
 class PhoneIn(BaseModel):
     phone: text(20)
-    purpose: Literal["SIGNUP", "PHONE_CHANGE", "POOL_ELIGIBILITY"]
+    purpose: Literal["SIGNUP", "PHONE_CHANGE", "POOL_ELIGIBILITY", "PASSWORD_RESET"]
 
 
 class CodeIn(BaseModel):
@@ -83,9 +83,20 @@ class RefreshIn(BaseModel):
 class DriverSignup(BaseModel):
     name: text(50)
     phone: Annotated[str, Field(pattern=r"^010[0-9]{8}$")]
+    proof: text(100)
     password: Password
     password_confirm: OldPassword
     terms: Terms
+
+
+class PhoneProof(BaseModel):
+    phone: Annotated[str, Field(pattern=r"^010[0-9]{8}$")]
+    proof: text(100)
+
+
+class PasswordReset(PhoneProof):
+    password: Password
+    password_confirm: OldPassword
 
 
 class DriverLogin(BaseModel):

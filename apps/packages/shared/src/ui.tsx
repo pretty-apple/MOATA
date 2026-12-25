@@ -84,6 +84,7 @@ export function Button({ title, onPress, kind = 'primary', small, busy, disabled
       onPress={onPress}
       disabled={off}
       accessibilityRole="button"
+      accessibilityLabel={title}
       accessibilityState={{ disabled: !!off, busy: !!busy }}
       style={({ pressed }) => [small ? styles.smallButton : styles.button, { backgroundColor: background, opacity: disabled ? 0.45 : pressed ? 0.8 : 1 }]}>
       {busy ? <ActivityIndicator color={text} /> : <Text style={[styles.buttonText, { color: text }]}>{title}</Text>}

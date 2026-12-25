@@ -1,9 +1,12 @@
-import { Button, Check, Failure, Field, Note, useTask } from '@moata/shared';
-import { useState } from 'react';
+import { ApiError, Button, Check, Failure, Field, Note, useTask } from '@moata/shared';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 
 import { api } from '../auth/api';
+import { SafeCall } from './safe-call';
 
 type Status = 'WAITING' | 'CHECKED_IN' | 'PIN_VERIFIED' | 'RECHECK' | 'BOARDED' | 'ALIGHTED' | 'NO_SHOW';
+type Boarding = { passengers: { participant_id: string; status: Status }[]; is_pin_checked: boolean; is_representative_change_required: boolean };
 type Result = { passengers: { participant_id: string; status: Status }[]; is_pin_checked?: boolean; is_representative_change_required?: boolean };
 const DONE: Partial<Record<Status, string>> = { BOARDED: '탔어요', ALIGHTED: '내렸어요', NO_SHOW: '안 탔어요' };
 
@@ -13,18 +16,33 @@ export function Passengers({ callId, tripId, participantIds }: { callId: string;
   const [pin, setPin] = useState('');
   const [pinChecked, setPinChecked] = useState(false);
   const [contacted, setContacted] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [needsRepresentative, setNeedsRepresentative] = useState(false);
   const { busy, error, run } = useTask();
+
+  const refresh = async () => {
+    const now = await api.request<Boarding>('GET', `/driver/calls/${callId}/boarding`);
+    setStatus(Object.fromEntries(now.passengers.map((p) => [p.participant_id, p.status])));
+    setPinChecked(now.is_pin_checked);
+    setNeedsRepresentative(now.is_representative_change_required);
+    setChosen([]);
+    setConfirming(false);
+  };
+  useFocusEffect(useCallback(() => void run(refresh), [callId]));
 
   const send = (path: 'boarding' | 'no-show', extra: object) =>
     run(async () => {
       const body = { trip_id: tripId, participant_ids: chosen, ...extra };
-      const result = await api.request<Result>('POST', `/driver/calls/${callId}/${path}`, { body });
+      const result = await api.request<Result>('POST', `/driver/calls/${callId}/${path}`, { body }).catch(async (e) => {
+        if (e instanceof ApiError && e.code === 'PASSENGER_ALREADY_PROCESSED') await refresh();
+        throw e;
+      });
       setStatus((old) => ({ ...old, ...Object.fromEntries(result.passengers.map((p) => [p.participant_id, p.status])) }));
       if (result.is_pin_checked) setPinChecked(true);
       if (result.is_representative_change_required !== undefined) setNeedsRepresentative(result.is_representative_change_required);
       setChosen([]);
       setContacted(false);
+      setConfirming(false);
     });
 
   return (
@@ -36,7 +54,10 @@ export function Passengers({ callId, tripId, participantIds }: { callId: string;
         ) : (
           <Check
             key={id} label={`승객 ${i + 1}`} checked={chosen.includes(id)}
-            onChange={(on) => setChosen((old) => (on ? [...old, id] : old.filter((other) => other !== id)))}
+            onChange={(on) => {
+              setConfirming(false);
+              setChosen((old) => (on ? [...old, id] : old.filter((other) => other !== id)));
+            }}
           />
         );
       })}
@@ -53,11 +74,17 @@ export function Passengers({ callId, tripId, participantIds }: { callId: string;
             title="고른 승객 탑승 확인" busy={busy} disabled={!chosen.length || (!pinChecked && pin.length !== 4)}
             onPress={() => send('boarding', { pin: pinChecked ? null : pin })}
           />
+          <SafeCall callId={callId} tripId={tripId} />
           <Check label="승객에게 연락해 봤어요" checked={contacted} onChange={setContacted} />
-          <Button
-            kind="soft" title="고른 승객 미탑승 처리" busy={busy} disabled={!chosen.length}
-            onPress={() => send('no-show', { is_contact_attempted: contacted })}
-          />
+          {confirming ? (
+            <>
+              <Note title={`승객 ${participantIds.flatMap((id, i) => (chosen.includes(id) ? [i + 1] : [])).join(', ')}번을 안 탄 것으로 처리할까요?`}>한 번 처리하면 되돌릴 수 없어요.</Note>
+              <Button title="네, 안 탔어요" busy={busy} disabled={!chosen.length} onPress={() => send('no-show', { is_contact_attempted: contacted })} />
+              <Button kind="soft" title="취소" disabled={busy} onPress={() => setConfirming(false)} />
+            </>
+          ) : (
+            <Button kind="soft" title="고른 승객 미탑승 처리" disabled={busy || !chosen.length} onPress={() => setConfirming(true)} />
+          )}
           <Failure>{error}</Failure>
         </>
       )}

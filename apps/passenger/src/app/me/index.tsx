@@ -1,7 +1,7 @@
-import { Button, Failure, Field, Rows, Screen, useTask, deviceName } from '@moata/shared';
+import { Button, color, Failure, Field, Note, Rows, Screen, useTask, deviceName } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text } from 'react-native';
 
 import { api, type Me } from '../../features/auth/api';
 
@@ -70,12 +70,16 @@ export default function MyInfo() {
           />
           <Button kind="soft" title={me.phone ? '휴대폰 번호 바꾸기' : '휴대폰 번호 등록하기'} onPress={() => router.push('/me/phone')} />
           <Button kind="soft" title="알림" onPress={() => router.push('/me/notifications')} />
+          <Text accessibilityRole="header" style={styles.heading}>최근 로그인</Text>
           <Rows
             items={logins.map((login) => [
               `${new Date(login.issued_at).toLocaleString('ko-KR')}`,
               `${login.device_name ?? (login.is_current ? deviceName : '알 수 없는 기기')}${login.is_current ? ' (지금)' : ''}`,
             ])}
           />
+          {me.login_id ? (
+            <Note title="모르는 기기가 있나요?">로그아웃한 뒤 로그인 화면의 아이디·비밀번호 찾기에서 비밀번호를 바꾸세요. 모든 기기에서 로그아웃돼요.</Note>
+          ) : null}
         </>
       ) : loading.busy ? (
         <ActivityIndicator accessibilityLabel="불러오는 중" />
@@ -83,3 +87,5 @@ export default function MyInfo() {
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({ heading: { marginTop: 8, fontSize: 17, fontWeight: '700', color: color.ink } });

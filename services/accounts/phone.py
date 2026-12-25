@@ -70,9 +70,9 @@ async def send_code(phone: str, purpose: str, member_id: str | None, ip: str) ->
     if not re.fullmatch(r"010[0-9]{8}", phone):
         raise ApiError(400, "INVALID_PHONE", "휴대폰 번호를 확인해 주세요.")
     too_early = ApiError(429, "RESEND_TOO_EARLY", "잠시 후 다시 요청해 주세요.")
-    if not await r.set(f"sms:wait:{phone}", 1, ex=RESEND_SECONDS, nx=True):
+    if await _count(f"sms:ip:{ip}", 3600) > MAX_PER_IP_HOUR or not await r.set(f"sms:wait:{phone}", 1, ex=RESEND_SECONDS, nx=True):
         raise too_early
-    if await _count(f"sms:ip:{ip}", 3600) > MAX_PER_IP_HOUR or await _count(f"sms:day:{phone}", 86400) > MAX_PER_PHONE_DAY:
+    if await _count(f"sms:day:{phone}", 86400) > MAX_PER_PHONE_DAY:
         raise too_early
 
     verification_id, code = f"ver_{uuid4().hex}", f"{secrets.randbelow(10**6):06d}"
@@ -85,7 +85,7 @@ async def send_code(phone: str, purpose: str, member_id: str | None, ip: str) ->
         p.expire(f"sms:code:{verification_id}", CODE_SECONDS)
         await p.execute()
     try:
-        await send_sms(phone, f"[모아타] 인증번호 {code}")
+        await send_sms(phone, f"[모아타] 인증번호 {code}\n타인에게 절대 알려주지 마세요.")
     except ApiError:
         await forget(f"sms:wait:{phone}", f"sms:code:{verification_id}")
         raise
@@ -120,6 +120,11 @@ async def save_verification(conn: AsyncConnection, verification_id: str, member_
     await conn.execute(
         "insert into verifications (verification_id, member_id, verification_type, provider, result, verified_at)"
         " values (%s, %s, 'SMS', 'SOLAPI', 'VERIFIED', now())", (verification_id, member_id))
+
+
+async def use_up_proof(proof: str) -> None:
+    if not await r.delete(f"sms:proof:{proof}"):
+        raise invalid_proof()
 
 
 async def drop_proof(proof: str) -> None:

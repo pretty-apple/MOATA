@@ -71,6 +71,13 @@ def api():
         os.environ.pop("JWT_SECRET") if before is None else os.environ.update(JWT_SECRET=before)
 
 
+@pytest.fixture(autouse=True)
+def no_fakes(monkeypatch):
+    from boarding import contacts, shares
+    monkeypatch.setattr(contacts, "FAKE_CALL", False)
+    monkeypatch.setattr(shares, "FAKE_SAFE_NUMBER", False)
+
+
 @pytest.fixture
 def redis_():
     if not os.getenv("REDIS_URL"):

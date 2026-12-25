@@ -1,13 +1,14 @@
-import { ApiError, Button, Failure, Field, Note, Theme, color, useTask } from '@moata/shared';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { api } from './api';
+import { ApiError, type Api } from './api';
 import { digits, phoneInput } from './format';
+import { useTask } from './hooks';
+import { Button, Failure, Field, Note, Theme, color } from './ui';
 
 type Sent = { id: string; phone: string; expiresAt: number; resendAt: number };
 
-export function usePhoneCheck(purpose: 'SIGNUP' | 'PHONE_CHANGE', initialPhone = '') {
+export function usePhoneCheck(api: Api, purpose: 'SIGNUP' | 'PHONE_CHANGE' | 'PASSWORD_RESET', initialPhone = '') {
   const [phone, setPhone] = useState(phoneInput(initialPhone));
   const [code, setCode] = useState('');
   const [sent, setSent] = useState<Sent | null>(null);
@@ -25,7 +26,7 @@ export function usePhoneCheck(purpose: 'SIGNUP' | 'PHONE_CHANGE', initialPhone =
     sending.run(async () => {
       const number = digits(phone);
       const data = await api.request<{ verification_id: string; expires_in_seconds: number; resend_after_seconds: number }>(
-        'POST', '/customer/phone-verifications', { auth: purpose !== 'SIGNUP', body: { phone: number, purpose } });
+        'POST', '/customer/phone-verifications', { auth: purpose === 'PHONE_CHANGE', body: { phone: number, purpose } });
       proved.current = null;
       setCode('');
       setNow(Date.now());
@@ -41,25 +42,22 @@ export function usePhoneCheck(purpose: 'SIGNUP' | 'PHONE_CHANGE', initialPhone =
       return await use(proved.current);
     } catch (e) {
       if (e instanceof ApiError && e.code === 'INVALID_PHONE_PROOF') {
-        proved.current = null;
-        setSent(null);
-        setCode('');
+        reset();
       }
       throw e;
     }
   }
 
-  function changePhone(text: string) {
-    setPhone(phoneInput(text));
+  function reset() {
     proved.current = null;
     setSent(null);
     setCode('');
   }
 
-  return { phone, changePhone, code, setCode, sent, now, sending, send, check, ready: !!sent && code.length === 6 };
+  return { phone, changePhone: (text: string) => setPhone(phoneInput(text)), reset, code, setCode, sent, now, sending, send, check, ready: !!sent && code.length === 6 };
 }
 
-export function PhoneFields({ form }: { form: ReturnType<typeof usePhoneCheck> }) {
+export function PhoneFields({ form, busy, blocked }: { form: ReturnType<typeof usePhoneCheck>; busy: boolean; blocked?: boolean }) {
   const theme = useContext(Theme);
   const { sent, now, sending } = form;
   const left = sent ? Math.max(0, Math.ceil((sent.expiresAt - now) / 1000)) : 0;
@@ -67,8 +65,8 @@ export function PhoneFields({ form }: { form: ReturnType<typeof usePhoneCheck> }
   return (
     <>
       <Field
-        label="휴대폰 번호" value={form.phone} onChangeText={form.changePhone} editable={!sending.busy} keyboardType="phone-pad" autoComplete="tel" placeholder="010 1234 5678"
-        right={sent ? null : <Button small kind="soft" title="문자 받기" busy={sending.busy} disabled={digits(form.phone).length !== 11} onPress={form.send} />}
+        label="휴대폰 번호" value={form.phone} onChangeText={form.changePhone} editable={!sending.busy && !sent} keyboardType="phone-pad" autoComplete="tel" placeholder="010 1234 5678"
+        right={sent ? <Button small kind="soft" title="번호 바꾸기" disabled={busy || sending.busy} onPress={form.reset} /> : <Button small kind="soft" title="문자 받기" busy={sending.busy} disabled={blocked || digits(form.phone).length !== 11} onPress={form.send} />}
       />
       <Failure>{sending.error}</Failure>
       {sent ? (

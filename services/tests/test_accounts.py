@@ -44,6 +44,21 @@ def get_proof(api, sms, redis_, phone, purpose="SIGNUP", token=None):
     return api("POST", f"/customer/phone-verifications/{sent['verification_id']}/verify", token, json={"code": code_of(sms)})["proof"]
 
 
+def ready_proof(phone, purpose="SIGNUP"):
+    import os
+
+    import redis
+    proof = f"pf_{uuid.uuid4().hex}"
+    asked = {"phone": phone, "purpose": purpose, "member_id": None, "verification_id": f"ver_{uuid.uuid4().hex}"}
+    redis.from_url(os.environ["REDIS_URL"]).set(f"sms:proof:{proof}", json.dumps(asked), ex=60)
+    return proof
+
+
+def driver_body(**kw):
+    phone = new_phone()
+    return {"name": "김도현", "phone": phone, "proof": ready_proof(phone), "password": PW, "password_confirm": PW, "terms": TERMS[:2], **kw}
+
+
 def signup_body(phone, proof, **kw):
     return {"login_id": f"u{uuid.uuid4().hex[:12]}", "password": PW, "password_confirm": PW, "name": "김윤서", "gender": "FEMALE",
             "birth_date": "2001-03-15", "phone": phone, "proof": proof, "terms": TERMS, "kakao_ticket": None, **kw}
@@ -61,7 +76,7 @@ def join(api, sms, redis_):
 @pytest.fixture
 def join_driver(api):
     def go(**kw):
-        body = {"name": "김도현", "phone": new_phone(), "password": PW, "password_confirm": PW, "terms": TERMS[:1], **kw}
+        body = driver_body(**kw)
         return {**body, **api("POST", "/driver/accounts", None, 201, json=body, headers=key())}
     return go
 
@@ -110,6 +125,14 @@ def test_sms_limit_per_ip_ignores_forged_address(api, redis_):
     redis_.set("sms:ip:203.0.113.9", 100, ex=60)
     api("POST", "/customer/phone-verifications", None, 429, "RESEND_TOO_EARLY", json={"phone": new_phone(), "purpose": "SIGNUP"},
         headers={"X-Forwarded-For": "1.2.3.4, 203.0.113.9"})
+
+
+def test_sms_ip_limit_does_not_block_the_phone(api, sms, redis_):
+    phone = new_phone()
+    body = {"phone": phone, "purpose": "SIGNUP"}
+    redis_.set("sms:ip:203.0.113.10", 100, ex=60)
+    api("POST", "/customer/phone-verifications", None, 429, "RESEND_TOO_EARLY", json=body, headers={"X-Forwarded-For": "203.0.113.10"})
+    api("POST", "/customer/phone-verifications", None, 201, json=body)
 
 
 def test_solapi_request(monkeypatch):
@@ -265,12 +288,26 @@ def test_refresh_rotates(api, join, join_driver):
     new = refresh(me["refresh_token"])
     assert new["member_id"] == me["member_id"]
     api("GET", "/customer/auth/me", new["access_token"])
-    for bad in (me["refresh_token"], me["access_token"], "abc", join_driver()["refresh_token"]):
+    for bad in (me["access_token"], "abc", join_driver()["refresh_token"]):
         refresh(bad, 401, "INVALID_REFRESH_TOKEN")
     api("GET", "/customer/auth/me", new["refresh_token"], 401, "UNAUTHORIZED")
     with ThreadPoolExecutor(5) as pool:
         codes = list(pool.map(lambda _: api.client.post("/api/v1/customer/auth/tokens", json={"refresh_token": new["refresh_token"]}).status_code, range(5)))
-    assert sorted(codes) == [200, 401, 401, 401, 401]
+    assert codes == [200] * 5
+
+
+def test_refresh_after_lost_answer_then_reuse(api, join):
+    me = join()
+
+    def refresh(token, status=200, error=None):
+        return api("POST", "/customer/auth/tokens", None, status, error, json={"refresh_token": token})
+    refresh(me["refresh_token"])
+    again = refresh(me["refresh_token"])
+    api("GET", "/customer/auth/me", again["access_token"])
+    api.sql("update sessions set rotated_at = now() - interval '2 minutes' where member_id = %s", me["member_id"])
+    refresh(me["refresh_token"], 401, "INVALID_REFRESH_TOKEN")
+    refresh(again["refresh_token"], 401, "INVALID_REFRESH_TOKEN")
+    api("GET", "/customer/auth/me", again["access_token"], 401, "UNAUTHORIZED")
 
 
 def test_logout(api, join):
@@ -501,7 +538,8 @@ def test_kakao_link(api, kakao, join):
         return api("POST", "/customer/auth/social-links", who["access_token"], status, error, json={"kakao_ticket": ticket, "is_agreed": agreed})
     link(me, data["kakao_ticket"], 400, "LINK_CONSENT_REQUIRED", agreed=False)
     assert link(me, data["kakao_ticket"])["provider"] == "KAKAO"
-    link(me, data["kakao_ticket"], 400, "INVALID_REQUEST")
+    assert link(me, data["kakao_ticket"])["provider"] == "KAKAO"
+    link(other, data["kakao_ticket"], 409, "SOCIAL_ACCOUNT_ALREADY_LINKED")
     kakao_ticket = redis_ticket(api, kakao["user"]["id"])
     link(me, kakao_ticket)
     link(other, redis_ticket(api, kakao["user"]["id"]), 409, "SOCIAL_ACCOUNT_ALREADY_LINKED")
@@ -527,9 +565,9 @@ def test_driver(api, join_driver):
     assert new["approval_status"] == "PENDING"
     api("GET", "/customer/auth/me", new["access_token"], 401, "UNAUTHORIZED")
     api("POST", "/driver/accounts", None, 409, "PHONE_ALREADY_REGISTERED", headers=key(),
-        json={"name": "박", "phone": me["phone"], "password": PW, "password_confirm": PW, "terms": TERMS[:1]})
-    api("POST", "/driver/accounts", None, 400, "REQUIRED_TERMS_NOT_AGREED", headers=key(),
-        json={"name": "박", "phone": new_phone(), "password": PW, "password_confirm": PW, "terms": []})
+        json=driver_body(phone=me["phone"], proof=ready_proof(me["phone"])))
+    for terms in ([], TERMS[:1], TERMS[1:2]):
+        api("POST", "/driver/accounts", None, 400, "REQUIRED_TERMS_NOT_AGREED", headers=key(), json=driver_body(terms=terms))
 
     api.sql("set session_replication_role = replica")
     api.sql("insert into shifts (driver_id, vehicle_id, registration_id) values (%s, 'v', 'r')", me["driver_id"])
@@ -540,6 +578,18 @@ def test_driver(api, join_driver):
     api("DELETE", "/driver/auth/sessions/current", new["access_token"], 401, "UNAUTHORIZED")
     api.sql("update drivers set status = 'SUSPENDED' where driver_id = %s", me["driver_id"])
     api("POST", path, None, 403, "DRIVER_SUSPENDED", json=body)
+
+
+def test_driver_signup_needs_own_phone(api, sms, redis_):
+    phone, h = new_phone(), key()
+    body = driver_body(phone=phone, proof=get_proof(api, sms, redis_, phone))
+    path = "/driver/accounts"
+    api("POST", path, None, 400, "INVALID_REQUEST", json={k: v for k, v in body.items() if k != "proof"}, headers=key())
+    for bad in ({"proof": "pf_none"}, {"phone": new_phone()}, {"proof": ready_proof(phone, "PHONE_CHANGE")}):
+        api("POST", path, None, 400, "INVALID_PHONE_PROOF", json={**body, **bad}, headers=key())
+    me = api("POST", path, None, 201, json=body, headers=h)
+    assert api("POST", path, None, 201, json=body, headers=h)["driver_id"] == me["driver_id"]
+    api("POST", path, None, 400, "INVALID_PHONE_PROOF", json=body, headers=key())
 
 
 def test_operator(api):
@@ -601,10 +651,10 @@ def test_operator_disabled_during_login(api, monkeypatch):
 
 
 def test_old_driver_signup_never_opens_new_account(api):
-    body, h = {"name": "김도현", "phone": new_phone(), "password": PW, "password_confirm": PW, "terms": TERMS[:1]}, key()
+    body, h = driver_body(), key()
     old = api("POST", "/driver/accounts", None, 201, json=body, headers=h)
     api.sql("update drivers set status = 'WITHDRAWN', withdrawn_at = now() where driver_id = %s", old["driver_id"])
-    api("POST", "/driver/accounts", None, 201, json=body, headers=key())
+    api("POST", "/driver/accounts", None, 201, json={**body, "proof": ready_proof(body["phone"])}, headers=key())
     api("POST", "/driver/accounts", None, 401, "INVALID_CREDENTIALS", json=body, headers=h)
     api("POST", "/driver/accounts", None, 400, "INVALID_REQUEST", json={**body, "password_confirm": "other-password"}, headers=key())
 

@@ -22,7 +22,15 @@
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "승객에게 보여 줄 얼굴 사진을 찍을 때 카메라를 써요.",
+          "photosPermission": false,
+          "microphonePermission": false
+        }
+      ]
     ],
     "scheme": "moata-driver",
     "web": {

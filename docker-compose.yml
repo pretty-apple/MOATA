@@ -16,6 +16,8 @@ x-app: &app
     HOLD_SECONDS: ${HOLD_SECONDS:-60}
     JWT_SECRET: ${JWT_SECRET:-local-only-jwt-secret-not-for-aws-0000}
     SMS_TO_LOG: "1"
+    FAKE_AI_CALL: "1"
+    FAKE_SAFE_NUMBER: "1"
     API_URL: http://api:8000/api
     WS_URL: ws://realtime:8001/ws
     LOAD_TOTAL: ${LOAD_TOTAL:-50000}
@@ -34,7 +36,7 @@ services:
 
   api:
     <<: *app
-    command: uvicorn api:app --host 0.0.0.0 --port 8000
+    command: uvicorn api:app --host 0.0.0.0 --port 8000 --timeout-keep-alive 310
     environment:
       <<: *app-env
       NAV_GRAPH_FILE: /map/roads.osm
@@ -46,7 +48,7 @@ services:
 
   realtime:
     <<: *app
-    command: uvicorn realtime:app --host 0.0.0.0 --port 8001
+    command: uvicorn realtime:app --host 0.0.0.0 --port 8001 --timeout-keep-alive 310
     ports: ["127.0.0.1:8001:8001"]
 
   worker-predict:

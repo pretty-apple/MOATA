@@ -1,28 +1,47 @@
 import { Button, Failure, Screen, useTask } from '@moata/shared';
+import { useRouter } from 'expo-router';
+import { ActivityIndicator } from 'react-native';
 
-import { ApplicationStatus } from '../features/application/status';
+import { useApplication } from '../features/application/api';
+import { ApplicationForm } from '../features/application/form';
+import { ApplicationStatus, statusTitle } from '../features/application/status';
 import { api, useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
 
 export default function Home() {
   const { tokens } = useSession();
-  const { busy, error, run } = useTask();
-  if (!tokens) return <Login />;
+  return tokens ? <Account /> : <Login />;
+}
+
+function Account() {
+  const router = useRouter();
+  const { state, error, load } = useApplication();
+  const leaving = useTask();
   const logOut = () =>
-    run(async () => {
+    leaving.run(async () => {
       await api.request('DELETE', '/driver/auth/sessions/current');
       await api.setTokens(null);
     });
+  const account = (
+    <>
+      <Failure>{leaving.error}</Failure>
+      <Button kind="soft" title="고객센터" onPress={() => router.push('/support')} />
+      <Button kind="soft" title="로그아웃" busy={leaving.busy} onPress={logOut} />
+      <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/withdraw')} />
+    </>
+  );
+  if (state && !state.application && !error) return <ApplicationForm {...state} onSent={load} extra={account} />;
   return (
     <Screen
-      label="기사 계정" title="로그인했어요"
-      footer={
+      label={state?.vehicle ? '기사 계정' : '등록 심사'} title={state?.application ? statusTitle(state) : '심사 상태'}
+      footer={account}>
+      {error ? (
         <>
           <Failure>{error}</Failure>
-          <Button kind="soft" title="로그아웃" busy={busy} onPress={logOut} />
+          <Button kind="soft" title="다시 시도" onPress={load} />
         </>
-      }>
-      <ApplicationStatus />
+      ) : null}
+      {state?.application ? <ApplicationStatus {...state} onRefresh={load} /> : error ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
     </Screen>
   );
 }

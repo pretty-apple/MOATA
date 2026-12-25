@@ -1,13 +1,18 @@
-import { Button, Note, Rows, Screen, useTask } from '@moata/shared';
+import { Button, Note, Rows, Screen, useTask, phoneInput } from '@moata/shared';
 import { Redirect } from 'expo-router';
+import { useEffect } from 'react';
+import { BackHandler } from 'react-native';
 
 import { api } from '../../features/auth/api';
-import { phoneInput } from '../../features/auth/format';
 import { useSignup } from '../../features/auth/signup';
 
 export default function Done() {
   const { draft, restart } = useSignup();
   const { busy, run } = useTask();
+  useEffect(() => {
+    const blocked = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => blocked.remove();
+  }, []);
   if (!draft.tokens) return <Redirect href="/" />;
   return (
     <Screen

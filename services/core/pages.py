@@ -4,6 +4,13 @@ from collections.abc import Callable
 from psycopg import AsyncConnection
 
 
+CASE_PREFIX = {"INQUIRY": "Q", "REPORT": "S", "LOST": "L", "FOUND": "F"}
+
+
+def case_no(kind: str, number: int) -> str:
+    return f"{CASE_PREFIX[kind]}-{number:03d}"
+
+
 def driver_no(keyword: str) -> str | None:
     found = re.fullmatch(r"(?:[Dd]-?)?0*([0-9]+)", keyword)
     return found and found[1]

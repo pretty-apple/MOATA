@@ -62,6 +62,12 @@ def _is_v1(request: Request) -> bool:
 
 
 def install(app: FastAPI) -> None:
+    @app.middleware("http")
+    async def refuse_nul(request: Request, call_next):
+        if "\x00" in request.scope["path"]:
+            return _failed(request, 400, "INVALID_REQUEST", "유효하지 않은 요청입니다.")
+        return await call_next(request)
+
     @app.exception_handler(ApiError)
     async def api_error(request: Request, e: ApiError):
         return _failed(request, e.status_code, e.error, e.message)

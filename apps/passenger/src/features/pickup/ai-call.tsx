@@ -21,7 +21,7 @@ const RESULT: Record<Contact['status'], string> = {
   NO_ANSWER: '기사님이 답하지 않았어요',
   FAILED: '지금은 AI로 물어볼 수 없어요',
 };
-const asked = new Map<string, string>();
+const asked = new Map<string, Promise<Contact>>();
 
 export function AiCall({ callId }: { callId: string }) {
   const [purpose, setPurpose] = useState<Purpose>('FIND_VEHICLE');
@@ -34,15 +34,21 @@ export function AiCall({ callId }: { callId: string }) {
   const calling = contact?.status === 'CONNECTING' || contact?.status === 'IN_CALL';
 
   useEffect(() => {
-    const requestId = contact?.request_id ?? asked.get(callId);
-    if (!requestId || (contact && !calling)) return;
+    if (contact ? !calling : !asked.has(callId)) return;
     let ended = false;
-    const load = () => api.request<Contact>('GET', `/customer/contact-requests/${requestId}`).then((next) => ended || setContact(next), () => {});
-    if (!contact) void load();
-    const timer = setInterval(load, 3000);
+    let timer: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      try {
+        const requestId = contact?.request_id ?? (await asked.get(callId))?.request_id;
+        const next = await api.request<Contact>('GET', `/customer/contact-requests/${requestId}`);
+        if (!ended) setContact(next);
+      } catch {}
+      if (!ended) timer = setTimeout(load, 3000);
+    };
+    timer = setTimeout(load, contact ? 3000 : 0);
     return () => {
       ended = true;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, [callId, calling, contact?.request_id]);
 
@@ -54,9 +60,16 @@ export function AiCall({ callId }: { callId: string }) {
   const call = () =>
     run(async () => {
       const body = { purpose, message: message.trim(), is_approved: approved };
-      const sent = await api.request<Contact>('POST', `/customer/calls/${callId}/contact-requests`, { body, idempotencyKey: keyFor({ body, round }) });
-      asked.set(callId, sent.request_id);
-      setContact(sent);
+      const before = asked.get(callId);
+      const sending = api.request<Contact>('POST', `/customer/calls/${callId}/contact-requests`, { body, idempotencyKey: keyFor({ body, round }) });
+      asked.set(callId, sending);
+      try {
+        setContact(await sending);
+      } catch (e) {
+        if (before) asked.set(callId, before);
+        else asked.delete(callId);
+        throw e;
+      }
       setRound(round + 1);
       setApproved(false);
     });

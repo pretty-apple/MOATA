@@ -1,6 +1,6 @@
 import { ApiError, Button, Failure, Note, useTask } from '@moata/shared';
 import { type AudioStream, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioStream } from 'expo-audio';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import { useFocusEffect } from 'expo-router';
 import * as Speech from 'expo-speech';
 import { useCallback, useRef, useState } from 'react';
@@ -19,17 +19,13 @@ const CHOICES: Record<Purpose, string[][]> = {
   FIND_VEHICLE: HERE,
   ROAD_BLOCKED: HERE,
 };
+const ANDROID = Platform.OS === 'android';
 const spoken = new Set<string>();
+const folder = Platform.OS === 'web' ? null : new Directory(Paths.cache, 'voice');
+if (folder?.exists) folder.delete();
 
 const idOf = (question: Question) => `${question.request_id}/${question.turn}`;
 const textOf = (question: Question) => question.follow_up_question ?? question.message;
-
-async function read(question: Question) {
-  spoken.add(idOf(question));
-  await Speech.stop();
-  await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
-  Speech.speak(question.turn === 1 ? `모아타 AI예요. 승객의 말을 전해 드릴게요. ${question.message}` : textOf(question), { language: 'ko-KR' });
-}
 
 export function VoiceRequest({ callId }: { callId: string }) {
   const [question, setQuestion] = useState<Question | null>(null);
@@ -40,7 +36,24 @@ export function VoiceRequest({ callId }: { callId: string }) {
   const sound = useRef({ on: false, chunks: [] as ArrayBuffer[], sampleRate: 0, channels: 1 });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const focused = useRef(false);
+  const loading = useRef(false);
+  const talk = useRef(0);
   const round = useRef(0);
+
+  const hush = async () => {
+    talk.current++;
+    await Speech.stop().catch(() => {});
+  };
+
+  const read = async (asked: Question) => {
+    await hush();
+    const mine = talk.current;
+    await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+    if (ANDROID) await Speech.getAvailableVoicesAsync();
+    if (mine !== talk.current) return;
+    spoken.add(idOf(asked));
+    Speech.speak(asked.turn === 1 ? `모아타 AI예요. 승객의 말을 전해 드릴게요. ${asked.message}` : textOf(asked), { language: ANDROID ? 'ko' : 'ko-KR' });
+  };
 
   const stop = () => {
     clearTimeout(timer.current);
@@ -51,13 +64,19 @@ export function VoiceRequest({ callId }: { callId: string }) {
   };
 
   const load = async () => {
-    const at = round.current;
-    const { items } = await api.request<{ items: Question[] }>('GET', `/driver/calls/${callId}/contact-requests`);
-    if (at !== round.current || !focused.current || sound.current.on) return;
-    const next = items[0] ?? null;
-    setQuestion(next);
-    if (next) setSent('');
-    if (next && !spoken.has(idOf(next))) await read(next);
+    if (loading.current) return;
+    loading.current = true;
+    try {
+      const at = round.current;
+      const { items } = await api.request<{ items: Question[] }>('GET', `/driver/calls/${callId}/contact-requests`);
+      if (at !== round.current || !focused.current || sound.current.on) return;
+      const next = items[0] ?? null;
+      setQuestion(next);
+      if (next) setSent('');
+      if (next && !spoken.has(idOf(next))) void read(next).catch(() => {});
+    } finally {
+      loading.current = false;
+    }
   };
 
   useFocusEffect(
@@ -70,7 +89,7 @@ export function VoiceRequest({ callId }: { callId: string }) {
         focused.current = false;
         clearInterval(polling);
         stop();
-        void Speech.stop();
+        void hush();
       };
     }, [callId]),
   );
@@ -105,8 +124,8 @@ export function VoiceRequest({ callId }: { callId: string }) {
 
   const choose = (asked: Question, choice: string) =>
     run(async () => {
-      stop();
-      await Speech.stop();
+      spoken.add(idOf(asked));
+      await hush();
       await send(asked, (body) => body.append('choice', choice));
     });
 
@@ -117,23 +136,25 @@ export function VoiceRequest({ callId }: { callId: string }) {
       const { data, sampleRate } = shrink(sound.current.chunks, sound.current.sampleRate, sound.current.channels);
       sound.current.chunks = [];
       if (!data.byteLength) throw new ApiError(0, 'NO_SOUND', '소리가 녹음되지 않았어요. 다시 말하거나 버튼으로 답해 주세요.');
-      const file = Platform.OS === 'web' ? null : new File(Paths.cache, 'answer.pcm');
+      if (!folder) return;
+      folder.create({ idempotent: true, intermediates: true });
+      const file = new File(folder, `${asked.request_id}-${asked.turn}-${Date.now()}.pcm`);
       try {
-        await file?.write(data);
+        await file.write(data);
         await send(asked, (body) => {
           body.append('sample_rate', String(sampleRate));
-          if (file) body.append('audio', file as never);
-          else body.append('audio', new Blob([data]), 'answer.pcm');
+          body.append('audio', file as never);
         });
       } finally {
-        if (file?.exists) file.delete();
+        if (file.exists) file.delete();
       }
     });
 
   const start = (asked: Question) =>
     run(async () => {
-      await Speech.stop();
-      if (!(await requestRecordingPermissionsAsync()).granted) throw new ApiError(0, 'NO_MIC', '마이크를 쓸 수 없어요. 버튼으로 답해 주세요.');
+      spoken.add(idOf(asked));
+      await hush();
+      if (!stream || !(await requestRecordingPermissionsAsync()).granted) throw new ApiError(0, 'NO_MIC', '마이크를 쓸 수 없어요. 버튼으로 답해 주세요.');
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       if (!focused.current) return;
       sound.current = { on: true, chunks: [], sampleRate: 0, channels: 1 };
@@ -142,6 +163,10 @@ export function VoiceRequest({ callId }: { callId: string }) {
       } catch {
         sound.current.on = false;
         throw new ApiError(0, 'NO_MIC', '마이크를 쓸 수 없어요. 버튼으로 답해 주세요.');
+      }
+      if (!sound.current.on) {
+        stream.stop();
+        return;
       }
       setRecording(true);
       timer.current = setTimeout(() => void finish(asked), MAX_SECONDS * 1000);

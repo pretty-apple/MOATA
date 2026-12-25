@@ -126,7 +126,7 @@ ECS로도 같은 부하는 버틴다(병목은 Redis·매칭 설계 쪽). EKS는
 |---|---|---|
 | 인프라 담당 | 전부 | `AmazonEKSClusterAdminPolicy` |
 | 배포 역할 `nmm-github-deploy` | `nmm`에서 Deployment·Service·HPA·PDB 편집 | `AmazonEKSEditPolicy`, 네임스페이스 `nmm` |
-| 팀원 4명 (IAM 역할 `nmm-team` 하나를 같이 맡음) | `nmm` 보기·로그, Grafana `port-forward`, 네임스페이스 `loadtest`에서 k6 `TestRun` 만들기·지우기 | `AmazonEKSViewPolicy`(`nmm`) + 쿠버네티스 그룹 `nmm-team`에 묶은 Role(포트 포워드, TestRun) — Role은 platform 층 |
+| 팀원 4명 (IAM 역할 `nmm-team` 하나를 같이 맡음) | `nmm` 보기·로그, Grafana `port-forward` | `AmazonEKSViewPolicy`(`nmm`) + 쿠버네티스 그룹 `nmm-team`에 묶은 Role(포트 포워드) — Role은 platform 층 |
 
 - 팀원은 앱을 클러스터에서 직접 바꾸지 못한다. 앱 변경은 `main` 배포로만.
 - 팀원 AWS 로그인(IAM Identity Center 사용자 → `nmm-team` 역할)은 계정이 정해지면 인프라 담당이 만든다.
@@ -229,7 +229,7 @@ GitHub Actions 워크플로는 **CI/CD 담당이 쓴다.** 인프라는 그 사�
   3. **연결 유지**: WebSocket만 대량으로 열고 유지 (연결 한도 측정)
 - 부하 발생기 파드에서 나가는 트래픽은 노드의 공인 IP 하나로 나간다. 그래서 **연결 수의 한계는 파드 수가 아니라 노드 수**다(노드 IP 하나 × ALB 주소 하나당 약 2.8만 연결, 리눅스 기본 포트 범위). 포트 범위는 파드마다 따로라 TestRun의 sysctl로 넓히고, 러너를 노드마다 하나씩 퍼뜨려 큰 단계는 노드 수를 늘린다.
 - k6는 WebSocket 연결 하나를 가상 사용자 하나로 연다. 연결당 메모리가 수백 KB~1MB라, 연결 수가 곧 부하 발생기 메모리다.
-- k6 `TestRun`은 네임스페이스 `loadtest`에 만든다(팀원이 실행 가능, §5.6).
+- k6 `TestRun`은 네임스페이스 `loadtest`에 만든다(인프라 담당만 실행, §5.6).
 - 실행: `kubectl apply -n loadtest -f loadtest/run-<단계>.yaml` → Grafana에서 보기 → 끝나면 `TestRun` 삭제 → 노드는 통합으로 자동 축소.
 
 ### 5.11 바닥에 맞추려고 앱 코드에서 바꿀 것

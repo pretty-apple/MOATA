@@ -278,7 +278,7 @@ run "access" {
   }
   assert {
     condition     = endswith(aws_eks_access_policy_association.this["team"].policy_arn, "/AmazonEKSViewPolicy") && aws_eks_access_policy_association.this["team"].access_scope[0].type == "namespace" && toset(aws_eks_access_policy_association.this["team"].access_scope[0].namespaces) == toset(["nmm"]) && toset(aws_eks_access_entry.this["team"].kubernetes_groups) == toset(["nmm-team"])
-    error_message = "팀은 nmm 보기 + 쿠버네티스 그룹 nmm-team(부하 테스트·포트 포워드 Role은 platform 층)"
+    error_message = "팀은 nmm 보기 + 쿠버네티스 그룹 nmm-team(포트 포워드 Role은 platform 층)"
   }
 }
 

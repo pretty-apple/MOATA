@@ -4,20 +4,27 @@ import { api } from '../auth/api';
 
 const REPLY_MS = 27_000;
 
-export type Answered = { status: 'IN_CALL' | 'COMPLETED'; summary: string | null };
+export type Answered = { status: 'IN_CALL' | 'COMPLETED' | 'NO_ANSWER'; summary: string | null };
 export type Live = ReturnType<typeof openLive>;
 
-export function openLive(requestId: string, turn: 1 | 2) {
+export function openLive(requestId: string, turn: 1 | 2, isAuto: boolean) {
   const socket = new WebSocket(socketUrl(`/driver/contact-requests/${requestId}/voice`));
   const waiting: (string | Uint8Array<ArrayBuffer>)[] = [];
+  let hear = (_: boolean) => {};
+  const heard = new Promise<boolean>((resolve) => (hear = resolve));
   const reply = new Promise<Answered | null>((resolve, reject) => {
     socket.onmessage = ({ data }) => {
       const said = JSON.parse(data);
+      hear(said.type === 'heard');
+      if (said.type === 'heard') return;
       if (said.type === 'answer') resolve(said.data);
       else if (said.data.code === 'ANSWER_IN_PROGRESS') resolve(null);
       else reject(new ApiError(0, said.data.code, said.data.message));
     };
-    socket.onclose = () => resolve(null);
+    socket.onclose = () => {
+      hear(false);
+      resolve(null);
+    };
   });
   reply.catch(() => {});
   socket.onopen = () => waiting.splice(0).forEach(send);
@@ -37,9 +44,10 @@ export function openLive(requestId: string, turn: 1 | 2) {
     socket.close();
   };
   return {
-    start: (sampleRate: number) => send(JSON.stringify({ type: 'start', data: { access_token: api.getTokens()?.access_token, turn, sample_rate: sampleRate } })),
+    start: (sampleRate: number) => send(JSON.stringify({ type: 'start', data: { access_token: api.getTokens()?.access_token, turn, sample_rate: sampleRate, is_auto: isAuto } })),
     send,
     close,
+    heard,
     async finish(): Promise<Answered | null> {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {

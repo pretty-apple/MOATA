@@ -6,7 +6,7 @@ import {
 export type Leg = { distance_meters: number; duration_seconds: number };
 export type TripState<R extends Route = Route> = {
   route: R; stopCount: number; stage: number; guide: Guide; position: Position | null; confirmedAt: number[]; say: { text: string } | null;
-  off: Off; gps: boolean; stray: boolean; searching: boolean; searches: number; reroutedAt: number;
+  off: Off; gps: boolean; stray: boolean; searching: boolean; searches: number; reroutedAt: number; movedAt: number;
 };
 export type TripAction<R extends Route = Route> =
   | { type: 'move'; position: Position; now?: number }
@@ -22,13 +22,12 @@ export const MAX_AGE_MS = 5000;
 export const QUIET_MS = 15_000;
 export const SEARCHING = '경로를 다시 찾고 있어요';
 const STEP_METERS = 40 / 3.6;
-const WAITED_METERS = 500;
 
 const legCount = (route: Route) => route.maneuvers.filter((m) => m.type === 'arrive').length;
 
 export const startTrip = <R extends Route>(route: R, stopCount = legCount(route) - 1): TripState<R> => ({
   route, stopCount, stage: 0, guide: startGuide(), position: null, confirmedAt: [], say: null,
-  off: startOff, gps: true, stray: false, searching: false, searches: 0, reroutedAt: -Infinity,
+  off: startOff, gps: true, stray: false, searching: false, searches: 0, reroutedAt: -Infinity, movedAt: -Infinity,
 });
 
 export function simulate({ route, guide, position, stray }: TripState): Position {
@@ -40,6 +39,7 @@ export function simulate({ route, guide, position, stray }: TripState): Position
 export function tripReducer<R extends Route>(state: TripState<R>, action: TripAction<R>): TripState<R> {
   const { route, stage, guide, confirmedAt } = state;
   const recount = { since: null, last: state.off.last };
+  const kept = state.say?.text === SEARCHING ? null : state.say;
   if (stage > state.stopCount) return state;
   if (action.type === 'search') {
     if (state.searching || !isLost(state) || action.now - state.reroutedAt < QUIET_MS) return state;
@@ -47,7 +47,7 @@ export function tripReducer<R extends Route>(state: TripState<R>, action: TripAc
   }
   if (action.type === 'reroute') {
     if (!state.searching || action.id !== state.searches) return state;
-    const along = state.position ? snapToRoute(action.route, state.position, 0, 0, WAITED_METERS).along : 0;
+    const along = state.position ? snapToRoute(action.route, state.position, 0, 0, true).along : 0;
     return {
       ...state, route: action.route, guide: { ...startGuide(), along }, say: null,
       off: recount, stray: false, searching: false, reroutedAt: action.now,
@@ -56,22 +56,26 @@ export function tripReducer<R extends Route>(state: TripState<R>, action: TripAc
   if (action.type === 'stray') {
     if (action.on || !state.stray) return { ...state, stray: action.on };
     const position = state.position && { ...state.position, ...pointAt(route, guide.along) };
-    return { ...state, stray: false, position, off: recount, searching: false };
+    return { ...state, stray: false, position, off: recount, searching: false, say: kept };
   }
-  if (action.type === 'restart') return { ...state, gps: action.gps, off: action.gps === state.gps ? recount : startOff, searching: false };
+  if (action.type === 'restart') return { ...state, gps: action.gps, off: action.gps === state.gps ? recount : startOff, searching: false, say: kept };
   if (action.type === 'tick') return tripReducer(state, { type: 'move', position: simulate(state) });
   if (action.type === 'move') {
     const { time } = action.position;
+    if (action.now !== undefined && action.now < state.movedAt - MAX_AGE_MS) {
+      return tripReducer({ ...state, off: startOff, movedAt: action.now, reroutedAt: Math.min(state.reroutedAt, action.now) }, action);
+    }
+    const movedAt = action.now ?? state.movedAt;
     if (action.now !== undefined && action.now - time > MAX_AGE_MS) return state;
     if (state.off.last !== null && time < state.off.last) return state;
     const moved = moveGuide(guide, route, action.position);
     if (moved.offMeters === undefined) return state;
     const arrived = hasArrived(route.maneuvers, moved.guide.along, guide.legIndex);
     const off = trackOff(state.off, arrived ? 0 : moved.offMeters, time);
-    if (state.searching && off.since !== null) return { ...state, position: action.position, off };
+    if (state.searching && off.since !== null) return { ...state, position: action.position, off, movedAt };
     return {
-      ...state, guide: moved.guide, position: action.position, say: moved.announce ? { text: moved.announce } : state.say,
-      off, searching: false,
+      ...state, guide: moved.guide, position: action.position, say: moved.announce ? { text: moved.announce } : kept,
+      off, searching: false, movedAt,
     };
   }
   if (action.leg !== stage || action.at - (confirmedAt.at(-1) ?? -Infinity) < DOUBLE_TAP_MS) return state;

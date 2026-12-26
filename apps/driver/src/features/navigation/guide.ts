@@ -102,7 +102,7 @@ const arrivals = (maneuvers: Maneuver[]) => maneuvers.filter((m) => m.type === '
 export const legStart = (maneuvers: Maneuver[], legIndex: number) => arrivals(maneuvers)[legIndex - 1]?.along_meters ?? 0;
 export const legEnd = (maneuvers: Maneuver[], legIndex: number) => arrivals(maneuvers)[legIndex].along_meters;
 
-export function snapToRoute(route: Route, position: Position, prevAlong: number, legIndex: number, farMeters = FAR_METERS): Progress {
+export function snapToRoute(route: Route, position: Position, prevAlong: number, legIndex: number, toLegEnd = false): Progress {
   const all = segments(route);
   const first = legStart(route.maneuvers, legIndex);
   const last = legEnd(route.maneuvers, legIndex);
@@ -126,12 +126,13 @@ export function snapToRoute(route: Route, position: Position, prevAlong: number,
       .sort((a, b) => moved(a) - moved(b) || b.along - a.along)[0];
   }
 
-  const near = search(NEAR_METERS);
-  if (near && near.offMeters <= MAX_OFF_METERS) return near;
-  const far = search(farMeters);
-  if (far && far.offMeters <= MAX_OFF_METERS) return far;
+  let found: Progress | undefined;
+  for (const ahead of toLegEnd ? [NEAR_METERS, FAR_METERS, Infinity] : [NEAR_METERS, FAR_METERS]) {
+    found = search(ahead);
+    if (found && found.offMeters <= MAX_OFF_METERS) return found;
+  }
   const { lat, lng } = pointAt(route, prevAlong);
-  return { lat, lng, along: prevAlong, offMeters: far?.offMeters ?? Infinity };
+  return { lat, lng, along: prevAlong, offMeters: found?.offMeters ?? Infinity };
 }
 
 export function nextManeuver(maneuvers: Maneuver[], along: number, legIndex: number) {

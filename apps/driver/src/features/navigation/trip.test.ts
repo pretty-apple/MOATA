@@ -233,7 +233,7 @@ test('부정확하거나 오래됐거나 시각이 거꾸로 간 위치는 버�
   assert.equal(run(start, ...off(11, 20, { accuracy: 80 })), start);
   assert.equal(run(start, ...off(11, 20, {}, 5.1)), start);
   assert.notEqual(run(start, ...off(11, 20, {}, 5)), start);
-  assert.equal(run(start, ...off(1, 9)), start);
+  assert.equal(run(start, ...[5, 6, 7, 8, 9].map((s) => gps(s, 100, 60, {}, 10 - s))), start);
   assert.equal(isLost(run(start, ...off(11, 14), gps(9, 100), ...off(15, 16))), true);
   assert.equal(isLost(run(start, ...off(11, 14), ...off(15, 18, { accuracy: 80 }), gps(19, 100, 60))), false);
 });
@@ -305,6 +305,21 @@ test('확인하거나 경로가 바뀌거나 앱이 돌아와도 늦게 온 이�
     assert.equal(isLost(run(state, ...off(7, 11))), false, name);
     assert.equal(isLost(run(state, ...off(7, 12))), true, name);
   }
+});
+
+test('휴대폰 시계가 뒤로 바뀌면 바뀐 시각부터 위치를 다시 받고 이탈도 판단한다', () => {
+  const lost = run(begin(), ...off(1000, 1006), { type: 'search', now: 1_006_000 });
+  const before = run(lost, { type: 'reroute', route, id: lost.searches, now: 1_006_000 }, gps(1007, 100));
+  assert.equal(run(before, gps(1003, 110)), before);
+  const back = run(before, gps(400, 110));
+  assert.equal(back.position!.time, 400_000);
+  assert.ok(Math.abs(back.guide.along - 110) < 1);
+  assert.equal(run(back, gps(399, 120)), back);
+  const again = run(back, ...off(401, 416));
+  assert.equal(isLost(run(back, ...off(401, 405))), false);
+  assert.equal(isLost(again), true);
+  assert.equal(run(again, { type: 'search', now: 414_999 }).searching, false);
+  assert.equal(run(again, { type: 'search', now: 416_000 }).searching, true);
 });
 
 test('같은 입력으로 두 번 불러도 결과가 같다', () => {

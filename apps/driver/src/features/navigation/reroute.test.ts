@@ -72,12 +72,12 @@ test('이탈하면 한 번 요청하고, 새 경로를 받으면 안내를 새�
 test('기다리는 동안 움직였으면 새 경로에서 지금 위치부터 안내한다', async (t) => {
   const app = setup(t);
   await app.off(6);
-  for (let i = 1; i <= 14; i++) { await app.wait(1000); await app.go(100 + i * 30, 60); }
+  for (let i = 1; i <= 27; i++) { await app.wait(1000); await app.go(100 + i * 30, 60); }
   await app.ok(fresh(0));
-  assert.ok(Math.abs(app.state.guide.along - 420) < 1);
+  assert.ok(Math.abs(app.state.guide.along - 810) < 1);
   await app.wait(1000);
-  await app.go(550, 60);
-  assert.ok(Math.abs(app.state.guide.along - 450) < 1);
+  await app.go(940, 60);
+  assert.ok(Math.abs(app.state.guide.along - 840) < 1);
   assert.equal(app.state.off.since, null);
 });
 
@@ -146,6 +146,43 @@ test('멈춘 채 경로 벗어나기를 끄면 경로로 돌아오고 재탐색�
     assert.deepEqual([app.sent.length, app.state.route, app.state.searching], [1, first, false]);
     t.mock.timers.reset();
   }
+});
+
+test('새 경로가 같은 곳을 두 번 지나면 먼저 지나는 쪽에 맞춘다', async (t) => {
+  const app = setup(t);
+  await app.off(6);
+  await app.off(1, 350, 68);
+  const loop = [at(100, 60), at(400, 60), at(400, 360), at(200, 360), at(200, 68), at(900, 68)];
+  await app.ok({ polyline: loop, maneuvers: [arrive(1792)] });
+  assert.ok(Math.abs(app.state.guide.along - 250) < 1);
+});
+
+test('재탐색을 취소하면 찾는 중 음성을 멈추고, 다른 안내는 그대로 둔다', async (t) => {
+  for (const cancel of [
+    (app: ReturnType<typeof setup>) => app.source(false),
+    (app: ReturnType<typeof setup>) => app.source(true),
+    (app: ReturnType<typeof setup>) => app.go(50),
+  ]) {
+    const app = setup(t);
+    await app.off(6);
+    assert.equal(app.state.say!.text, SEARCHING);
+    await cancel(app);
+    assert.equal(app.state.say, null);
+    t.mock.timers.reset();
+  }
+  const app = setup(t, first, false);
+  await app.act({ type: 'stray', on: true });
+  for (let i = 0; i < 6; i++) await app.act({ type: 'tick' });
+  assert.equal(app.state.say!.text, SEARCHING);
+  await app.act({ type: 'stray', on: false });
+  assert.equal(app.state.say, null);
+  for (let i = 0; i < 12; i++) await app.act({ type: 'tick' });
+  const { say } = app.state;
+  assert.equal(say!.text, '290m 앞에서 좌회전하세요');
+  await app.act({ type: 'stray', on: true });
+  await app.act({ type: 'stray', on: false });
+  await app.source(true);
+  assert.equal(app.state.say, say);
 });
 
 test('요청은 동시에 하나만 한다', async (t) => {

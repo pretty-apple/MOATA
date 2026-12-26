@@ -8,6 +8,7 @@ import { ApplicationStatus, statusTitle } from '../features/application/status';
 import { api, useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
 import { HandsFree } from '../features/boarding/hands-free';
+import { VoiceChoice } from '../features/boarding/voice-choice';
 
 export default function Home() {
   const { tokens } = useSession();
@@ -43,7 +44,7 @@ function Account() {
           <Button kind="soft" title="다시 시도" onPress={load} />
         </>
       ) : null}
-      {state?.vehicle ? <HandsFree /> : null}
+      {state?.vehicle ? <><HandsFree /><VoiceChoice /></> : null}
       {state?.application ? <ApplicationStatus {...state} onRefresh={load} /> : error ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
     </Screen>
   );

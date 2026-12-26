@@ -8,6 +8,7 @@ export type Question = {
   follow_up_question: string | null;
   location: { lat: number; lng: number } | null;
   location_message: string;
+  speech_text: string;
 };
 export type Ways = {
   isWanted: () => boolean;
@@ -21,17 +22,6 @@ export type Ways = {
 export const LOOK_MS = 300;
 const CALM_LOOKS = 2;
 
-export const questionWords = (question: Question, lastCallId: string | null) =>
-  question.turn === 2 && question.follow_up_question
-    ? question.follow_up_question
-    : `${lastCallId && lastCallId !== question.call_id ? '다른 승객이' : '승객이'} 물었어요. ${question.location_message} ${question.message}`;
-
-export function toldWords(summary: string | null) {
-  if (!summary) return '답을 듣지 못했다고 승객에게 알렸어요.';
-  const said = /^기사님이 (.+고) 했어요\./.exec(summary);
-  return said ? `${said[1]} 전했어요.` : `승객에게 이렇게 전했어요. ${summary}`;
-}
-
 export async function waitForCalm({ isWanted, isReady, isSpeaking, sleep }: Pick<Ways, 'isWanted' | 'isReady' | 'isSpeaking' | 'sleep'>) {
   let calm = 0;
   while (isWanted() && calm < CALM_LOOKS) {
@@ -40,12 +30,12 @@ export async function waitForCalm({ isWanted, isReady, isSpeaking, sleep }: Pick
   }
 }
 
-export async function ask(question: Question, words: string, isAuto: boolean, ways: Ways): Promise<'read' | 'answered' | 'failed' | 'gone'> {
+export async function ask(question: Question, isAuto: boolean, ways: Ways): Promise<'read' | 'answered' | 'failed' | 'gone'> {
   let triesLeft = 3 - question.turn;
   while (ways.isWanted()) {
     await waitForCalm(ways);
     if (!ways.isWanted()) break;
-    const spoken = await ways.speak(words);
+    const spoken = await ways.speak(question.speech_text);
     if (spoken === 'broken') return 'failed';
     if (spoken === 'cut' || !ways.isWanted()) continue;
     if (!isAuto) return 'read';

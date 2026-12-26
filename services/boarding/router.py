@@ -2,7 +2,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
@@ -67,6 +67,11 @@ async def read_questions(request: Request, user: Driver, call_id: str):
 @router.get("/driver/contact-requests")
 async def read_all_questions(request: Request, user: Driver):
     return ok(request, await contacts.read_all_questions(user), "기다리는 승객 질문 조회를 완료했습니다.")
+
+
+@router.get("/driver/contact-requests/{request_id}/speech")
+async def read_speech(request: Request, user: Driver, request_id: str, voice: Literal["WOMAN", "MAN"] = "WOMAN"):
+    return ok(request, await contacts.read_speech(user, request_id, voice), "AI 목소리 조회를 완료했습니다.")
 
 
 @router.post("/driver/contact-requests/{request_id}/answers")

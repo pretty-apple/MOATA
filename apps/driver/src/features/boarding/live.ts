@@ -4,7 +4,7 @@ import { api } from '../auth/api';
 
 const REPLY_MS = 27_000;
 
-export type Answered = { status: 'IN_CALL' | 'COMPLETED' | 'NO_ANSWER'; summary: string | null };
+export type Answered = { status: 'IN_CALL' | 'COMPLETED' | 'NO_ANSWER'; speech_text: string | null };
 export type Live = ReturnType<typeof openLive>;
 
 export function openLive(requestId: string, turn: 1 | 2, isAuto: boolean) {

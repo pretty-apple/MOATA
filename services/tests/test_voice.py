@@ -297,7 +297,17 @@ def test_both_apps_are_told_at_once(api, ride, ai):  # noqa: F811
     assert sent(api, x.call.id) == [("SHIFT", told)]
     answer(api, x, request_id)
     answer(api, x, request_id, turn="2")
-    assert sent(api, x.call.id) == [("SHIFT", told), ("CALL", told), ("CALL", told)]
+    assert sent(api, x.call.id) == [("SHIFT", told), ("CONTACT", told), ("CONTACT", told)]
+
+
+def test_only_the_asker_is_told_of_the_answer(api, ride, ai):  # noqa: F811
+    from realtime import READERS
+    x = ride(2)
+    request_id = ask(api, x)
+    answer(api, x, request_id)
+    [key] = {k for k, in api.sql("select entity_key from outbox where entity_kind = 'CONTACT' and payload->>'request_id' = %s", request_id)}
+    app, readers = READERS["CONTACT"]
+    assert (app, api.sql(readers, key)) == ("customer", [(x.people[0].id,)])
 
 
 def test_nobody_is_told_when_ai_is_off(api, ride):  # noqa: F811

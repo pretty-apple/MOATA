@@ -256,5 +256,5 @@ async def _save_answer(conn: AsyncConnection, call_id: str, request_id: str, tur
         {"status": status, "summary": summary, "accepted": is_wait_accepted, "follow_up": follow_up, "id": request_id})
     if not saved.rowcount:
         raise _contact_ended()
-    await add_event(conn, "contact.updated", "CALL", call_id, {"call_id": call_id, "request_id": request_id})
+    await add_event(conn, "contact.updated", "CONTACT", request_id, {"call_id": call_id, "request_id": request_id})
     return {"request_id": request_id, "status": status, "summary": summary, "follow_up_question": follow_up}

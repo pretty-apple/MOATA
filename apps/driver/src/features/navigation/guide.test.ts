@@ -165,6 +165,18 @@ test('도착은 한 번만 알린다', () => {
   assert.deepEqual(said, [null, null, '목적지에 도착했습니다', null, null]);
 });
 
+test('도착한 뒤에는 남은 회전을 안내하지 않고 도착만 한 번 알린다', () => {
+  const on = route([[0, 0], [985, 0], [985, -15]], [maneuver(985), arrive(1000)]);
+  let guide = { ...startGuide(), along: 940 };
+  const said = [here(960, 0), here(971, 0), here(980, 0), here(985, -5), here(985, -15)].map((position) => {
+    const moved = moveGuide(guide, on, position);
+    guide = moved.guide;
+    return moved.announce;
+  });
+  assert.deepEqual(said, ['30m 앞에서 우회전하세요', '목적지에 도착했습니다', null, null, null]);
+  assert.deepEqual([969, 970, 999].map((along) => nextManeuver(on.maneuvers, along, 0)!.maneuver.type), ['turn', 'arrive', 'arrive']);
+});
+
 test('한 번 도착하면 위치가 흔들려도 확인할 때까지 도착 상태다', () => {
   const legs = route([[0, 0], [1000, 0], [2000, 0]], [arrive(1000), arrive(2000)]);
   let guide = moveGuide({ ...startGuide(), along: 960 }, legs, here(975, 0)).guide;

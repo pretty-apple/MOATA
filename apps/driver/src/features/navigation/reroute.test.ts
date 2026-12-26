@@ -22,13 +22,12 @@ function setup(t: TestContext, route = first, gps = true) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
   const sent: Sent[] = [];
   const said: string[] = [];
-  let state = startTrip(route);
-  let onGps = gps;
+  let state = tripReducer(startTrip(route), { type: 'restart', gps });
   const dispatch = (action: TripAction) => {
     const before = state;
     state = tripReducer(state, action);
     if (state.say && state.say !== before.say) said.push(state.say.text);
-    queueMicrotask(() => rerouter.update(state, onGps));
+    queueMicrotask(() => rerouter.update(state));
   };
   const rerouter = createRerouter<Route>({
     request: (state) => new Promise((ok, no) => sent.push({ state, at: Date.now(), ok, fail: () => no(new Error('실패')) })),
@@ -44,10 +43,11 @@ function setup(t: TestContext, route = first, gps = true) {
   };
   return {
     sent, said, act, wait, go, off, settle, stop: () => rerouter.stop(),
-    get state() { return state; }, setGps: (on: boolean) => { onGps = on; },
+    get state() { return state; },
     ok: async (route: Route, i = sent.length - 1) => { sent[i].ok(route); await settle(); },
     fail: async (i = sent.length - 1) => { sent[i].fail(); await settle(); },
     confirm: (leg: number) => act({ type: 'confirm', leg, at: Date.now() }),
+    source: (gps: boolean) => act({ type: 'restart', gps }),
   };
 }
 
@@ -105,6 +105,47 @@ test('실패하면 기존 경로를 두고 5초마다 다시 요청하며, 음�
   await app.ok(fresh(0));
   await app.off(25, 300, -60);
   assert.deepEqual(app.said, [SEARCHING, SEARCHING]);
+});
+
+test('위치 출처를 바꾸면 이전 위치로 요청하지 않고, 새 위치로 다시 판단한다', async (t) => {
+  const app = setup(t);
+  await app.off(6);
+  await app.fail();
+  await app.wait(20_000);
+  assert.deepEqual([app.sent.length, app.state.searching], [1, true]);
+  await app.source(false);
+  await app.wait(20_000);
+  assert.deepEqual([app.sent.length, app.state.searching], [1, false]);
+  await app.act({ type: 'stray', on: true });
+  for (let i = 0; i < 6; i++) await app.act({ type: 'tick' });
+  assert.equal(app.sent.length, 2);
+  await app.fail();
+  await app.source(true);
+  await app.wait(20_000);
+  assert.equal(app.sent.length, 2);
+  await app.off(5, 300);
+  assert.equal(app.sent.length, 2);
+  await app.off(1, 300);
+  assert.deepEqual([app.sent.length, app.sent[2].state.position!.lng], [3, at(300).lng]);
+});
+
+test('멈춘 채 경로 벗어나기를 끄면 경로로 돌아오고 재탐색과 재시도를 취소한다', async (t) => {
+  for (const waiting of ['응답', '재시도']) {
+    const app = setup(t, first, false);
+    for (let i = 0; i < 9; i++) await app.act({ type: 'tick' });
+    const { along } = app.state.guide;
+    await app.act({ type: 'stray', on: true });
+    for (let i = 0; i < 6; i++) await app.act({ type: 'tick' });
+    assert.deepEqual([app.sent.length, app.state.searching], [1, true]);
+    if (waiting === '재시도') await app.fail();
+    await app.act({ type: 'stray', on: false });
+    assert.deepEqual([app.state.searching, app.state.guide.along, app.state.route], [false, along, first]);
+    assert.ok(Math.abs(app.state.position!.lng - at(along).lng) < 1e-9 && Math.abs(app.state.position!.lat - 37.5) < 1e-9);
+    if (waiting === '응답') await app.ok(fresh(0));
+    await app.wait(30_000);
+    assert.deepEqual([app.sent.length, app.state.route, app.state.searching], [1, first, false]);
+    t.mock.timers.reset();
+  }
 });
 
 test('요청은 동시에 하나만 한다', async (t) => {
@@ -185,8 +226,8 @@ const cancels: Record<string, { stage: number; cancel: (app: ReturnType<typeof s
   '승차장 도착': { stage: 0, cancel: (app) => app.confirm(0) },
   '하차 확인': { stage: 1, cancel: (app) => app.confirm(1) },
   '운행 종료': { stage: 3, cancel: (app) => app.confirm(3) },
-  '위치 출처 변경': { stage: 0, cancel: (app) => { app.setGps(false); return app.act({ type: 'restart' }); } },
-  '백그라운드 전환': { stage: 0, cancel: (app) => app.act({ type: 'restart' }) },
+  '위치 출처 변경': { stage: 0, cancel: (app) => app.source(false) },
+  '백그라운드 전환': { stage: 0, cancel: (app) => app.source(true) },
   '화면 이탈': { stage: 0, cancel: (app) => app.stop() },
   '경로 복귀': { stage: 0, cancel: (app) => app.go(110, 39) },
 };

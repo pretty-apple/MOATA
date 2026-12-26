@@ -7,7 +7,6 @@ type Links<R extends Route> = { request: (state: TripState<R>) => Promise<R>; di
 
 export function createRerouter<R extends Route>({ request, dispatch }: Links<R>) {
   let state: TripState<R> | null = null;
-  let gps = false;
   let busy = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let search = 0;
@@ -34,7 +33,7 @@ export function createRerouter<R extends Route>({ request, dispatch }: Links<R>)
       timer = setTimeout(check, retryAt - now);
       return;
     }
-    if (gps && now - state.position.time > MAX_AGE_MS) return;
+    if (state.gps && now - state.position.time > MAX_AGE_MS) return;
     void send(state, search);
   }
 
@@ -55,9 +54,8 @@ export function createRerouter<R extends Route>({ request, dispatch }: Links<R>)
   }
 
   return {
-    update(next: TripState<R>, onGps: boolean) {
+    update(next: TripState<R>) {
       state = next;
-      gps = onGps;
       check();
     },
     stop() {

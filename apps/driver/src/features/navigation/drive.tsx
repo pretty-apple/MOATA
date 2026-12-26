@@ -39,12 +39,14 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
 
   const gps = useGps(guiding && !finished && foreground && speed === null, (position) => dispatch({ type: 'move', position, now: Date.now() }));
 
-  useEffect(() => dispatch({ type: 'restart' }), [speed === null, foreground]);
+  useEffect(() => dispatch({ type: 'restart', gps: speed === null }), [speed === null, foreground]);
 
   const [rerouter] = useState(() => createRerouter<Directions>({
     request: ({ stage, position }) => loadRoute(trip, stage, position!), dispatch,
   }));
-  useEffect(() => rerouter.update(state, speed === null), [state, speed === null]);
+  useEffect(() => {
+    if (state.gps === (speed === null)) rerouter.update(state);
+  }, [state]);
   useEffect(() => () => rerouter.stop(), []);
 
   useEffect(() => {

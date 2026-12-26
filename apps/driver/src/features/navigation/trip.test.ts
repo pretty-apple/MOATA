@@ -15,7 +15,7 @@ const confirm = (leg: number, at: number): TripAction => ({ type: 'confirm', leg
 const begin = () => startTrip(route);
 
 function changeRoute(state: TripState, route: Route) {
-  let lost = run(state, { type: 'restart' }, { type: 'stray', on: true });
+  let lost = run(state, { type: 'restart', gps: false }, { type: 'stray', on: true });
   for (let i = 0; i < 6; i++) lost = run(lost, { type: 'tick' });
   lost = run(lost, { type: 'search', now: 0 });
   return run(lost, { type: 'reroute', route, id: lost.searches, now: 0 });
@@ -258,18 +258,18 @@ test('도착한 뒤에는 벗어나도 이탈이 아니고, 확인을 누르면 
 
 test('확인과 위치 출처 변경마다 이탈 판단을 처음부터 한다', () => {
   const almost = run(begin(), ...off(0, 4));
-  for (const action of [confirm(0, 5000), { type: 'restart' }] as TripAction[]) {
+  for (const action of [confirm(0, 5000), { type: 'restart', gps: true }, { type: 'restart', gps: false }] as TripAction[]) {
     assert.equal(isLost(run(almost, action, gps(5, 100, 60))), false);
     assert.equal(isLost(run(run(almost, gps(5, 100, 60)), action)), false);
   }
 });
 
 test('모의 주행과 GPS를 오가도 새 위치를 받고, 한 번 벗어난 위치로는 이탈이 아니다', () => {
-  const simulated = drive(run(begin(), gps(1000, 100)), 20);
+  const simulated = drive(run(begin(), gps(1000, 100), { type: 'restart', gps: false }), 20);
   assert.equal(run(simulated, gps(1005, 330)), simulated);
-  const real = run(simulated, { type: 'restart' }, gps(1005, 330));
+  const real = run(simulated, { type: 'restart', gps: true }, gps(1005, 330));
   assert.equal(real.position!.time, 1_005_000);
-  assert.equal(isLost(run(run(begin(), { type: 'stray', on: true }, { type: 'tick' }, { type: 'tick' }), { type: 'restart' }, gps(1005, 100, 60))), false);
+  assert.equal(isLost(run(run(begin(), { type: 'restart', gps: false }, { type: 'stray', on: true }, { type: 'tick' }, { type: 'tick' }), { type: 'restart', gps: true }, gps(1005, 100, 60))), false);
 });
 
 test('경로 벗어나기를 켜면 끌 때까지 60m 떨어져 있고, 끄면 경로로 돌아온다', () => {
@@ -291,6 +291,20 @@ test('경로 벗어나기를 켜면 끌 때까지 60m 떨어져 있고, 끄면 �
   }
   const rerouted = run(changeRoute(begin(), route), { type: 'tick' });
   assert.ok(snapToRoute(route, rerouted.position!, rerouted.guide.along, 0).offMeters < 1);
+});
+
+test('확인하거나 경로가 바뀌거나 앱이 돌아와도 늦게 온 이전 GPS 위치는 버린다', () => {
+  const lost = run(begin(), ...off(0, 6), { type: 'search', now: 6000 });
+  const after: Record<string, TripAction> = {
+    확인: confirm(0, 7000), '새 경로': { type: 'reroute', route, id: lost.searches, now: 7000 }, '앱 복귀': { type: 'restart', gps: true },
+  };
+  for (const [name, action] of Object.entries(after)) {
+    const state = run(lost, action);
+    assert.equal(run(state, gps(4, 300, 0, {}, 3)), state, name);
+    assert.equal(run(state, gps(7, 100, 60)).position!.time, 7000, name);
+    assert.equal(isLost(run(state, ...off(7, 11))), false, name);
+    assert.equal(isLost(run(state, ...off(7, 12))), true, name);
+  }
 });
 
 test('같은 입력으로 두 번 불러도 결과가 같다', () => {

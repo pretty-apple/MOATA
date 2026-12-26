@@ -137,6 +137,7 @@ export function snapToRoute(route: Route, position: Position, prevAlong: number,
 export function nextManeuver(maneuvers: Maneuver[], along: number, legIndex: number) {
   const arrival = arrivals(maneuvers)[legIndex];
   if (!arrival) return null;
+  if (hasArrived(maneuvers, along, legIndex)) return { maneuver: arrival, metersLeft: Math.max(0, arrival.along_meters - along) };
   const from = legIndex ? maneuvers.indexOf(arrivals(maneuvers)[legIndex - 1]) + 1 : 0;
   const leg = maneuvers.slice(from, maneuvers.indexOf(arrival) + 1);
   const start = legStart(maneuvers, legIndex);

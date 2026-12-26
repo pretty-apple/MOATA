@@ -4,8 +4,9 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from copy import deepcopy
-from functools import cache
+from functools import cache, lru_cache
 from time import monotonic
+from xml.sax.saxutils import escape
 
 from pydantic import BaseModel
 
@@ -18,8 +19,9 @@ SURE = 0.5
 PAUSE_SECONDS, WAIT_SECONDS, LONGEST_SECONDS, STUCK_SECONDS = 1.2, 6, 14, 0.5
 LOUD = 1000
 REGION = os.getenv("AWS_REGION", "ap-northeast-2")
-WHERE = "지금 어디에 계신지 한 번만 더 짧게 말씀해 주세요."
-AGAIN = {"ASK_TO_WAIT": "기다려 주실 수 있는지 한 번만 더 짧게 말씀해 주세요.", "FIND_VEHICLE": WHERE, "ROAD_BLOCKED": WHERE}
+WHERE = "죄송해요, 잘 못 들었어요. 지금 어디에 계세요?"
+AGAIN = {"ASK_TO_WAIT": "죄송해요, 잘 못 들었어요. 기다려 주실 수 있으세요?", "FIND_VEHICLE": WHERE, "ROAD_BLOCKED": WHERE}
+VOICES = {"WOMAN": ("Seoyeon", 108), "MAN": ("Hyunduk", 112)}
 RULES = """너는 택시 기사의 대답을 승객에게 전할 한 문장으로 정리한다. 반드시 report 도구로만 답한다.
 1. quote: 기사의 말에서 승객의 질문에 답이 되는 부분을 그대로 옮긴다. 답이 되는 말이 없으면 빈 문자열.
 2. is_clear: quote가 있으면 true, 비었으면 false.
@@ -166,6 +168,23 @@ def _session():
 def _bedrock():
     from botocore.config import Config
     return _session().client("bedrock-runtime", config=Config(connect_timeout=3, read_timeout=8, retries={"mode": "standard", "total_max_attempts": 2}))
+
+
+@cache
+def _polly():
+    from botocore.config import Config
+    return _session().client("polly", config=Config(connect_timeout=2, read_timeout=6, retries={"total_max_attempts": 1}))
+
+
+@lru_cache(maxsize=64)
+def speak(words: str, who: str) -> bytes:
+    if FAKE or not MODEL:
+        raise RuntimeError
+    name, speed = VOICES[who]
+    made = _polly().synthesize_speech(
+        Engine="generative", VoiceId=name, LanguageCode="ko-KR", OutputFormat="mp3", TextType="ssml",
+        Text=f'<speak><prosody rate="{speed}%">{escape(words)}</prosody></speak>')
+    return made["AudioStream"].read()
 
 
 @cache

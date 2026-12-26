@@ -1,4 +1,6 @@
 import asyncio
+import logging
+from base64 import b64encode
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from uuid import UUID
@@ -6,7 +8,7 @@ from uuid import UUID
 from psycopg import AsyncConnection
 from psycopg.rows import namedtuple_row
 
-from boarding import voice
+from boarding import voice, words
 from boarding.current import WAITING, call_not_found, current, driver_trip, invalid, lock
 from boarding.privacy import has_contact
 from boarding.schemas import ContactIn
@@ -16,13 +18,14 @@ from core.idempotency import once
 from core.outbox import add_event
 from core.redis import forget, r
 
+log = logging.getLogger("uvicorn.error")
+
 ANSWER_SECONDS, AI_SECONDS, LATE_SECONDS = 120, 25, 30
 TALK_SECONDS = 30
 HERE = {"AT_PICKUP": ("기사님이 승차 지점에 있다고 했어요.", None), "ON_THE_WAY": ("기사님이 가는 중이라고 했어요.", None)}
 CHOICES = {
     "ASK_TO_WAIT": {"WAIT": ("기사님이 기다리겠다고 했어요.", True), "CANNOT_WAIT": ("기사님이 기다리기 어렵다고 했어요.", False)},
     "FIND_VEHICLE": HERE, "ROAD_BLOCKED": HERE}
-NEAR_METERS, FAR_METERS = 30, 500
 MESSAGE = "message_id, sender_type, body, status, sent_at"
 ATTEMPT = "a.request_id, p.call_id, a.channel, a.status, a.message, a.approved_at, a.result, a.is_wait_accepted, a.ended_at"
 
@@ -152,8 +155,11 @@ async def _request_contact(conn: AsyncConnection, member_id: str, call_id: str, 
     return await _read(conn, member_id, request_id)
 
 
-ASKED = ("select a.request_id, a.purpose, a.message, a.status, a.follow_up_question, a.session_id, a.attempt_no, p.call_id, t.trip_party_id,"
+ASKED = ("select a.request_id, a.purpose, a.message, a.status, a.result, a.follow_up_question, a.session_id, a.attempt_no, p.call_id, t.trip_party_id,"
          " case when a.status = 'IN_CALL' then 2 else 1 end as turn,"
+         " (select p2.call_id from contact_attempts a2 join meet_sessions m2 using (session_id) join trip_passengers t2 using (ride_id)"
+         " join trip_parties p2 using (trip_party_id) where p2.trip_id = p.trip_id and a2.status in ('COMPLETED', 'NO_ANSWER')"
+         " order by a2.ended_at desc limit 1) as last_call_id,"
          f" a.status in ('CONNECTING', 'IN_CALL') and t.status in {WAITING} as is_open,"
          " st_y(a.confirmed_location::geometry) as lat, st_x(a.confirmed_location::geometry) as lng, st_distance(a.confirmed_location, z.location) as meters,"
          f" coalesce(a.sent_at, a.approved_at) + interval '{ANSWER_SECONDS} seconds' as expires_at,"
@@ -164,23 +170,13 @@ ASKED = ("select a.request_id, a.purpose, a.message, a.status, a.follow_up_quest
          " left join bays b on b.bay_id = r.bay_id left join zones z on z.zone_id = b.zone_id")
 
 
-def _where(meters: float | None) -> str:
-    if meters is None:
-        return "승객 위치는 확인하지 못했어요."
-    if round(meters) <= NEAR_METERS:
-        return "승객은 승차장 근처예요."
-    if meters > FAR_METERS:
-        return f"승객은 승차장에서 {FAR_METERS}미터 넘게 떨어져 있어요."
-    return f"승객은 승차장에서 약 {round(meters, -1):.0f}미터 떨어져 있어요."
-
-
 async def _open_questions(conn: AsyncConnection, where: str, value: str) -> dict:
     cur = conn.cursor(row_factory=namedtuple_row)
     await cur.execute(f"{ASKED} where {where} and a.status in ('CONNECTING', 'IN_CALL') order by a.approved_at", (value,))
     return {"items": [
         {"request_id": q.request_id, "call_id": q.call_id, "purpose": q.purpose, "message": q.message, "turn": q.turn,
          "follow_up_question": q.follow_up_question, "location": None if q.lat is None else {"lat": q.lat, "lng": q.lng},
-         "location_message": _where(q.meters), "expires_at": utc_z(q.expires_at)}
+         "location_message": words.where(q.meters), "speech_text": words.question(q), "expires_at": utc_z(q.expires_at)}
         for q in await cur.fetchall() if q.is_open and not q.is_late]}
 
 
@@ -197,15 +193,36 @@ async def read_all_questions(driver_id: str) -> dict:
                   " and c.status in ('CONFIRMED', 'BOARDED', 'NO_SHOW')", driver_id)
 
 
-async def _question(conn: AsyncConnection, driver_id: str, request_id: str, turn: int) -> Any:
+async def _own(conn: AsyncConnection, driver_id: str, request_id: str) -> Any:
     cur = conn.cursor(row_factory=namedtuple_row)
     question = await (await cur.execute(f"{ASKED} where a.request_id = %s", (request_id,))).fetchone()
     trip = question and await driver_trip(conn, driver_id, question.call_id)
     if not question or trip.trip_party_id != question.trip_party_id:
         raise _contact_not_found()
+    return question
+
+
+async def _question(conn: AsyncConnection, driver_id: str, request_id: str, turn: int) -> Any:
+    question = await _own(conn, driver_id, request_id)
     if not question.is_open or question.turn != turn:
         raise _contact_ended()
     return question
+
+
+async def read_speech(driver_id: str, request_id: str, who: str) -> dict:
+    async with db.connection() as conn:
+        asked = await _own(conn, driver_id, request_id)
+    if asked.is_open and not asked.is_late:
+        said = words.question(asked)
+    elif asked.status in ("COMPLETED", "NO_ANSWER"):
+        said = words.told(asked.result)
+    else:
+        raise _contact_ended()
+    try:
+        return {"audio": b64encode(await asyncio.to_thread(voice.speak, said, who)).decode()}
+    except Exception as e:
+        log.warning("AI 목소리 만들기 실패: %s", type(e).__name__)
+        raise ApiError(503, "SPEECH_UNAVAILABLE", "음성을 만들지 못했습니다.") from None
 
 
 async def _earlier(conn: AsyncConnection, question: Any) -> list[dict]:
@@ -270,8 +287,8 @@ async def answer(driver_id: str, request_id: str, turn: int, choice: str | None 
 
 async def _save_answer(conn: AsyncConnection, call_id: str, request_id: str, turn: int, said: voice.Answer) -> dict:
     status, summary, is_wait_accepted, follow_up = "COMPLETED", said.summary, said.is_wait_accepted, None
-    if any(has_contact(words) for words in (said.heard, said.summary, said.follow_up_question)):
-        summary, is_wait_accepted = "연락처가 들어 있어 전하지 못했어요.", None
+    if any(has_contact(part) for part in (said.heard, said.summary, said.follow_up_question)):
+        summary, is_wait_accepted = words.HIDDEN, None
     elif not said.is_clear or not summary:
         if turn == 1:
             status, summary, follow_up = "IN_CALL", None, said.follow_up_question or "조금 더 자세히 말씀해 주시겠어요?"
@@ -289,4 +306,5 @@ async def _save_answer(conn: AsyncConnection, call_id: str, request_id: str, tur
     if not saved.rowcount:
         raise _contact_ended()
     await add_event(conn, "contact.updated", "CONTACT", request_id, {"call_id": call_id, "request_id": request_id})
-    return {"request_id": request_id, "status": status, "summary": summary, "follow_up_question": follow_up}
+    return {"request_id": request_id, "status": status, "summary": summary, "follow_up_question": follow_up,
+            "speech_text": None if status == "IN_CALL" else words.told(summary)}

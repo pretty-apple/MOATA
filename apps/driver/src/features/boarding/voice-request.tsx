@@ -7,11 +7,12 @@ import { AppState, Platform, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { api } from '../auth/api';
-import { LOOK_MS, type Purpose, type Question, ask, questionWords, toldWords, waitForCalm } from './asking';
+import { LOOK_MS, type Purpose, type Question, ask, waitForCalm } from './asking';
 import { forgetHandsFree, isHandsFree } from './hands-free';
 import { type Answered, type Live, openLive } from './live';
 import { openMap } from './passenger-locations';
 import { MAX_SECONDS, type Shrinker, join, shrinker } from './pcm';
+import { savedVoice } from './voice-choice';
 
 type Sound = { on: boolean; pieces: Uint8Array<ArrayBuffer>[]; voice: Shrinker | null; live: Live | null };
 type Stage = 'idle' | 'listening' | 'sending';
@@ -22,7 +23,7 @@ const CHOICES: Record<Purpose, string[][]> = {
   FIND_VEHICLE: HERE,
   ROAD_BLOCKED: HERE,
 };
-const [CHECK_MS, BEEP_MS, LISTEN_MS, TELL_MS, SHOW_MS] = [20_000, 300, 25_000, 10_000, 10_000];
+const [CHECK_MS, BEEP_MS, LISTEN_MS, TELL_MS, SHOW_MS, VOICE_MS] = [20_000, 300, 25_000, 10_000, 10_000, 5_000];
 const ANDROID = Platform.OS === 'android';
 const folder = Platform.OS === 'web' ? null : new Directory(Paths.cache, 'voice');
 if (folder?.exists) folder.delete();
@@ -40,12 +41,13 @@ export function VoiceRequest() {
   const [talking, setTalking] = useState(false);
   const [told, setTold] = useState('');
   const { busy, error, run } = useTask();
+  const voicePlayer = useAudioPlayer(null);
   const beep = useAudioPlayer(require('../../../assets/beep.wav'));
   const mic = useRef<AudioStream | null>(null);
   const sound = useRef(silence());
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const current = useRef<Question | null>(null);
-  const lastCallId = useRef<string | null>(null);
+  const stopVoice = useRef<(() => void) | null>(null);
   const round = useRef(0);
   const speaking = useRef(false);
   const locked = useRef(false);
@@ -54,13 +56,69 @@ export function VoiceRequest() {
   const loadAgain = useRef(false);
 
   const hush = async () => {
+    stopVoice.current?.();
     if (speaking.current) await Speech.stop().catch(() => {});
   };
 
-  const speak = async (words: string, isWanted: () => boolean) => {
+  const getVoice = async (requestId: string) => {
+    if (!folder) return null;
+    const { audio } = await api.request<{ audio: string }>('GET', `/driver/contact-requests/${requestId}/speech?voice=${await savedVoice()}`);
+    if (gone.current) return null;
+    folder.create({ idempotent: true, intermediates: true });
+    const file = new File(folder, `${requestId}-${Date.now()}.mp3`);
+    await file.write(audio, { encoding: 'base64' });
+    return file.uri;
+  };
+
+  const play = (uri: string) =>
+    new Promise<'done' | 'cut' | 'broken'>((resolve) => {
+      const end = (how: 'done' | 'cut' | 'broken') => {
+        if (stopVoice.current !== stop) return;
+        stopVoice.current = null;
+        clearInterval(watching);
+        playing.remove();
+        resolve(how);
+        if (how !== 'done' && !gone.current) voicePlayer.pause();
+      };
+      const stop = () => end('cut');
+      let last = -1;
+      let stuck = 0;
+      const watching = setInterval(async () => {
+        if (await Speech.isSpeakingAsync()) return end('cut');
+        const at = voicePlayer.currentTime;
+        stuck = at === last ? stuck + 1 : 0;
+        last = at;
+        if (stuck * LOOK_MS > 3_000) end('broken');
+      }, LOOK_MS);
+      const playing = voicePlayer.addListener('playbackStatusUpdate', async ({ didJustFinish }) => {
+        if (didJustFinish) end((await Speech.isSpeakingAsync()) ? 'cut' : 'done');
+      });
+      stopVoice.current?.();
+      stopVoice.current = stop;
+      try {
+        voicePlayer.replace({ uri });
+        voicePlayer.play();
+      } catch {
+        end('broken');
+      }
+    });
+
+  const speak = async (words: string, isWanted: () => boolean, voice?: Promise<string | null>) => {
+    const isEnded = (e: unknown) => e instanceof ApiError && e.code === 'CONTACT_ALREADY_ENDED';
+    const uri = voice ? await Promise.race([voice.catch((e) => (isEnded(e) ? 'ended' : null)), sleep(VOICE_MS).then(() => null)]) : null;
+    if (uri === 'ended') {
+      void load().catch(() => {});
+      return 'cut';
+    }
+    if (!isWanted() || !isReady()) return 'cut';
     await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+    if ((await Speech.isSpeakingAsync()) || !isWanted() || !isReady()) return 'cut';
+    if (uri) {
+      const how = await play(uri);
+      if (how !== 'broken') return how;
+    }
     if (ANDROID) await Speech.getAvailableVoicesAsync();
-    if (!isWanted()) return 'cut';
+    if (!isWanted() || !isReady()) return 'cut';
     return new Promise<'done' | 'cut' | 'broken'>((resolve) => {
       const end = (how: 'done' | 'cut' | 'broken') => () => {
         speaking.current = false;
@@ -151,17 +209,18 @@ export function VoiceRequest() {
     try {
       const done = await reply();
       if (gone.current) return;
-      lastCallId.current = asked.call_id;
       leave();
-      if (done.status === 'IN_CALL') return;
-      const words = toldWords(done.summary);
+      const words = done.speech_text;
+      if (!words) return;
       setTold(words);
       if (!isSpoken) return;
+      const voice = getVoice(asked.request_id);
+      voice.catch(() => {});
       const until = Date.now() + TELL_MS;
       const mine = round.current;
       const isWanted = () => mine === round.current && Date.now() < until;
       await waitForCalm({ isWanted, isReady, isSpeaking: Speech.isSpeakingAsync, sleep });
-      await speak(words, isWanted);
+      await speak(words, isWanted, voice);
     } catch (e) {
       if (e instanceof ApiError && e.code === 'CONTACT_ALREADY_ENDED' && !gone.current) {
         leave();
@@ -227,9 +286,11 @@ export function VoiceRequest() {
     if (!next || !isWanted()) return;
     setOpen(false);
     setTold('');
+    const voice = getVoice(next.request_id);
+    voice.catch(() => {});
     const isAuto = await isHandsFree();
-    const result = await ask(next, questionWords(next, lastCallId.current), isAuto, {
-      isWanted, isReady, isSpeaking: Speech.isSpeakingAsync, sleep, speak: (words) => speak(words, isWanted).catch(() => 'broken'), listen: () => listen(next, isWanted),
+    const result = await ask(next, isAuto, {
+      isWanted, isReady, isSpeaking: Speech.isSpeakingAsync, sleep, speak: (words) => speak(words, isWanted, voice).catch(() => 'broken'), listen: () => listen(next, isWanted),
     });
     if (result !== 'failed' || !isWanted()) return;
     setOpen(true);
@@ -286,7 +347,9 @@ export function VoiceRequest() {
       round.current++;
       drop();
       void hush();
-      if (!api.getTokens()) void forgetHandsFree();
+      if (api.getTokens()) return;
+      void forgetHandsFree();
+      if (folder?.exists) folder.delete();
     };
   }, []);
 
@@ -335,7 +398,7 @@ export function VoiceRequest() {
   const readAgain = (asked: Question) =>
     run(async () => {
       const isWanted = await takeOver();
-      void speak(questionWords(asked, lastCallId.current), isWanted).catch(() => {});
+      void speak(asked.speech_text, isWanted, getVoice(asked.request_id)).catch(() => {});
     });
 
   if (!question && !told) return null;

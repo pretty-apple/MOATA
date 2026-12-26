@@ -77,10 +77,12 @@ def test_driver_hears_question_and_answers(api, ride, ai):  # noqa: F811
     [item] = waiting(api, x)
     assert item.pop("expires_at").endswith("Z")
     assert item == {"request_id": request_id, "call_id": x.call.id, "purpose": "FIND_VEHICLE", "message": ASK["message"], "turn": 1,
-                    "follow_up_question": None, "location": None, "location_message": "승객 위치는 확인하지 못했어요."}
+                    "follow_up_question": None, "location": None, "location_message": "승객 위치는 확인하지 못했어요.",
+                    "speech_text": f"기사님, 승객이 전할 말이 있대요. {ASK['message']}"}
     assert seen(api, x, request_id)["status"] == "CONNECTING"
     assert answer(api, x, request_id) == {
-        "request_id": request_id, "status": "COMPLETED", "summary": "3번 표지판 앞에 있어요.", "follow_up_question": None}
+        "request_id": request_id, "status": "COMPLETED", "summary": "3번 표지판 앞에 있어요.", "follow_up_question": None,
+        "speech_text": "승객에게 이렇게 전했어요. 3번 표지판 앞에 있어요."}
     assert (ai.sounds, ai.asked) == ([(SOUND, 16000)], [(HEARD, "FIND_VEHICLE", ASK["message"], None, [])])
     done = seen(api, x, request_id)
     assert (done["status"], done["result"]["summary"], done["result"]["is_wait_accepted"]) == ("COMPLETED", "3번 표지판 앞에 있어요.", None)
@@ -368,7 +370,8 @@ def test_voice_is_heard_while_driver_speaks(api, ride, ai, monkeypatch):  # noqa
         ws.send_bytes(b"\x02\x00")
         ws.send_json({"type": "end"})
         assert ws.receive_json() == {"type": "answer", "data": {
-            "request_id": request_id, "status": "COMPLETED", "summary": CLEAR["summary"], "follow_up_question": None}}
+            "request_id": request_id, "status": "COMPLETED", "summary": CLEAR["summary"], "follow_up_question": None,
+            "speech_text": "승객에게 이렇게 전했어요. 3번 표지판 앞에 있어요."}}
     assert got == [b"\x01\x00", b"\x02\x00"] and ai.asked == [(HEARD, "FIND_VEHICLE", ASK["message"], None, [])]
     assert seen(api, x, request_id)["status"] == "COMPLETED"
 
@@ -504,7 +507,8 @@ def test_second_silence_ends_without_answer(api, ride, monkeypatch):  # noqa: F8
             assert ws.receive_json() == {"type": "heard"}
             return ws.receive_json()["data"]
     assert (silent(1)["status"], waiting(api, x)[0]["turn"]) == ("IN_CALL", 2)
-    assert silent(2) == {"request_id": request_id, "status": "NO_ANSWER", "summary": None, "follow_up_question": None}
+    assert silent(2) == {"request_id": request_id, "status": "NO_ANSWER", "summary": None, "follow_up_question": None,
+                         "speech_text": "답을 못 들었다고 승객에게 전했어요."}
     done = seen(api, x, request_id)
     assert (done["status"], done["result"]["summary"]) == ("NO_ANSWER", None) and done["result"]["ended_at"].endswith("Z")
     assert waiting(api, x) == []
@@ -650,7 +654,7 @@ def test_wait_is_kept_only_when_asked_to_wait(aws, purpose, said, kept):
 
 @pytest.mark.parametrize("report", [{"is_clear": False}, {"quote": " "}, {"quote": "5번 표지판 앞이요"}, {"summary": ""}, {"summary": "가" * 201}])
 @pytest.mark.parametrize("purpose,again", [
-    ("ASK_TO_WAIT", "기다려 주실 수 있는지 한 번만 더 짧게 말씀해 주세요."), ("ROAD_BLOCKED", "지금 어디에 계신지 한 번만 더 짧게 말씀해 주세요.")])
+    ("ASK_TO_WAIT", "죄송해요, 잘 못 들었어요. 기다려 주실 수 있으세요?"), ("ROAD_BLOCKED", "죄송해요, 잘 못 들었어요. 지금 어디에 계세요?")])
 def test_unclear_answer_uses_fixed_question(aws, report, purpose, again):
     aws(**report)
     done = understand(purpose)
@@ -790,3 +794,122 @@ def test_new_words_keep_the_ear_open(transcribe):
     ear = voice.Ear(voice.cut(SOUND, 16000), 16000)
     assert asyncio.run(voice._hear(ear, 16000)) == "네"
     assert ear.words == ("네", False)
+
+
+WAIT, FIND, BLOCKED = (
+    ("ASK_TO_WAIT", "승차 지점으로 가고 있어요. 조금만 기다려 주실 수 있나요?"),
+    ("FIND_VEHICLE", "승차 지점에 도착했는데 차량이 보이지 않아요. 어디에 계신가요?"),
+    ("ROAD_BLOCKED", "가는 길이 막혀서 돌아가고 있어요. 차량이 계신 곳을 알려 주세요."))
+
+
+@pytest.mark.parametrize("usual,meters,words", [
+    (WAIT, 20, "기사님, 승객이 거의 다 왔대요. 조금만 기다려 주실 수 있으세요?"),
+    (WAIT, None, "기사님, 승객이 지금 오고 있대요. 조금만 기다려 주실 수 있으세요?"),
+    (WAIT, 84, "기사님, 승객이 지금 오고 있대요. 승차장에서 80미터쯤 떨어져 있대요. 조금만 기다려 주실 수 있으세요?"),
+    (WAIT, 700, "기사님, 승객이 지금 오고 있대요. 승차장에서 500미터 넘게 떨어져 있대요. 조금만 기다려 주실 수 있으세요?"),
+    (FIND, 0, "기사님, 승객이 차를 못 찾고 있어요. 지금 어디에 계세요?"),
+    (BLOCKED, None, "기사님, 승객이 길이 막혀서 다른 길로 오고 있대요. 지금 어디에 계세요?"),
+    (("ASK_TO_WAIT", "{who} 2분만요"), 20, "기사님, 승객이 전할 말이 있대요. {who} 2분만요")])
+def test_question_words(usual, meters, words):
+    from boarding import words as said
+    asked = SimpleNamespace(turn=1, follow_up_question=None, purpose=usual[0], message=usual[1], meters=meters, call_id="a", last_call_id=None)
+    assert said.question(asked) == words
+    asked.last_call_id = "a"
+    assert said.question(asked) == words
+    asked.last_call_id = "b"
+    assert said.question(asked) == words.replace("승객이", "다른 승객이", 1)
+    asked.turn, asked.follow_up_question = 2, "한 번만 더요."
+    assert said.question(asked) == "한 번만 더요."
+
+
+@pytest.mark.parametrize("summary,words", [
+    ("기사님이 3분 기다리겠다고 했어요.", "네, 3분 기다리겠다고 전했어요."),
+    ("기사님의 답을 정확히 알아듣지 못했어요.", "승객에게 이렇게 전했어요. 기사님의 답을 정확히 알아듣지 못했어요."),
+    ("연락처가 들어 있어 전하지 못했어요.", "답에 연락처가 들어 있어서 전하지 못했어요."),
+    (None, "답을 못 들었다고 승객에게 전했어요.")])
+def test_told_words(summary, words):
+    from boarding import words as said
+    assert said.told(summary) == words
+
+
+@pytest.fixture
+def spoken(monkeypatch):
+    from boarding import voice
+    said = []
+    monkeypatch.setattr(voice, "speak", lambda words, who: said.append((words, who)) or b"mp3")
+    return said
+
+
+def speech(api, request_id, driver, status=200, error=None, who="WOMAN"):
+    return api("GET", f"/driver/contact-requests/{request_id}/speech?voice={who}", driver.token, status, error)
+
+
+def test_question_and_result_are_spoken(api, ride, ai, spoken):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    assert speech(api, request_id, x.driver) == {"audio": "bXAz"}
+    ai.answers = [UNCLEAR, CLEAR]
+    assert answer(api, x, request_id)["speech_text"] is None
+    speech(api, request_id, x.driver, who="MAN")
+    done = answer(api, x, request_id, turn="2")
+    speech(api, request_id, x.driver)
+    assert spoken == [(f"기사님, 승객이 전할 말이 있대요. {ASK['message']}", "WOMAN"), (UNCLEAR["follow_up_question"], "MAN"), (done["speech_text"], "WOMAN")]
+
+
+def test_only_the_assigned_driver_hears(api, ride, ai, spoken):  # noqa: F811
+    x, other = ride(), ride()
+    request_id = ask(api, x)
+    speech(api, request_id, other.driver, 403, "NOT_ASSIGNED_DRIVER")
+    speech(api, "cta_none", x.driver, 404, "CONTACT_REQUEST_NOT_FOUND")
+    speech(api, request_id, x.people[0], 401, "UNAUTHORIZED")
+    speech(api, request_id, x.driver, 400, "INVALID_REQUEST", who="ROBOT")
+    age(api, request_id, 121)
+    speech(api, request_id, x.driver, 409, "CONTACT_ALREADY_ENDED")
+    api.sql("update contact_attempts set status = 'FAILED' where request_id = %s", request_id)
+    speech(api, request_id, x.driver, 409, "CONTACT_ALREADY_ENDED")
+    assert spoken == []
+
+
+def test_second_passenger_is_called_another(api, ride, ai):  # noqa: F811
+    x, other = ride(), ride()
+    api.sql("update trip_parties set trip_id = %s where call_id = %s", x.trip.id, other.call.id)
+    answer(api, x, ask(api, x))
+    ask(api, x)
+    ask(api, other)
+    assert [q["speech_text"].split(" 전할")[0] for q in every(api, x.driver)] == ["기사님, 승객이", "기사님, 다른 승객이"]
+
+
+class Polly:
+    def __init__(self):
+        self.asked = []
+
+    def synthesize_speech(self, **request):
+        self.asked.append(request)
+        return {"AudioStream": SimpleNamespace(read=lambda: b"mp3")}
+
+
+def test_polly_speaks_each_sentence_once(aws, monkeypatch):
+    from boarding import voice
+    polly = Polly()
+    monkeypatch.setattr(voice, "_polly", lambda: polly)
+    voice.speak.cache_clear()
+    for who in ("WOMAN", "WOMAN", "MAN"):
+        assert voice.speak("<차> & 저", who) == b"mp3"
+    assert [(asked["VoiceId"], asked["Text"]) for asked in polly.asked] == [
+        ("Seoyeon", '<speak><prosody rate="108%">&lt;차&gt; &amp; 저</prosody></speak>'),
+        ("Hyunduk", '<speak><prosody rate="112%">&lt;차&gt; &amp; 저</prosody></speak>')]
+
+
+@pytest.mark.parametrize("broken", ["fake", "aws"])
+def test_no_speech_without_aws(api, ride, ai, monkeypatch, broken):  # noqa: F811
+    from boarding import voice
+    voice.speak.cache_clear()
+    if broken == "aws":
+        monkeypatch.setattr(voice, "FAKE", False)
+        monkeypatch.setattr(voice, "MODEL", "test-model")
+
+        def fail():
+            raise RuntimeError
+        monkeypatch.setattr(voice, "_polly", fail)
+    x = ride()
+    speech(api, ask(api, x), x.driver, 503, "SPEECH_UNAVAILABLE")

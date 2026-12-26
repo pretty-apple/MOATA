@@ -16,6 +16,11 @@ resource "aws_iam_role_policy" "api_voice" {
         Resource = "*"
       },
       {
+        Effect   = "Allow"
+        Action   = "polly:SynthesizeSpeech"
+        Resource = "*"
+      },
+      {
         Effect = "Allow"
         Action = "bedrock:InvokeModel"
         Resource = concat(

@@ -8,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { api } from '../auth/api';
 import { LOOK_MS, type Purpose, type Question, ask, questionWords, toldWords, waitForCalm } from './asking';
-import { isHandsFree } from './hands-free';
+import { forgetHandsFree, isHandsFree } from './hands-free';
 import { type Answered, type Live, openLive } from './live';
 import { openMap } from './passenger-locations';
 import { MAX_SECONDS, type Shrinker, join, shrinker } from './pcm';
@@ -49,6 +49,7 @@ export function VoiceRequest() {
   const round = useRef(0);
   const speaking = useRef(false);
   const locked = useRef(false);
+  const gone = useRef(false);
   const loading = useRef(false);
   const loadAgain = useRef(false);
 
@@ -80,19 +81,24 @@ export function VoiceRequest() {
   };
   const drop = () => take().live?.close();
 
-  const record = async (asked: Question, isAuto: boolean) => {
+  const dropMine = (live: Live | null) => {
+    if (live && sound.current.live === live) drop();
+  };
+
+  const record = async (asked: Question, isAuto: boolean, isWanted: () => boolean) => {
     if (!mic.current || !folder) throw noMic();
     await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+    if (!isWanted() || !isReady()) return null;
     const live = openLive(asked.request_id, asked.turn, isAuto);
     sound.current = { on: true, pieces: [], voice: null, live };
     try {
       await mic.current.start();
     } catch {
-      drop();
+      dropMine(live);
       throw noMic();
     }
     if (!sound.current.on) mic.current.stop();
-    return live;
+    return sound.current.live === live ? live : null;
   };
 
   const { stream } = useAudioStream({
@@ -144,6 +150,7 @@ export function VoiceRequest() {
     setStage('sending');
     try {
       const done = await reply();
+      if (gone.current) return;
       lastCallId.current = asked.call_id;
       leave();
       if (done.status === 'IN_CALL') return;
@@ -156,7 +163,7 @@ export function VoiceRequest() {
       await waitForCalm({ isWanted, isReady, isSpeaking: Speech.isSpeakingAsync, sleep });
       await speak(words, isWanted);
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'CONTACT_ALREADY_ENDED') {
+      if (e instanceof ApiError && e.code === 'CONTACT_ALREADY_ENDED' && !gone.current) {
         leave();
         setTold('이미 끝난 질문이에요.');
       }
@@ -177,38 +184,36 @@ export function VoiceRequest() {
     return send(asked, true, async () => (await live?.finish()) ?? upload(asked, join(pieces), voice.sampleRate));
   };
 
+  const isCut = async (live: Live) => sound.current.live !== live || !isReady() || (await Speech.isSpeakingAsync());
+
+  const watch = async (live: Live) => {
+    while (!(await isCut(live))) await sleep(LOOK_MS);
+    return 'cut' as const;
+  };
+
   const listen = async (asked: Question, isWanted: () => boolean) => {
+    if (!(await isHandsFree())) return 'failed';
     beep.seekTo(0);
     beep.play();
     await sleep(BEEP_MS);
-    if (!isWanted()) return 'cut';
-    let isOver = false;
-    const watch = async () => {
-      while (!isOver) {
-        await sleep(LOOK_MS);
-        if (!isWanted() || !isReady() || (await Speech.isSpeakingAsync())) return false;
-      }
-      return false;
-    };
+    let live: Live | null = null;
     try {
-      const live = await record(asked, true);
+      live = await record(asked, true, isWanted);
+      if (!live) return 'cut';
       setStage('listening');
-      const cut = watch().then(() => 'cut' as const);
-      const how = await Promise.race([live.heard, cut, sleep(LISTEN_MS).then(() => false)]);
-      isOver = true;
-      if (how === true && isWanted()) {
+      const how = await Promise.race([live.heard, watch(live), sleep(LISTEN_MS).then(() => false)]);
+      if (how === 'cut' || (await isCut(live)) || !isWanted()) return 'cut';
+      if (how) {
         await sendVoice(asked);
         return 'answered';
       }
-      drop();
-      if (how === 'cut' || !isWanted() || !isReady()) return 'cut';
       void load().catch(() => {});
       return 'failed';
     } catch {
       return 'failed';
     } finally {
-      isOver = true;
-      setStage('idle');
+      dropMine(live);
+      if (isWanted()) setStage('idle');
     }
   };
 
@@ -224,7 +229,7 @@ export function VoiceRequest() {
     setTold('');
     const isAuto = await isHandsFree();
     const result = await ask(next, questionWords(next, lastCallId.current), isAuto, {
-      isWanted, isReady, isSpeaking: Speech.isSpeakingAsync, sleep, speak: (words) => speak(words, isWanted), listen: () => listen(next, isWanted),
+      isWanted, isReady, isSpeaking: Speech.isSpeakingAsync, sleep, speak: (words) => speak(words, isWanted).catch(() => 'broken'), listen: () => listen(next, isWanted),
     });
     if (result !== 'failed' || !isWanted()) return;
     setOpen(true);
@@ -232,14 +237,20 @@ export function VoiceRequest() {
   };
 
   const load = async () => {
+    if (gone.current) return;
     if (loading.current) {
       loadAgain.current = true;
       return;
     }
     loading.current = true;
+    const at = round.current;
     try {
       const { items } = await api.request<{ items: Question[] }>('GET', '/driver/contact-requests');
-      if (locked.current || sound.current.on) return;
+      if (gone.current || locked.current || sound.current.on) return;
+      if (at !== round.current) {
+        loadAgain.current = true;
+        return;
+      }
       const now = current.current;
       const next = items.find((one) => idOf(one) === idOf(now)) ?? items[0] ?? null;
       if (idOf(next) !== idOf(now)) void begin(next).catch(() => {});
@@ -253,23 +264,29 @@ export function VoiceRequest() {
   };
 
   useStream('driver', api, ({ type }) => {
-    if (type === 'contact.updated') void load().catch(() => {});
+    if (type === 'contact.updated' || type === 'boarding.updated') void load().catch(() => {});
   });
 
   useEffect(() => {
     const quietly = () => {
       if (isReady()) void load().catch(() => {});
     };
+    gone.current = false;
     quietly();
     const polling = setInterval(quietly, CHECK_MS);
-    const away = AppState.addEventListener('change', (state) => (state === 'active' ? quietly() : drop()));
+    const away = AppState.addEventListener('change', (state) => {
+      if (state === 'active') return quietly();
+      drop();
+      void hush();
+    });
     return () => {
       clearInterval(polling);
       away.remove();
+      gone.current = true;
       round.current++;
-      locked.current = true;
       drop();
       void hush();
+      if (!api.getTokens()) void forgetHandsFree();
     };
   }, []);
 
@@ -280,9 +297,11 @@ export function VoiceRequest() {
   }, [told]);
 
   const takeOver = async () => {
-    round.current++;
+    const mine = ++round.current;
     drop();
+    setStage('idle');
     await hush();
+    return () => mine === round.current;
   };
 
   const choose = (asked: Question, choice: string) =>
@@ -298,21 +317,19 @@ export function VoiceRequest() {
 
   const start = (asked: Question) =>
     run(async () => {
-      await takeOver();
-      const mine = round.current;
+      const isWanted = await takeOver();
       if (!(await requestRecordingPermissionsAsync()).granted) throw noMic();
-      if (mine !== round.current || !isReady()) return;
-      await record(asked, false);
-      if (!sound.current.on) return;
+      const live = await record(asked, false, isWanted);
+      if (!live) return;
       setTalking(true);
       timer.current = setTimeout(() => void finish(asked), MAX_SECONDS * 1000);
+      void watch(live).then(() => dropMine(live));
     });
 
   const readAgain = (asked: Question) =>
     run(async () => {
-      await takeOver();
-      const mine = round.current;
-      void speak(questionWords(asked, lastCallId.current), () => mine === round.current).catch(() => {});
+      const isWanted = await takeOver();
+      void speak(questionWords(asked, lastCallId.current), isWanted).catch(() => {});
     });
 
   if (!question && !told) return null;

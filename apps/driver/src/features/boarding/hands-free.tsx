@@ -12,6 +12,8 @@ export async function isHandsFree() {
   return saved === 'on' && (await getRecordingPermissionsAsync()).granted;
 }
 
+export const forgetHandsFree = () => SecureStore.deleteItemAsync(KEY).catch(() => {});
+
 export function HandsFree() {
   const [isOn, setOn] = useState(false);
   const { busy, error, run } = useTask();

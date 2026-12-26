@@ -25,7 +25,7 @@ const RESULT: Record<Contact['status'], string> = {
   NO_ANSWER: '지금은 기사님의 답을 받지 못했어요',
   FAILED: '지금은 AI로 물어볼 수 없어요',
 };
-const [CHECK_MS, PLACE_MS] = [10_000, 2000];
+const [CHECK_MS, PLACE_MS, SAME_MS] = [10_000, 2000, 10_000];
 const asked = new Map<string, Promise<Contact>>();
 
 export function AiCall({ callId }: { callId: string }) {
@@ -39,6 +39,7 @@ export function AiCall({ callId }: { callId: string }) {
   const [round, setRound] = useState(0);
   const check = useRef(() => {});
   const fix = useRef<Location.LocationObject | null>(null);
+  const draft = useRef({ id: '', at: 0, place: null as ReturnType<typeof placeOf> });
   const keyFor = useIdempotencyKey();
   const { busy, error, run } = useTask();
   const calling = contact?.status === 'CONNECTING' || contact?.status === 'IN_CALL';
@@ -96,17 +97,21 @@ export function AiCall({ callId }: { callId: string }) {
   const isAnswered = contact?.status === 'COMPLETED';
   const call = (about: Purpose, words: string) =>
     run(async () => {
-      const place = await findPlace().catch(() => null);
-      const body = { purpose: about, message: words, is_approved: true, confirmed_location: place };
+      const id = JSON.stringify([about, words, round]);
+      const post = async () => {
+        if (draft.current.id !== id || Date.now() - draft.current.at > SAME_MS) draft.current = { id, place: await findPlace().catch(() => null), at: Date.now() };
+        const body = { purpose: about, message: words, is_approved: true, confirmed_location: draft.current.place };
+        return api.request<Contact>('POST', `/customer/calls/${callId}/contact-requests`, { body, idempotencyKey: keyFor({ body, round }) });
+      };
       const before = asked.get(callId);
-      const sending = api.request<Contact>('POST', `/customer/calls/${callId}/contact-requests`, { body, idempotencyKey: keyFor({ body, round }) });
+      const sending = post();
       asked.set(callId, sending);
       try {
         const next = await sending;
         if (contact && isAnswered) setEarlier([...earlier, contact]);
         setContact(next);
         setPurpose(about);
-        setPlaceless(!place);
+        setPlaceless(!draft.current.place);
         setMessage('');
       } catch (e) {
         if (asked.get(callId) === sending) {

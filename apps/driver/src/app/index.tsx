@@ -25,6 +25,7 @@ function Account() {
   const account = (
     <>
       <Failure>{leaving.error}</Failure>
+      {__DEV__ ? <Button title="길 안내 시연 (개발용)" onPress={() => router.push('/trip/demo')} /> : null}
       <Button kind="soft" title="고객센터" onPress={() => router.push('/support')} />
       <Button kind="soft" title="로그아웃" busy={leaving.busy} onPress={logOut} />
       <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/withdraw')} />

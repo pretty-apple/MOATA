@@ -40,6 +40,7 @@ services:
     environment:
       <<: *app-env
       NAV_GRAPH_FILE: /map/roads.osm
+      NAV_DEMO: ${NAV_DEMO:-}
     volumes: ["./osrm:/map:ro", "documents:/tmp/documents"]
     depends_on:
       migrate: { condition: service_completed_successfully }

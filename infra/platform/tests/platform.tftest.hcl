@@ -232,8 +232,8 @@ run "rbac" {
   command = apply
 
   assert {
-    condition     = anytrue([for r in yamldecode(kubectl_manifest.team_role["loadtest"].yaml_body).rules : contains(r.apiGroups, "k6.io") && contains(r.resources, "testruns") && toset(r.verbs) == toset(["create", "delete", "get", "list", "watch"])])
-    error_message = "팀은 loadtest에서 k6 TestRun을 만들고 지운다"
+    condition     = keys(kubectl_manifest.team_role) == ["monitoring"] && keys(kubectl_manifest.team_binding) == ["monitoring"]
+    error_message = "팀은 loadtest 권한이 없다"
   }
   assert {
     condition     = anytrue([for r in yamldecode(kubectl_manifest.team_role["monitoring"].yaml_body).rules : contains(r.resources, "pods/portforward") && contains(r.verbs, "create")])
@@ -280,6 +280,15 @@ run "observability" {
   assert {
     condition     = strcontains(join("", helm_release.monitoring.values), "CriticalAddonsOnly")
     error_message = "관측 도구도 시스템 노드에"
+  }
+  assert {
+    condition = (
+      yamldecode(helm_release.monitoring.values[0]).grafana["grafana.ini"]["auth.anonymous"].enabled == true &&
+      yamldecode(helm_release.monitoring.values[0]).grafana["grafana.ini"]["auth.anonymous"].org_role == "Viewer" &&
+      !can(yamldecode(helm_release.monitoring.values[0]).grafana.ingress) &&
+      !can(yamldecode(helm_release.monitoring.values[0]).grafana.service)
+    )
+    error_message = "Grafana는 로그인 없이 보기만 되고, 클러스터 밖으로 열지 않는다"
   }
   assert {
     condition     = yamldecode(kubectl_manifest.dashboard.yaml_body).metadata.labels.grafana_dashboard == "1" && yamldecode(kubectl_manifest.dashboard.yaml_body).data["loadtest.json"] == file("dashboards/loadtest.json")

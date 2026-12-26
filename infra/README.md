@@ -121,11 +121,11 @@ foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox")
 ```powershell
 curl.exe https://api.<도메인>/api/health          # {"ok":true}
 $env:API_URL="https://api.<도메인>/api"; $env:WS_URL="wss://api.<도메인>/ws"; python services/tools/simulator.py   # 한 바퀴 통과
-kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}"   # base64, Grafana 관리자 비밀번호 (팀원은 못 읽으니 인프라 담당이 전한다)
+kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}"   # base64, Grafana 관리자 비밀번호 (설정을 바꿀 때 인프라 담당만 쓴다. 보기는 로그인 없이 된다)
 kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   # http://localhost:3000 → "nmm 부하 테스트"
 ```
 
-### 8. 팀원 접근 (보기·로그·Grafana·부하 테스트)
+### 8. 팀원 접근 (보기·로그·Grafana)
 
 팀원은 자기 IAM 사용자(MFA)로 `nmm-team` 역할을 맡는다. 팀원의 `~/.aws/config`:
 
@@ -140,6 +140,7 @@ region = ap-northeast-2
 ```powershell
 aws eks update-kubeconfig --name nmm --region ap-northeast-2 --profile nmm
 kubectl -n nmm get pods; kubectl -n nmm logs deploy/api --tail 50
+kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   # http://localhost:3000, 로그인 없이 보기만
 ```
 
 ## 부하 테스트

@@ -493,7 +493,7 @@ def test_astar_matches_dijkstra(build):
     assert graph.turn_states and graph.uturns
     spots = [at(x, y) for x, y in [(75, 20), (225, 225), (375, 310), (700, 700),
                                    (20, 400), (375, 290), (-90, -120), (600, 75)]]
-    middles = [engine._cut(edge, 0.5, 1)[0] for edge in graph.edges]
+    middles = [engine.cut(edge, 0.5, 1)[0] for edge in graph.edges]
     pairs = [(a, b) for a in middles for b in middles]
     pairs += [(a, b) for a in spots for b in spots + middles]
     for origin, destination in pairs:
@@ -514,6 +514,29 @@ def test_continues_from_waypoint(build):
     assert behind.meters == pytest.approx(500 + 600, abs=1)
     same = find_path(graph, first.end, at(500, 0))
     assert same.meters == pytest.approx(0, abs=.01)
+
+
+STUB = {"w": (-300, 0), "a": (0, 0), "e": (300, 0), "m": (0, 110), "s": (0, 130),
+        "x": (40, 110)}
+
+
+@pytest.mark.parametrize("highway, side, to, meters, turned", [
+    ("service", {}, (200, 0), 300, True),
+    ("service", {4: ("mx", {"highway": "service"})}, (200, 0), 300, True),
+    ("service", {}, (0, 50), 50, True),
+    ("service", {}, (0, 120), 20, False),
+    ("residential", {}, (200, 0), 360, False),
+])
+def test_turns_at_stop_before_dead_end(build, highway, side, to, meters, turned):
+    graph = build(STUB, {1: ("wa", {}), 2: ("ae", {}),
+                         3: ("ams", {"highway": highway})} | side)
+    first = find_path(graph, at(-200, 0), at(0, 100), 90)
+    path = find_path(graph, first.end, at(*to))
+    assert path.meters == pytest.approx(meters, abs=1)
+    assert path.points[0] == first.points[-1]
+    assert path.turns_at_start is turned
+    seconds = find_path(graph, first.end, at(*to), use_astar=False).seconds
+    assert path.seconds == pytest.approx(seconds)
 
 
 def test_waypoint_does_not_reset_restriction(build):

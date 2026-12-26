@@ -28,6 +28,7 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
   const [guiding, setGuiding] = useState(false);
   const [wide, setWide] = useState(false);
   const [speed, setSpeed] = useState<number | null>(null);
+  const [, refreshClock] = useReducer((count: number) => count + 1, 0);
   const { stage, guide, position, confirmedAt, say } = state;
   const foreground = useForeground();
   useVoice(say, foreground);
@@ -42,6 +43,12 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
     const timer = setInterval(() => dispatch({ type: 'tick' }), 1000 / speed);
     return () => clearInterval(timer);
   }, [speed, finished, foreground]);
+
+  useEffect(() => {
+    if (finished || !foreground) return;
+    const timer = setInterval(refreshClock, 10_000);
+    return () => clearInterval(timer);
+  }, [finished, foreground]);
 
   useEffect(() => {
     if (stage) setWide(!arrived);

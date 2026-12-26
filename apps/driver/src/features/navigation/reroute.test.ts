@@ -69,6 +69,26 @@ test('이탈하면 한 번 요청하고, 새 경로를 받으면 안내를 새�
   assert.ok(Math.abs(app.state.guide.along - 20) < 1);
 });
 
+test('기다리는 동안 움직였으면 새 경로에서 지금 위치부터 안내한다', async (t) => {
+  const app = setup(t);
+  await app.off(6);
+  for (let i = 1; i <= 14; i++) { await app.wait(1000); await app.go(100 + i * 30, 60); }
+  await app.ok(fresh(0));
+  assert.ok(Math.abs(app.state.guide.along - 420) < 1);
+  await app.wait(1000);
+  await app.go(550, 60);
+  assert.ok(Math.abs(app.state.guide.along - 450) < 1);
+  assert.equal(app.state.off.since, null);
+});
+
+test('기다리는 동안 새 경로에서도 벗어났으면 새 경로의 처음부터 안내한다', async (t) => {
+  const app = setup(t);
+  await app.off(6);
+  await app.off(5, 300, 160);
+  await app.ok(fresh(0));
+  assert.equal(app.state.guide.along, 0);
+});
+
 test('실패하면 기존 경로를 두고 5초마다 다시 요청하며, 음성은 한 번뿐이다', async (t) => {
   const app = setup(t);
   await app.off(6);

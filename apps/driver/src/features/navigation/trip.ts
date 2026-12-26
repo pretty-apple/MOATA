@@ -1,5 +1,5 @@
 import {
-  advanceLeg, hasArrived, isOff, legEnd, legStart, moveGuide, pointAt, sliceRoute, startGuide, startOff, strayFrom, trackOff,
+  advanceLeg, hasArrived, isOff, legEnd, legStart, moveGuide, pointAt, sliceRoute, snapToRoute, startGuide, startOff, strayFrom, trackOff,
   type Guide, type LatLng, type Maneuver, type Off, type Position, type Route,
 } from './guide.ts';
 
@@ -22,6 +22,7 @@ export const MAX_AGE_MS = 5000;
 export const QUIET_MS = 15_000;
 export const SEARCHING = '경로를 다시 찾고 있어요';
 const STEP_METERS = 40 / 3.6;
+const WAITED_METERS = 500;
 
 const legCount = (route: Route) => route.maneuvers.filter((m) => m.type === 'arrive').length;
 
@@ -45,8 +46,9 @@ export function tripReducer<R extends Route>(state: TripState<R>, action: TripAc
   }
   if (action.type === 'reroute') {
     if (!state.searching || action.id !== state.searches) return state;
+    const along = state.position ? snapToRoute(action.route, state.position, 0, 0, WAITED_METERS).along : 0;
     return {
-      ...state, route: action.route, guide: startGuide(), say: null,
+      ...state, route: action.route, guide: { ...startGuide(), along }, say: null,
       off: startOff, stray: false, searching: false, reroutedAt: action.now,
     };
   }

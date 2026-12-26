@@ -129,8 +129,9 @@ async def _request_contact(conn: AsyncConnection, member_id: str, call_id: str, 
                                 " where trip_party_id = %s)", trip.trip_party_id)
     if await (await conn.execute(
             "select 1 from contact_attempts join meet_sessions using (session_id) join trip_passengers t using (ride_id)"
-            " where t.trip_party_id = %s and contact_attempts.status in ('PENDING', 'APPROVED', 'CONNECTING', 'IN_CALL') limit 1",
-            (trip.trip_party_id,))).fetchone():
+            " where t.trip_party_id = %s and t.status = any(%s)"
+            " and contact_attempts.status in ('PENDING', 'APPROVED', 'CONNECTING', 'IN_CALL') limit 1",
+            (trip.trip_party_id, list(WAITING)))).fetchone():
         raise ApiError(409, "CONTACT_IN_PROGRESS", "이미 통화 중입니다.")
 
     session = await (await conn.execute("select session_id from meet_sessions where ride_id = %s and ended_at is null limit 1", ride)).fetchone()
@@ -166,7 +167,7 @@ ASKED = ("select a.request_id, a.purpose, a.message, a.status, a.follow_up_quest
 def _where(meters: float | None) -> str:
     if meters is None:
         return "승객 위치는 확인하지 못했어요."
-    if meters < NEAR_METERS:
+    if round(meters) <= NEAR_METERS:
         return "승객은 승차장 근처예요."
     if meters > FAR_METERS:
         return f"승객은 승차장에서 {FAR_METERS}미터 넘게 떨어져 있어요."

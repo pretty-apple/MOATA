@@ -97,9 +97,10 @@ async def _pieces(ws: WebSocket, limit: int) -> AsyncIterator[bytes]:
         if message["type"] == "websocket.disconnect":
             raise WebSocketDisconnect(message.get("code", 1005))
         if message.get("text") is not None:
-            if not size or json.loads(message["text"]) != {"type": "end"}:
-                raise invalid()
-            return
+            with suppress(ValueError):
+                if size and json.loads(message["text"]) == {"type": "end"}:
+                    return
+            raise invalid()
         piece = message["bytes"]
         size += len(piece)
         if not piece or len(piece) % 2 or size > limit:

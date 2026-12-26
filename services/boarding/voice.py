@@ -99,7 +99,7 @@ class Ear:
     async def __aiter__(self) -> AsyncIterator[bytes]:
         async for piece in self.pieces:
             now, length = monotonic(), len(piece) / self.second
-            if now - self.at > STUCK_SECONDS:
+            if now - self.at > STUCK_SECONDS + length:
                 self.quiet, self.since = 0.0, now
             self.at = now
             self.quiet += length

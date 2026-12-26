@@ -478,6 +478,19 @@ def test_hands_free_answer_is_dropped_without_the_app(api, ride, ai, monkeypatch
     assert speak(api, request_id, x.driver, SOUND)["data"]["status"] == "COMPLETED"
 
 
+def test_broken_confirmation_is_refused(api, ride, ai):  # noqa: F811
+    from starlette.websockets import WebSocketDisconnect
+    x = ride()
+    request_id = ask(api, x)
+    ai.stop_after = 1
+    with live(api, request_id, x.driver, is_auto=True) as ws:
+        ws.send_bytes(SOUND)
+        assert ws.receive_json() == {"type": "heard"}
+        ws.send_text("{")
+        assert ws.receive_json()["data"]["code"] == "INVALID_REQUEST"
+    assert (ai.asked, waiting(api, x)[0]["turn"]) == ([], 1)
+
+
 def test_second_silence_ends_without_answer(api, ride, monkeypatch):  # noqa: F811
     from boarding import voice
     monkeypatch.setattr(voice, "FAKE", True)
@@ -525,8 +538,16 @@ def test_question_goes_away_once_the_asker_is_on_board(api, ride, ai):  # noqa: 
     answer(api, x, request_id, 409, "CONTACT_ALREADY_ENDED")
 
 
+def test_boarded_asker_does_not_block_the_others(api, ride, ai):  # noqa: F811
+    x = ride()
+    ask(api, x)
+    board(api, x, [x.people[0]])
+    asked = api("POST", f"/customer/calls/{x.call.id}/contact-requests", x.people[1].token, 202, json=ASK, headers=key())
+    assert [q["request_id"] for q in every(api, x.driver)] == [asked["request_id"]]
+
+
 @pytest.mark.parametrize("north,words", [
-    (0, "승객은 승차장 근처예요."), (29, "승객은 승차장 근처예요."), (84, "승객은 승차장에서 약 80미터 떨어져 있어요."),
+    (0, "승객은 승차장 근처예요."), (29, "승객은 승차장 근처예요."), (30, "승객은 승차장 근처예요."), (84, "승객은 승차장에서 약 80미터 떨어져 있어요."),
     (497, "승객은 승차장에서 약 500미터 떨어져 있어요."), (700, "승객은 승차장에서 500미터 넘게 떨어져 있어요.")])
 def test_question_carries_where_the_asker_is(api, ride, ai, north, words):  # noqa: F811
     x = ride()
@@ -753,7 +774,7 @@ def listen(monkeypatch, *steps):
 
 @pytest.mark.parametrize("steps,used", [
     ([LOUD] * 3 + [QUIET] * 30, 3 + 12), ([QUIET] * 90, 60), ([LOUD] + [QUIET] * 10 + [LOUD] + [QUIET] * 30, 12 + 12),
-    ([LOUD] * 200, 140), ([LOUD] * 5, 5)])
+    ([LOUD] * 200, 140), ([LOUD] * 5, 5), ([LOUD] + [(1, QUIET * 10)] * 20, 3)])
 def test_talk_ends_by_itself(monkeypatch, steps, used):
     assert abs(listen(monkeypatch, *steps) - used) <= 1
 

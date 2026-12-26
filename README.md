@@ -58,7 +58,7 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres confirmed_g
 | 배정·확정 관리 | `rides/`의 confirm | 별도 서버 없이 api 안에 |
 | ElastiCache Redis | `redis` | 같은 키 구조 |
 | RDS PostgreSQL + PostGIS | `postgres` + `services/migrations/` (Alembic) | 임시 조 확정 `confirmed_groups`, 공통 표 `outbox`·`idempotency_keys`, ERD와 API 명세 기준 표 76개(`0003`~`0006`). 구조 변경은 `alembic revision -m "..."` |
-| OSRM | `osrm` (profile) | 지도 데이터 준비 후 |
+| 길찾기 | `services/navigation/` | 자체 엔진. 기사 앱 연결은 시연용 주소까지만. OSRM은 비교용 `osrm` (profile) |
 | 가상 기사·승객 시뮬레이터 | `services/tools/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |
 | 승객·기사 앱 (React Native) | `apps/` | 가입·로그인, 승객 내 정보. 실행은 [apps/README.md](apps/README.md) |
@@ -96,6 +96,18 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
 ```
 
 지도 데이터: © OpenStreetMap contributors
+
+`api`는 켜질 때 이 파일을 한 번 읽는다(약 11초). 파일을 새로 받았으면 `api`를 다시 켠다.
+
+```bash
+NAV_DEMO=1 docker compose up -d --build --force-recreate api                    # 기사 앱의 길 안내 시연까지 켜기
+docker compose run --rm --build api pytest -q tests/test_nav_engine.py tests/test_navigation.py tests/test_nav_check.py
+docker compose run --rm -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_check 200   # OSRM과 비교. 아래 "OSRM"을 먼저 켠다
+```
+
+- `NAV_DEMO=1`일 때만 시연용 주소 `/api/v1/driver/nav-demo/trip`, `/route`가 열린다. 기사 로그인이 필요하고, 배포 환경에서는 켜지 않는다.
+- 길찾기는 OSRM 없이 동작한다. OSRM은 결과를 비교할 때만 쓴다. 비교가 끝나면 `docker compose --profile osrm stop osrm`으로 끈다.
+- 기사 앱에서 보는 방법은 [apps/README.md](apps/README.md)의 "길 안내 시연"에 있다.
 
 ## OSRM (선택)
 

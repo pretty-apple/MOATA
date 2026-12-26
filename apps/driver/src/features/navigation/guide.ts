@@ -20,6 +20,9 @@ const FAR_METERS = 300;
 const SIMILAR_METERS = 5;
 const ARRIVE_METERS = 30;
 const TURN_AROUND_METERS = 20;
+const LOST_MS = 5000;
+const MAX_GAP_MS = 3000;
+const STRAY_METERS = 60;
 const MOVING_MPS = 1;
 const ANNOUNCE_METERS = [100, 300];
 
@@ -32,8 +35,9 @@ function offset(from: LatLng, to: LatLng) {
 
 function segments(route: Route) {
   let start = 0;
-  return route.polyline.slice(1).map((to, i) => {
-    const from = route.polyline[i];
+  const points = route.polyline.length === 1 ? [route.polyline[0], route.polyline[0]] : route.polyline;
+  return points.slice(1).map((to, i) => {
+    const from = points[i];
     const { x, y } = offset(from, to);
     const length = Math.hypot(x, y);
     const segment = { from, to, x, y, length, start, heading: ((Math.atan2(x, y) * 180) / Math.PI + 360) % 360 };
@@ -52,6 +56,20 @@ export function pointAt(route: Route, along: number): LatLng & { heading: number
   const segment = all.find((s) => along < s.start + s.length) ?? all[all.length - 1];
   const meters = Math.min(segment.length, Math.max(0, along - segment.start));
   return { ...between(segment, meters), heading: segment.heading };
+}
+
+export function strayFrom(route: Route, along: number, prevAlong: number, legIndex: number): LatLng & { heading: number } {
+  const onRoute = pointAt(route, along);
+  const scale = METERS_PER_DEGREE * Math.cos(radians(onRoute.lat));
+  const around = [90, 270, 45, 315, 135, 225, 0, 180].map((turn) => {
+    const angle = radians(onRoute.heading + turn);
+    const point = {
+      lat: onRoute.lat + (STRAY_METERS * Math.cos(angle)) / METERS_PER_DEGREE, lng: onRoute.lng + (STRAY_METERS * Math.sin(angle)) / scale,
+      heading: onRoute.heading,
+    };
+    return { point, off: snapToRoute(route, { ...point, accuracy: 0, time: 0 }, prevAlong, legIndex).offMeters };
+  });
+  return around.reduce((best, one) => (one.off > best.off + 1 ? one : best)).point;
 }
 
 type Located = {
@@ -75,6 +93,7 @@ export function carAt(route: Route, along: number, position: Position | null): L
 }
 
 export function sliceRoute(route: Route, from: number, to: number): LatLng[] {
+  if (to <= from) return [];
   const inside = segments(route).filter((s) => s.start > from && s.start < to).map((s) => s.from);
   return [pointAt(route, from), ...inside, pointAt(route, to)].map(({ lat, lng }) => ({ lat, lng }));
 }
@@ -83,7 +102,7 @@ const arrivals = (maneuvers: Maneuver[]) => maneuvers.filter((m) => m.type === '
 export const legStart = (maneuvers: Maneuver[], legIndex: number) => arrivals(maneuvers)[legIndex - 1]?.along_meters ?? 0;
 export const legEnd = (maneuvers: Maneuver[], legIndex: number) => arrivals(maneuvers)[legIndex].along_meters;
 
-export function snapToRoute(route: Route, position: Position, prevAlong: number, legIndex: number): Progress {
+export function snapToRoute(route: Route, position: Position, prevAlong: number, legIndex: number, toLegEnd = false): Progress {
   const all = segments(route);
   const first = legStart(route.maneuvers, legIndex);
   const last = legEnd(route.maneuvers, legIndex);
@@ -97,7 +116,7 @@ export function snapToRoute(route: Route, position: Position, prevAlong: number,
       const meters = Math.min(s.length, high - s.start, Math.max(0, low - s.start, ratio));
       const point = between(s, meters);
       const gap = offset(point, position);
-      const turned = position.heading === null ? 0 : Math.abs(((s.heading - position.heading + 540) % 360) - 180);
+      const turned = position.heading === null || !s.length ? 0 : Math.abs(((s.heading - position.heading + 540) % 360) - 180);
       return { ...point, along: s.start + meters, offMeters: turned > 90 ? Infinity : Math.hypot(gap.x, gap.y) };
     });
     const closest = Math.min(...found.map((f) => f.offMeters));
@@ -107,17 +126,19 @@ export function snapToRoute(route: Route, position: Position, prevAlong: number,
       .sort((a, b) => moved(a) - moved(b) || b.along - a.along)[0];
   }
 
-  const near = search(NEAR_METERS);
-  if (near && near.offMeters <= MAX_OFF_METERS) return near;
-  const far = search(FAR_METERS);
-  if (far && far.offMeters <= MAX_OFF_METERS) return far;
+  let found: Progress | undefined;
+  for (const ahead of toLegEnd ? [NEAR_METERS, FAR_METERS, Infinity] : [NEAR_METERS, FAR_METERS]) {
+    found = search(ahead);
+    if (found && found.offMeters <= MAX_OFF_METERS) return found;
+  }
   const { lat, lng } = pointAt(route, prevAlong);
-  return { lat, lng, along: prevAlong, offMeters: far?.offMeters ?? Infinity };
+  return { lat, lng, along: prevAlong, offMeters: found?.offMeters ?? Infinity };
 }
 
 export function nextManeuver(maneuvers: Maneuver[], along: number, legIndex: number) {
   const arrival = arrivals(maneuvers)[legIndex];
   if (!arrival) return null;
+  if (hasArrived(maneuvers, along, legIndex)) return { maneuver: arrival, metersLeft: Math.max(0, arrival.along_meters - along) };
   const from = legIndex ? maneuvers.indexOf(arrivals(maneuvers)[legIndex - 1]) + 1 : 0;
   const leg = maneuvers.slice(from, maneuvers.indexOf(arrival) + 1);
   const start = legStart(maneuvers, legIndex);
@@ -130,6 +151,16 @@ export function hasArrived(maneuvers: Maneuver[], along: number, legIndex: numbe
   const arrival = arrivals(maneuvers)[legIndex];
   return arrival !== undefined && arrival.along_meters - along <= ARRIVE_METERS;
 }
+
+export type Off = { since: number | null; last: number | null };
+export const startOff: Off = { since: null, last: null };
+
+export function trackOff({ since, last }: Off, offMeters: number, time: number): Off {
+  if (offMeters <= MAX_OFF_METERS) return { since: null, last: time };
+  return { since: since !== null && last !== null && time - last <= MAX_GAP_MS ? since : time, last: time };
+}
+
+export const isOff = ({ since, last }: Off) => since !== null && last !== null && last - since >= LOST_MS;
 
 export const startGuide = (): Guide => ({ along: 0, legIndex: 0, announced: [] });
 
@@ -159,19 +190,22 @@ export function instructionText({ type, modifier }: Maneuver, metersLeft: number
 
 export const spokenText = (text: string) => text.replace(/(\d)km/, '$1킬로미터').replace(/(\d)m/, '$1미터');
 
-export function moveGuide(guide: Guide, route: Route, position: Position): { guide: Guide; announce: string | null } {
+export function moveGuide(guide: Guide, route: Route, position: Position): { guide: Guide; announce: string | null; offMeters?: number } {
   if (position.accuracy > MAX_ACCURACY_METERS) return { guide, announce: null };
-  const { along } = snapToRoute(route, position, guide.along, guide.legIndex);
+  const snapped = snapToRoute(route, position, guide.along, guide.legIndex);
+  const along = hasArrived(route.maneuvers, guide.along, guide.legIndex) ? Math.max(guide.along, snapped.along) : snapped.along;
   const moved = { ...guide, along };
+  const { offMeters } = snapped;
   const next = nextManeuver(route.maneuvers, along, guide.legIndex);
-  if (!next) return { guide: moved, announce: null };
+  if (!next) return { guide: moved, announce: null, offMeters };
   const { maneuver, metersLeft } = next;
   const limits = maneuver.type === 'arrive' ? [ARRIVE_METERS] : ANNOUNCE_METERS;
   const passed = limits.filter((limit) => metersLeft <= limit)
     .map((limit) => `${route.maneuvers.indexOf(maneuver)}:${limit}`);
-  if (!passed.length || guide.announced.includes(passed[0])) return { guide: moved, announce: null };
+  if (!passed.length || guide.announced.includes(passed[0])) return { guide: moved, announce: null, offMeters };
   return {
     guide: { ...moved, announced: [...guide.announced, ...passed] },
     announce: instructionText(maneuver, metersLeft),
+    offMeters,
   };
 }

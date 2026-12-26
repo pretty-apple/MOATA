@@ -40,7 +40,7 @@ export function NavigationMap({ line, stops, car, follow, moveMs }: MapProps) {
         isVisible: true, position: coord(car), bearing: car.heading, circleRadius: 0,
         image: require('../../../assets/navigation/car.png'), imageWidth: 40, imageHeight: 40,
       }}>
-      <NaverMapPathOverlay coords={coords} width={7} color="#007d70" outlineWidth={1} outlineColor="#ffffff" />
+      {coords.length > 1 ? <NaverMapPathOverlay coords={coords} width={7} color="#007d70" outlineWidth={1} outlineColor="#ffffff" /> : null}
       {stops.map((stop) => (
         <NaverMapMarkerOverlay key={`${stop.name}/${stop.active}`} {...coord(stop)} width={130} height={48} anchor={{ x: 0.5, y: 0.87 }}>
           <View key={`${stop.name}/${stop.active}`} collapsable={false} style={styles.stop}>

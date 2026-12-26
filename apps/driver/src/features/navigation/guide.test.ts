@@ -165,6 +165,40 @@ test('도착은 한 번만 알린다', () => {
   assert.deepEqual(said, [null, null, '목적지에 도착했습니다', null, null]);
 });
 
+test('도착한 뒤에는 남은 회전을 안내하지 않고 도착만 한 번 알린다', () => {
+  const on = route([[0, 0], [985, 0], [985, -15]], [maneuver(985), arrive(1000)]);
+  let guide = { ...startGuide(), along: 940 };
+  const said = [here(960, 0), here(971, 0), here(980, 0), here(985, -5), here(985, -15)].map((position) => {
+    const moved = moveGuide(guide, on, position);
+    guide = moved.guide;
+    return moved.announce;
+  });
+  assert.deepEqual(said, ['30m 앞에서 우회전하세요', '목적지에 도착했습니다', null, null, null]);
+  assert.deepEqual([969, 970, 999].map((along) => nextManeuver(on.maneuvers, along, 0)!.maneuver.type), ['turn', 'arrive', 'arrive']);
+});
+
+test('한 번 도착하면 위치가 흔들려도 확인할 때까지 도착 상태다', () => {
+  const legs = route([[0, 0], [1000, 0], [2000, 0]], [arrive(1000), arrive(2000)]);
+  let guide = moveGuide({ ...startGuide(), along: 960 }, legs, here(975, 0)).guide;
+  assert.equal(hasArrived(legs.maneuvers, guide.along, 0), true);
+  for (const position of [here(950, 0), here(915, 0), here(975, 124), here(960, 0, { heading: 270 })]) {
+    const moved = moveGuide(guide, legs, position);
+    guide = moved.guide;
+    assert.equal(hasArrived(legs.maneuvers, guide.along, 0), true);
+    assert.equal(moved.announce, null);
+  }
+  guide = advanceLeg(guide, legs);
+  assert.equal(hasArrived(legs.maneuvers, guide.along, 1), false);
+});
+
+test('좌표가 1개인 경로에서도 위치를 구한다', () => {
+  const dot = route([[0, 0]], [arrive(0)]);
+  assert.deepEqual(pointAt(dot, 0), { ...at(0, 0), heading: 0 });
+  near(snapToRoute(dot, here(0, 20, { heading: 180 }), 0, 0).offMeters, 20);
+  assert.deepEqual(carAt(dot, 0, here(0, 20)), { ...at(0, 0), heading: 0 });
+  assert.equal(moveGuide(startGuide(), dot, here(0, 5)).announce, '목적지에 도착했습니다');
+});
+
 test('경로가 바뀌면 진행 거리와 안내 기록을 비운다', () => {
   assert.deepEqual(startGuide(), { along: 0, legIndex: 0, announced: [] });
   assert.equal(announcements(290)[0], announcements(290)[0]);

@@ -25,6 +25,20 @@ npm start             # 평소에는 이것만. 설치된 앱이 여기에 붙�
 - 브라우저에서 카카오 로그인을 하려면 `.env`에 `KAKAO_REDIRECT_URI=http://localhost:8081/kakao`를 적고 서버를 다시 켠다. 이 주소는 카카오 콘솔에도 등록해야 한다. 앱은 이 설정 그대로도 된다.
 - 검사: `apps`에서 `npm run typecheck`, `npm test`.
 
+## 길 안내 시연 (기사 앱)
+
+준비: [길찾기 지도](../README.md#길찾기-지도-선택) 파일, `apps/driver/.env.local`의 `NAVER_MAPS_CLIENT_ID`.
+
+1. 저장소 맨 위에서 `NAV_DEMO=1 docker compose up -d --build --force-recreate api`로 서버를 켜고, `docker compose exec api python tools/demo.py`로 기사 계정을 만든다.
+2. `apps/driver`에서 앱을 켜고 로그인한 뒤 `길 안내 시연 (개발용)` → `길 안내 시작`을 누른다.
+3. 화면 아래 개발용 버튼으로 위치를 고른다. 개발용 빌드에만 보인다.
+   - `GPS`: 휴대폰(시뮬레이터)의 실제 위치. 앱이 화면에 떠 있을 때만 받는다.
+   - `1배속`, `5배속`: 시속 40km 모의 주행. `멈춤`은 그 자리에 선다.
+   - `경로 벗어나기`: 모의 주행을 경로에서 60m 옮긴다. 위치 시각으로 5초가 지나면 "경로를 다시 찾고 있어요"가 나오고 새 경로를 받는다. 새 경로를 받은 뒤 15초 동안은 다시 찾지 않는다.
+4. `승차장 도착`, `○○ 하차 확인`을 차례로 누르면 석촌역에서 운행이 끝난다. `운행 종료`를 누르고 2번부터 다시 할 수 있다.
+
+시뮬레이터에 다른 도로의 GPS를 흘려 재탐색을 보려면 `xcrun simctl location booted start --speed=15 --interval=1 37.508788,127.063106 37.504,127.066`처럼 좌표를 넣는다.
+
 ## 규칙
 
 - 서버는 `api.request('GET', '/customer/...')`로 부른다. 토큰을 붙이고, 만료되면 한 번 갱신하고, 실패하면 화면에 그대로 보여 줘도 되는 문장이 든 `ApiError`를 던진다.

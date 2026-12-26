@@ -81,6 +81,19 @@ def test_waypoint_keeps_restriction(use_map):
     assert stopped.distance_meters == direct.distance_meters
 
 
+def test_origin_at_the_stop_is_a_zero_leg(use_map):
+    use_map(BLOCK, block())
+    here = at(-100, 0)
+    only = route(here, here, heading=90)
+    assert only.status == "OK" and only.distance_meters == 0
+    assert [(p.lat, p.lng) for p in only.polyline] == [pytest.approx(here)]
+    assert [(m.type, m.along_meters) for m in only.maneuvers] == [("arrive", 0)]
+    first = route(here, here, at(200, 0), heading=90)
+    assert [leg.distance_meters for leg in first.legs] == [0, 300]
+    assert len(first.polyline) >= 2
+    assert [m.along_meters for m in first.maneuvers if m.type == "arrive"] == [0, 300]
+
+
 @pytest.mark.parametrize("stops", [(BUSAN,), (at(200, 0), BUSAN), (BUSAN, at(200, 0))])
 def test_no_route_outside_region(use_map, stops):
     use_map(BLOCK, block())

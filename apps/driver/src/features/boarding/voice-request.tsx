@@ -312,7 +312,13 @@ export function VoiceRequest() {
 
   const finish = (asked: Question) =>
     run(async () => {
-      if (sound.current.on) await sendVoice(asked);
+      const { on, live } = sound.current;
+      if (!on || !live) return;
+      if (await isCut(live)) {
+        dropMine(live);
+        throw new ApiError(0, 'CUT', '다른 소리와 겹쳐서 보내지 않았어요. 다시 말해 주세요.');
+      }
+      await sendVoice(asked);
     });
 
   const start = (asked: Question) =>
@@ -323,7 +329,7 @@ export function VoiceRequest() {
       if (!live) return;
       setTalking(true);
       timer.current = setTimeout(() => void finish(asked), MAX_SECONDS * 1000);
-      void watch(live).then(() => dropMine(live));
+      void watch(live).catch(() => {}).then(() => dropMine(live));
     });
 
   const readAgain = (asked: Question) =>

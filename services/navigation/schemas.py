@@ -32,13 +32,21 @@ class Leg(BaseModel):
     duration_seconds: int
 
 
+class Maneuver(Coordinate):
+    type: Literal["turn", "fork", "arrive"]
+    modifier: Literal["left", "right", "uturn"] | None = None
+    name: str
+    along_meters: int
+    point_id: str | None = None
+
+
 class RouteOut(BaseModel):
     status: Status
     distance_meters: int | None = None
     duration_seconds: int | None = None
     legs: list[Leg] = []
     polyline: list[Coordinate] = []
-    maneuvers: list = []
+    maneuvers: list[Maneuver] = []
 
 
 class Pickup(Coordinate):

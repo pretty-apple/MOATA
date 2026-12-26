@@ -21,6 +21,7 @@ export default function Layout() {
           <Stack.Screen name="found-items" />
           <Stack.Screen name="support/index" />
           <Stack.Screen name="support/[caseId]" />
+          <Stack.Screen name="trip/[id]" />
           <Stack.Screen name="withdraw" />
         </Stack.Protected>
         <Stack.Protected guard={!tokens}>

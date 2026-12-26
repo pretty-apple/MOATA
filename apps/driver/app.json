@@ -30,6 +30,12 @@
           "photosPermission": false,
           "microphonePermission": false
         }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "승차장과 하차지까지 길을 안내하려고 내 위치를 써요."
+        }
       ]
     ],
     "scheme": "moata-driver",

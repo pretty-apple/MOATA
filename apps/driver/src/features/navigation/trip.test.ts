@@ -45,6 +45,16 @@ test('하차 확인을 두 번 눌러도 한 명만 내린다', () => {
   assert.equal(run(minji, confirm(1, 20_000), confirm(2, 21_000)).stage, 3);
 });
 
+test('휴대폰 시계가 뒤로 바뀌어도 하차를 확인할 수 있고, 두 번 눌러도 한 명만 내린다', () => {
+  const minji = run(begin(), confirm(0, 1_000_000), confirm(1, 1_010_000));
+  const back = run(minji, confirm(2, 410_000));
+  assert.deepEqual([back.stage, back.confirmedAt.at(-1)], [3, 410_000]);
+  assert.equal(run(back, confirm(2, 410_050)), back);
+  assert.equal(run(back, confirm(3, 410_300)), back);
+  assert.equal(run(back, confirm(3, 409_950)), back);
+  assert.equal(run(back, confirm(3, 411_000)).stage, 4);
+});
+
 test('도착 전에도 확인할 수 있고, 누르지 않으면 넘어가지 않는다', () => {
   const early = drive(begin(), 3);
   assert.equal(run(early, confirm(0, 10_000)).stage, 1);

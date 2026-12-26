@@ -78,7 +78,7 @@ export function tripReducer<R extends Route>(state: TripState<R>, action: TripAc
       off, searching: false, movedAt,
     };
   }
-  if (action.leg !== stage || action.at - (confirmedAt.at(-1) ?? -Infinity) < DOUBLE_TAP_MS) return state;
+  if (action.leg !== stage || Math.abs(action.at - (confirmedAt.at(-1) ?? -Infinity)) < DOUBLE_TAP_MS) return state;
   return {
     ...state, stage: stage + 1, guide: advanceLeg(guide, route), confirmedAt: [...confirmedAt, action.at], say: null,
     off: recount, searching: false,

@@ -69,6 +69,22 @@ test('이탈하면 한 번 요청하고, 새 경로를 받으면 안내를 새�
   assert.ok(Math.abs(app.state.guide.along - 20) < 1);
 });
 
+test('재시도를 기다리는 중에 시계가 뒤로 바뀌어도 5초 안에 다시 요청한다', async (t) => {
+  const app = setup(t);
+  await app.off(6);
+  await app.fail();
+  const now = Date.now;
+  Date.now = () => now() - 600_000;
+  try {
+    await app.off(4);
+    assert.equal(app.sent.length, 1);
+    await app.off(2);
+    assert.equal(app.sent.length, 2);
+  } finally {
+    Date.now = now;
+  }
+});
+
 test('기다리는 동안 움직였으면 새 경로에서 지금 위치부터 안내한다', async (t) => {
   const app = setup(t);
   await app.off(6);

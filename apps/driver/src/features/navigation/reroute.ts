@@ -29,6 +29,7 @@ export function createRerouter<R extends Route>({ request, dispatch }: Links<R>)
       retryAt = 0;
     }
     if (busy || received === search || !state.position) return;
+    retryAt = Math.min(retryAt, now + RETRY_MS);
     if (retryAt > now) {
       timer = setTimeout(check, retryAt - now);
       return;

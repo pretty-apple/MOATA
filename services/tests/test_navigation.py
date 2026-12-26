@@ -297,6 +297,17 @@ def test_fork(use_map, side, modifier, name):
     assert guides(route(at(-200, 0), at(290, 0), heading=90)) == []
 
 
+@pytest.mark.parametrize("name", ["", "큰길"])
+@pytest.mark.parametrize("other, side, expected", [
+    (10, 80, ["left"]), (80, 10, []), (10, -80, ["right"]),
+    (-80, 80, ["left"]), (80, -80, ["right"]), (-300, 80, [])])
+def test_fork_names_do_not_tell(use_map, name, other, side, expected):
+    nodes = {"w": (-300, 0), "o": (0, 0), "e": (300, other), "f": (300, side)}
+    use_map(nodes, {1: ("wo", {"name": name}), 2: ("oe", {"name": name}), 3: ("of", {"name": name})})
+    found = guides(route(at(-200, 0), at(290, side * 290 / 300), heading=90))
+    assert found == [("fork", modifier, name, 200) for modifier in expected]
+
+
 def test_no_fork_when_the_road_ends(use_map):
     nodes = {"w": (-300, 0), "o": (0, 0), "f": (300, 80), "s": (0, -300)}
     use_map(nodes, {1: ("wo", {"name": "큰길"}), 2: ("of", {"name": "샛길"}), 3: ("os", {})})

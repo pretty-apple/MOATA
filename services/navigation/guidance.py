@@ -66,13 +66,19 @@ def _turn_at(graph: Graph, before: Edge, after: Edge) -> tuple[str, float] | Non
     stays = _same_name(before, after)
     if abs(degrees) >= (BEND_MAX_DEGREES if stays else STRAIGHT_MAX_DEGREES):
         return "turn", degrees
-    if stays or not before.name:
+    exits = [(e, _degrees(before, e)) for e in touching
+             if e.start == before.end and not is_reverse(before, e)]
+    if before.name and not stays:
+        same_road = [d for e, d in exits
+                     if e.name == before.name and abs(d) < SAME_ROAD_MAX_DEGREES]
+        if same_road:
+            return "fork", degrees - min(same_road, key=abs)
+    unclear = [d for e, d in exits if e.name == after.name and e.points[1] != after.points[1]
+               and abs(d) < STRAIGHT_MAX_DEGREES]
+    if not unclear:
         return None
-    same_road = [_degrees(before, e) for e in touching
-                 if e.start == before.end and e.name == before.name
-                 and not is_reverse(before, e)]
-    ahead = [d for d in same_road if abs(d) < SAME_ROAD_MAX_DEGREES]
-    return ("fork", degrees - min(ahead, key=abs)) if ahead else None
+    other = min(unclear, key=abs)
+    return ("fork", degrees - other) if round(abs(degrees)) >= round(abs(other)) else None
 
 
 def _uturn_size(turns: list[Turn]) -> int:

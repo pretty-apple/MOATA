@@ -24,13 +24,13 @@ const RESULT: Record<Contact['status'], string> = {
 };
 const CHECK_MS = 10_000;
 const asked = new Map<string, Promise<Contact>>();
-const earlier = new Map<string, Contact[]>();
 
 export function AiCall({ callId }: { callId: string }) {
   const [purpose, setPurpose] = useState<Purpose>('FIND_VEHICLE');
   const [message, setMessage] = useState<string>(PURPOSES.FIND_VEHICLE[1]);
   const [approved, setApproved] = useState(false);
   const [contact, setContact] = useState<Contact | null>(null);
+  const [earlier, setEarlier] = useState<Contact[]>([]);
   const [round, setRound] = useState(0);
   const check = useRef(() => {});
   const keyFor = useIdempotencyKey();
@@ -83,7 +83,7 @@ export function AiCall({ callId }: { callId: string }) {
       asked.set(callId, sending);
       try {
         const next = await sending;
-        if (contact && isAnswered) earlier.set(callId, [...(earlier.get(callId) ?? []), contact]);
+        if (contact && isAnswered) setEarlier([...earlier, contact]);
         setContact(next);
       } catch (e) {
         if (asked.get(callId) === sending) {
@@ -96,7 +96,7 @@ export function AiCall({ callId }: { callId: string }) {
       setApproved(false);
     });
 
-  const talk = [...(earlier.get(callId) ?? []), ...(contact ? [contact] : [])];
+  const talk = contact ? [...earlier, contact] : [];
 
   return (
     <>

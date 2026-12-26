@@ -2,7 +2,7 @@ import { ApiError, socketUrl } from '@moata/shared';
 
 import { api } from '../auth/api';
 
-const REPLY_MS = 12_000;
+const REPLY_MS = 27_000;
 
 export type Answered = { status: 'IN_CALL' | 'COMPLETED'; summary: string | null };
 export type Live = ReturnType<typeof openLive>;
@@ -23,8 +23,14 @@ export function openLive(requestId: string, turn: 1 | 2) {
   socket.onopen = () => waiting.splice(0).forEach((part) => socket.send(part));
 
   const send = (part: string | Uint8Array<ArrayBuffer>) => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(part);
-    else if (socket.readyState === WebSocket.CONNECTING) waiting.push(part);
+    if (socket.readyState === WebSocket.CONNECTING) waiting.push(part);
+    else if (socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(part);
+      } catch {
+        socket.close();
+      }
+    }
   };
   return {
     start: (sampleRate: number) => send(JSON.stringify({ type: 'start', data: { access_token: api.getTokens()?.access_token, turn, sample_rate: sampleRate } })),

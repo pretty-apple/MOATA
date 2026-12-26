@@ -355,6 +355,24 @@ def test_voice_is_heard_while_driver_speaks(api, ride, ai, monkeypatch):  # noqa
     assert seen(api, x, request_id)["status"] == "COMPLETED"
 
 
+def test_voice_started_in_time_is_not_late(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    request_id, started = ask(api, x), Event()
+
+    async def hear(pieces, _):
+        async for _ in pieces:
+            started.set()
+        return HEARD
+    monkeypatch.setattr(voice, "hear", hear)
+    with live(api, request_id, x.driver) as ws:
+        ws.send_bytes(SOUND)
+        assert started.wait(10)
+        age(api, request_id, 121)
+        ws.send_json({"type": "end"})
+        assert ws.receive_json()["data"].get("status") == "COMPLETED"
+
+
 def test_leaving_while_speaking_sends_nothing(api, ride, ai):  # noqa: F811
     x = ride()
     request_id = ask(api, x)

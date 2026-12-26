@@ -73,6 +73,7 @@ export function VoiceRequest({ callId }: { callId: string }) {
   const drop = () => {
     if (sound.current.on) sound.current.live?.close();
     stop();
+    sound.current.pieces = [];
   };
 
   const load = async () => {

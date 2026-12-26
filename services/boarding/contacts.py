@@ -215,7 +215,7 @@ async def answer(driver_id: str, request_id: str, turn: int, choice: str | None 
         async with db.connection() as conn:
             question = await _question(conn, driver_id, request_id, turn)
             before = await _earlier(conn, question)
-        if question.is_late:
+        if question.is_late and heard is None:
             raise _contact_ended()
         if choice is None:
             try:

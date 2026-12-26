@@ -2,6 +2,8 @@ import { color } from '@moata/shared';
 import type { ReactNode } from 'react';
 import { Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native';
 
+import { SHEET_OVERLAP } from './map-props';
+
 const GREEN = '#007d70';
 const SOFT = '#526680';
 
@@ -214,7 +216,7 @@ const styles = StyleSheet.create({
   detailLine: { borderTopWidth: 1, borderTopColor: '#d8e2f0' },
   detailName: { fontSize: 15, fontWeight: '600', color: SOFT },
   detailValue: { fontSize: 16, fontWeight: '700', color: color.ink },
-  sheet: { marginTop: -18, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: '#ffffff' },
+  sheet: { marginTop: -SHEET_OVERLAP, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: '#ffffff' },
   handleArea: { height: 22, alignItems: 'center', justifyContent: 'center' },
   handle: { width: 38, height: 4, borderRadius: 4, backgroundColor: '#d9e1ed' },
 });

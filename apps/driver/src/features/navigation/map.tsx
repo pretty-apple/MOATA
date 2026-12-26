@@ -1,10 +1,10 @@
 import { addNaverMapAuthFailureListener, NaverMapMarkerOverlay, NaverMapPathOverlay, NaverMapView } from '@mj-studio/react-native-naver-map';
 import { color, Failure } from '@moata/shared';
 import { useEffect, useMemo, useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import type { LatLng } from './guide';
-import type { MapProps } from './map-props';
+import { overviewCamera, SHEET_OVERLAP, type MapProps } from './map-props';
 
 const REASONS: Record<string, string> = {
   800: '앱에 지도 키가 없어요. apps/driver/.env.local에 NAVER_MAPS_CLIENT_ID를 적고, apps/driver에서 npx expo prebuild --clean을 실행한 뒤 앱을 다시 빌드해 주세요.',
@@ -12,17 +12,9 @@ const REASONS: Record<string, string> = {
   429: '네이버 콘솔에서 Dynamic Map이 꺼져 있거나 사용량을 넘었어요.',
 };
 
-const PADDING = { bottom: 18 };
+const PADDING = { bottom: SHEET_OVERLAP };
 
 const coord = ({ lat, lng }: LatLng) => ({ latitude: lat, longitude: lng });
-
-function around(points: LatLng[]) {
-  const lats = points.map((p) => p.lat);
-  const lngs = points.map((p) => p.lng);
-  const [south, north, west, east] = [Math.min(...lats), Math.max(...lats), Math.min(...lngs), Math.max(...lngs)];
-  const [tall, wide] = [(north - south) * 1.95 + 0.002, (east - west) * 1.95 + 0.002];
-  return { latitude: (south + north) / 2 - tall * 0.4, longitude: (west + east - wide) / 2, latitudeDelta: tall, longitudeDelta: wide };
-}
 
 export function NavigationMap({ line, stops, car, follow, moveMs }: MapProps) {
   const [listening, setListening] = useState(false);
@@ -34,15 +26,16 @@ export function NavigationMap({ line, stops, car, follow, moveMs }: MapProps) {
     return () => subscription.remove();
   }, []);
   const coords = useMemo(() => line.map(coord), [line]);
-  const region = useMemo(() => around([...line, ...stops]), [line, stops]);
+  const { width } = useWindowDimensions();
+  const overview = useMemo(() => overviewCamera([...line, ...stops], width), [line, stops, width]);
   if (error) return <View style={styles.failure}><Failure>{error}</Failure></View>;
   if (!listening) return null;
   return (
     <NaverMapView
       style={styles.map}
-      {...(follow ? { camera: { ...coord(car), zoom: 16.5, bearing: car.heading, tilt: 0 } } : { region })}
+      camera={follow ? { ...coord(car), zoom: 16.5, bearing: car.heading, tilt: 0 } : overview}
       animationDuration={follow ? moveMs : 300} animationEasing={follow ? 'Linear' : 'EaseOut'}
-      isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} mapPadding={PADDING}
+      isUseTextureViewAndroid isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} mapPadding={PADDING}
       locationOverlay={{
         isVisible: true, position: coord(car), bearing: car.heading, circleRadius: 0,
         image: require('../../../assets/navigation/car.png'), imageWidth: 40, imageHeight: 40,

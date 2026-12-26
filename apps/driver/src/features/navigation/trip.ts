@@ -26,6 +26,7 @@ export function tripReducer(state: TripState, action: TripAction): TripState {
   if (action.type === 'tick') return tripReducer(state, { type: 'move', position: simulate(state) });
   if (action.type === 'move') {
     const moved = moveGuide(guide, route, action.position);
+    if (moved.guide === guide) return state;
     return { ...state, guide: moved.guide, position: action.position, say: moved.announce ? { text: moved.announce } : state.say };
   }
   if (action.leg !== stage || action.at - (confirmedAt.at(-1) ?? -Infinity) < DOUBLE_TAP_MS) return state;

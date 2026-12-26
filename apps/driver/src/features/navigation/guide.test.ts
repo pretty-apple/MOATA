@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  advanceLeg, hasArrived, instructionText, moveGuide, nextManeuver, pointAt, snapToRoute, startGuide,
+  advanceLeg, carAt, hasArrived, instructionText, moveGuide, nextManeuver, pointAt, snapToRoute, startGuide, toPosition,
   type Maneuver, type Position, type Route,
 } from './guide.ts';
+import { overviewCamera } from './map-props.ts';
 
 const METERS = 111_195;
 const at = (east: number, north: number) => ({
@@ -191,4 +192,33 @@ test('승차장에서 바로 하는 유턴은 돌아서 출발할 때까지 안�
   near(guide.along, 300);
   assert.deepEqual(step(289, 270), ['uturn', null]);
   assert.equal(step(275, 270)[0], 'right');
+});
+
+test('휴대폰 위치를 안내용 위치로 바꾼다', () => {
+  const coords = { latitude: 37.5, longitude: 127, accuracy: 8, heading: 90, speed: 11 };
+  assert.deepEqual(toPosition({ coords, timestamp: 5 }), { lat: 37.5, lng: 127, accuracy: 8, heading: 90, time: 5 });
+  const heading = (more: object) => toPosition({ coords: { ...coords, ...more }, timestamp: 5 })!.heading;
+  assert.equal(heading({ speed: 0, heading: 0 }), null);
+  assert.equal(heading({ speed: null }), null);
+  assert.equal(heading({ heading: -1 }), null);
+  assert.equal(heading({ heading: null }), null);
+  assert.equal(toPosition({ coords: { ...coords, accuracy: null }, timestamp: 5 }), null);
+  assert.equal(toPosition({ coords: { ...coords, accuracy: -1 }, timestamp: 5 }), null);
+});
+
+test('경로 근처에서는 차를 경로 위에, 벗어나면 실제 위치에 그린다', () => {
+  near(carAt(straight, 300, here(300, 15)).lat * 1e5, at(300, 0).lat * 1e5);
+  assert.equal(carAt(straight, 300, here(300, 15)).heading, 90);
+  assert.equal(carAt(straight, 300, here(300, 15, { heading: 80 })).heading, 80);
+  near(carAt(straight, 300, here(300, 60)).lat * 1e5, at(300, 60).lat * 1e5);
+  assert.deepEqual(carAt(straight, 300, null), pointAt(straight, 300));
+});
+
+test('전체 보기 카메라에 경로와 정류장이 모두 들어온다', () => {
+  const camera = overviewCamera([at(0, 0), at(3000, 600)], 390);
+  const metersPerPoint = (78_271.5 * Math.cos((camera.latitude * Math.PI) / 180)) / 2 ** camera.zoom;
+  assert.ok(390 * metersPerPoint > 3000 * 1.5 && 390 * metersPerPoint < 3000 * 2.5);
+  assert.ok(186 * metersPerPoint > 600 * 1.5);
+  near(camera.longitude * 1e5, at(1500, 0).lng * 1e5);
+  assert.ok(Number.isFinite(overviewCamera([at(0, 0)], 390).zoom));
 });

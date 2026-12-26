@@ -107,3 +107,8 @@ test('거리 단위를 우리말로 읽는다', () => {
   assert.equal(spokenText('300m 앞에서 좌회전하세요'), '300미터 앞에서 좌회전하세요');
   assert.equal(spokenText('1.3km 앞에 목적지가 있습니다'), '1.3킬로미터 앞에 목적지가 있습니다');
 });
+
+test('정확도가 나쁜 위치는 차를 움직이지 않는다', () => {
+  const state = drive(begin(), 3);
+  assert.equal(run(state, { type: 'move', position: { ...at(500), accuracy: 80, heading: 90, time: 0 } }), state);
+});

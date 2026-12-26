@@ -1,11 +1,13 @@
-import { Button } from '@moata/shared';
+import { Button, Failure } from '@moata/shared';
 import { useEffect, useMemo, useReducer, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import type { Directions, Trip } from './api';
-import { distanceText, hasArrived, instructionText, legEnd, legStart, nextManeuver, pointAt, sliceRoute, type Maneuver } from './guide';
+import { useGps } from './gps';
+import { carAt, distanceText, hasArrived, instructionText, legEnd, legStart, nextManeuver, sliceRoute, type Maneuver } from './guide';
 import { NavigationMap } from './map';
+import { OVERVIEW_HEIGHT, SHEET_OVERLAP } from './map-props';
 import { Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, TabBar, Tip, TopBar } from './parts';
 import { arrivalTime, startTrip, tripReducer } from './trip';
 import { useForeground, useVoice } from './voice';
@@ -25,13 +27,15 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
   const [state, dispatch] = useReducer(tripReducer, route, startTrip);
   const [guiding, setGuiding] = useState(false);
   const [wide, setWide] = useState(false);
-  const [speed, setSpeed] = useState(0);
+  const [speed, setSpeed] = useState<number | null>(null);
   const { stage, guide, position, confirmedAt, say } = state;
   const foreground = useForeground();
   useVoice(say, foreground);
   const { stops, pickup } = trip;
   const finished = stage > stops.length;
   const arrived = !finished && hasArrived(route.maneuvers, guide.along, guide.legIndex);
+
+  const gps = useGps(guiding && !finished && foreground && speed === null, (position) => dispatch({ type: 'move', position }));
 
   useEffect(() => {
     if (!speed || finished || !foreground) return;
@@ -53,8 +57,7 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
 
   if (finished) return <Finished trip={trip} confirmedAt={confirmedAt} onLeave={onLeave} />;
 
-  const onRoute = pointAt(route, guide.along);
-  const car = position ? { ...position, heading: position.heading ?? onRoute.heading } : onRoute;
+  const car = carAt(route, guide.along, position);
   const next = nextManeuver(route.maneuvers, guide.along, guide.legIndex);
   const left = Math.max(0, legEnd(route.maneuvers, guide.legIndex) - guide.along);
   const eta = (until: number) => clock(arrivalTime(route.legs, route.maneuvers, guide.along, guide.legIndex, until, Date.now()));
@@ -92,6 +95,12 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
       </View>
       <Sheet>
         {guiding ? <Handle open={!wide} onPress={() => setWide(!wide)} /> : <View style={styles.gap} />}
+        {gps.problem ? (
+          <View style={styles.problem}>
+            <View style={styles.fill}><Failure>{gps.problem}</Failure></View>
+            <Button small kind="soft" title="다시 시도" onPress={gps.retry} />
+          </View>
+        ) : null}
         {wide ? (
           <View style={styles.compact}>
             <Stats items={[['목적지', place], ['도착 예정', eta(guide.legIndex)], ['남은 거리', distanceText(left)]]} />
@@ -145,9 +154,8 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
       )}
       {__DEV__ && guiding ? (
         <View style={styles.simulator}>
-          <Text style={styles.simulatorText}>모의 주행</Text>
-          {([[0, '멈춤'], [1, '1배속'], [5, '5배속']] as const).map(([value, title]) => (
-            <Button key={value} small kind={speed === value ? 'primary' : 'soft'} title={title} onPress={() => setSpeed(value)} />
+          {([[null, 'GPS'], [0, '멈춤'], [1, '1배속'], [5, '5배속']] as const).map(([value, title]) => (
+            <Button key={title} small kind={speed === value ? 'primary' : 'soft'} title={title} onPress={() => setSpeed(value)} />
           ))}
         </View>
       ) : null}
@@ -185,20 +193,20 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#ffffff' },
   fill: { flex: 1 },
   third: { flex: 0.48 },
-  smallMap: { height: 204 },
+  smallMap: { height: OVERVIEW_HEIGHT },
   wideMap: { flex: 1 },
-  gap: { height: 18 },
+  gap: { height: SHEET_OVERLAP },
   banner: { position: 'absolute', top: 12, left: 12, right: 12, minHeight: 72, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 16, backgroundColor: '#007d70', flexDirection: 'row', alignItems: 'center', gap: 14 },
   symbol: { minWidth: 32, fontSize: 30, fontWeight: '800', color: '#ffffff', textAlign: 'center' },
   instruction: { fontSize: 19, lineHeight: 26, fontWeight: '800', color: '#ffffff' },
   road: { marginTop: 2, fontSize: 14, fontWeight: '600', color: '#d3f3ea' },
   credit: { position: 'absolute', right: 8, bottom: 24, overflow: 'hidden', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: '#ffffffe6', fontSize: 10, color: '#526680' },
+  problem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingBottom: 12 },
   compact: { paddingHorizontal: 20, paddingBottom: 12, gap: 12 },
   body: { paddingHorizontal: 21, paddingTop: 4, paddingBottom: 12, gap: 13 },
   finished: { paddingTop: 16 },
   section: { fontSize: 19, fontWeight: '800', color: '#122440' },
   actions: { flexDirection: 'row', gap: 12 },
   footer: { flexDirection: 'row', gap: 11, paddingHorizontal: 21, paddingVertical: 10 },
-  simulator: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 20, paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#e4eaf2' },
-  simulatorText: { flex: 1, fontSize: 13, fontWeight: '700', color: '#62728a' },
+  simulator: { flexDirection: 'row', justifyContent: 'center', gap: 8, paddingHorizontal: 20, paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#e4eaf2' },
 });

@@ -20,6 +20,7 @@ const FAR_METERS = 300;
 const SIMILAR_METERS = 5;
 const ARRIVE_METERS = 30;
 const TURN_AROUND_METERS = 20;
+const MOVING_MPS = 1;
 const ANNOUNCE_METERS = [100, 300];
 
 const radians = (degrees: number) => (degrees * Math.PI) / 180;
@@ -51,6 +52,26 @@ export function pointAt(route: Route, along: number): LatLng & { heading: number
   const segment = all.find((s) => along < s.start + s.length) ?? all[all.length - 1];
   const meters = Math.min(segment.length, Math.max(0, along - segment.start));
   return { ...between(segment, meters), heading: segment.heading };
+}
+
+type Located = {
+  coords: { latitude: number; longitude: number; accuracy: number | null; heading: number | null; speed: number | null };
+  timestamp: number;
+};
+
+export function toPosition({ coords, timestamp }: Located): Position | null {
+  const { latitude, longitude, accuracy, heading, speed } = coords;
+  if (accuracy === null || accuracy < 0) return null;
+  const moving = speed !== null && speed >= MOVING_MPS && heading !== null && heading >= 0;
+  return { lat: latitude, lng: longitude, accuracy, heading: moving ? heading : null, time: timestamp };
+}
+
+export function carAt(route: Route, along: number, position: Position | null): LatLng & { heading: number } {
+  const onRoute = pointAt(route, along);
+  if (!position) return onRoute;
+  const { x, y } = offset(onRoute, position);
+  const { lat, lng } = Math.hypot(x, y) <= MAX_OFF_METERS ? onRoute : position;
+  return { lat, lng, heading: position.heading ?? onRoute.heading };
 }
 
 export function sliceRoute(route: Route, from: number, to: number): LatLng[] {

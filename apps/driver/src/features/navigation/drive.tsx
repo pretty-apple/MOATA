@@ -29,14 +29,16 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
   const [wide, setWide] = useState(false);
   const [speed, setSpeed] = useState<number | null>(null);
   const [, refreshClock] = useReducer((count: number) => count + 1, 0);
-  const { route, stage, guide, position, confirmedAt, say } = state;
+  const { route, stage, guide, position, confirmedAt, say, stray } = state;
   const foreground = useForeground();
   useVoice(say, foreground);
   const { stops, pickup } = trip;
   const finished = stage > stops.length;
   const arrived = !finished && hasArrived(route.maneuvers, guide.along, guide.legIndex);
 
-  const gps = useGps(guiding && !finished && foreground && speed === null, (position) => dispatch({ type: 'move', position }));
+  const gps = useGps(guiding && !finished && foreground && speed === null, (position) => dispatch({ type: 'move', position, now: Date.now() }));
+
+  useEffect(() => dispatch({ type: 'restart' }), [speed === null, foreground]);
 
   useEffect(() => {
     if (!speed || finished || !foreground) return;
@@ -162,6 +164,7 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
           {([[null, 'GPS'], [0, '멈춤'], [1, '1배속'], [5, '5배속']] as const).map(([value, title]) => (
             <Button key={title} small kind={speed === value ? 'primary' : 'soft'} title={title} onPress={() => setSpeed(value)} />
           ))}
+          <Button small kind={stray ? 'primary' : 'soft'} title="경로 벗어나기" disabled={speed === null} onPress={() => dispatch({ type: 'stray', on: !stray })} />
         </View>
       ) : null}
       <TabBar />
@@ -213,5 +216,5 @@ const styles = StyleSheet.create({
   section: { fontSize: 19, fontWeight: '800', color: '#122440' },
   actions: { flexDirection: 'row', gap: 12 },
   footer: { flexDirection: 'row', gap: 11, paddingHorizontal: 21, paddingVertical: 10 },
-  simulator: { flexDirection: 'row', justifyContent: 'center', gap: 8, paddingHorizontal: 20, paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#e4eaf2' },
+  simulator: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, paddingHorizontal: 20, paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#e4eaf2' },
 });

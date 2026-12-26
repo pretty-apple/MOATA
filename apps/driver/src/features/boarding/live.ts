@@ -20,7 +20,7 @@ export function openLive(requestId: string, turn: 1 | 2) {
     socket.onclose = () => resolve(null);
   });
   reply.catch(() => {});
-  socket.onopen = () => waiting.splice(0).forEach((part) => socket.send(part));
+  socket.onopen = () => waiting.splice(0).forEach(send);
 
   const send = (part: string | Uint8Array<ArrayBuffer>) => {
     if (socket.readyState === WebSocket.CONNECTING) waiting.push(part);
@@ -32,10 +32,14 @@ export function openLive(requestId: string, turn: 1 | 2) {
       }
     }
   };
+  const close = () => {
+    waiting.length = 0;
+    socket.close();
+  };
   return {
     start: (sampleRate: number) => send(JSON.stringify({ type: 'start', data: { access_token: api.getTokens()?.access_token, turn, sample_rate: sampleRate } })),
     send,
-    close: () => socket.close(),
+    close,
     async finish(): Promise<Answered | null> {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -44,7 +48,7 @@ export function openLive(requestId: string, turn: 1 | 2) {
         return await Promise.race([reply, new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), REPLY_MS)))]);
       } finally {
         clearTimeout(timer);
-        socket.close();
+        close();
       }
     },
   };

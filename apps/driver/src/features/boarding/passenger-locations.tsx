@@ -7,6 +7,9 @@ import { api } from '../auth/api';
 
 type Shared = { location_share_id: string; participant_id: string; lat: number; lng: number; note: string | null; shared_at: string };
 
+export const openMap = ({ lat, lng }: { lat: number; lng: number }) =>
+  Linking.openURL(`https://map.kakao.com/link/map/${encodeURIComponent('승객 위치')},${lat},${lng}`);
+
 export function PassengerLocations({ callId, participantIds }: { callId: string; participantIds: string[] }) {
   const [items, setItems] = useState<Shared[]>([]);
   const loading = useTask();
@@ -38,7 +41,7 @@ export function PassengerLocations({ callId, participantIds }: { callId: string;
           </Note>
           <Button
             kind="soft" title="지도에서 보기"
-            onPress={() => opening.run(() => Linking.openURL(`https://map.kakao.com/link/map/${encodeURIComponent('승객 위치')},${one.lat},${one.lng}`))}
+            onPress={() => opening.run(() => openMap(one))}
           />
         </Fragment>
       ))}

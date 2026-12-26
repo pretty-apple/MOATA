@@ -3,6 +3,7 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
 import { api, useSession } from '../features/auth/api';
+import { VoiceRequest } from '../features/boarding/voice-request';
 
 const GREEN = { primary: '#007d70', tint: '#e5f7f1', field: '#f3f6fa', fieldLine: '#f3f6fa' };
 
@@ -30,6 +31,7 @@ export default function Layout() {
           <Stack.Screen name="password" />
         </Stack.Protected>
       </Stack>
+      {tokens ? <VoiceRequest /> : null}
     </Theme.Provider>
   );
 }

@@ -2,8 +2,10 @@ import asyncio
 import json
 import logging
 import os
+from collections.abc import AsyncIterator
 from copy import deepcopy
 from functools import cache
+from time import monotonic
 
 from pydantic import BaseModel
 
@@ -13,6 +15,8 @@ from core.http import ApiError, text
 FAKE = os.getenv("FAKE_AI_CALL") == "1"
 MODEL = os.getenv("VOICE_MODEL_ID", "")
 SURE = 0.5
+PAUSE_SECONDS, WAIT_SECONDS, LONGEST_SECONDS, STUCK_SECONDS = 1.2, 6, 14, 0.5
+LOUD = 1000
 REGION = os.getenv("AWS_REGION", "ap-northeast-2")
 WHERE = "지금 어디에 계신지 한 번만 더 짧게 말씀해 주세요."
 AGAIN = {"ASK_TO_WAIT": "기다려 주실 수 있는지 한 번만 더 짧게 말씀해 주세요.", "FIND_VEHICLE": WHERE, "ROAD_BLOCKED": WHERE}
@@ -36,6 +40,9 @@ PLACE_RULES = RULES.format(rule="""- 차가 있는 곳, 오는 중이거나 그�
   예: "거의 다 왔어요" → "기사님이 거의 다 왔다고 했어요."
   예: "네 네" → is_clear false
   예: "손님은 어디신데요" → is_clear false""")
+
+EARLIER = """
+승객은 앞에서도 물었다. 앞 대화는 이번 질문과 기사의 말이 무엇을 가리키는지 알 때만 쓰고, 앞 대화의 내용을 이번 답처럼 전하지 않는다. 맞는지 확인하는 질문이면 "네", "아니요"도 답이다."""
 
 
 def _tool(**more: dict) -> dict:
@@ -73,30 +80,76 @@ def is_on() -> bool:
     return FAKE or bool(MODEL)
 
 
-async def understand(audio: bytes, sample_rate: int, purpose: str, message: str, follow_up: str | None) -> Answer:
-    if FAKE:
-        return _fake(audio, sample_rate, purpose, follow_up)
+async def cut(audio: bytes, sample_rate: int) -> AsyncIterator[bytes]:
+    size = sample_rate // 10 * 2
+    for at in range(0, len(audio), size):
+        yield audio[at:at + size]
+
+
+class Ear:
+    def __init__(self, pieces: AsyncIterator[bytes], sample_rate: int):
+        self.pieces, self.second, self.words = pieces, sample_rate * 2, None
+        self.total = self.quiet = 0.0
+        self.since = self.at = monotonic()
+
+    def found(self, words: str, is_partial: bool) -> None:
+        if words and (words, is_partial) != self.words:
+            self.words, self.quiet, self.since = (words, is_partial), 0.0, monotonic()
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for piece in self.pieces:
+            now, length = monotonic(), len(piece) / self.second
+            if now - self.at > STUCK_SECONDS + length:
+                self.quiet, self.since = 0.0, now
+            self.at = now
+            self.quiet += length
+            self.total += length
+            yield piece
+            if min(self.quiet, now - self.since) >= (PAUSE_SECONDS if self.words else WAIT_SECONDS) or self.total >= LONGEST_SECONDS:
+                return
+
+
+async def hear(pieces: AsyncIterator[bytes] | Ear, sample_rate: int) -> str:
     try:
-        heard = await _hear(audio, sample_rate)
-        if not heard or has_contact(heard):
-            return Answer(heard=heard, is_clear=False, follow_up_question=AGAIN[purpose])
-        report = await asyncio.to_thread(_report, purpose, message, follow_up, heard)
+        if FAKE and isinstance(pieces, Ear):
+            async for piece in pieces:
+                if max(memoryview(piece).cast("h")) > LOUD:
+                    pieces.found(str(pieces.total), True)
+            return "가짜 음성" if pieces.words else ""
+        if FAKE:
+            return "가짜 음성" if sum([len(piece) async for piece in pieces]) >= sample_rate * 2 else ""
+        return await _hear(pieces, sample_rate)
+    except Exception as e:
+        raise _failed(e) from None
+
+
+async def summarize(heard: str, purpose: str, message: str, follow_up: str | None, before: list[dict]) -> Answer:
+    if FAKE:
+        return _fake(heard, purpose, follow_up)
+    if not heard or has_contact(heard):
+        return Answer(heard=heard, is_clear=False, follow_up_question=AGAIN[purpose])
+    try:
+        report = await asyncio.to_thread(_report, purpose, message, follow_up, heard, before)
         summary = report.summary.strip()
         quote = _letters(report.quote)
         if not report.is_clear or not quote or quote not in _letters(heard) or not 0 < len(summary) <= 200:
             return Answer(heard=heard, is_clear=False, follow_up_question=AGAIN[purpose])
         return Answer(heard=heard, is_clear=True, summary=summary, is_wait_accepted=report.is_wait_accepted if purpose == "ASK_TO_WAIT" else None)
     except Exception as e:
-        log.warning("AI 음성 처리 실패: %s", type(e).__name__)
-        raise Unavailable() from None
+        raise _failed(e) from None
+
+
+def _failed(e: Exception) -> Unavailable:
+    log.warning("AI 음성 처리 실패: %s", type(e).__name__)
+    return Unavailable()
 
 
 def _letters(said: str) -> str:
     return "".join(c for c in said if c.isalnum())
 
 
-def _fake(audio: bytes, sample_rate: int, purpose: str, follow_up: str | None) -> Answer:
-    if len(audio) < sample_rate * 2 and not follow_up:
+def _fake(heard: str, purpose: str, follow_up: str | None) -> Answer:
+    if not heard:
         return Answer(is_clear=False, follow_up_question=AGAIN[purpose])
     if purpose == "ASK_TO_WAIT":
         return Answer(is_clear=True, summary="기사님이 3분 기다리겠다고 했어요. (가짜 답변)", is_wait_accepted=True)
@@ -121,7 +174,7 @@ def _transport():
     return AWSCRTHTTPClient()
 
 
-async def _hear(audio: bytes, sample_rate: int) -> str:
+async def _hear(pieces: AsyncIterator[bytes] | Ear, sample_rate: int) -> str:
     from aws_sdk_transcribe_streaming import AsyncTranscribeStreamingClient
     from aws_sdk_transcribe_streaming.models import AudioEvent, AudioStreamAudioEvent, TranscriptResultStreamTranscriptEvent
     keys = await asyncio.to_thread(lambda: _session().get_credentials().get_frozen_credentials())
@@ -129,11 +182,10 @@ async def _hear(audio: bytes, sample_rate: int) -> str:
         client = AsyncTranscribeStreamingClient(
             transport=transport, region=REGION, aws_access_key_id=keys.access_key, aws_secret_access_key=keys.secret_key, aws_session_token=keys.token)
         stream = await client.start_stream_transcription(language_code="ko-KR", media_sample_rate_hertz=sample_rate, media_encoding="pcm")
-        size = sample_rate // 10 * 2
 
         async def send():
-            for at in range(0, len(audio), size):
-                await stream.input_stream.send(AudioStreamAudioEvent(value=AudioEvent(audio_chunk=audio[at:at + size])))
+            async for piece in pieces:
+                await stream.input_stream.send(AudioStreamAudioEvent(value=AudioEvent(audio_chunk=piece)))
             await stream.input_stream.close()
 
         async def receive():
@@ -143,6 +195,8 @@ async def _hear(audio: bytes, sample_rate: int) -> str:
                 if not isinstance(event, TranscriptResultStreamTranscriptEvent):
                     raise RuntimeError(type(event).__name__)
                 for found in event.value.transcript.results or []:
+                    if isinstance(pieces, Ear) and found.alternatives:
+                        pieces.found(found.alternatives[0].transcript, found.is_partial)
                     if not found.is_partial and found.alternatives:
                         said.append(found.alternatives[0].transcript)
                         sure += [word.confidence for word in found.alternatives[0].items or [] if word.confidence is not None]
@@ -154,10 +208,10 @@ async def _hear(audio: bytes, sample_rate: int) -> str:
         return heard.result()
 
 
-def _report(purpose: str, message: str, follow_up: str | None, heard: str) -> Report:
-    said = json.dumps({"승객의 질문": message, "다시 물은 말": follow_up, "기사의 말": heard}, ensure_ascii=False)
+def _report(purpose: str, message: str, follow_up: str | None, heard: str, before: list[dict]) -> Report:
+    said = json.dumps({**({"앞 대화": before} if before else {}), "승객의 질문": message, "다시 물은 말": follow_up, "기사의 말": heard}, ensure_ascii=False)
     rules, tool = (WAIT_RULES, WAIT_TOOL) if purpose == "ASK_TO_WAIT" else (PLACE_RULES, PLACE_TOOL)
     done = _bedrock().converse(
-        modelId=MODEL, system=[{"text": rules}], messages=[{"role": "user", "content": [{"text": said}]}],
+        modelId=MODEL, system=[{"text": rules + EARLIER if before else rules}], messages=[{"role": "user", "content": [{"text": said}]}],
         toolConfig=tool, inferenceConfig={"maxTokens": 400, "temperature": 0})
     return Report(**[part["toolUse"]["input"] for part in done["output"]["message"]["content"] if "toolUse" in part][0])

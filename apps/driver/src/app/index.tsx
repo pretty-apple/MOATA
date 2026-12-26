@@ -7,6 +7,8 @@ import { ApplicationForm } from '../features/application/form';
 import { ApplicationStatus, statusTitle } from '../features/application/status';
 import { api, useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
+import { HandsFree } from '../features/boarding/hands-free';
+import { VoiceChoice } from '../features/boarding/voice-choice';
 
 export default function Home() {
   const { tokens } = useSession();
@@ -25,6 +27,7 @@ function Account() {
   const account = (
     <>
       <Failure>{leaving.error}</Failure>
+      {__DEV__ ? <Button title="길 안내 시연 (개발용)" onPress={() => router.push('/trip/demo')} /> : null}
       <Button kind="soft" title="고객센터" onPress={() => router.push('/support')} />
       <Button kind="soft" title="로그아웃" busy={leaving.busy} onPress={logOut} />
       <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/withdraw')} />
@@ -41,6 +44,7 @@ function Account() {
           <Button kind="soft" title="다시 시도" onPress={load} />
         </>
       ) : null}
+      {state?.vehicle ? <><HandsFree /><VoiceChoice /></> : null}
       {state?.application ? <ApplicationStatus {...state} onRefresh={load} /> : error ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
     </Screen>
   );

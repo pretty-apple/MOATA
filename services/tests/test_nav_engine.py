@@ -1,11 +1,12 @@
 import math
+import random
 import time
 
 import pytest
 
 from navigation import engine
 from navigation.engine import find_path
-from navigation.graph import load_graph
+from navigation.graph import SPEED_RATIO, load_graph
 
 LAT, LNG = 37.5, 127.0
 METERS_PER_DEGREE = 111_195
@@ -18,7 +19,7 @@ def at(east, north):
 
 @pytest.fixture
 def build(tmp_path):
-    def _build(nodes, ways, signals=""):
+    def _build(nodes, ways, signals="", restrictions=()):
         ids = {name: i for i, name in enumerate(nodes, 1)}
         xml = ["<osm>"]
         for name, (east, north) in nodes.items():
@@ -30,6 +31,17 @@ def build(tmp_path):
             tags = {"highway": "residential", **tags}
             tags = "".join(f'<tag k="{k}" v="{v}"/>' for k, v in tags.items())
             xml.append(f'<way id="{way_id}">{refs}{tags}</way>')
+        for number, (kind, start, via, end, *key) in enumerate(restrictions, 1):
+            members = [("way", "from", start), ("way", "to", end)]
+            members += ([("node", "via", ids[via])] if isinstance(via, str)
+                        else [("way", "via", way_id) for way_id in via])
+            members = "".join(f'<member type="{t}" role="{role}" ref="{ref}"/>'
+                              for t, role, ref in members)
+            rules = kind if isinstance(kind, dict) else {
+                key[0] if key else "restriction": kind}
+            rules = "".join(f'<tag k="{k}" v="{v}"/>' for k, v in rules.items())
+            xml.append(f'<relation id="{number}">{members}<tag k="type" v="restriction"/>'
+                       f'{rules}</relation>')
         path = tmp_path / "roads.osm"
         path.write_text("".join(xml) + "</osm>")
         return load_graph(str(path))
@@ -106,6 +118,15 @@ def test_heading_is_ignored_when_no_road_matches(build):
     graph = build(nodes, {1: ("abcda", {"oneway": "yes"})})
     path = find_path(graph, at(1000, 0), at(1200, 0), heading=270)
     assert path.meters == pytest.approx(200, abs=1)
+
+
+@pytest.mark.parametrize("gap, snapped", [(40, 40), (60, 0)])
+def test_heading_only_picks_roads_within_50m(build, gap, snapped):
+    nodes = {"a": (0, 0), "b": (1000, 0), "c": (1000, gap), "d": (0, gap)}
+    graph = build(nodes, {1: ("bad", {"oneway": "yes"}),
+                          2: ("dcb", {"oneway": "yes"})})
+    path = find_path(graph, at(500, 0), at(800, gap), heading=90)
+    assert path.points[0] == pytest.approx(at(500, snapped))
 
 
 def test_too_far_returns_none(build):
@@ -294,3 +315,239 @@ def test_deadline_applies_while_checking_one_way_ends(build):
     start = next(e.id for e in graph.edges if e.way_id == 5)
     with pytest.raises(TimeoutError):
         engine._connects_outside_main(graph, {start: 0.5}, {}, time.monotonic() - 1)
+
+
+CROSS = {"w": (-300, 0), "o": (0, 0), "e": (300, 0), "n": (0, 300), "s": (0, -2000),
+         "k": (300, 300)}
+CROSS_WAYS = {1: ("wo", {}), 2: ("on", {}), 3: ("oe", {}), 4: ("os", {}),
+              5: ("ekn", {})}
+
+
+def test_no_left_turn(build):
+    west, north = at(-100, 0), at(0, 200)
+    free = build(CROSS, CROSS_WAYS)
+    assert way_ids(free, find_path(free, west, north, 90)) == [1, 2]
+    graph = build(CROSS, CROSS_WAYS, restrictions=[("no_left_turn", 1, "o", 2)])
+    assert way_ids(graph, find_path(graph, west, north, 90)) == [1, 3, 5, 2]
+    assert way_ids(graph, find_path(graph, at(0, -100), north, 0)) == [4, 2]
+
+
+def test_only_straight_on(build):
+    graph = build(CROSS, CROSS_WAYS, restrictions=[("only_straight_on", 1, "o", 3)])
+    west = at(-100, 0)
+    assert way_ids(graph, find_path(graph, west, at(200, 0), 90)) == [1, 3]
+    assert way_ids(graph, find_path(graph, west, at(0, 200), 90)) == [1, 3, 5, 2]
+    south = find_path(graph, west, at(0, -200), 90)
+    assert way_ids(graph, south) == [1, 3, 5, 2, 4]
+
+
+def test_no_u_turn_does_not_block_going_straight(build):
+    ways = {1: ("woe", {}), 2: ("on", {}), 3: ("os", {})}
+    graph = build(CROSS, ways, restrictions=[("no_u_turn", 1, "o", 1)])
+    path = find_path(graph, at(-100, 0), at(200, 0), 90)
+    assert path.meters == pytest.approx(300, abs=1)
+
+
+VIA = {"w": (-300, 0), "a": (0, 0), "b": (100, 0), "e": (400, 0), "s": (0, -2000),
+       "n": (100, 300), "k": (400, 300), "t": (100, -2000)}
+VIA_WAYS = {1: ("wa", {}), 2: ("ab", {}), 3: ("be", {}), 4: ("sa", {}),
+            5: ("bn", {}), 6: ("ekn", {}), 7: ("bt", {})}
+
+
+@pytest.mark.parametrize("kind, to", [("no_left_turn", 5), ("only_straight_on", 3)])
+def test_restriction_across_roads(build, kind, to):
+    graph = build(VIA, VIA_WAYS, restrictions=[(kind, 1, [2], to)])
+    north = at(100, 200)
+    assert way_ids(graph, find_path(graph, at(-100, 0), north, 90)) == [1, 2, 3, 6, 5]
+    assert way_ids(graph, find_path(graph, at(0, -100), north, 0)) == [4, 2, 5]
+    assert way_ids(graph, find_path(graph, at(-100, 0), at(200, 0), 90)) == [1, 2, 3]
+
+
+def test_only_restriction_across_roads_blocks_leaving_early(build):
+    graph = build(VIA, VIA_WAYS, restrictions=[("only_straight_on", 1, [2], 3)])
+    south = at(0, -500)
+    assert way_ids(graph, find_path(graph, at(-100, 0), south, 90)) == [
+        1, 2, 3, 6, 5, 2, 4]
+    assert way_ids(graph, find_path(graph, at(50, 0), south, 270)) == [2, 4]
+
+
+@pytest.mark.parametrize("via", [{2: "amb"}, {2: "amc", 8: "cb"}])
+def test_only_restriction_blocks_leaving_via_early(build, via):
+    nodes = {**VIA, "m": (50, 0), "c": (75, 0), "x": (50, -2000)}
+    ways = VIA_WAYS | {way_id: (names, {}) for way_id, names in via.items()}
+    graph = build(nodes, ways | {9: ("mx", {})},
+                  restrictions=[("only_straight_on", 1, list(via), 3)])
+    side, north = at(50, -500), at(100, 200)
+    there = list(via)
+    assert way_ids(graph, find_path(graph, at(-100, 0), side, 90)) == [
+        1, *there, 3, 6, 5, *there[::-1], 9]
+    assert way_ids(graph, find_path(graph, at(50, -50), north, 0)) == [9, *there, 5]
+    assert way_ids(graph, find_path(graph, at(20, 0), side, 90)) == [2, 9]
+
+
+def turns_at_o(graph, start):
+    names = dict(enumerate(CROSS, 1))
+    into = next(e.id for e in graph.edges
+                if (names[e.start], names[e.end]) == (start, "o"))
+    return {names[graph.edges[i].end] for i in graph.next_edges[into]}
+
+
+def test_only_u_turn(build):
+    graph = build(CROSS, CROSS_WAYS, restrictions=[("only_u_turn", 1, "o", 1)])
+    assert turns_at_o(graph, "w") == {"w"}
+    assert turns_at_o(graph, "n") == {"w", "e", "s"}
+
+
+def test_restriction_order_does_not_matter(build):
+    rules = [("only_straight_on", 1, "o", 3), ("only_u_turn", 1, "o", 1)]
+    for restrictions in (rules, rules[::-1]):
+        assert turns_at_o(build(CROSS, CROSS_WAYS, restrictions=restrictions), "w") == set()
+
+
+def test_only_u_turn_does_not_go_straight_on_the_same_road(build):
+    ways = {1: ("woe", {}), 2: ("on", {}), 4: ("os", {}), 5: ("ekn", {})}
+    graph = build(CROSS, ways, restrictions=[("only_u_turn", 1, "o", 1)])
+    assert turns_at_o(graph, "w") == {"w"}
+
+
+def test_restriction_across_two_roads_split_by_a_side_street(build):
+    nodes = {**VIA, "m": (50, 0), "c": (75, 0), "x": (50, -2000)}
+    ways = VIA_WAYS | {2: ("amc", {}), 8: ("cb", {}), 9: ("mx", {})}
+    graph = build(nodes, ways, restrictions=[("no_left_turn", 1, [2, 8], 5)])
+    north = at(100, 200)
+    assert way_ids(graph, find_path(graph, at(-100, 0), north, 90)) == [
+        1, 2, 8, 3, 6, 5]
+    assert way_ids(graph, find_path(graph, at(50, -50), north, 0)) == [9, 2, 8, 5]
+
+
+def test_restriction_does_not_open_uturn(build):
+    nodes = {"w": (-300, 0), "a": (0, 0), "n": (0, 300)}
+    graph = build(nodes, {1: ("wa", {}), 2: ("an", {})},
+                  restrictions=[("no_left_turn", 1, "a", 2)])
+    corner = next(e.end for e in graph.edges if e.way_id == 1 and e.end != 1)
+    into = next(e.id for e in graph.edges if e.way_id == 1 and e.end == corner)
+    assert graph.next_edges[into] == []
+    first = find_path(graph, at(-250, 0), at(-100, 0), 90)
+    assert first.end.edge_id == into
+    assert find_path(graph, first.end, at(-200, 0)) is None
+
+
+def test_conditional_restriction_always_applies(build):
+    rule = ("no_left_turn @ (07:00-09:00)", 1, "o", 2, "restriction:conditional")
+    graph = build(CROSS, CROSS_WAYS, restrictions=[rule])
+    path = find_path(graph, at(-100, 0), at(0, 200), 90)
+    assert way_ids(graph, path) == [1, 3, 5, 2]
+
+
+def test_conditional_restriction_next_to_a_plain_one(build):
+    rules = {"restriction": "no_right_turn",
+             "restriction:conditional": "no_left_turn @ (07:00-09:00)"}
+    graph = build(CROSS, CROSS_WAYS, restrictions=[(rules, 1, "o", 2)])
+    path = find_path(graph, at(-100, 0), at(0, 200), 90)
+    assert way_ids(graph, path) == [1, 3, 5, 2]
+    rules["restriction"] = "only_straight_on"
+    rules["restriction:conditional"] = "no_straight_on @ (07:00-09:00)"
+    graph = build(CROSS, CROSS_WAYS, restrictions=[(rules, 1, "o", 3)])
+    assert turns_at_o(graph, "w") == set()
+
+
+def test_restriction_to_missing_road_is_skipped(build):
+    graph = build(CROSS, CROSS_WAYS, restrictions=[("only_straight_on", 1, "o", 99)])
+    path = find_path(graph, at(-100, 0), at(0, 200), 90)
+    assert way_ids(graph, path) == [1, 2]
+
+
+@pytest.mark.parametrize("limit, kmh", [("200", 30), ("110", 110), ("0", 30)])
+def test_bad_maxspeed(build, limit, kmh):
+    graph = build(BLOCK, block(maxspeed=limit))
+    edge = next(e for e in graph.edges if e.way_id == 1)
+    assert edge.meters / edge.seconds == pytest.approx(kmh * SPEED_RATIO / 3.6)
+
+
+def town(build):
+    nodes = {f"{c}{r}": (c * 150, r * 150) for c in range(4) for r in range(4)}
+    nodes |= {"d1": (300, 320), "d2": (450, 320), "z": (225, 225)}
+    names = {name: chr(0x100 + i) for i, name in enumerate(nodes)}
+    pick = random.Random(7)
+    ways = {}
+    for c in range(4):
+        for r in range(4):
+            for c2, r2 in ((c + 1, r), (c, r + 1)):
+                if c2 < 4 and r2 < 4:
+                    tags = pick.choice([{}, {}, {"highway": "service"},
+                                        {"highway": "primary"}, {"oneway": "yes"}])
+                    ends = names[f"{c}{r}"] + names[f"{c2}{r2}"]
+                    ways[len(ways) + 1] = (ends, tags)
+    big = {"highway": "primary", "oneway": "yes"}
+    ways[100] = (names["32"] + names["22"], big)
+    ways[101] = (names["d1"] + names["d2"], big)
+    ways[102] = (names["22"] + names["d1"], {})
+    ways[103] = (names["32"] + names["d2"], {})
+    ways[104] = (names["22"] + names["z"], {"highway": "service"})
+    rules = [("no_left_turn", 5, names["11"], 7), ("no_u_turn", 100, [102], 101)]
+    return build({names[n]: p for n, p in nodes.items()}, ways, restrictions=rules)
+
+
+def test_astar_matches_dijkstra(build):
+    graph = town(build)
+    assert graph.turn_states and graph.uturns
+    spots = [at(x, y) for x, y in [(75, 20), (225, 225), (375, 310), (700, 700),
+                                   (20, 400), (375, 290), (-90, -120), (600, 75)]]
+    middles = [engine.cut(edge, 0.5, 1)[0] for edge in graph.edges]
+    pairs = [(a, b) for a in middles for b in middles]
+    pairs += [(a, b) for a in spots for b in spots + middles]
+    for origin, destination in pairs:
+        fast = find_path(graph, origin, destination)
+        plain = find_path(graph, origin, destination, use_astar=False)
+        assert (fast is None) == (plain is None)
+        if fast:
+            assert fast.seconds == pytest.approx(plain.seconds, abs=1e-6)
+
+
+def test_continues_from_waypoint(build):
+    graph = build({"w": (0, 0), "e": (1000, 0)}, {1: ("we", {})})
+    first = find_path(graph, at(300, 0), at(500, 0))
+    ahead = find_path(graph, first.end, at(800, 0))
+    assert ahead.meters == pytest.approx(300, abs=1)
+    assert ahead.points[0] == pytest.approx(first.points[-1])
+    behind = find_path(graph, first.end, at(400, 0))
+    assert behind.meters == pytest.approx(500 + 600, abs=1)
+    same = find_path(graph, first.end, at(500, 0))
+    assert same.meters == pytest.approx(0, abs=.01)
+
+
+STUB = {"w": (-300, 0), "a": (0, 0), "e": (300, 0), "m": (0, 110), "s": (0, 130),
+        "x": (40, 110)}
+
+
+@pytest.mark.parametrize("highway, side, to, meters, turned", [
+    ("service", {}, (200, 0), 300, True),
+    ("service", {4: ("mx", {"highway": "service"})}, (200, 0), 300, True),
+    ("service", {}, (0, 50), 50, True),
+    ("service", {}, (0, 120), 20, False),
+    ("residential", {}, (200, 0), 360, False),
+])
+def test_turns_at_stop_before_dead_end(build, highway, side, to, meters, turned):
+    graph = build(STUB, {1: ("wa", {}), 2: ("ae", {}),
+                         3: ("ams", {"highway": highway})} | side)
+    first = find_path(graph, at(-200, 0), at(0, 100), 90)
+    path = find_path(graph, first.end, at(*to))
+    assert path.meters == pytest.approx(meters, abs=1)
+    assert path.points[0] == first.points[-1]
+    assert path.turns_at_start is turned
+    seconds = find_path(graph, first.end, at(*to), use_astar=False).seconds
+    assert path.seconds == pytest.approx(seconds)
+
+
+def test_waypoint_does_not_reset_restriction(build):
+    graph = build(VIA, VIA_WAYS, restrictions=[("no_left_turn", 1, [2], 5)])
+    first = find_path(graph, at(-100, 0), at(50, 0), 90)
+    path = find_path(graph, first.end, at(100, 200))
+    assert way_ids(graph, path) == [2, 3, 6, 5]
+
+
+def test_waypoint_does_not_reset_uturn_penalty(build):
+    back = {"highway": "primary", "name": "큰길", "oneway": "yes"}
+    graph = build(DIVIDED, divided() | {2: ("xpby", back), 6: AROUND})
+    first = find_path(graph, at(-100, 0), at(0, 10))
+    assert way_ids(graph, find_path(graph, first.end, at(-100, 20))) == [3, 6, 2]

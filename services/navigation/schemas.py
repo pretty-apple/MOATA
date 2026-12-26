@@ -1,0 +1,80 @@
+from typing import Annotated, Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+Status = Literal["OK", "NO_ROUTE", "TIMEOUT", "ERROR"]
+Heading = Annotated[int, Field(ge=0, le=360)]
+
+
+class Coordinate(BaseModel):
+    lat: Annotated[float, Field(ge=-90, le=90)]
+    lng: Annotated[float, Field(ge=-180, le=180)]
+
+
+class RoutePoint(Coordinate):
+    point_id: str
+    heading_degrees: Heading | None = None
+
+
+class RouteIn(BaseModel):
+    depart_at: AwareDatetime
+    origin: RoutePoint
+    waypoints: list[RoutePoint] = []
+    destination: RoutePoint
+
+
+class Leg(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: str = Field(alias="from")
+    to: str
+    distance_meters: int
+    duration_seconds: int
+
+
+class Maneuver(Coordinate):
+    type: Literal["turn", "fork", "arrive"]
+    modifier: Literal["left", "right", "uturn"] | None = None
+    name: str
+    along_meters: int
+    point_id: str | None = None
+
+
+class RouteOut(BaseModel):
+    status: Status
+    distance_meters: int | None = None
+    duration_seconds: int | None = None
+    legs: list[Leg] = []
+    polyline: list[Coordinate] = []
+    maneuvers: list[Maneuver] = []
+
+
+class Pickup(Coordinate):
+    pickup_point_id: str
+
+
+class Candidate(Coordinate):
+    driver_id: str
+    vehicle_id: str
+    recorded_at: AwareDatetime
+    heading_degrees: Heading | None = None
+
+
+class PickupEtasIn(BaseModel):
+    depart_at: AwareDatetime
+    pickup: Pickup
+    candidates: Annotated[list[Candidate], Field(min_length=1, max_length=30)]
+
+
+class PickupEta(BaseModel):
+    driver_id: str
+    vehicle_id: str
+    pickup_point_id: str
+    status: Status
+    distance_meters: int | None = None
+    duration_seconds: int | None = None
+    eta: str | None = None
+
+
+class PickupEtasOut(BaseModel):
+    results: list[PickupEta]

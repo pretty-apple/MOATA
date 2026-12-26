@@ -26,6 +26,7 @@ resource "kubectl_manifest" "config" {
       KAKAO_APP_ID     = var.kakao_app_id
       DOCUMENTS_BUCKET = local.env.documents_bucket
       OSRM_HOST        = var.osrm_host
+      VOICE_MODEL_ID   = local.voice_profile
     }
   })
   depends_on = [kubectl_manifest.namespace]

@@ -73,14 +73,17 @@ def test_can_run_again(api, demo):
     assert tool.create(api.conn)["login_id"] != demo["login_id"]
 
 
-def test_fake_call_ends_by_itself(api, demo, monkeypatch):
-    from boarding import contacts
-    monkeypatch.setattr(contacts, "FAKE_CALL", True)
+def test_fake_question_ends_when_driver_answers(api, demo, monkeypatch):
+    from boarding import voice
+    monkeypatch.setattr(voice, "FAKE", True)
     path = f"/customer/calls/{demo['call_id']}/contact-requests"
     sent = api("POST", path, demo["passenger_token"], 202, json=ASK, headers=key())
     assert (sent["status"], sent["result"]) == ("CONNECTING", None)
     api("POST", path, demo["passenger_token"], 409, "CONTACT_IN_PROGRESS", json=ASK, headers=key())
-    api.sql("update contact_attempts set approved_at = approved_at - interval '10 seconds' where request_id = %s", sent["request_id"])
-    done = api("GET", f"/customer/contact-requests/{sent['request_id']}", demo["passenger_token"])
-    assert (done["status"], done["result"]["is_wait_accepted"]) == ("COMPLETED", True) and "가짜" in done["result"]["summary"]
+    answers = f"/driver/contact-requests/{sent['request_id']}/answers"
+    for turn, seconds, status in ((1, 0.5, "IN_CALL"), (2, 2, "COMPLETED")):
+        api("POST", answers, demo["driver_token"], data={"turn": turn, "sample_rate": 16000}, files={"audio": ("a.pcm", bytes(int(32000 * seconds)))})
+        seen = api("GET", f"/customer/contact-requests/{sent['request_id']}", demo["passenger_token"])
+        assert seen["status"] == status
+    assert "가짜" in seen["result"]["summary"]
     api("POST", path, demo["passenger_token"], 202, json=ASK, headers=key())

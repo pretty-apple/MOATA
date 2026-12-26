@@ -177,6 +177,23 @@ run "objects" {
   }
 }
 
+run "voice" {
+  command = apply
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.api_voice.policy).Statement[0].Action == "transcribe:StartStreamTranscription" &&
+      jsondecode(aws_iam_role_policy.api_voice.policy).Statement[1].Action == "polly:SynthesizeSpeech" &&
+      jsondecode(aws_iam_role_policy.api_voice.policy).Statement[2].Action == "bedrock:InvokeModel" &&
+      length(jsondecode(aws_iam_role_policy.api_voice.policy).Statement) == 3 &&
+      length(jsondecode(aws_iam_role_policy.api_voice.policy).Statement[2].Resource) == 7 &&
+      alltrue([for arn in jsondecode(aws_iam_role_policy.api_voice.policy).Statement[2].Resource : endswith(arn, "amazon.nova-lite-v1:0")]) &&
+      yamldecode(kubectl_manifest.config.yaml_body).data.VOICE_MODEL_ID == "apac.amazon.nova-lite-v1:0"
+    )
+    error_message = "api는 음성과 글을 서로 바꾸는 일과 Nova Lite 한 모델만 부른다"
+  }
+}
+
 run "documents" {
   command = apply
 
@@ -216,8 +233,8 @@ run "rbac" {
   command = apply
 
   assert {
-    condition     = anytrue([for r in yamldecode(kubectl_manifest.team_role["loadtest"].yaml_body).rules : contains(r.apiGroups, "k6.io") && contains(r.resources, "testruns") && toset(r.verbs) == toset(["create", "delete", "get", "list", "watch"])])
-    error_message = "팀은 loadtest에서 k6 TestRun을 만들고 지운다"
+    condition     = keys(kubectl_manifest.team_role) == ["monitoring"] && keys(kubectl_manifest.team_binding) == ["monitoring"]
+    error_message = "팀은 loadtest 권한이 없다"
   }
   assert {
     condition     = anytrue([for r in yamldecode(kubectl_manifest.team_role["monitoring"].yaml_body).rules : contains(r.resources, "pods/portforward") && contains(r.verbs, "create")])
@@ -264,6 +281,15 @@ run "observability" {
   assert {
     condition     = strcontains(join("", helm_release.monitoring.values), "CriticalAddonsOnly")
     error_message = "관측 도구도 시스템 노드에"
+  }
+  assert {
+    condition = (
+      yamldecode(helm_release.monitoring.values[0]).grafana["grafana.ini"]["auth.anonymous"].enabled == true &&
+      yamldecode(helm_release.monitoring.values[0]).grafana["grafana.ini"]["auth.anonymous"].org_role == "Viewer" &&
+      !can(yamldecode(helm_release.monitoring.values[0]).grafana.ingress) &&
+      !can(yamldecode(helm_release.monitoring.values[0]).grafana.service)
+    )
+    error_message = "Grafana는 로그인 없이 보기만 되고, 클러스터 밖으로 열지 않는다"
   }
   assert {
     condition     = yamldecode(kubectl_manifest.dashboard.yaml_body).metadata.labels.grafana_dashboard == "1" && yamldecode(kubectl_manifest.dashboard.yaml_body).data["loadtest.json"] == file("dashboards/loadtest.json")

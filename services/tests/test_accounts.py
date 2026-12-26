@@ -411,9 +411,9 @@ def kakao(monkeypatch):
     return state
 
 
-def kakao_login(api, status=200, failure=None, **kw):
-    start = api("GET", "/customer/auth/kakao/start")
-    return api("GET", "/customer/auth/kakao/callback", None, status, failure, params={"code": "c", "state": start["state"], **kw})
+def kakao_login(api, status=200, failure=None, app="customer", **kw):
+    start = api("GET", f"/{app}/auth/kakao/start")
+    return api("GET", f"/{app}/auth/kakao/callback", None, status, failure, params={"code": "c", "state": start["state"], **kw})
 
 
 def test_kakao_start(api, kakao):
@@ -512,7 +512,7 @@ def test_kakao_signup_retry_and_race(api, redis_, kakao):
     first = api("POST", "/customer/accounts", None, 201, json=body, headers=h)
     assert api("POST", "/customer/accounts", None, 201, json=body, headers=h)["member_id"] == first["member_id"]
     api("POST", "/customer/accounts", None, 409, "PHONE_ALREADY_REGISTERED", json=body, headers=key())
-    redis_.delete(f"kakao:ticket:{body['kakao_ticket']}")
+    redis_.delete(f"kakao:customer:ticket:{body['kakao_ticket']}")
     api("POST", "/customer/accounts", None, 400, "INVALID_REQUEST", json=body, headers=h)
     kakao["user"] = {"id": int(new_phone())}
     tickets = [kakao_login(api)["kakao_ticket"] for _ in range(2)]
@@ -550,8 +550,83 @@ def redis_ticket(api, kakao_id):
 
     import redis
     ticket = f"kt_{uuid.uuid4().hex}"
-    redis.from_url(os.environ["REDIS_URL"]).set(f"kakao:ticket:{ticket}", str(kakao_id), ex=60)
+    redis.from_url(os.environ["REDIS_URL"]).set(f"kakao:customer:ticket:{ticket}", str(kakao_id), ex=60)
     return ticket
+
+
+def kakao_driver(ticket, **kw):
+    return {"name": "김도현", "terms": TERMS[:2], "kakao_ticket": ticket, **kw}
+
+
+def kakao_driver_user(kakao, phone=None):
+    account = {"name": "김도현"} | ({"phone_number": f"+82 10-{phone[3:7]}-{phone[7:]}"} if phone else {})
+    kakao["user"] = {"id": uuid.uuid4().int % 10**15, "kakao_account": account}
+
+
+def test_driver_kakao_signup(api, kakao):
+    phone, h, path = new_phone(), key(), "/driver/accounts"
+    kakao_driver_user(kakao, phone)
+    data = kakao_login(api, app="driver")
+    assert (data["result"], data["session"], data["prefill"]) == ("SIGNUP_REQUIRED", None, {"name": "김도현", "phone": phone})
+    body = kakao_driver(data["kakao_ticket"])
+    api("POST", path, None, 400, "REQUIRED_TERMS_NOT_AGREED", json={**body, "terms": TERMS[:1]}, headers=key())
+    api("POST", path, None, 400, "INVALID_REQUEST", json={**body, "password": PW, "password_confirm": PW}, headers=key())
+    me = api("POST", path, None, 201, json=body, headers=h)
+    assert me["approval_status"] == "PENDING"
+    assert api("POST", path, None, 201, json=body, headers=h)["driver_id"] == me["driver_id"]
+    api("POST", path, None, 409, "PHONE_ALREADY_REGISTERED", json=body, headers=key())
+    assert api.sql("select phone, password_hash from drivers where driver_id = %s", me["driver_id"]) == [(phone, None)]
+    again = kakao_login(api, app="driver")
+    assert (again["result"], again["session"]["driver_id"], again["session"]["approval_status"]) == ("LOGGED_IN", me["driver_id"], "PENDING")
+    api("POST", "/driver/auth/sessions", None, 401, "INVALID_CREDENTIALS", json={"phone": phone, "password": PW})
+    api.sql("update drivers set status = 'SUSPENDED' where driver_id = %s", me["driver_id"])
+    kakao_login(api, 403, "DRIVER_SUSPENDED", app="driver")
+
+
+def test_driver_kakao_signup_without_phone(api, kakao):
+    kakao_driver_user(kakao)
+    ticket, phone = kakao_login(api, app="driver")["kakao_ticket"], new_phone()
+    path, body = "/driver/accounts", kakao_driver(ticket)
+    api("POST", path, None, 400, "INVALID_PHONE_PROOF", json=body, headers=key())
+    api("POST", path, None, 400, "INVALID_PHONE_PROOF", json={**body, "phone": phone, "proof": "pf_none"}, headers=key())
+    me = api("POST", path, None, 201, json={**body, "phone": phone, "proof": ready_proof(phone)}, headers=key())
+    assert api.sql("select phone from drivers where driver_id = %s", me["driver_id"]) == [(phone,)]
+
+
+def test_driver_kakao_link(api, kakao, join_driver):
+    me, other = join_driver(), join_driver()
+    kakao_driver_user(kakao, me["phone"])
+    data = kakao_login(api, app="driver")
+    assert data["result"] == "LINK_REQUIRED"
+    api("POST", "/driver/accounts", None, 409, "PHONE_ALREADY_REGISTERED", json=kakao_driver(data["kakao_ticket"]), headers=key())
+
+    def link(who, ticket, status=200, error=None, agreed=True):
+        return api("POST", "/driver/auth/social-links", who["access_token"], status, error, json={"kakao_ticket": ticket, "is_agreed": agreed})
+    link(me, data["kakao_ticket"], 400, "LINK_CONSENT_REQUIRED", agreed=False)
+    assert link(me, data["kakao_ticket"])["provider"] == "KAKAO"
+    link(me, data["kakao_ticket"])
+    link(other, data["kakao_ticket"], 409, "SOCIAL_ACCOUNT_ALREADY_LINKED")
+    assert kakao_login(api, app="driver")["session"]["driver_id"] == me["driver_id"]
+    kakao_driver_user(kakao)
+    link(me, kakao_login(api, app="driver")["kakao_ticket"], 409, "SOCIAL_ACCOUNT_ALREADY_LINKED")
+
+
+def test_driver_kakao_after_withdrawal(api, kakao):
+    kakao_driver_user(kakao, new_phone())
+    me = api("POST", "/driver/accounts", None, 201, json=kakao_driver(kakao_login(api, app="driver")["kakao_ticket"]), headers=key())
+    api("POST", "/driver/accounts/me/withdrawals", me["access_token"], json={"is_confirmed": True})
+    data = kakao_login(api, app="driver")
+    assert data["result"] == "SIGNUP_REQUIRED"
+    assert api("POST", "/driver/accounts", None, 201, json=kakao_driver(data["kakao_ticket"]), headers=key())["driver_id"] != me["driver_id"]
+
+
+def test_kakao_apps_are_separate(api, kakao, join_driver):
+    kakao_driver_user(kakao, new_phone())
+    start = api("GET", "/customer/auth/kakao/start")
+    api("GET", "/driver/auth/kakao/callback", None, 401, "INVALID_OAUTH_STATE", params={"code": "c", "state": start["state"]})
+    ticket = kakao_login(api)["kakao_ticket"]
+    api("POST", "/driver/accounts", None, 400, "INVALID_REQUEST", json=kakao_driver(ticket), headers=key())
+    api("POST", "/driver/auth/social-links", join_driver()["access_token"], 400, "INVALID_REQUEST", json={"kakao_ticket": ticket, "is_agreed": True})
 
 
 def test_driver(api, join_driver):

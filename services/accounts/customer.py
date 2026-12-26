@@ -94,7 +94,7 @@ async def sign_up(body: CustomerSignup, key: UUID, request_hash: str) -> dict:
     async def work():
         nonlocal created
         if body.kakao_ticket:
-            kakao_id, number = await kakao.read_ticket(body.kakao_ticket)
+            kakao_id, number = await kakao.read_ticket("customer", body.kakao_ticket)
         else:
             verification_id, number = await phone.check_proof(body.proof, body.phone, "SIGNUP", None), body.phone
         cur = await conn.execute(
@@ -125,7 +125,7 @@ async def sign_up(body: CustomerSignup, key: UUID, request_hash: str) -> dict:
             await phone.drop_proof(body.proof)
     else:
         if body.kakao_ticket:
-            await kakao.read_ticket(body.kakao_ticket)
+            await kakao.read_ticket("customer", body.kakao_ticket)
         elif not await check_password(body.password, row[0]):
             raise _wrong_login()
         _check_active(row[1])
@@ -274,7 +274,7 @@ async def withdraw(member_id: str, body: Withdrawal) -> dict:
 
 
 async def kakao_callback(code: str | None, state: str, error: str | None) -> dict:
-    kakao_id, prefill = await kakao.read_user(code, state, error)
+    kakao_id, prefill = await kakao.read_user("customer", code, state, error)
     async with db.connection() as conn:
         row = await (await conn.execute(
             "select m.member_id, m.status from social_accounts s join members m using (member_id)"
@@ -285,13 +285,13 @@ async def kakao_callback(code: str | None, state: str, error: str | None) -> dic
             return {"result": "LOGGED_IN", "session": session, "kakao_ticket": None, "prefill": None}
         cur = await conn.execute("select 1 from members where phone = %s and status <> 'WITHDRAWN'", (prefill["phone"],))
         result = "LINK_REQUIRED" if await cur.fetchone() else "SIGNUP_REQUIRED"
-    return {"result": result, "session": None, "kakao_ticket": await kakao.new_ticket(kakao_id, prefill["phone"]), "prefill": prefill}
+    return {"result": result, "session": None, "kakao_ticket": await kakao.new_ticket("customer", kakao_id, prefill["phone"]), "prefill": prefill}
 
 
 async def link_kakao(member_id: str, body: SocialLink) -> dict:
     if not body.is_agreed:
         raise ApiError(400, "LINK_CONSENT_REQUIRED", "연결 동의가 필요합니다.")
-    kakao_id, _ = await kakao.read_ticket(body.kakao_ticket)
+    kakao_id, _ = await kakao.read_ticket("customer", body.kakao_ticket)
     async with db.connection() as conn, conn.transaction():
         await lock_member(conn, member_id)
         await conn.execute("insert into social_accounts (member_id, provider, provider_user_id) values (%s, 'KAKAO', %s) on conflict do nothing",

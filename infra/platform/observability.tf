@@ -119,6 +119,7 @@ resource "helm_release" "monitoring" {
       tolerations    = local.system_tolerations
       nodeSelector   = local.system_node_selector
       serviceAccount = { name = "grafana" }
+      "grafana.ini"  = { "auth.anonymous" = { enabled = true, org_role = "Viewer" } }
       # 관리자 비밀번호는 차트가 무작위로 만든다: kubectl -n monitoring get secret kube-prometheus-stack-grafana
       additionalDataSources = [{
         name     = "CloudWatch"

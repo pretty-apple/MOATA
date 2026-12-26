@@ -1,18 +1,22 @@
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from contextlib import suppress
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
 from boarding import contacts, guide, passengers, shares
 from boarding.current import invalid
-from boarding.schemas import AnswerIn, BoardingIn, ContactIn, GuideQuery, LocationIn, MessageIn, NoShowIn, SafeNumberIn
-from core.auth import Customer, Driver
-from core.http import ok, text
+from boarding.schemas import AnswerIn, BoardingIn, ContactIn, GuideQuery, LiveIn, LocationIn, MessageIn, NoShowIn, SafeNumberIn
+from core.auth import Customer, Driver, check_session, read_token
+from core.http import ApiError, ok, text
 from core.idempotency import IdempotencyKey, fingerprint
 
 router = APIRouter(prefix="/api/v1")
-AUDIO_SECONDS, FORM_BYTES = 15, 4096
+AUDIO_SECONDS, FORM_BYTES, START_SECONDS = 15, 4096, 5
 
 
 @router.post("/customer/calls/{call_id}/contact-requests", status_code=202)
@@ -79,6 +83,47 @@ async def answer_question(request: Request, user: Driver, request_id: str):
         raise invalid()
     return ok(request, await contacts.answer(user, request_id, body.turn, body.choice, audio, body.sample_rate or 0),
               "승객 질문에 답하기를 완료했습니다.")
+
+
+async def _pieces(ws: WebSocket, limit: int) -> AsyncIterator[bytes]:
+    size = 0
+    while True:
+        message = await ws.receive()
+        if message["type"] == "websocket.disconnect":
+            raise WebSocketDisconnect(message.get("code", 1005))
+        if message.get("text") is not None:
+            if not size or json.loads(message["text"]) != {"type": "end"}:
+                raise invalid()
+            return
+        piece = message["bytes"]
+        size += len(piece)
+        if not piece or len(piece) % 2 or size > limit:
+            raise invalid()
+        yield piece
+
+
+@router.websocket("/driver/contact-requests/{request_id}/voice")
+async def answer_live(ws: WebSocket, request_id: str):
+    await ws.accept()
+    try:
+        async with asyncio.timeout(START_SECONDS):
+            start = LiveIn.model_validate(await ws.receive_json()).data
+        claims = read_token("driver", start.access_token)
+        await check_session("driver", claims["sub"], claims["sid"])
+    except WebSocketDisconnect:
+        return
+    except TimeoutError:
+        return await ws.close(code=4408)
+    except (ApiError, KeyError, ValueError):
+        return await ws.close(code=4401)
+    try:
+        pieces = _pieces(ws, AUDIO_SECONDS * start.sample_rate * 2)
+        reply = {"type": "answer", "data": await contacts.answer_live(claims["sub"], request_id, start.turn, pieces, start.sample_rate)}
+    except ApiError as e:
+        reply = {"type": "error", "data": {"code": e.error, "message": e.message}}
+    with suppress(WebSocketDisconnect, RuntimeError):
+        await ws.send_json(reply)
+        await ws.close()
 
 
 @router.post("/driver/calls/{call_id}/safe-number-calls", status_code=201)

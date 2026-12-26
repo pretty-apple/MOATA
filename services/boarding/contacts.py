@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID
 
@@ -16,6 +17,7 @@ from core.outbox import add_event
 from core.redis import forget, r
 
 ANSWER_SECONDS, AI_SECONDS, LATE_SECONDS = 120, 25, 30
+TALK_SECONDS = 30
 HERE = {"AT_PICKUP": ("기사님이 승차 지점에 있다고 했어요.", None), "ON_THE_WAY": ("기사님이 가는 중이라고 했어요.", None)}
 CHOICES = {
     "ASK_TO_WAIT": {"WAIT": ("기사님이 기다리겠다고 했어요.", True), "CANNOT_WAIT": ("기사님이 기다리기 어렵다고 했어요.", False)},
@@ -143,10 +145,12 @@ async def _request_contact(conn: AsyncConnection, member_id: str, call_id: str, 
         " from contact_attempts where session_id = %(session)s returning request_id",
         {"session": session[0], "purpose": body.purpose, "message": body.message, "lat": place and place.lat, "lng": place and place.lng,
          "note": place and place.description, "status": "CONNECTING" if voice.is_on() else "FAILED"})).fetchone())[0]
+    if voice.is_on():
+        await add_event(conn, "contact.updated", "SHIFT", trip.shift_id, {"call_id": call_id, "request_id": request_id})
     return await _read(conn, member_id, request_id)
 
 
-ASKED = ("select a.request_id, a.purpose, a.message, a.status, a.follow_up_question, p.call_id, t.trip_party_id,"
+ASKED = ("select a.request_id, a.purpose, a.message, a.status, a.follow_up_question, a.session_id, a.attempt_no, p.call_id, t.trip_party_id,"
          " case when a.status = 'IN_CALL' then 2 else 1 end as turn, a.status in ('CONNECTING', 'IN_CALL') as is_open,"
          f" coalesce(a.sent_at, a.approved_at) + interval '{ANSWER_SECONDS} seconds' as expires_at,"
          f" coalesce(a.sent_at, a.approved_at) + interval '{ANSWER_SECONDS} seconds' <= clock_timestamp() as is_late"
@@ -177,41 +181,70 @@ async def _question(conn: AsyncConnection, driver_id: str, request_id: str, turn
     return question
 
 
-async def answer(driver_id: str, request_id: str, turn: int, choice: str | None, audio: bytes | None, sample_rate: int) -> dict:
-    key = f"voice:{request_id}:{driver_id}"
-    if not await r.set(key, 1, nx=True, ex=40):
+async def _earlier(conn: AsyncConnection, question: Any) -> list[dict]:
+    rows = await (await conn.execute(
+        "select message, result from contact_attempts where session_id = %s and attempt_no < %s and status = 'COMPLETED'"
+        " order by attempt_no desc limit 3", (question.session_id, question.attempt_no))).fetchall()
+    return [{"승객": message, "기사": result} for message, result in reversed(rows)]
+
+
+async def answer_live(driver_id: str, request_id: str, turn: int, pieces: AsyncIterator[bytes], sample_rate: int) -> dict:
+    key = f"voice:live:{driver_id}"
+    if not await r.set(key, 1, nx=True, ex=TALK_SECONDS + 10):
         raise ApiError(409, "ANSWER_IN_PROGRESS", "앞에 보낸 답을 처리하고 있습니다.")
     try:
         async with db.connection() as conn:
             question = await _question(conn, driver_id, request_id, turn)
         if question.is_late:
             raise _contact_ended()
-        if audio is not None:
+        async with asyncio.timeout(TALK_SECONDS):
+            heard = await voice.hear(pieces, sample_rate)
+    except TimeoutError:
+        raise voice.Unavailable() from None
+    finally:
+        await forget(key)
+    return await answer(driver_id, request_id, turn, heard=heard)
+
+
+async def answer(driver_id: str, request_id: str, turn: int, choice: str | None = None, audio: bytes | None = None,
+                 sample_rate: int = 0, heard: str | None = None) -> dict:
+    key = f"voice:{request_id}:{driver_id}"
+    if not await r.set(key, 1, nx=True, ex=40):
+        raise ApiError(409, "ANSWER_IN_PROGRESS", "앞에 보낸 답을 처리하고 있습니다.")
+    try:
+        async with db.connection() as conn:
+            question = await _question(conn, driver_id, request_id, turn)
+            before = await _earlier(conn, question)
+        if question.is_late:
+            raise _contact_ended()
+        if choice is None:
             try:
                 async with asyncio.timeout(AI_SECONDS):
-                    heard = await voice.understand(audio, sample_rate, question.purpose, question.message, question.follow_up_question)
+                    if audio is not None:
+                        heard = await voice.hear(voice.cut(audio, sample_rate), sample_rate)
+                    said = await voice.summarize(heard, question.purpose, question.message, question.follow_up_question, before)
             except TimeoutError:
                 raise voice.Unavailable() from None
         elif choice in CHOICES[question.purpose]:
             summary, is_wait_accepted = CHOICES[question.purpose][choice]
-            heard = voice.Answer(is_clear=True, summary=summary, is_wait_accepted=is_wait_accepted)
+            said = voice.Answer(is_clear=True, summary=summary, is_wait_accepted=is_wait_accepted)
         else:
             raise invalid()
         async with db.connection() as conn:
             await lock(conn, question.call_id)
             await _question(conn, driver_id, request_id, turn)
-            return await _save_answer(conn, request_id, turn, heard)
+            return await _save_answer(conn, question.call_id, request_id, turn, said)
     finally:
         await forget(key)
 
 
-async def _save_answer(conn: AsyncConnection, request_id: str, turn: int, heard: voice.Answer) -> dict:
-    status, summary, is_wait_accepted, follow_up = "COMPLETED", heard.summary, heard.is_wait_accepted, None
-    if any(has_contact(said) for said in (heard.heard, heard.summary, heard.follow_up_question)):
+async def _save_answer(conn: AsyncConnection, call_id: str, request_id: str, turn: int, said: voice.Answer) -> dict:
+    status, summary, is_wait_accepted, follow_up = "COMPLETED", said.summary, said.is_wait_accepted, None
+    if any(has_contact(words) for words in (said.heard, said.summary, said.follow_up_question)):
         summary, is_wait_accepted = "연락처가 들어 있어 전하지 못했어요.", None
-    elif not heard.is_clear or not summary:
+    elif not said.is_clear or not summary:
         if turn == 1:
-            status, summary, follow_up = "IN_CALL", None, heard.follow_up_question or "조금 더 자세히 말씀해 주시겠어요?"
+            status, summary, follow_up = "IN_CALL", None, said.follow_up_question or "조금 더 자세히 말씀해 주시겠어요?"
         else:
             summary = "기사님의 답을 정확히 알아듣지 못했어요."
         is_wait_accepted = None
@@ -223,4 +256,5 @@ async def _save_answer(conn: AsyncConnection, request_id: str, turn: int, heard:
         {"status": status, "summary": summary, "accepted": is_wait_accepted, "follow_up": follow_up, "id": request_id})
     if not saved.rowcount:
         raise _contact_ended()
+    await add_event(conn, "contact.updated", "CALL", call_id, {"call_id": call_id, "request_id": request_id})
     return {"request_id": request_id, "status": status, "summary": summary, "follow_up_question": follow_up}

@@ -3,13 +3,14 @@ import { useEffect, useMemo, useReducer, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import type { Directions, Trip } from './api';
+import { loadRoute, type Directions, type Trip } from './api';
 import { useGps } from './gps';
 import { carAt, distanceText, hasArrived, instructionText, legEnd, nextManeuver, type Maneuver } from './guide';
 import { NavigationMap } from './map';
 import { OVERVIEW_HEIGHT, SHEET_OVERLAP } from './map-props';
 import { Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, TabBar, Tip, TopBar } from './parts';
-import { arrivalTime, startTrip, tripLine, tripReducer } from './trip';
+import { createRerouter } from './reroute';
+import { arrivalTime, SEARCHING, startTrip, tripLine, tripReducer } from './trip';
 import { useForeground, useVoice } from './voice';
 
 const KOREA_MS = 9 * 3600_000;
@@ -29,7 +30,7 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
   const [wide, setWide] = useState(false);
   const [speed, setSpeed] = useState<number | null>(null);
   const [, refreshClock] = useReducer((count: number) => count + 1, 0);
-  const { route, stage, guide, position, confirmedAt, say, stray } = state;
+  const { route, stage, guide, position, confirmedAt, say, stray, searching } = state;
   const foreground = useForeground();
   useVoice(say, foreground);
   const { stops, pickup } = trip;
@@ -39,6 +40,12 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
   const gps = useGps(guiding && !finished && foreground && speed === null, (position) => dispatch({ type: 'move', position, now: Date.now() }));
 
   useEffect(() => dispatch({ type: 'restart' }), [speed === null, foreground]);
+
+  const [rerouter] = useState(() => createRerouter<Directions>({
+    request: ({ stage, position }) => loadRoute(trip, stage, position!), dispatch,
+  }));
+  useEffect(() => rerouter.update(state, speed === null), [state, speed === null]);
+  useEffect(() => () => rerouter.stop(), []);
 
   useEffect(() => {
     if (!speed || finished || !foreground) return;
@@ -91,10 +98,10 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
         <NavigationMap line={line} stops={pins} car={car} follow={guiding && wide} moveMs={speed ? 1000 / speed : 1000} />
         {guiding && next && (wide || !arrived) ? (
           <View accessibilityLiveRegion="polite" style={styles.banner}>
-            <Text accessible={false} style={styles.symbol}>{symbol(next.maneuver)}</Text>
+            <Text accessible={false} style={styles.symbol}>{searching ? '↻' : symbol(next.maneuver)}</Text>
             <View style={styles.fill}>
-              <Text style={styles.instruction}>{arrived ? `${place}에 도착했어요` : instructionText(next.maneuver, next.metersLeft)}</Text>
-              {next.maneuver.type !== 'arrive' && next.maneuver.name ? <Text style={styles.road}>{next.maneuver.name}</Text> : null}
+              <Text style={styles.instruction}>{searching ? SEARCHING : arrived ? `${place}에 도착했어요` : instructionText(next.maneuver, next.metersLeft)}</Text>
+              {!searching && next.maneuver.type !== 'arrive' && next.maneuver.name ? <Text style={styles.road}>{next.maneuver.name}</Text> : null}
             </View>
           </View>
         ) : null}

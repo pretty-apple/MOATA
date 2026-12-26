@@ -14,6 +14,13 @@ const run = (state: TripState, ...actions: TripAction[]) => actions.reduce((s, a
 const confirm = (leg: number, at: number): TripAction => ({ type: 'confirm', leg, at });
 const begin = () => startTrip(route);
 
+function changeRoute(state: TripState, route: Route) {
+  let lost = run(state, { type: 'restart' }, { type: 'stray', on: true });
+  for (let i = 0; i < 6; i++) lost = run(lost, { type: 'tick' });
+  lost = run(lost, { type: 'search', now: 0 });
+  return run(lost, { type: 'reroute', route, id: lost.searches, now: 0 });
+}
+
 function drive(state: TripState, ticks: number) {
   for (let i = 0; i < ticks; i++) state = tripReducer(state, { type: 'move', position: simulate(state) });
   return state;
@@ -125,7 +132,7 @@ for (const stage of [0, 1, 2, 3]) {
     const start = stage * 1000 + 100;
     const ends = [1000, 2000, 3000, 4000].slice(stage);
     const changed = remaining(start, ...ends);
-    state = run(drive(state, 5), { type: 'reroute', route: changed });
+    state = changeRoute(drive(state, 5), changed);
 
     assert.equal(state.route, changed);
     assert.deepEqual([state.stage, state.guide, state.say], [stage, { along: 0, legIndex: 0, announced: [] }, null]);
@@ -148,7 +155,7 @@ for (const stage of [0, 1, 2, 3]) {
     }
     assert.deepEqual(state.confirmedAt, [10_000, 20_000, 30_000, 40_000]);
     assert.equal(run(state, { type: 'tick' }), state);
-    assert.equal(run(state, { type: 'reroute', route }), state);
+    assert.equal(run(state, { type: 'reroute', route, id: state.searches, now: 0 }), state);
   });
 }
 
@@ -160,14 +167,14 @@ test('승차장 도착 뒤에는 남은 하차지까지의 경로선을 그린�
   assert.deepEqual(ends(begin()), [0, 1000]);
   assert.deepEqual(ends(run(begin(), confirm(0, 10_000))), [1000, 4000]);
   assert.deepEqual(ends(run(begin(), confirm(0, 10_000), confirm(1, 20_000))), [1000, 4000]);
-  const again = run(begin(), confirm(0, 10_000), { type: 'reroute', route: remaining(1200, 2000, 3000, 4000) });
+  const again = changeRoute(run(begin(), confirm(0, 10_000)), remaining(1200, 2000, 3000, 4000));
   assert.deepEqual(ends(again), [1200, 4000]);
   assert.deepEqual(ends(run(again, confirm(1, 20_000))), [1200, 4000]);
 });
 
 test('좌표가 1개인 경로는 바로 도착 상태이고 끝까지 오류가 없다', () => {
   const dot: Route = { polyline: [at(0)], maneuvers: [arrive(0)] };
-  const last = run(begin(), confirm(0, 10_000), confirm(1, 20_000), confirm(2, 30_000), { type: 'reroute', route: dot });
+  const last = changeRoute(run(begin(), confirm(0, 10_000), confirm(1, 20_000), confirm(2, 30_000)), dot);
   const arrived = (state: TripState) => hasArrived(state.route.maneuvers, state.guide.along, state.guide.legIndex);
   assert.equal(arrived(last), true);
   assert.deepEqual(tripLine(last), []);
@@ -249,9 +256,9 @@ test('도착한 뒤에는 벗어나도 이탈이 아니고, 확인을 누르면 
   assert.equal(isLost(run(left, ...[15, 16, 17, 18, 19, 20].map((s) => gps(s, 1000, 124)))), true);
 });
 
-test('확인, 새 경로, 위치 출처 변경마다 이탈 판단을 처음부터 한다', () => {
+test('확인과 위치 출처 변경마다 이탈 판단을 처음부터 한다', () => {
   const almost = run(begin(), ...off(0, 4));
-  for (const action of [confirm(0, 5000), { type: 'reroute', route }, { type: 'restart' }] as TripAction[]) {
+  for (const action of [confirm(0, 5000), { type: 'restart' }] as TripAction[]) {
     assert.equal(isLost(run(almost, action, gps(5, 100, 60))), false);
     assert.equal(isLost(run(run(almost, gps(5, 100, 60)), action)), false);
   }
@@ -282,7 +289,7 @@ test('경로 벗어나기를 켜면 끌 때까지 60m 떨어져 있고, 끄면 �
     assert.equal(isLost(back), false);
     assert.ok(Math.abs(back.guide.along - before.guide.along - 40 / 3.6) < 0.1);
   }
-  const rerouted = run(begin(), { type: 'stray', on: true }, { type: 'tick' }, { type: 'reroute', route }, { type: 'tick' });
+  const rerouted = run(changeRoute(begin(), route), { type: 'tick' });
   assert.ok(snapToRoute(route, rerouted.position!, rerouted.guide.along, 0).offMeters < 1);
 });
 
@@ -291,4 +298,17 @@ test('같은 입력으로 두 번 불러도 결과가 같다', () => {
   const copy = structuredClone(state);
   assert.deepEqual(run(state, gps(5, 100, 60)), run(state, gps(5, 100, 60)));
   assert.deepEqual(state, copy);
+});
+
+test('번호가 다른 경로는 버리고, 새 경로 뒤 15초 안에는 찾기를 시작하지 않는다', () => {
+  const lost = run(begin(), ...off(0, 5));
+  const searching = run(lost, { type: 'search', now: 0 });
+  assert.equal(searching.searching, true);
+  assert.equal(run(searching, { type: 'search', now: 0 }), searching);
+  assert.equal(run(searching, { type: 'reroute', route, id: searching.searches - 1, now: 0 }), searching);
+  assert.equal(run(begin(), { type: 'search', now: 0 }).searching, false);
+  const again = run(searching, { type: 'reroute', route, id: searching.searches, now: 0 }, ...off(6, 11));
+  assert.equal(isLost(again), true);
+  assert.equal(run(again, { type: 'search', now: 14_999 }), again);
+  assert.equal(run(again, { type: 'search', now: 15_000 }).searching, true);
 });

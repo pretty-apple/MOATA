@@ -3,9 +3,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
 from threading import Event
+from time import sleep
 
 import pytest
-from test_boarding import ASK, assign, key, make_shift, ride  # noqa: F401
+from test_boarding import ASK, assign, board, key, make_shift, ride  # noqa: F401
 
 SOUND, HEARD = b"\x01\x00" * 16000, "3번 표지판 앞이요"
 CLEAR = {"heard": "3번 표지판 앞이요", "is_clear": True, "summary": "3번 표지판 앞에 있어요.", "is_wait_accepted": None, "follow_up_question": None}
@@ -20,7 +21,13 @@ def ai(monkeypatch):
     class Ai:
         async def hear(self, pieces, sample_rate):
             try:
-                self.sounds.append((b"".join([piece async for piece in pieces]), sample_rate))
+                got = []
+                async for piece in pieces:
+                    got.append(piece)
+                    self.started.set()
+                    if len(got) == self.stop_after:
+                        break
+                self.sounds.append((b"".join(got), sample_rate))
             except Exception:
                 raise voice.Unavailable() from None
             return HEARD
@@ -32,7 +39,7 @@ def ai(monkeypatch):
                 raise answer
             return voice.Answer(**answer)
     fake = Ai()
-    fake.answers, fake.asked, fake.sounds = [CLEAR], [], []
+    fake.answers, fake.asked, fake.sounds, fake.stop_after, fake.started = [CLEAR], [], [], None, Event()
     monkeypatch.setattr(voice, "hear", fake.hear)
     monkeypatch.setattr(voice, "summarize", fake.summarize)
     return fake
@@ -69,7 +76,8 @@ def test_driver_hears_question_and_answers(api, ride, ai):  # noqa: F811
     request_id = ask(api, x)
     [item] = waiting(api, x)
     assert item.pop("expires_at").endswith("Z")
-    assert item == {"request_id": request_id, "purpose": "FIND_VEHICLE", "message": ASK["message"], "turn": 1, "follow_up_question": None}
+    assert item == {"request_id": request_id, "call_id": x.call.id, "purpose": "FIND_VEHICLE", "message": ASK["message"], "turn": 1,
+                    "follow_up_question": None, "location": None, "location_message": "승객 위치는 확인하지 못했어요."}
     assert seen(api, x, request_id)["status"] == "CONNECTING"
     assert answer(api, x, request_id) == {
         "request_id": request_id, "status": "COMPLETED", "summary": "3번 표지판 앞에 있어요.", "follow_up_question": None}
@@ -328,9 +336,9 @@ def test_next_question_carries_earlier_talk(api, ride, ai):  # noqa: F811
 
 
 @contextmanager
-def live(api, request_id, driver, turn=1, sample_rate=16000):
+def live(api, request_id, driver, turn=1, sample_rate=16000, **more):
     with api.client.websocket_connect(f"/api/v1/driver/contact-requests/{request_id}/voice") as ws:
-        ws.send_json({"type": "start", "data": {"access_token": driver.token, "turn": turn, "sample_rate": sample_rate}})
+        ws.send_json({"type": "start", "data": {"access_token": driver.token, "turn": turn, "sample_rate": sample_rate, **more}})
         yield ws
 
 
@@ -383,11 +391,17 @@ def test_voice_started_in_time_is_not_late(api, ride, ai, monkeypatch):  # noqa:
         assert ws.receive_json()["data"].get("status") == "COMPLETED"
 
 
-def test_leaving_while_speaking_sends_nothing(api, ride, ai):  # noqa: F811
+def test_leaving_while_speaking_sends_nothing(api, ride, ai, redis_):  # noqa: F811
     x = ride()
     request_id = ask(api, x)
     with live(api, request_id, x.driver) as ws:
         ws.send_bytes(SOUND)
+        assert ai.started.wait(10)
+        ws.close()
+        for _ in range(100):
+            if not redis_.exists(f"voice:live:{x.driver.id}"):
+                break
+            sleep(0.05)
     assert (ai.asked, waiting(api, x)[0]["turn"]) == ([], 1)
     assert speak(api, request_id, x.driver, SOUND)["data"]["status"] == "COMPLETED"
 
@@ -431,6 +445,98 @@ def test_one_live_voice_at_a_time(api, ride, ai, monkeypatch):  # noqa: F811
         assert started.wait(10)
         assert speak(api, request_id, x.driver, SOUND)["data"]["code"] == "ANSWER_IN_PROGRESS"
         assert answer(api, x, request_id)["status"] == "COMPLETED"
+
+
+def test_hands_free_answer_waits_for_the_app(api, ride, ai):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    ai.stop_after = 1
+    with live(api, request_id, x.driver, is_auto=True) as ws:
+        ws.send_bytes(SOUND)
+        assert ws.receive_json() == {"type": "heard"}
+        assert (ai.asked, seen(api, x, request_id)["status"]) == ([], "CONNECTING")
+        ws.send_bytes(SOUND)
+        ws.send_json({"type": "end"})
+        assert ws.receive_json()["data"]["status"] == "COMPLETED"
+    assert ai.sounds == [(SOUND, 16000)]
+
+
+@pytest.mark.parametrize("leaves", [True, False])
+def test_hands_free_answer_is_dropped_without_the_app(api, ride, ai, monkeypatch, leaves):  # noqa: F811
+    from boarding import router
+    monkeypatch.setattr(router, "CONFIRM_SECONDS", 0.2)
+    x = ride()
+    request_id = ask(api, x)
+    ai.stop_after = 1
+    with live(api, request_id, x.driver, is_auto=True) as ws:
+        ws.send_bytes(SOUND)
+        assert ws.receive_json() == {"type": "heard"}
+        if not leaves:
+            assert ws.receive_json()["data"]["code"] == "VOICE_UNAVAILABLE"
+    assert (ai.asked, waiting(api, x)[0]["turn"]) == ([], 1)
+    ai.stop_after = None
+    assert speak(api, request_id, x.driver, SOUND)["data"]["status"] == "COMPLETED"
+
+
+def test_second_silence_ends_without_answer(api, ride, monkeypatch):  # noqa: F811
+    from boarding import voice
+    monkeypatch.setattr(voice, "FAKE", True)
+    x = ride()
+    request_id = ask(api, x)
+
+    def silent(turn):
+        with live(api, request_id, x.driver, turn=turn, is_auto=True) as ws:
+            ws.send_bytes(bytes(3200))
+            ws.send_json({"type": "end"})
+            assert ws.receive_json() == {"type": "heard"}
+            return ws.receive_json()["data"]
+    assert (silent(1)["status"], waiting(api, x)[0]["turn"]) == ("IN_CALL", 2)
+    assert silent(2) == {"request_id": request_id, "status": "NO_ANSWER", "summary": None, "follow_up_question": None}
+    done = seen(api, x, request_id)
+    assert (done["status"], done["result"]["summary"]) == ("NO_ANSWER", None) and done["result"]["ended_at"].endswith("Z")
+    assert waiting(api, x) == []
+    ask(api, x)
+
+
+def every(api, driver):
+    return api("GET", "/driver/contact-requests", driver.token)["items"]
+
+
+def test_driver_sees_every_waiting_question(api, ride, ai):  # noqa: F811
+    x, other = ride(), ride()
+    first, second = ask(api, x), ask(api, other)
+    assert every(api, x.driver) == waiting(api, x) and [q["request_id"] for q in every(api, x.driver)] == [first]
+    api.sql("update trip_parties set trip_id = %s where call_id = %s", x.trip.id, other.call.id)
+    assert [(q["request_id"], q["call_id"]) for q in every(api, x.driver)] == [(first, x.call.id), (second, other.call.id)]
+    assert every(api, other.driver) == []
+    age(api, first, 121)
+    assert [q["request_id"] for q in every(api, x.driver)] == [second]
+    api("GET", "/driver/contact-requests", x.people[0].token, 401, "UNAUTHORIZED")
+
+
+def test_question_goes_away_once_the_asker_is_on_board(api, ride, ai):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    board(api, x, [x.people[1]])
+    assert len(waiting(api, x)) == len(every(api, x.driver)) == 1
+    api.sql("update trip_passengers set status = 'BOARDED' where ride_id = (select ride_id from meet_sessions join contact_attempts"
+            " using (session_id) where request_id = %s)", request_id)
+    assert waiting(api, x) == every(api, x.driver) == []
+    answer(api, x, request_id, 409, "CONTACT_ALREADY_ENDED")
+
+
+@pytest.mark.parametrize("north,words", [
+    (0, "승객은 승차장 근처예요."), (29, "승객은 승차장 근처예요."), (84, "승객은 승차장에서 약 80미터 떨어져 있어요."),
+    (497, "승객은 승차장에서 약 500미터 떨어져 있어요."), (700, "승객은 승차장에서 500미터 넘게 떨어져 있어요.")])
+def test_question_carries_where_the_asker_is(api, ride, ai, north, words):  # noqa: F811
+    x = ride()
+    [[lng, lat]] = api.sql("select st_x(p::geometry), st_y(p::geometry) from (select st_project(z.location, %s, 0) p from trips t"
+                           " join reservations r on r.proposal_id = t.final_proposal_id join bays using (bay_id) join zones z using (zone_id)"
+                           " where t.shift_id = %s) found", north, x.driver.shift)
+    ask(api, x, confirmed_location={"lat": lat, "lng": lng})
+    [item] = every(api, x.driver)
+    assert item["location_message"] == words
+    assert item["location"] == {"lat": pytest.approx(lat), "lng": pytest.approx(lng)}
 
 
 @pytest.mark.parametrize("first", ["x", [], {"type": "start"}, {"type": "start", "data": {"access_token": "abc", "turn": 1, "sample_rate": 16000}}])
@@ -618,3 +724,48 @@ def test_badly_heard_answer_is_dropped(transcribe, words, heard):
     from boarding import voice
     transcribe(*words)
     assert asyncio.run(voice._hear(voice.cut(SOUND, 16000), 16000)) == heard
+
+
+LOUD, QUIET = b"\xff\x7f" * 1600, bytes(3200)
+
+
+def listen(monkeypatch, *steps):
+    from boarding import voice
+    now = [0.0]
+    monkeypatch.setattr(voice, "monotonic", lambda: now[0])
+
+    async def pieces():
+        for step in steps:
+            wait, piece = step if isinstance(step, tuple) else (0.1, step)
+            now[0] += wait
+            yield piece
+    ear = voice.Ear(pieces(), 16000)
+
+    async def run():
+        used = 0
+        async for piece in ear:
+            used += 1
+            if piece == LOUD:
+                ear.found(str(used), True)
+        return used
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("steps,used", [
+    ([LOUD] * 3 + [QUIET] * 30, 3 + 12), ([QUIET] * 90, 60), ([LOUD] + [QUIET] * 10 + [LOUD] + [QUIET] * 30, 12 + 12),
+    ([LOUD] * 200, 140), ([LOUD] * 5, 5)])
+def test_talk_ends_by_itself(monkeypatch, steps, used):
+    assert abs(listen(monkeypatch, *steps) - used) <= 1
+
+
+def test_slow_network_is_not_silence(monkeypatch):
+    stuck = [LOUD] * 3 + [(5, QUIET)] + [(0, QUIET)] * 30 + [(0, LOUD)] + [QUIET] * 30
+    assert abs(listen(monkeypatch, *stuck) - (3 + 31 + 1 + 12)) <= 1
+
+
+def test_new_words_keep_the_ear_open(transcribe):
+    from boarding import voice
+    transcribe(("네", 0.9))
+    ear = voice.Ear(voice.cut(SOUND, 16000), 16000)
+    assert asyncio.run(voice._hear(ear, 16000)) == "네"
+    assert ear.words == ("네", False)

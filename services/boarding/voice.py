@@ -5,6 +5,7 @@ import os
 from collections.abc import AsyncIterator
 from copy import deepcopy
 from functools import cache
+from time import monotonic
 
 from pydantic import BaseModel
 
@@ -14,6 +15,8 @@ from core.http import ApiError, text
 FAKE = os.getenv("FAKE_AI_CALL") == "1"
 MODEL = os.getenv("VOICE_MODEL_ID", "")
 SURE = 0.5
+PAUSE_SECONDS, WAIT_SECONDS, LONGEST_SECONDS, STUCK_SECONDS = 1.2, 6, 14, 0.5
+LOUD = 1000
 REGION = os.getenv("AWS_REGION", "ap-northeast-2")
 WHERE = "지금 어디에 계신지 한 번만 더 짧게 말씀해 주세요."
 AGAIN = {"ASK_TO_WAIT": "기다려 주실 수 있는지 한 번만 더 짧게 말씀해 주세요.", "FIND_VEHICLE": WHERE, "ROAD_BLOCKED": WHERE}
@@ -83,8 +86,36 @@ async def cut(audio: bytes, sample_rate: int) -> AsyncIterator[bytes]:
         yield audio[at:at + size]
 
 
-async def hear(pieces: AsyncIterator[bytes], sample_rate: int) -> str:
+class Ear:
+    def __init__(self, pieces: AsyncIterator[bytes], sample_rate: int):
+        self.pieces, self.second, self.words = pieces, sample_rate * 2, None
+        self.total = self.quiet = 0.0
+        self.since = self.at = monotonic()
+
+    def found(self, words: str, is_partial: bool) -> None:
+        if words and (words, is_partial) != self.words:
+            self.words, self.quiet, self.since = (words, is_partial), 0.0, monotonic()
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for piece in self.pieces:
+            now, length = monotonic(), len(piece) / self.second
+            if now - self.at > STUCK_SECONDS:
+                self.quiet, self.since = 0.0, now
+            self.at = now
+            self.quiet += length
+            self.total += length
+            yield piece
+            if min(self.quiet, now - self.since) >= (PAUSE_SECONDS if self.words else WAIT_SECONDS) or self.total >= LONGEST_SECONDS:
+                return
+
+
+async def hear(pieces: AsyncIterator[bytes] | Ear, sample_rate: int) -> str:
     try:
+        if FAKE and isinstance(pieces, Ear):
+            async for piece in pieces:
+                if max(memoryview(piece).cast("h")) > LOUD:
+                    pieces.found(str(pieces.total), True)
+            return "가짜 음성" if pieces.words else ""
         if FAKE:
             return "가짜 음성" if sum([len(piece) async for piece in pieces]) >= sample_rate * 2 else ""
         return await _hear(pieces, sample_rate)
@@ -118,7 +149,7 @@ def _letters(said: str) -> str:
 
 
 def _fake(heard: str, purpose: str, follow_up: str | None) -> Answer:
-    if not heard and not follow_up:
+    if not heard:
         return Answer(is_clear=False, follow_up_question=AGAIN[purpose])
     if purpose == "ASK_TO_WAIT":
         return Answer(is_clear=True, summary="기사님이 3분 기다리겠다고 했어요. (가짜 답변)", is_wait_accepted=True)
@@ -143,7 +174,7 @@ def _transport():
     return AWSCRTHTTPClient()
 
 
-async def _hear(pieces: AsyncIterator[bytes], sample_rate: int) -> str:
+async def _hear(pieces: AsyncIterator[bytes] | Ear, sample_rate: int) -> str:
     from aws_sdk_transcribe_streaming import AsyncTranscribeStreamingClient
     from aws_sdk_transcribe_streaming.models import AudioEvent, AudioStreamAudioEvent, TranscriptResultStreamTranscriptEvent
     keys = await asyncio.to_thread(lambda: _session().get_credentials().get_frozen_credentials())
@@ -164,6 +195,8 @@ async def _hear(pieces: AsyncIterator[bytes], sample_rate: int) -> str:
                 if not isinstance(event, TranscriptResultStreamTranscriptEvent):
                     raise RuntimeError(type(event).__name__)
                 for found in event.value.transcript.results or []:
+                    if isinstance(pieces, Ear) and found.alternatives:
+                        pieces.found(found.alternatives[0].transcript, found.is_partial)
                     if not found.is_partial and found.alternatives:
                         said.append(found.alternatives[0].transcript)
                         sure += [word.confidence for word in found.alternatives[0].items or [] if word.confidence is not None]

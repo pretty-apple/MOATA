@@ -16,7 +16,7 @@ from core.http import ApiError, ok, text
 from core.idempotency import IdempotencyKey, fingerprint
 
 router = APIRouter(prefix="/api/v1")
-AUDIO_SECONDS, FORM_BYTES, START_SECONDS = 15, 4096, 5
+AUDIO_SECONDS, FORM_BYTES, START_SECONDS, CONFIRM_SECONDS = 15, 4096, 5, 3
 
 
 @router.post("/customer/calls/{call_id}/contact-requests", status_code=202)
@@ -62,6 +62,11 @@ async def send_message(request: Request, user: Driver, call_id: str, key: Idempo
 @router.get("/driver/calls/{call_id}/contact-requests")
 async def read_questions(request: Request, user: Driver, call_id: str):
     return ok(request, await contacts.read_questions(user, call_id), "승객 질문 조회를 완료했습니다.")
+
+
+@router.get("/driver/contact-requests")
+async def read_all_questions(request: Request, user: Driver):
+    return ok(request, await contacts.read_all_questions(user), "기다리는 승객 질문 조회를 완료했습니다.")
 
 
 @router.post("/driver/contact-requests/{request_id}/answers")
@@ -117,8 +122,17 @@ async def answer_live(ws: WebSocket, request_id: str):
     except (ApiError, KeyError, ValueError):
         return await ws.close(code=4401)
     try:
-        pieces = _pieces(ws, AUDIO_SECONDS * start.sample_rate * 2)
-        reply = {"type": "answer", "data": await contacts.answer_live(claims["sub"], request_id, start.turn, pieces, start.sample_rate)}
+        pieces = _pieces(ws, (AUDIO_SECONDS + CONFIRM_SECONDS + 2 if start.is_auto else AUDIO_SECONDS) * start.sample_rate * 2)
+
+        async def confirm():
+            await ws.send_json({"type": "heard"})
+            async with asyncio.timeout(CONFIRM_SECONDS):
+                async for _ in pieces:
+                    pass
+        reply = {"type": "answer", "data": await contacts.answer_live(
+            claims["sub"], request_id, start.turn, pieces, start.sample_rate, confirm if start.is_auto else None)}
+    except (WebSocketDisconnect, RuntimeError):
+        return
     except ApiError as e:
         reply = {"type": "error", "data": {"code": e.error, "message": e.message}}
     with suppress(WebSocketDisconnect, RuntimeError):

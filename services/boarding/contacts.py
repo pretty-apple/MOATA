@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
@@ -22,6 +22,7 @@ HERE = {"AT_PICKUP": ("기사님이 승차 지점에 있다고 했어요.", None
 CHOICES = {
     "ASK_TO_WAIT": {"WAIT": ("기사님이 기다리겠다고 했어요.", True), "CANNOT_WAIT": ("기사님이 기다리기 어렵다고 했어요.", False)},
     "FIND_VEHICLE": HERE, "ROAD_BLOCKED": HERE}
+NEAR_METERS, FAR_METERS = 30, 500
 MESSAGE = "message_id, sender_type, body, status, sent_at"
 ATTEMPT = "a.request_id, p.call_id, a.channel, a.status, a.message, a.approved_at, a.result, a.is_wait_accepted, a.ended_at"
 
@@ -151,23 +152,48 @@ async def _request_contact(conn: AsyncConnection, member_id: str, call_id: str, 
 
 
 ASKED = ("select a.request_id, a.purpose, a.message, a.status, a.follow_up_question, a.session_id, a.attempt_no, p.call_id, t.trip_party_id,"
-         " case when a.status = 'IN_CALL' then 2 else 1 end as turn, a.status in ('CONNECTING', 'IN_CALL') as is_open,"
+         " case when a.status = 'IN_CALL' then 2 else 1 end as turn,"
+         f" a.status in ('CONNECTING', 'IN_CALL') and t.status in {WAITING} as is_open,"
+         " st_y(a.confirmed_location::geometry) as lat, st_x(a.confirmed_location::geometry) as lng, st_distance(a.confirmed_location, z.location) as meters,"
          f" coalesce(a.sent_at, a.approved_at) + interval '{ANSWER_SECONDS} seconds' as expires_at,"
          f" coalesce(a.sent_at, a.approved_at) + interval '{ANSWER_SECONDS} seconds' <= clock_timestamp() as is_late"
          " from contact_attempts a join meet_sessions using (session_id) join trip_passengers t using (ride_id)"
-         " join trip_parties p using (trip_party_id)")
+         " join trip_parties p using (trip_party_id) join trips on trips.trip_id = p.trip_id join shifts s on s.shift_id = trips.shift_id"
+         " join calls c on c.call_id = p.call_id left join reservations r on r.proposal_id = trips.final_proposal_id"
+         " left join bays b on b.bay_id = r.bay_id left join zones z on z.zone_id = b.zone_id")
+
+
+def _where(meters: float | None) -> str:
+    if meters is None:
+        return "승객 위치는 확인하지 못했어요."
+    if meters < NEAR_METERS:
+        return "승객은 승차장 근처예요."
+    if meters > FAR_METERS:
+        return f"승객은 승차장에서 {FAR_METERS}미터 넘게 떨어져 있어요."
+    return f"승객은 승차장에서 약 {round(meters, -1):.0f}미터 떨어져 있어요."
+
+
+async def _open_questions(conn: AsyncConnection, where: str, value: str) -> dict:
+    cur = conn.cursor(row_factory=namedtuple_row)
+    await cur.execute(f"{ASKED} where {where} and a.status in ('CONNECTING', 'IN_CALL') order by a.approved_at", (value,))
+    return {"items": [
+        {"request_id": q.request_id, "call_id": q.call_id, "purpose": q.purpose, "message": q.message, "turn": q.turn,
+         "follow_up_question": q.follow_up_question, "location": None if q.lat is None else {"lat": q.lat, "lng": q.lng},
+         "location_message": _where(q.meters), "expires_at": utc_z(q.expires_at)}
+        for q in await cur.fetchall() if q.is_open and not q.is_late]}
 
 
 async def read_questions(driver_id: str, call_id: str) -> dict:
     async with db.connection() as conn:
         trip = await driver_trip(conn, driver_id, call_id)
-        cur = conn.cursor(row_factory=namedtuple_row)
-        await cur.execute(f"{ASKED} where t.trip_party_id = %s and a.status in ('CONNECTING', 'IN_CALL') order by a.approved_at",
-                          (trip.trip_party_id,))
-        return {"items": [
-            {"request_id": q.request_id, "purpose": q.purpose, "message": q.message, "turn": q.turn,
-             "follow_up_question": q.follow_up_question, "expires_at": utc_z(q.expires_at)}
-            for q in await cur.fetchall() if not q.is_late]}
+        return await _open_questions(conn, "t.trip_party_id = %s", trip.trip_party_id)
+
+
+async def read_all_questions(driver_id: str) -> dict:
+    async with db.connection() as conn:
+        return await _open_questions(
+            conn, "s.driver_id = %s and p.left_at is null and trips.status in ('ASSIGNED', 'IN_PROGRESS')"
+                  " and c.status in ('CONFIRMED', 'BOARDED', 'NO_SHOW')", driver_id)
 
 
 async def _question(conn: AsyncConnection, driver_id: str, request_id: str, turn: int) -> Any:
@@ -188,7 +214,8 @@ async def _earlier(conn: AsyncConnection, question: Any) -> list[dict]:
     return [{"승객": message, "기사": result} for message, result in reversed(rows)]
 
 
-async def answer_live(driver_id: str, request_id: str, turn: int, pieces: AsyncIterator[bytes], sample_rate: int) -> dict:
+async def answer_live(driver_id: str, request_id: str, turn: int, pieces: AsyncIterator[bytes], sample_rate: int,
+                      confirm: Callable[[], Awaitable[None]] | None = None) -> dict:
     key = f"voice:live:{driver_id}"
     if not await r.set(key, 1, nx=True, ex=TALK_SECONDS + 10):
         raise ApiError(409, "ANSWER_IN_PROGRESS", "앞에 보낸 답을 처리하고 있습니다.")
@@ -198,7 +225,9 @@ async def answer_live(driver_id: str, request_id: str, turn: int, pieces: AsyncI
         if question.is_late:
             raise _contact_ended()
         async with asyncio.timeout(TALK_SECONDS):
-            heard = await voice.hear(pieces, sample_rate)
+            heard = await voice.hear(voice.Ear(pieces, sample_rate) if confirm else pieces, sample_rate)
+            if confirm:
+                await confirm()
     except TimeoutError:
         raise voice.Unavailable() from None
     finally:
@@ -245,14 +274,16 @@ async def _save_answer(conn: AsyncConnection, call_id: str, request_id: str, tur
     elif not said.is_clear or not summary:
         if turn == 1:
             status, summary, follow_up = "IN_CALL", None, said.follow_up_question or "조금 더 자세히 말씀해 주시겠어요?"
-        else:
+        elif said.heard:
             summary = "기사님의 답을 정확히 알아듣지 못했어요."
+        else:
+            status, summary = "NO_ANSWER", None
         is_wait_accepted = None
     saved = await conn.execute(
         "update contact_attempts set status = %(status)s, result = %(summary)s, is_wait_accepted = %(accepted)s,"
         " follow_up_question = coalesce(%(follow_up)s, follow_up_question),"
         " sent_at = case when %(status)s = 'IN_CALL' then clock_timestamp() else sent_at end,"
-        " ended_at = case when %(status)s = 'COMPLETED' then clock_timestamp() end where request_id = %(id)s and status in ('CONNECTING', 'IN_CALL')",
+        " ended_at = case when %(status)s <> 'IN_CALL' then clock_timestamp() end where request_id = %(id)s and status in ('CONNECTING', 'IN_CALL')",
         {"status": status, "summary": summary, "accepted": is_wait_accepted, "follow_up": follow_up, "id": request_id})
     if not saved.rowcount:
         raise _contact_ended()

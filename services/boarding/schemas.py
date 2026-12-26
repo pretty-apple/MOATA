@@ -48,6 +48,7 @@ class LiveStart(BaseModel):
     access_token: str
     turn: Annotated[int, Field(ge=1, le=2)]
     sample_rate: Annotated[int, Field(ge=8000, le=32000)]
+    is_auto: bool = False
 
 
 class LiveIn(BaseModel):

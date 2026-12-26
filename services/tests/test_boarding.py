@@ -315,7 +315,8 @@ def test_guide_shows_approved_driver_photo(api, ride, tmp_path, monkeypatch):
 ASK = {"purpose": "FIND_VEHICLE", "message": "B구역 동문에 있는데 차량이 안 보여요. 서울 32바 4829 맞나요?", "is_approved": True}
 
 
-def test_contact_request(api, ride):
+def test_contact_request(api, ride, monkeypatch):
+    from boarding import voice
     x = ride()
     a, b = x.people
     path, headers = f"/customer/calls/{x.call.id}/contact-requests", key()
@@ -326,12 +327,10 @@ def test_contact_request(api, ride):
     assert api("POST", path, a.token, 202, json=body, headers=headers) == sent
     assert api("GET", f"/customer/contact-requests/{sent['request_id']}", a.token) == sent
     api("GET", f"/customer/contact-requests/{sent['request_id']}", b.token, 404, "CONTACT_REQUEST_NOT_FOUND")
+    monkeypatch.setattr(voice, "FAKE", True)
     again = api("POST", path, a.token, 202, json=ASK, headers=key())
-    assert again["request_id"] != sent["request_id"]
-    api.sql("update contact_attempts set status = 'IN_CALL' where request_id = %s", again["request_id"])
+    assert again["request_id"] != sent["request_id"] and (again["status"], again["result"]) == ("CONNECTING", None)
     api("POST", path, b.token, 409, "CONTACT_IN_PROGRESS", json=ASK, headers=key())
-    api.sql("update contact_attempts set status = 'COMPLETED', result = '3번 표지판 앞에 있어요.', is_wait_accepted = true where request_id = %s", again["request_id"])
-    assert api("GET", f"/customer/contact-requests/{again['request_id']}", a.token)["result"]["summary"] == "3번 표지판 앞에 있어요."
 
 
 @pytest.mark.parametrize("change", [

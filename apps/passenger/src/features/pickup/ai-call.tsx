@@ -15,12 +15,13 @@ type Contact = {
   result: { summary: string | null } | null;
 };
 const RESULT: Record<Contact['status'], string> = {
-  CONNECTING: '기사님께 전화를 걸고 있어요',
-  IN_CALL: 'AI가 기사님과 통화하고 있어요',
-  COMPLETED: '통화를 마쳤어요',
-  NO_ANSWER: '기사님이 전화를 받지 않았어요',
-  FAILED: '지금은 AI 전화를 쓸 수 없어요',
+  CONNECTING: '기사님께 묻고 있어요. 2분쯤 걸릴 수 있어요',
+  IN_CALL: 'AI가 기사님께 한 번 더 확인하고 있어요',
+  COMPLETED: '기사님의 답이 왔어요',
+  NO_ANSWER: '기사님이 답하지 않았어요',
+  FAILED: '지금은 AI로 물어볼 수 없어요',
 };
+const asked = new Map<string, Promise<Contact>>();
 
 export function AiCall({ callId }: { callId: string }) {
   const [purpose, setPurpose] = useState<Purpose>('FIND_VEHICLE');
@@ -33,11 +34,23 @@ export function AiCall({ callId }: { callId: string }) {
   const calling = contact?.status === 'CONNECTING' || contact?.status === 'IN_CALL';
 
   useEffect(() => {
-    if (!calling) return;
-    const timer = setInterval(
-      () => api.request<Contact>('GET', `/customer/contact-requests/${contact.request_id}`).then(setContact, () => {}), 3000);
-    return () => clearInterval(timer);
-  }, [calling, contact?.request_id]);
+    if (contact ? !calling : !asked.has(callId)) return;
+    let ended = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      try {
+        const requestId = contact?.request_id ?? (await asked.get(callId))?.request_id;
+        const next = await api.request<Contact>('GET', `/customer/contact-requests/${requestId}`);
+        if (!ended) setContact(next);
+      } catch {}
+      if (!ended) timer = setTimeout(load, 3000);
+    };
+    timer = setTimeout(load, contact ? 3000 : 0);
+    return () => {
+      ended = true;
+      clearTimeout(timer);
+    };
+  }, [callId, calling, contact?.request_id]);
 
   const choose = (next: Purpose) => {
     setPurpose(next);
@@ -47,14 +60,25 @@ export function AiCall({ callId }: { callId: string }) {
   const call = () =>
     run(async () => {
       const body = { purpose, message: message.trim(), is_approved: approved };
-      setContact(await api.request<Contact>('POST', `/customer/calls/${callId}/contact-requests`, { body, idempotencyKey: keyFor({ body, round }) }));
+      const before = asked.get(callId);
+      const sending = api.request<Contact>('POST', `/customer/calls/${callId}/contact-requests`, { body, idempotencyKey: keyFor({ body, round }) });
+      asked.set(callId, sending);
+      try {
+        setContact(await sending);
+      } catch (e) {
+        if (asked.get(callId) === sending) {
+          if (before) asked.set(callId, before);
+          else asked.delete(callId);
+        }
+        throw e;
+      }
       setRound(round + 1);
       setApproved(false);
     });
 
   return (
     <>
-      <Note title="AI가 기사님께 대신 전화해요">내 전화번호는 기사님께 보이지 않아요. 전할 말을 고르고 확인해 주세요.</Note>
+      <Note title="AI가 기사님께 대신 물어봐요">기사님 앱에서 AI가 소리로 읽어 드려요. 내 전화번호는 보이지 않아요. 전할 말을 고르고 확인해 주세요.</Note>
       {(Object.keys(PURPOSES) as Purpose[]).map((name) => (
         <Check key={name} label={PURPOSES[name][0]} checked={purpose === name} onChange={() => choose(name)} />
       ))}
@@ -68,7 +92,7 @@ export function AiCall({ callId }: { callId: string }) {
       <Check label="이 말을 그대로 전해도 좋아요" checked={approved} onChange={setApproved} />
       <Failure>{error}</Failure>
       {contact ? <Note title={RESULT[contact.status]}>{contact.result?.summary ?? undefined}</Note> : null}
-      <Button title="AI로 전화하기" busy={busy || calling} disabled={!approved || !message.trim()} onPress={call} />
+      <Button title="AI로 물어보기" busy={busy || calling} disabled={!approved || !message.trim()} onPress={call} />
     </>
   );
 }

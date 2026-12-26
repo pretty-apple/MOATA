@@ -90,7 +90,7 @@ kubectl get pods -A                     # 모두 Running
 kubectl get nodepools,ec2nodeclasses    # app, loadgen
 ```
 
-외부 API 키는 Terraform에 넣지 않는다. Secrets Manager 콘솔에서 `nmm/app`에 로컬 `.env`와 같은 이름(`KAKAO_REST_API_KEY`, `TMAP_APP_KEY` 등)으로 칸을 추가하고 값을 넣는다(`jwt_secret`은 그대로 둔다). 칸 이름은 대문자로 바뀌어 서버에 들어가므로, 대소문자만 다른 같은 이름을 두 개 만들지 않는다. 1시간 안에 Secret `nmm-app`에 들어오면 `kubectl -n nmm rollout restart deployment/api deployment/realtime`. 비밀이 아닌 `OSRM_HOST`는 `infra/platform/terraform.tfvars`의 `osrm_host`(기본값은 공개 데모 서버). 카카오 앱 ID는 `infra/platform/terraform.tfvars`의 `kakao_app_id`.
+외부 API 키는 Terraform에 넣지 않는다. Secrets Manager 콘솔에서 `nmm/app`에 로컬 `.env`와 같은 이름(`KAKAO_REST_API_KEY`, `TMAP_APP_KEY` 등)으로 칸을 추가하고 값을 넣는다(`jwt_secret`은 그대로 둔다). 칸 이름은 대문자로 바뀌어 서버에 들어가므로, 대소문자만 다른 같은 이름을 두 개 만들지 않는다. 1시간 안에 Secret `nmm-app`에 들어오면 `kubectl -n nmm rollout restart deployment/api deployment/realtime`. 비밀이 아닌 `OSRM_HOST`는 `infra/platform/terraform.tfvars`의 `osrm_host`(기본값은 공개 데모 서버). 카카오 앱 ID는 `infra/platform/terraform.tfvars`의 `kakao_app_id`. AI 음성 모델은 `infra/platform/voice.tf`에서 정하고, 권한과 `VOICE_MODEL_ID`가 같이 바뀐다.
 
 처음 apply에서 "no matches for kind ..."(CRD가 아직 등록 안 됨)로 실패하면 **한 번 더 apply** 한다. Helm이 CRD를 설치한 뒤 API 서버가 알아보기까지 몇 초 걸릴 때가 있다.
 

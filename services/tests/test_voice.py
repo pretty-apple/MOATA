@@ -1,0 +1,435 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from threading import Event
+
+import pytest
+from test_boarding import ASK, assign, key, make_shift, ride  # noqa: F401
+
+SOUND = b"\x01\x00" * 16000
+CLEAR = {"heard": "3번 표지판 앞이요", "is_clear": True, "summary": "3번 표지판 앞에 있어요.", "is_wait_accepted": None, "follow_up_question": None}
+UNCLEAR = {"heard": "어 거기요", "is_clear": False, "summary": None, "is_wait_accepted": None, "follow_up_question": "어느 표지판 앞에 계세요?"}
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    from boarding import voice
+    monkeypatch.setattr(voice, "FAKE", True)
+
+    class Ai:
+        answers, asked = [CLEAR], []
+
+        async def understand(self, *args):
+            self.asked.append(args)
+            answer = self.answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return voice.Answer(**answer)
+    fake = Ai()
+    fake.answers, fake.asked = [CLEAR], []
+    monkeypatch.setattr(voice, "understand", fake.understand)
+    return fake
+
+
+def ask(api, x, **change):
+    return api("POST", f"/customer/calls/{x.call.id}/contact-requests", x.people[0].token, 202, json={**ASK, **change}, headers=key())["request_id"]
+
+
+def seen(api, x, request_id):
+    return api("GET", f"/customer/contact-requests/{request_id}", x.people[0].token)
+
+
+def waiting(api, x, driver=None, status=200, error=None):
+    data = api("GET", f"/driver/calls/{x.call.id}/contact-requests", (driver or x.driver).token, status, error)
+    return data and data["items"]
+
+
+def answer(api, x, request_id, status=200, error=None, driver=None, sound=SOUND, **form):
+    if sound is not None:
+        form = {"sample_rate": "16000", **form}
+    return api("POST", f"/driver/contact-requests/{request_id}/answers", (driver or x.driver).token, status, error,
+               data={"turn": "1", **form}, files={"audio": ("a.pcm", sound)} if sound is not None else {"none": (None, "")})
+
+
+def age(api, request_id, seconds):
+    api.sql("update contact_attempts set approved_at = clock_timestamp() - make_interval(secs => %s), sent_at = null where request_id = %s",
+            seconds, request_id)
+
+
+def test_driver_hears_question_and_answers(api, ride, ai):  # noqa: F811
+    x = ride()
+    assert waiting(api, x) == []
+    request_id = ask(api, x)
+    [item] = waiting(api, x)
+    assert item.pop("expires_at").endswith("Z")
+    assert item == {"request_id": request_id, "purpose": "FIND_VEHICLE", "message": ASK["message"], "turn": 1, "follow_up_question": None}
+    assert seen(api, x, request_id)["status"] == "CONNECTING"
+    assert answer(api, x, request_id) == {
+        "request_id": request_id, "status": "COMPLETED", "summary": "3번 표지판 앞에 있어요.", "follow_up_question": None}
+    assert ai.asked == [(SOUND, 16000, "FIND_VEHICLE", ASK["message"], None)]
+    done = seen(api, x, request_id)
+    assert (done["status"], done["result"]["summary"], done["result"]["is_wait_accepted"]) == ("COMPLETED", "3번 표지판 앞에 있어요.", None)
+    assert waiting(api, x) == []
+    answer(api, x, request_id, 409, "CONTACT_ALREADY_ENDED")
+    ask(api, x)
+
+
+def test_unclear_answer_is_asked_once_more(api, ride, ai):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    age(api, request_id, 100)
+    ai.answers = [UNCLEAR, UNCLEAR]
+    first = answer(api, x, request_id)
+    assert (first["status"], first["summary"], first["follow_up_question"]) == ("IN_CALL", None, "어느 표지판 앞에 계세요?")
+    [item] = waiting(api, x)
+    assert (item["turn"], item["follow_up_question"]) == (2, "어느 표지판 앞에 계세요?")
+    assert (seen(api, x, request_id)["status"], seen(api, x, request_id)["result"]) == ("IN_CALL", None)
+    answer(api, x, request_id, 409, "CONTACT_ALREADY_ENDED")
+    assert len(ai.asked) == 1
+    second = answer(api, x, request_id, turn="2")
+    assert (second["status"], second["summary"], second["follow_up_question"]) == (
+        "COMPLETED", "기사님의 답을 정확히 알아듣지 못했어요.", None)
+    assert ai.asked[1][4] == "어느 표지판 앞에 계세요?"
+    assert seen(api, x, request_id)["result"]["is_wait_accepted"] is None
+
+
+@pytest.mark.parametrize("purpose,choice,accepted,summary", [
+    ("ASK_TO_WAIT", "WAIT", True, "기사님이 기다리겠다고 했어요."),
+    ("ASK_TO_WAIT", "CANNOT_WAIT", False, "기사님이 기다리기 어렵다고 했어요."),
+    ("FIND_VEHICLE", "AT_PICKUP", None, "기사님이 승차 지점에 있다고 했어요."),
+    ("ROAD_BLOCKED", "ON_THE_WAY", None, "기사님이 가는 중이라고 했어요.")])
+def test_button_answer_needs_no_ai(api, ride, ai, purpose, choice, accepted, summary):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x, purpose=purpose)
+    assert answer(api, x, request_id, sound=None, choice=choice)["summary"] == summary
+    result = seen(api, x, request_id)["result"]
+    assert (result["summary"], result["is_wait_accepted"], ai.asked) == (summary, accepted, [])
+
+
+def test_time_limit(api, ride, ai):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    age(api, request_id, 125)
+    assert waiting(api, x) == []
+    answer(api, x, request_id, 409, "CONTACT_ALREADY_ENDED")
+    assert (seen(api, x, request_id)["status"], ai.asked) == ("CONNECTING", [])
+    age(api, request_id, 155)
+    late = seen(api, x, request_id)
+    assert (late["status"], late["result"]["summary"]) == ("NO_ANSWER", None)
+    again = ask(api, x)
+    age(api, again, 155)
+    ask(api, x)
+
+
+def test_answer_in_time_is_kept_when_ai_is_slow(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    request_id = ask(api, x)
+
+    async def slow(*_):
+        age(api, request_id, 140)
+        return voice.Answer(**CLEAR)
+    monkeypatch.setattr(voice, "understand", slow)
+    assert answer(api, x, request_id)["status"] == "COMPLETED"
+
+
+def move(api, x):
+    api.sql("update trip_parties set left_at = now() where trip_id = %s", x.trip.id)
+    driver = make_shift(api)
+    assign(api, x.call, driver)
+    return driver
+
+
+def test_new_driver_cannot_see_or_answer_old_question(api, ride, ai):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    answer(api, x, request_id, 403, "NOT_ASSIGNED_DRIVER", driver=make_shift(api))
+    new = move(api, x)
+    assert waiting(api, x, new) == []
+    waiting(api, x, x.driver, 403, "NOT_ASSIGNED_DRIVER")
+    answer(api, x, request_id, 404, "CONTACT_REQUEST_NOT_FOUND", driver=new)
+    answer(api, x, "cta_none", 404, "CONTACT_REQUEST_NOT_FOUND")
+    assert ai.asked == []
+
+
+def test_answer_is_dropped_when_driver_changes_meanwhile(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    request_id = ask(api, x)
+
+    async def moving(*_):
+        move(api, x)
+        return voice.Answer(**CLEAR)
+    monkeypatch.setattr(voice, "understand", moving)
+    answer(api, x, request_id, 403, "NOT_ASSIGNED_DRIVER")
+    assert api.sql("select status, result from contact_attempts where request_id = %s", request_id) == [("CONNECTING", None)]
+
+
+def test_ai_failure_can_be_retried_at_once(api, ride, ai):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    request_id = ask(api, x)
+    ai.answers = [voice.Unavailable(), CLEAR]
+    answer(api, x, request_id, 503, "VOICE_UNAVAILABLE")
+    assert waiting(api, x)[0]["turn"] == 1
+    assert answer(api, x, request_id)["status"] == "COMPLETED"
+
+
+def test_slow_ai_is_stopped(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import contacts, voice
+    x = ride()
+    request_id = ask(api, x)
+
+    async def stuck(*_):
+        import asyncio
+        await asyncio.sleep(5)
+    monkeypatch.setattr(voice, "understand", stuck)
+    monkeypatch.setattr(contacts, "AI_SECONDS", 0.1)
+    answer(api, x, request_id, 503, "VOICE_UNAVAILABLE")
+
+
+def test_ended_question_does_not_come_back(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import contacts
+    x = ride()
+    request_id = ask(api, x)
+    check = contacts._question
+
+    async def ended_after_check(conn, *args):
+        found = await check(conn, *args)
+        if ai.asked:
+            api.sql("update contact_attempts set status = 'NO_ANSWER', ended_at = now() where request_id = %s", request_id)
+        return found
+    monkeypatch.setattr(contacts, "_question", ended_after_check)
+    answer(api, x, request_id, 409, "CONTACT_ALREADY_ENDED")
+    assert seen(api, x, request_id)["status"] == "NO_ANSWER"
+
+
+def test_two_answers_at_once_use_ai_once(api, ride, ai, monkeypatch):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    request_id = ask(api, x)
+    started, go = Event(), Event()
+    calls = []
+
+    async def held(*_):
+        import asyncio
+        calls.append(1)
+        started.set()
+        await asyncio.to_thread(go.wait, 10)
+        return voice.Answer(**CLEAR)
+    monkeypatch.setattr(voice, "understand", held)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(answer, api, x, request_id)
+        assert started.wait(10)
+        try:
+            answer(api, x, request_id, 409, "ANSWER_IN_PROGRESS")
+        finally:
+            go.set()
+        assert first.result(10)["status"] == "COMPLETED"
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("change", [
+    {"heard": "010-1234-5678로 전화하세요"}, {"summary": "공일공 일이삼사 오육칠팔이에요"},
+    {"is_clear": False, "follow_up_question": "공일공일이삼사오육칠팔 맞나요?"}])
+def test_contact_in_answer_is_hidden(api, ride, ai, change):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    ai.answers = [{**CLEAR, **change}]
+    done = answer(api, x, request_id)
+    assert (done["status"], done["summary"], done["follow_up_question"]) == ("COMPLETED", "연락처가 들어 있어 전하지 못했어요.", None)
+    assert seen(api, x, request_id)["result"]["summary"] == "연락처가 들어 있어 전하지 못했어요."
+    assert api.sql("select follow_up_question from contact_attempts where request_id = %s", request_id) == [(None,)]
+
+
+@pytest.mark.parametrize("form", [
+    {"sound": None}, {"choice": "AT_PICKUP"}, {"sound": None, "choice": "WAIT"}, {"sound": None, "choice": "NOPE"}, {"turn": "3"}, {"turn": ""},
+    {"sample_rate": "7999"}, {"sample_rate": "32001"}, {"sample_rate": "x"}, {"sound": b""}, {"sound": b"\x00" * 3},
+    {"sound": b"\x00" * (16000 * 2 * 15 + 2)}, {"sound": b"\x00" * 1_000_000, "sample_rate": "32000"}])
+def test_bad_answer_is_refused(api, ride, ai, form):  # noqa: F811
+    x = ride()
+    request_id = ask(api, x)
+    answer(api, x, request_id, 400, "INVALID_REQUEST", **form)
+    assert ai.asked == [] and waiting(api, x)[0]["turn"] == 1
+
+
+def test_longest_answer_is_accepted(api, ride, ai):  # noqa: F811
+    x = ride()
+    answer(api, x, ask(api, x), sound=b"\x00" * (32000 * 2 * 15), sample_rate="32000")
+
+
+@pytest.mark.parametrize("text,found", [
+    ("공일공 일이삼사 오육칠팔입니다", True), ("공일공 일이삼사 오육칠팔이에요", True), ("공일공일이삼사오육칠팔이고요", True),
+    ("영일영, 이삼사오, 육칠팔구", True), ("공이 일이삼사 오육칠팔", True), ("010 일이삼사 5678이에요", True),
+    ("공일공에 일이삼사에 오육칠팔", True), ("공일공 일이삼사 다시 오육칠팔", True),
+    ("3번 표지판 앞이에요", False), ("일이 분만 기다려 주세요", False), ("이삼 분 뒤에 도착해요", False), ("사거리 오른쪽 이 층 주차장이요", False),
+    ("서울 32바 4829 이에요", False), ("이일이 끝나면 오 분 뒤 가요", False), ("오후 10시 20분에 3번 출구요", False),
+    ("공일공에 일 이 삼 사에 오 육 칠 팔", True), ("공영주차장 123번 칸에 4567번 차가 있어요", False),
+    ("제 번호는 공일공 하나둘삼사 오육칠팔입니다", True), ("공하나공 하나 둘 셋 넷 다섯 여섯 일곱 여덟이에요", True),
+    ("하나 둘 셋 세고 넷째 줄로 오세요", False), ("영일공원 1번 출구에 여섯 명이 있고 둘은 서 있어요", False),
+    ("공이에 일이삼사에 오육칠팔", True), ("공삼일에 일이삼사에 오육칠팔", True), ("공일공 일이삼사 그리고 오육칠팔", True),
+    ("제 번호가 공일공이고요 중간은 일이삼사 끝은 오육칠팔입니다", True), ("공일공이고 가운데는 일이삼사 뒤는 오육칠팔이에요", True),
+    ("제 연락처는 공일공 일 이 삼 사 오 육 칠 팔", True), ("010 구역 이쪽 일층 사거리 오른쪽 이층이에요", False),
+    ("010번 출구 앞이에요. 이쪽 사거리에서 오른쪽으로 오시면 돼요", False), ("영일공원 사거리에서 오른쪽으로 오시면 2번 출구가 보여요", False),
+    ("영일공원 1번 출구와 2번 출구 사이에 오세요", False),
+    ("공원 이쪽 사거리에서 오른쪽 이층 일번 출구 사이 오 분이요", False)])
+def test_spoken_phone_number(text, found):
+    from boarding.privacy import has_contact
+    assert has_contact(text) is found
+
+
+class Bedrock:
+    def __init__(self, content):
+        self.content, self.asked = content, []
+
+    def converse(self, **request):
+        self.asked.append(request)
+        return {"output": {"message": {"content": self.content}}}
+
+
+@pytest.fixture
+def aws(monkeypatch):
+    from boarding import voice
+    monkeypatch.setattr(voice, "FAKE", False)
+    monkeypatch.setattr(voice, "MODEL", "test-model")
+
+    def use(heard="3번 표지판 앞이요", content=None, **report):
+        async def hear(audio, sample_rate):
+            if isinstance(heard, Exception):
+                raise heard
+            return heard
+        bedrock = Bedrock([{"toolUse": {"input": {"quote": "3번 표지판 앞이요", "is_clear": True, "summary": "기사님이 3번 표지판 앞에 있다고 했어요.", **report}}}] if content is None else content)
+        monkeypatch.setattr(voice, "_hear", hear)
+        monkeypatch.setattr(voice, "_bedrock", lambda: bedrock)
+        return bedrock
+    return use
+
+
+def understand(purpose="FIND_VEHICLE", follow_up=None):
+    from boarding import voice
+    return asyncio.run(voice.understand(SOUND, 16000, purpose, "어디에 계신가요?", follow_up))
+
+
+def test_ai_summary(aws):
+    bedrock = aws()
+    done = understand(follow_up="한 번만 더 말씀해 주세요.")
+    assert (done.heard, done.is_clear, done.summary, done.follow_up_question) == (
+        "3번 표지판 앞이요", True, "기사님이 3번 표지판 앞에 있다고 했어요.", None)
+    said = bedrock.asked[0]["messages"][0]["content"][0]["text"]
+    assert all(part in said for part in ("어디에 계신가요?", "한 번만 더 말씀해 주세요.", "3번 표지판 앞이요"))
+    assert bedrock.asked[0]["modelId"] == "test-model"
+
+
+@pytest.mark.parametrize("purpose,asks_wait", [("ASK_TO_WAIT", True), ("FIND_VEHICLE", False), ("ROAD_BLOCKED", False)])
+def test_ai_is_asked_about_waiting_only_when_needed(aws, purpose, asks_wait):
+    bedrock = aws()
+    understand(purpose)
+    asked = bedrock.asked[0]
+    fields = asked["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]["properties"]
+    assert ("is_wait_accepted" in fields, "is_wait_accepted" in asked["system"][0]["text"]) == (asks_wait, asks_wait)
+
+
+@pytest.mark.parametrize("purpose,said,kept", [
+    ("ASK_TO_WAIT", True, True), ("ASK_TO_WAIT", False, False), ("ASK_TO_WAIT", None, None), ("FIND_VEHICLE", True, None), ("ROAD_BLOCKED", False, None)])
+def test_wait_is_kept_only_when_asked_to_wait(aws, purpose, said, kept):
+    aws(is_wait_accepted=said)
+    assert understand(purpose).is_wait_accepted is kept
+
+
+@pytest.mark.parametrize("report", [{"is_clear": False}, {"quote": " "}, {"quote": "5번 표지판 앞이요"}, {"summary": ""}, {"summary": "가" * 201}])
+@pytest.mark.parametrize("purpose,again", [
+    ("ASK_TO_WAIT", "기다려 주실 수 있는지 한 번만 더 짧게 말씀해 주세요."), ("ROAD_BLOCKED", "지금 어디에 계신지 한 번만 더 짧게 말씀해 주세요.")])
+def test_unclear_answer_uses_fixed_question(aws, report, purpose, again):
+    aws(**report)
+    done = understand(purpose)
+    assert (done.is_clear, done.summary, done.is_wait_accepted, done.follow_up_question) == (False, None, None, again)
+
+
+def test_short_report_without_quote_is_unclear(aws):
+    aws(content=[{"toolUse": {"input": {"is_clear": False}}}])
+    assert understand().is_clear is False
+
+
+def test_long_summary_is_kept(aws):
+    aws(summary="가" * 200)
+    assert understand().summary == "가" * 200
+
+
+@pytest.mark.parametrize("heard", ["", "010-1234-5678로 전화 주세요", "공일공 일이삼사 오육칠팔이요"])
+def test_silence_and_contact_do_not_reach_the_model(aws, heard):
+    bedrock = aws(heard)
+    done = understand()
+    assert (done.heard, done.is_clear, bedrock.asked) == (heard, False, [])
+
+
+@pytest.mark.parametrize("change", [
+    {"heard": RuntimeError("끊김")}, {"content": [{"text": "네"}]}, {"content": []}, {"is_clear": None}, {"summary": "앞\x00뒤"}, {"is_wait_accepted": "글쎄요"}])
+def test_broken_ai_is_unavailable(aws, change):
+    from boarding import voice
+    aws(**change)
+    with pytest.raises(voice.Unavailable):
+        understand("ASK_TO_WAIT")
+
+
+def test_question_is_open_only_when_ai_is_on(api, ride, aws, monkeypatch):  # noqa: F811
+    from boarding import voice
+    x = ride()
+    aws(is_wait_accepted=True)
+    request_id = ask(api, x, purpose="ASK_TO_WAIT")
+    assert seen(api, x, request_id)["status"] == "CONNECTING"
+    answer(api, x, request_id)
+    assert seen(api, x, request_id)["result"]["is_wait_accepted"] is True
+    monkeypatch.setattr(voice, "MODEL", "")
+    assert seen(api, x, ask(api, x))["status"] == "FAILED"
+
+
+@pytest.fixture
+def transcribe(monkeypatch):
+    import aws_sdk_transcribe_streaming as sdk
+    from aws_sdk_transcribe_streaming.models import TranscriptResultStreamTranscriptEvent
+    from boarding import voice
+    monkeypatch.setattr(voice, "_session", lambda: SimpleNamespace(get_credentials=lambda: SimpleNamespace(
+        get_frozen_credentials=lambda: SimpleNamespace(access_key="a", secret_key="b", token="c"))))
+    used = []
+
+    def use(*words):
+        items = [SimpleNamespace(content=content, confidence=confidence) for content, confidence in words]
+        found = SimpleNamespace(is_partial=False, alternatives=[SimpleNamespace(transcript=" ".join(w[0] for w in words), items=items)])
+        event = TranscriptResultStreamTranscriptEvent(value=SimpleNamespace(transcript=SimpleNamespace(results=[found])))
+
+        async def events():
+            yield event
+
+        async def nothing(*_):
+            pass
+
+        async def output():
+            return None, events()
+
+        async def start(**_):
+            return SimpleNamespace(input_stream=SimpleNamespace(send=nothing, close=nothing), await_output=output)
+
+        def client(transport, **_):
+            used.append(transport)
+            return SimpleNamespace(start_stream_transcription=start)
+        monkeypatch.setattr(sdk, "AsyncTranscribeStreamingClient", client)
+        return used
+    return use
+
+
+def test_each_recording_uses_its_own_connection(transcribe):
+    from boarding import voice
+    used = transcribe(("네", 0.9), (".", None))
+
+    async def twice():
+        return [await voice._hear(SOUND, 16000) for _ in range(2)]
+    assert asyncio.run(twice()) == ["네 .", "네 ."]
+    assert used[0] is not used[1] and all(transport._closed for transport in used)
+
+
+@pytest.mark.parametrize("words,heard", [
+    ([("굽는", 0.04), ("앞에", 0.44), (".", None)], ""), ([("비상금", 0.16), ("앞에", 0.9), (".", None)], "비상금 앞에 ."), ([("네", None)], "네")])
+def test_badly_heard_answer_is_dropped(transcribe, words, heard):
+    from boarding import voice
+    transcribe(*words)
+    assert asyncio.run(voice._hear(SOUND, 16000)) == heard

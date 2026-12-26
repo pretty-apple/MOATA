@@ -1,13 +1,23 @@
 import { Theme, usePushToken } from '@moata/shared';
+import { reloadAppAsync } from 'expo';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { useEffect } from 'react';
+import { Platform } from 'react-native';
 
 import { api, useSession } from '../features/auth/api';
 import { VoiceRequest } from '../features/boarding/voice-request';
 
 const GREEN = { primary: '#007d70', tint: '#e5f7f1', field: '#f3f6fa', fieldLine: '#f3f6fa' };
 
+let hasOpened = false;
+
 export default function Layout() {
+  useEffect(() => {
+    const wasSpeechShutDown = Platform.OS === 'android' && hasOpened;
+    hasOpened = true;
+    if (wasSpeechShutDown) void reloadAppAsync();
+  }, []);
   const { ready, tokens } = useSession();
   usePushToken('driver', api, !!tokens);
   if (!ready) return null;

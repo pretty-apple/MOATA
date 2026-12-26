@@ -32,8 +32,9 @@ function offset(from: LatLng, to: LatLng) {
 
 function segments(route: Route) {
   let start = 0;
-  return route.polyline.slice(1).map((to, i) => {
-    const from = route.polyline[i];
+  const points = route.polyline.length === 1 ? [route.polyline[0], route.polyline[0]] : route.polyline;
+  return points.slice(1).map((to, i) => {
+    const from = points[i];
     const { x, y } = offset(from, to);
     const length = Math.hypot(x, y);
     const segment = { from, to, x, y, length, start, heading: ((Math.atan2(x, y) * 180) / Math.PI + 360) % 360 };
@@ -75,6 +76,7 @@ export function carAt(route: Route, along: number, position: Position | null): L
 }
 
 export function sliceRoute(route: Route, from: number, to: number): LatLng[] {
+  if (to <= from) return [];
   const inside = segments(route).filter((s) => s.start > from && s.start < to).map((s) => s.from);
   return [pointAt(route, from), ...inside, pointAt(route, to)].map(({ lat, lng }) => ({ lat, lng }));
 }
@@ -97,7 +99,7 @@ export function snapToRoute(route: Route, position: Position, prevAlong: number,
       const meters = Math.min(s.length, high - s.start, Math.max(0, low - s.start, ratio));
       const point = between(s, meters);
       const gap = offset(point, position);
-      const turned = position.heading === null ? 0 : Math.abs(((s.heading - position.heading + 540) % 360) - 180);
+      const turned = position.heading === null || !s.length ? 0 : Math.abs(((s.heading - position.heading + 540) % 360) - 180);
       return { ...point, along: s.start + meters, offMeters: turned > 90 ? Infinity : Math.hypot(gap.x, gap.y) };
     });
     const closest = Math.min(...found.map((f) => f.offMeters));
@@ -161,7 +163,8 @@ export const spokenText = (text: string) => text.replace(/(\d)km/, '$1킬로미�
 
 export function moveGuide(guide: Guide, route: Route, position: Position): { guide: Guide; announce: string | null } {
   if (position.accuracy > MAX_ACCURACY_METERS) return { guide, announce: null };
-  const { along } = snapToRoute(route, position, guide.along, guide.legIndex);
+  const snapped = snapToRoute(route, position, guide.along, guide.legIndex);
+  const along = hasArrived(route.maneuvers, guide.along, guide.legIndex) ? Math.max(guide.along, snapped.along) : snapped.along;
   const moved = { ...guide, along };
   const next = nextManeuver(route.maneuvers, along, guide.legIndex);
   if (!next) return { guide: moved, announce: null };

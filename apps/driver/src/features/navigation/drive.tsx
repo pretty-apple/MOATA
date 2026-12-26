@@ -5,11 +5,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import type { Directions, Trip } from './api';
 import { useGps } from './gps';
-import { carAt, distanceText, hasArrived, instructionText, legEnd, legStart, nextManeuver, sliceRoute, type Maneuver } from './guide';
+import { carAt, distanceText, hasArrived, instructionText, legEnd, nextManeuver, type Maneuver } from './guide';
 import { NavigationMap } from './map';
 import { OVERVIEW_HEIGHT, SHEET_OVERLAP } from './map-props';
 import { Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, TabBar, Tip, TopBar } from './parts';
-import { arrivalTime, startTrip, tripReducer } from './trip';
+import { arrivalTime, startTrip, tripLine, tripReducer } from './trip';
 import { useForeground, useVoice } from './voice';
 
 const KOREA_MS = 9 * 3600_000;
@@ -23,13 +23,13 @@ function symbol({ type, modifier }: Maneuver) {
   return (type === 'fork' ? FORKS : SYMBOLS)[modifier ?? 'right'];
 }
 
-export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions; onLeave: () => void }) {
-  const [state, dispatch] = useReducer(tripReducer, route, startTrip);
+export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route: Directions; onLeave: () => void }) {
+  const [state, dispatch] = useReducer(tripReducer<Directions>, null, () => startTrip(firstRoute, trip.stops.length));
   const [guiding, setGuiding] = useState(false);
   const [wide, setWide] = useState(false);
   const [speed, setSpeed] = useState<number | null>(null);
   const [, refreshClock] = useReducer((count: number) => count + 1, 0);
-  const { stage, guide, position, confirmedAt, say } = state;
+  const { route, stage, guide, position, confirmedAt, say } = state;
   const foreground = useForeground();
   useVoice(say, foreground);
   const { stops, pickup } = trip;
@@ -54,10 +54,7 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
     if (stage) setWide(!arrived);
   }, [stage, arrived]);
 
-  const line = useMemo(() => {
-    const from = legStart(route.maneuvers, stage ? 1 : 0);
-    return sliceRoute(route, from, legEnd(route.maneuvers, stage ? stops.length : 0));
-  }, [route, stage > 0]);
+  const line = useMemo(() => tripLine(state), [route, stage > 0]);
   const pins = useMemo(() => (stage
     ? stops.map((stop, i) => ({ lat: stop.lat, lng: stop.lng, name: stop.name, order: stop.sequence, active: i === stage - 1 }))
     : [{ lat: pickup.lat, lng: pickup.lng, name: `${pickup.name} ${pickup.bay_name}`, active: true }]), [stops, pickup, stage]);
@@ -67,7 +64,8 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
   const car = carAt(route, guide.along, position);
   const next = nextManeuver(route.maneuvers, guide.along, guide.legIndex);
   const left = Math.max(0, legEnd(route.maneuvers, guide.legIndex) - guide.along);
-  const eta = (until: number) => clock(arrivalTime(route.legs, route.maneuvers, guide.along, guide.legIndex, until, Date.now()));
+  const eta = (later = 0) =>
+    clock(arrivalTime(route.legs, route.maneuvers, guide.along, guide.legIndex, guide.legIndex + later, Date.now()));
   const stop = stage ? stops[stage - 1] : null;
   const passenger = stop?.passengers[0].display_name;
   const place = stop ? stop.name : `${pickup.name} ${pickup.bay_name}`;
@@ -110,7 +108,7 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
         ) : null}
         {wide ? (
           <View style={styles.compact}>
-            <Stats items={[['목적지', place], ['도착 예정', eta(guide.legIndex)], ['남은 거리', distanceText(left)]]} />
+            <Stats items={[['목적지', place], ['도착 예정', eta()], ['남은 거리', distanceText(left)]]} />
             {stop ? <Button title={`${passenger} 하차 확인`} onPress={confirm} /> : <View style={styles.actions}><OutlineButton title="승차장 도착" onPress={confirm} /></View>}
           </View>
         ) : null}
@@ -129,14 +127,14 @@ export function Drive({ trip, route, onLeave }: { trip: Trip; route: Directions;
                 {stops.slice(stage).map((later, i) => (
                   <Row
                     key={later.stop_id} icon={require('../../../assets/navigation/route.png')} title={later.name} strong={i === 0}
-                    detail={`${later.passengers[0].display_name} · ${later.passengers.length}명`} right={`${eta(stage + 1 + i)} 예정`}
+                    detail={`${later.passengers[0].display_name} · ${later.passengers.length}명`} right={`${eta(i + 1)} 예정`}
                   />
                 ))}
               </>
             ) : (
               <>
                 <Heading title={place} subtitle={`${trip.origin_name} · 승객 ${trip.passenger_count}명`} badge="배차 확정" />
-                <Stats items={[['도착 예정', eta(0)], ['승차 시각', clock(Date.parse(trip.pickup_at))], ['남은 거리', distanceText(left)]]} />
+                <Stats items={[['도착 예정', eta()], ['승차 시각', clock(Date.parse(trip.pickup_at))], ['남은 거리', distanceText(left)]]} />
                 <Row
                   icon={require('../../../assets/navigation/users.png')} title={`일행 ${trip.party_count}팀`} strong right={`총 ${trip.passenger_count}명`}
                   detail={[...new Set(stops.flatMap((one) => one.passengers.map((p) => p.call_id)))].join(' · ')}

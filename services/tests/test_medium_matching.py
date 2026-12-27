@@ -1,15 +1,21 @@
+import asyncio
 import io
 import json
 import logging
+import time
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from itertools import pairwise, permutations
 from types import SimpleNamespace
 
 import pytest
+import test_nav_engine as roads
 from pydantic import ValidationError
 
-from matching.engine import Budget, Job, MatchInput, match, match_contract, needed_legs, parse_utc
+from matching.engine import Budget, Job, JobResult, MatchInput, MatchResult, match, match_contract, needed_legs, parse_utc, recheck, recheck_contract
 from tools import match_medium
 
+build = roads.build  # 시험용 도로를 만드는 fixture
 NOW = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
 # 승차 지점 P·Q, 하차 지점 a·b·c
 LEGS = {("P", "a"): 600, ("P", "b"): 900, ("P", "c"): 1000, ("a", "b"): 400, ("b", "a"): 500, ("a", "c"): 500, ("c", "a"): 700,
@@ -212,6 +218,85 @@ def test_needed_legs_cover_every_order():
     assert set(needed_legs(data.requests, data.excluded_pairs, data.now)) == {
         *(("P", d) for d in "abc"), *((a, b) for a in "abc" for b in "abc" if a != b)}
     assert needed_legs(data.requests, data.excluded_pairs, data.now, stops_after(0)) == []
+
+
+POINTS = dict.fromkeys("Pabc", (37.5, 127.0))
+
+
+def fake_navigation(monkeypatch, **statuses):
+    """LEGS로 답하는 길찾기. statuses는 하차 순서마다 줄 상태다. 물어본 길을 차례로 담은 목록을 준다."""
+    from navigation import service
+    from navigation.schemas import Leg, RouteOut
+    asked = []
+
+    async def calculate_route(req):
+        stops = tuple(p.point_id for p in (req.origin, *req.waypoints, req.destination))
+        asked.append(stops)
+        if status := statuses.get("".join(stops[1:])):
+            return RouteOut(status=status)
+        return RouteOut(status="OK", legs=[Leg(from_=a, to=b, duration_seconds=LEGS[a, b], distance_meters=LEGS[a, b] * 10) for a, b in pairwise(stops)])
+    monkeypatch.setattr(service, "calculate_route", calculate_route)
+    return asked
+
+
+def order_costs(data, points=POINTS, seconds=60):
+    return asyncio.run(match_medium.find_order_costs(data, points, (), time.monotonic() + seconds))
+
+
+def test_heading_is_kept_through_each_dropoff(build, monkeypatch):
+    """동서로 뻗은 길 하나. P에서 a는 동쪽, b는 서쪽이라 한쪽에 내린 뒤에는 길 끝까지 가야 돌아설 수 있다."""
+    from navigation import service
+    graph = build({"w": (0, 0), "e": (1000, 0)}, {1: ("we", {})})
+    monkeypatch.setattr(service, "_graph", lambda: graph)
+    points = {"P": roads.at(500, 0), "a": roads.at(700, 0), "b": roads.at(400, 0)}
+
+    def solve_with(limit):
+        data = MatchInput.model_validate(source(call("x", detour_limit_seconds=limit), call("y", "b", detour_limit_seconds=limit), legs={}))
+        costs, is_complete = order_costs(data, points)
+        return costs, match(data, is_complete=is_complete, order_costs=costs)
+    costs, result = solve_with(100)
+    assert set(costs) == {("P", "a"), ("P", "b"), ("P", "a", "b"), ("P", "b", "a")}
+    assert sum(meters for _, meters in costs["P", "a", "b"]) == pytest.approx(200 + 900, abs=2)
+    assert sum(meters for _, meters in costs["P", "b", "a"]) == pytest.approx(100 + 1100, abs=2)
+    assert (result.status, result.candidates) == ("OK", ())
+    # 구간마다 새로 출발한다고 보면 제자리에서 돌아 300m만 가므로 같은 한도로도 후보가 된다
+    apart = {("P", "a"): 30, ("P", "b"): 15, ("a", "b"): 45, ("b", "a"): 45}
+    assert run(call("x", detour_limit_seconds=100), call("y", "b", detour_limit_seconds=100), legs=apart).candidates
+
+    costs, result = solve_with(600)
+    found, = result.candidates
+    route = costs["P", *(stop.point_id for stop in found.stops)]
+    assert (found.duration_seconds, found.distance_meters) == tuple(map(sum, zip(*route)))
+    assert 100 < found.max_detour_seconds <= 600
+
+
+def test_each_order_is_asked_once_as_a_whole(monkeypatch):
+    asked = fake_navigation(monkeypatch)
+    calls = [call("x", "ac"), call("y", "b"), call("z", "b")]
+    data = MatchInput.model_validate(source(*calls, legs={}))
+    costs, is_complete = order_costs(data)
+    assert is_complete and len(asked) == 9
+    assert set(asked) == set(costs) == {*(("P", d) for d in "abc"), *(("P", *order) for order in permutations("abc"))}
+    assert costs["P", "a", "b", "c"] == ((600, 6000), (400, 4000), (200, 2000))
+    # 방향에 따라 달라지지 않는 길이면 구간 비용표로 계산한 것과 같다
+    assert match(data, order_costs=costs).candidates == run(*calls).candidates != ()
+
+
+@pytest.mark.parametrize("status, expected", [("NO_ROUTE", ("OK", ())), ("TIMEOUT", ("PARTIAL", ("x", "y"))), ("ERROR", ("PARTIAL", ("x", "y")))])
+def test_order_without_a_cost(monkeypatch, status, expected):
+    # b를 먼저 가면 우회 한도를 넘는다. a를 먼저 가는 길이 없으면 판정이 끝나고, 아직 모르면 끝나지 않는다
+    fake_navigation(monkeypatch, ab=status)
+    data = MatchInput.model_validate(source(call("x"), call("y", "b"), legs={}))
+    costs, is_complete = order_costs(data)
+    assert ("P", "a", "b") not in costs and is_complete is (status == "NO_ROUTE")
+    result = match(data, is_complete=is_complete, order_costs=costs)
+    assert result.candidates == () and (result.status, result.unevaluated_call_ids) == expected
+
+
+def test_orders_are_not_asked_after_the_deadline(monkeypatch):
+    asked = fake_navigation(monkeypatch)
+    assert order_costs(MatchInput.model_validate(source(call("x"), call("y", "b"), legs={})), seconds=-1) == ({}, False)
+    assert asked == []
 
 
 @pytest.mark.parametrize("change", [{"contract_version": "0.2"}, {"now": "2026-12-27T12:00:00"}, {"unknown": 1}, {"requests": [call("x"), call("x")]}])
@@ -425,6 +510,22 @@ def test_contract_partial_result():
     assert reasons(result, "unevaluated") == [("x", "y", "DEADLINE_EXCEEDED")] and result["candidates"] == result["rejected"] == []
 
 
+def test_contract_stops_while_looking_for_common_points():
+    left, right = [spot(f"L{i}") for i in range(4000)], [spot(f"R{i}") for i in range(4000)]
+
+    def two(a, b):
+        return job([job_call("x", *a), job_call("y", *b)], [party("x"), party("y", "b")])
+    # 겹치는 지점이 하나도 없어도 찾는 도중에 멈춘다
+    result = solve(two(left, right), stops_after(1))
+    assert (result["candidates"], result["rejected"], reasons(result, "unevaluated")) == ([], [], [("x", "y", "DEADLINE_EXCEEDED")])
+    assert reasons(solve(two(left, right))) == [("x", "y", "NO_COMMON_POINT")]
+    result = solve(two([*left, spot("P")], [spot("P"), *right]))
+    assert [c["pickup_point_id"] for c in result["candidates"]] == ["P"]
+    assert result == solve(two([spot("P"), *left], [*right, spot("P")]))
+    # 이름이 같은 지점이라도 구역이 다르면 공통 지점이 아니다
+    assert reasons(solve(two([spot(zone="zone_A")], [spot(zone="zone_B")]))) == [("x", "y", "NO_COMMON_POINT")]
+
+
 def test_contract_is_the_same_every_time():
     data = normal()
     again = {**data, "calls": data["calls"][::-1], "party_snapshots": data["party_snapshots"][::-1], "route_costs": data["route_costs"][::-1]}
@@ -481,3 +582,214 @@ def test_command_line_never_succeeds_after_the_deadline(tmp_path, capsys, monkey
     monkeypatch.setattr(match_medium, "match_contract", slow)
     assert match_medium.main([str(path), "--now", JOB_NOW]) == 3
     assert capsys.readouterr().out == ""
+
+
+EARLY = spot("P", hm(4, 5))  # 지금(13:04:01)은 가능하지만 10초 뒤에는 지난 승차 시각
+
+
+@pytest.mark.parametrize("spots, in_y, others, points, rejected", [
+    ([EARLY, spot("Q")], {}, [], ["Q"], []),  # 한 지점이 남으면 거절이 아니다
+    ([EARLY], {}, [], [], [("x", "y", "WINDOW_CLOSED")]),
+    ([EARLY], {"wait_limit_at": hm(4, 10)}, [], [], [("x", "y", "WAIT_EXPIRED")]),
+    # x와 y는 Q에서 상한에 밀렸다. P가 지나도 거절로 바뀌지 않는다
+    ([EARLY, spot("Q")], {}, [job_call(name, spot("Q"), requested_at=hm(3)) for name in "wz"], ["Q"], [])])
+def test_command_line_rechecks_the_time_before_printing(tmp_path, capsys, monkeypatch, spots, in_y, others, points, rejected):
+    path, elapsed = tmp_path / "input.json", [0]
+    data = job([job_call("x", *spots), job_call("y", *spots, **in_y), *others], [party(name) for name in "wxyz"], max_candidates_per_bucket=1)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert "P" in [c["pickup_point_id"] for c in solve(data)["candidates"]]
+
+    def slow(*args):
+        result = match_contract(*args)
+        elapsed[0] = 10
+        return result
+    monkeypatch.setattr(match_medium, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+    monkeypatch.setattr(match_medium, "match_contract", slow)
+    assert match_medium.main([str(path), "--now", JOB_NOW]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert (printed["computed_at"], printed["unevaluated"], reasons(printed)) == (hm(4, 11), [], rejected)
+    assert [c["pickup_point_id"] for c in printed["candidates"]] == points
+    # 처음부터 그 시각에 계산한 것과 같다
+    later = match_contract(Job.model_validate_json(json.dumps(data)), parse_utc(hm(4, 11)))
+    assert printed == later.model_dump(mode="json", by_alias=True)
+
+
+def test_recheck_without_time_left_is_not_a_verdict():
+    data = Job.model_validate_json(json.dumps(job([job_call("x", EARLY), job_call("y", EARLY)], [party("x"), party("y")])))
+    result = match_contract(data, parse_utc(JOB_NOW))
+    assert len(result.candidates) == 1
+    result = recheck_contract(data, result, parse_utc(hm(4, 11)), stops_after(0)).model_dump(mode="json", by_alias=True)
+    assert (result["candidates"], result["rejected"], reasons(result, "unevaluated")) == ([], [], [("x", "y", "DEADLINE_EXCEEDED")])
+
+
+def test_expired_candidate_gives_its_place_to_the_next_pair():
+    """상한 1. P는 x-y가, Q는 v-w가 차지했고 x-z와 y-z는 P에서 밀렸다. 10초 뒤 x-y만 만료된다."""
+    calls = [job_call("v", spot("Q")), job_call("w", spot("Q")), job_call("x", EARLY), job_call("y", EARLY), job_call("z")]
+    data = Job.model_validate_json(json.dumps(job(calls, [party(name) for name in "vwxyz"], max_candidates_per_bucket=1)))
+    before, later = match_contract(data, parse_utc(JOB_NOW)), parse_utc(hm(4, 11))
+
+    def names(result):
+        return [[ref.call_id for ref in found.calls] for found in result.candidates]
+    assert names(before) == [["x", "y"], ["v", "w"]]
+    full = recheck_contract(data, before, later)
+    assert names(full) == [["x", "z"], ["v", "w"]] and full == match_contract(data, later)
+    # 다시 계산할 시간이 없으면 남은 후보와 이미 난 거절은 두고, 자리를 채울 수도 있는 짝은 미평가로 적는다
+    cut = recheck_contract(data, before, later, stops_after(0))
+    assert names(cut) == [["v", "w"]] and cut.rejected == before.rejected and len(cut.rejected) == 6
+    assert reasons(cut.model_dump(mode="json"), "unevaluated") == [(*ids, "DEADLINE_EXCEEDED") for ids in ("xy", "xz", "yz")]
+
+
+def slow_json(monkeypatch, model, elapsed, seconds):
+    """JSON으로 바꿀 때마다 seconds의 다음 값만큼 시간이 흐른다. 바꾼 결과를 차례로 담은 목록을 준다."""
+    real, left, made = model.model_dump_json, iter(seconds), []
+
+    def dump(self, **options):
+        made.append(self)
+        elapsed[0] += next(left, 0)
+        return real(self, **options)
+    monkeypatch.setattr(model, "model_dump_json", dump)
+    return made
+
+
+def run_job_from(tmp_path, monkeypatch, data, started, writing):
+    """13:04:01에서 started초 지났을 때 계산이 끝난 명령의 끝난 값과, JSON으로 바꾼 결과들."""
+    path, elapsed = tmp_path / "input.json", [0]
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    def slow(*args):
+        result = match_contract(*args)
+        elapsed[0] = started
+        return result
+    monkeypatch.setattr(match_medium, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+    monkeypatch.setattr(match_medium, "match_contract", slow)
+    made = slow_json(monkeypatch, JobResult, elapsed, writing)
+    return match_medium.main([str(path), "--now", JOB_NOW]), made
+
+
+def test_command_line_never_prints_what_expired_while_writing_json(tmp_path, capsys, monkeypatch):
+    """승차 13:04:05인 x-y를 04.990에 다시 보고, JSON으로 바꾸는 데 20ms 걸렸다."""
+    data = job([job_call("x", EARLY), job_call("y", EARLY), job_call("z")], [party(name) for name in "xyz"], max_candidates_per_bucket=1)
+    code, made = run_job_from(tmp_path, monkeypatch, data, 3.99, [0.02, 0.02])
+    printed = json.loads(capsys.readouterr().out)
+    assert code == 0 and len(made) == 2
+    assert [ref.call_id for ref in made[0].candidates[0].calls] == ["x", "y"]
+    assert [[c["call_id"] for c in found["calls"]] for found in printed["candidates"]] == [["x", "z"]]
+    assert (printed["computed_at"], reasons(printed), printed["unevaluated"]) == (hm(4, 5), [("x", "y", "WINDOW_CLOSED")], [])
+
+
+def test_command_line_gives_up_when_candidates_keep_expiring(tmp_path, capsys, monkeypatch):
+    # 1초마다 승차 시각이 하나씩 있고, JSON으로 바꾸는 데도 1초씩 걸린다
+    spots = [spot("P", hm(4, second)) for second in range(5, 15)]
+    data = job([job_call("x", *spots), job_call("y", *spots)], [party("x"), party("y")], max_candidates_per_bucket=1)
+    code, made = run_job_from(tmp_path, monkeypatch, data, 3.99, [1] * 10)
+    assert (code, len(made), capsys.readouterr().out) == (3, match_medium.ATTEMPTS, "")
+    assert all(result.candidates for result in made)
+
+
+def test_command_line_checks_the_deadline_after_writing_json(tmp_path, capsys, monkeypatch):
+    code, made = run_job_from(tmp_path, monkeypatch, normal(), 29, [1])  # deadline은 13:04:31이다
+    assert (code, len(made), capsys.readouterr().out) == (3, 1, "")
+
+
+def run_db(monkeypatch, capsys, *calls, loading=40, solving=3, writing=(), argv=(), code=0):
+    """지도를 읽는 데 loading초, 계산하는 데 solving초, JSON으로 바꾸는 데 차례로 writing초 걸린 --db의 출력. DB는 12:00:00에 읽었다."""
+    from matching import repository
+    from navigation import service
+    requests, clock = MatchInput.model_validate(source(*calls, legs={})).requests, [0]
+
+    def answer(value):
+        async def work(*args):
+            return value
+        return work
+
+    async def prepare():
+        clock[0] += loading
+
+    def slow(*args):
+        result = match(*args)
+        clock[0] += solving
+        return result
+    fake_navigation(monkeypatch)
+    monkeypatch.setenv("NAV_GRAPH_FILE", "unused")
+    monkeypatch.setattr(service, "prepare", prepare)
+    monkeypatch.setattr(repository, "load_requests", answer((list(requests), POINTS)))
+    monkeypatch.setattr(repository, "excluded_pairs", answer([]))
+    monkeypatch.setattr(repository, "db_now", answer(NOW))
+    monkeypatch.setattr(match_medium, "database_url", lambda: "")
+    monkeypatch.setattr(match_medium, "psycopg", SimpleNamespace(AsyncConnection=SimpleNamespace(connect=answer(nullcontext()))))
+    monkeypatch.setattr(match_medium, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(match_medium, "match", slow)
+    with monkeypatch.context() as patch:
+        slow_json(patch, MatchResult, clock, writing)
+        assert match_medium.main(["--db", *argv]) == code
+    printed = capsys.readouterr().out
+    return json.loads(printed) if printed else None
+
+
+@pytest.mark.parametrize("walk, pickup_at, wait", [(0, "2026-12-27T12:00:44Z", 104), (60, "2026-12-27T12:01:44Z", 164)])
+def test_database_pickup_is_still_ahead_when_printed(monkeypatch, capsys, walk, pickup_at, wait):
+    printed = run_db(monkeypatch, capsys, call("x", walks={"P": walk}), call("y", "b", {"P": walk}))
+    found, = printed["candidates"]
+    assert (printed["status"], printed["computed_at"], printed["ineligible"]) == ("OK", "2026-12-27T12:00:43Z", [])
+    assert found["pickup_at"] == found["window"]["start_at"] == pickup_at
+    assert ([p["wait_seconds"] for p in found["parties"]], found["total_wait_seconds"]) == ([wait, wait], 2 * wait)
+
+
+@pytest.mark.parametrize("walk, limit, ineligible", [
+    (0, 42, [{"call_id": "y", "reason": "WAIT_EXPIRED"}]),  # 계산하는 사이 대기가 끝났다
+    (60, 102, [])])  # 대기는 남았지만 지금 걸어서는 닿지 못한다
+def test_database_drops_what_closed_while_computing(monkeypatch, capsys, walk, limit, ineligible):
+    calls = call("x", walks={"P": walk}), call("y", "b", {"P": walk}, wait_limit_at=at(0, limit))
+    assert len(run_db(monkeypatch, capsys, *calls, solving=0)["candidates"]) == 1  # 계산이 바로 끝나면 가능하다
+    printed = run_db(monkeypatch, capsys, *calls)
+    assert (printed["candidates"], printed["ineligible"]) == ([], ineligible)
+
+
+@pytest.mark.parametrize("walk, writing, pickup_at", [
+    (0, 0.5, "2026-12-27T12:00:44Z"),  # 43.5초에는 아직 유효하다
+    (0, 1, "2026-12-27T12:00:45Z"),  # 44초에는 승차 시각이 됐다
+    (60, 1, "2026-12-27T12:01:44Z"),  # 지금 걸으면 꼭 맞게 닿는다
+    (60, 2, "2026-12-27T12:01:46Z")])  # 승차 시각은 남았지만 지금 걸어서는 1초 늦는다
+def test_database_pickup_is_reachable_after_writing_json(monkeypatch, capsys, walk, writing, pickup_at):
+    printed = run_db(monkeypatch, capsys, call("x", walks={"P": walk}), call("y", "b", {"P": walk}), writing=[writing])
+    assert (printed["status"], [found["pickup_at"] for found in printed["candidates"]]) == ("OK", [pickup_at])
+
+
+def test_database_gives_up_when_writing_is_always_late(monkeypatch, capsys):
+    calls = call("x", walks={"P": 0}), call("y", "b", {"P": 0})
+    assert run_db(monkeypatch, capsys, *calls, writing=[2] * 10, code=3) is None
+
+
+@pytest.mark.parametrize("argv, closing", [(["--limit", "1"], 2), ([], 7)])  # 7명이면 21짝이라 기본 상한 20도 다 찬다
+@pytest.mark.parametrize("solving, status, found, unevaluated", [
+    (3, "OK", [["x", "z"]], []),
+    (6, "PARTIAL", [], ["x", "z"])])  # --seconds 5를 다 써서 빈자리를 다시 채우지 못했다
+def test_database_refills_the_places_of_expired_pairs(monkeypatch, capsys, argv, closing, solving, status, found, unevaluated):
+    # 곧 대기가 끝나는 호출끼리의 짝이 합산 대기가 짧아 앞선다
+    ending = [call(f"e{i}", walks={"P": 0}, wait_limit_at=at(0, 42)) for i in range(closing)]
+    waiting = [call(name, walks={"P": 0}, requested_at=at(-9)) for name in "xz"]
+    printed = run_db(monkeypatch, capsys, *ending, *waiting, solving=solving, argv=argv)
+    assert printed["status"] == status and printed["unevaluated_call_ids"] == unevaluated
+    assert [[p["call_id"] for p in c["parties"]] for c in printed["candidates"]] == found
+    assert printed["ineligible"] == [{"call_id": f"e{i}", "reason": "WAIT_EXPIRED"} for i in range(closing)]
+
+
+def test_recheck_keeps_what_is_left_when_time_runs_out():
+    both = {"P": 0, "Q": 0}
+    calls = [call("x", walks=both), call("y", walks=both, wait_limit_at=at(0, 5)), call("z", walks={"Q": 0}, requested_at=at(-2))]
+    data = MatchInput.model_validate(source(*calls))
+    before = match(data)
+    assert ("Q", ("x", "z")) in [(c.pickup_point_id, tuple(sorted(p.call_id for p in c.parties))) for c in before.candidates]
+    later = recheck(data, before, NOW + timedelta(seconds=10), budget=stops_after(0))
+    assert (later.status, [sorted(pair) for pair in pairs(later)], later.unevaluated_call_ids) == ("PARTIAL", [["x", "z"]], ())
+    assert recheck(data, before, NOW + timedelta(seconds=10)).status == "OK"
+
+
+def test_dropped_pair_of_a_partial_result_goes_again():
+    calls = call("x"), call("y", "b", wait_limit_at=at(1, 2))
+    data = MatchInput.model_validate(source(*calls))
+    for is_complete, left in ((True, ()), (False, ("x", "y"))):
+        result = run(*calls, is_complete=is_complete)
+        assert pairs(result) == [("x", "y")] and result.unevaluated_call_ids == ()
+        later = recheck(data, result, NOW + timedelta(seconds=2), is_complete=is_complete)
+        assert (later.candidates, later.ineligible, later.unevaluated_call_ids) == ((), (), left)

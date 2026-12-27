@@ -281,6 +281,40 @@ def test_who_can_see_and_reply(api, pair):
     assert kinds(api, x) == ["PROPOSED", "PROPOSED"]
 
 
+@pytest.mark.parametrize("decision, other", [("ACCEPTED", "DECLINED"), ("DECLINED", "ACCEPTED")])
+@pytest.mark.parametrize("is_member_first", [True, False])
+def test_reply_is_saved_only_for_the_party_i_represent(api, pair, monkeypatch, is_member_first, decision, other):
+    """A의 일반 구성원이자 B의 대표인 사람. 두 줄을 어떤 순서로 읽어도 B의 줄만 쓴다."""
+    from matching import repository
+    x, read = pair(size=2), repository.read_offers
+    both = x.b.rep
+    api.sql("update party_members set member_id = %s where participant_id = %s", both.id, x.a.people[1].participant)
+
+    async def in_order(*args):
+        return sorted(await read(*args), key=lambda o: (o.call_id == x.a.id) != is_member_first)
+    monkeypatch.setattr(repository, "read_offers", in_order)
+
+    def view():
+        seen = api("GET", f"/customer/dispatch-proposals/{x.id}", both.token)
+        return seen["call_id"], seen["is_representative"], seen["is_response_required"], seen["decision"]
+    assert view() == (x.b.id, True, True, None)
+    first = reply(api, x, both, decision)
+    assert (first["call_id"], first["decision"], first["is_all_accepted"]) == (x.b.id, decision, False)
+    assert dict(api.sql("select call_id, decision from offer_parties where proposal_id = %s", x.id)) == {x.a.id: None, x.b.id: decision}
+    before = traces(api, x)
+    assert reply(api, x, both, decision) == first
+    reply(api, x, both, other, 409, "PROPOSAL_ALREADY_RESPONDED")
+    assert traces(api, x) == before and view() == (x.b.id, True, False, decision)
+    if decision == "ACCEPTED":
+        assert reply(api, x, x.a.rep)["is_all_accepted"] is True
+
+
+def test_representing_both_parties_is_too_ambiguous_to_reply():
+    from matching.proposals import _own_offer
+    mine = [SimpleNamespace(call_id=name, is_member=True, is_representative=True) for name in "ab"]
+    assert _own_offer(mine, is_writing=True) is None and _own_offer(mine) is mine[0]
+
+
 def test_declined_pair_is_not_proposed_again(api, pair):
     x = pair()
     reply(api, x, x.a.rep)
@@ -393,6 +427,47 @@ def test_closed_point_is_not_proposed(api, spot):
     api.sql("update zones set status = 'CLOSED' where zone_id = %s", spot.zone)
     with pytest.raises(StaleCandidate):
         save(api, found)
+
+
+def saved(api, spot, *calls):
+    """제안을 만들다 실패하면 하나도 늘지 않아야 하는 것."""
+    return (api.sql("select count(*) from proposals"), api.sql("select count(*) from offer_parties where call_id = any(%s)", [c.id for c in calls]),
+            api.sql("select count(*) from reservations r join bays b using (bay_id) where b.zone_id = %s", spot.zone),
+            api.sql("select version from calls where call_id = any(%s) order by call_id", [c.id for c in calls]))
+
+
+def move_away(api, spot, call):
+    """출발지를 승차 구역에서 약 220m(도보 3분쯤) 떨어뜨린다."""
+    api.sql("update calls set origin = %s where call_id = %s", f"SRID=4326;POINT(127 {spot.lat + 0.002})", call.id)
+
+
+@pytest.mark.parametrize("far", [0, 1])
+def test_pickup_must_be_reachable_after_the_hold(api, spot, dispatch, far):
+    from matching.proposals import StaleCandidate
+    calls = pool_call(api, spot), pool_call(api, spot, east=0.06)
+    move_away(api, spot, calls[far])
+    found, = find(api, *calls)
+    assert sorted(p.walk_seconds > 150 for p in found.parties) == [False, True]
+    before = saved(api, spot, *calls)
+    dispatch.while_locked = lambda: asyncio.sleep(1.5)  # 칸을 잡는 사이 가장 이른 승차 시각에는 늦는다
+    with pytest.raises(StaleCandidate, match="닿지 못한다"):
+        save(api, found, later=0)
+    assert saved(api, spot, *calls) == before
+    dispatch.while_locked = None
+    save(api, found, later=60)
+
+
+def test_pickup_uses_the_walk_of_now(api, spot):
+    from matching.proposals import StaleCandidate
+    a, b = pool_call(api, spot), pool_call(api, spot, east=0.06)
+    found, = find(api, a, b)
+    assert [p.walk_seconds for p in found.parties] == [0, 0]
+    move_away(api, spot, b)
+    before = saved(api, spot, a, b)
+    with pytest.raises(StaleCandidate, match="닿지 못한다"):
+        save(api, found, later=100)
+    assert saved(api, spot, a, b) == before
+    save(api, found, later=300)
 
 
 def test_not_ready_or_any_gender_is_not_matched(api, spot):
@@ -726,6 +801,20 @@ def test_preferences_keep_the_first_request_time(api, spot):
     assert [(e[0], e[2]) for e in events(api, call.id)] == [("matching.updated", 2)]
 
 
+def test_any_gender_is_refused_even_when_everyone_agreed(api, spot):
+    call, other = pool_call(api, spot, 2), pool_call(api, spot)
+    api.sql("update party_members set mixed_consent_at = now() where participant_id = any(%s)", [p.participant for p in call.people])
+    edit(api, call, 1, 409, "GENDER_RULE_NOT_SUPPORTED", gender_rule="ANY", walk_limit_minutes=3)
+    assert api.sql("select k.gender_rule, k.walk_limit, c.version from calls c join call_conditions k using (call_id) where call_id = %s",
+                   call.id) == [("SAME_GENDER", 5, 1)]
+    assert events(api, call.id) == [] and len(find(api, call, other)) == 1
+    # 전에 저장된 ANY는 후보가 되지 않고, 같은 성별로 되돌릴 수 있다
+    api.sql("update call_conditions set gender_rule = 'ANY' where call_id = %s", call.id)
+    assert find(api, call, other) == ()
+    assert edit(api, call, 1, gender_rule="SAME_GENDER")["preferences"]["gender_rule"] == "SAME_GENDER"
+    assert len(find(api, call, other)) == 1
+
+
 def test_preferences_wait_for_the_proposal(api, pair):
     x = pair()
     edit(api, x.a, 2, 409, "PROPOSAL_IN_PROGRESS", walk_limit_minutes=3)
@@ -745,6 +834,114 @@ def test_wait_expired_and_not_a_pool_call(api, spot):
     api.sql("update calls set mode = 'SOLO' where call_id = %s", solo.id)
     api("GET", f"/customer/calls/{solo.id}/matching", solo.rep.token, 409, "NOT_POOL_CALL")
     assert api("GET", f"/customer/calls/{solo.id}/dispatch", solo.rep.token)["dispatch_status"] == "SEARCHING"
+
+
+def traces(api, x):
+    """제안을 정리하면 달라지는 것."""
+    return (state(api, x), kinds(api, x), holds(api, x), events(api, x.a.id, x.b.id),
+            api.sql("select version from calls where call_id = any(%s) order by call_id", [x.a.id, x.b.id]))
+
+
+@pytest.mark.parametrize("is_connected", [True, False])
+def test_only_the_permitted_close_an_ended_proposal(api, pair, is_connected):
+    from matching import proposals
+    x, other = pair(size=2), person(api, "customer")
+    expire(api, x)
+    before = traces(api, x)
+    if not is_connected:
+        proposals.connect_dispatch(None)
+    api("GET", f"/customer/dispatch-proposals/{x.id}", other.token, 404, "PROPOSAL_NOT_FOUND")
+    reply(api, x, other, status=404, error="PROPOSAL_NOT_FOUND")
+    reply(api, SimpleNamespace(id="prop_none"), other, status=404, error="PROPOSAL_NOT_FOUND")
+    for path in ("matching", "dispatch"):
+        api("GET", f"/customer/calls/{x.a.id}/{path}", other.token, 403, "NOT_CALL_MEMBER")
+    edit(api, x.a, 2, 403, "NOT_CALL_MEMBER", who=other, walk_limit_minutes=3)
+    # 대표가 아닌 일행은 볼 수만 있다
+    member = x.a.people[1]
+    reply(api, x, member, status=403, error="NOT_REPRESENTATIVE")
+    edit(api, x.a, 2, 403, "NOT_REPRESENTATIVE", who=member, walk_limit_minutes=3)
+    assert traces(api, x) == before
+    if is_connected:
+        assert api("GET", f"/customer/calls/{x.a.id}/matching", member.token)["matching_status"] == "SEARCHING"
+        assert state(api, x) == ("CLOSED", "REP_TIMEOUT") and holds(api, x) == 0
+    else:
+        api("GET", f"/customer/calls/{x.a.id}/matching", member.token, 503, "DISPATCH_UNAVAILABLE")
+        assert traces(api, x) == before
+
+
+@pytest.mark.parametrize("is_reply", [True, False])
+def test_permission_is_checked_again_after_waiting_for_the_lock(api, pair, is_reply):
+    """요청이 잠금을 기다리는 사이 대표가 바뀌면 옛 대표의 요청으로는 정리하지 않는다."""
+    x = pair(size=2)
+    expire(api, x)
+    before = traces(api, x)
+
+    def ask():
+        if is_reply:
+            reply(api, x, x.a.rep, status=403, error="NOT_REPRESENTATIVE")
+        else:
+            edit(api, x.a, 2, 403, "NOT_REPRESENTATIVE", walk_limit_minutes=3)
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(api.conn.info.dsn, password=api.conn.info.password) as other:
+        change_representative(SimpleNamespace(sql=lambda query, *values: other.execute(query, values)), x.a)
+        asking = pool.submit(ask)
+        with pytest.raises(TimeoutError):
+            asking.result(timeout=1)
+        other.commit()
+        asking.result(timeout=10)
+    assert traces(api, x) == before
+
+
+def test_same_key_gives_the_first_result_after_the_representative_changed(api, pair):
+    x, headers = pair(size=2), key()
+    first = reply(api, x, x.a.rep, headers=headers)
+    change_representative(api, x.a)
+    before = traces(api, x)
+    assert reply(api, x, x.a.rep, headers=headers) == first
+    assert traces(api, x) == before
+
+
+def test_one_failed_hand_over_does_not_block_the_rest(api, pair, dispatch, monkeypatch):
+    from matching import proposals, repository
+    bad, good = pair(), pair()
+    for x in (bad, good):
+        reply(api, x, x.a.rep)
+        reply(api, x, x.b.rep)
+    peek, request, tried, broken, logged = repository.peek_handoff, dispatch.request_driver, [], {bad.id}, []
+
+    async def peek_mine(conn, seen, proposal_id=None):
+        """공용 큐를 읽되 다른 테스트가 남긴 일은 보지 않는다."""
+        for x in (bad, good):
+            if proposal_id in (None, x.id) and (job := await peek(conn, seen, x.id)):
+                return job
+
+    async def request_driver(conn, proposal_id, version):
+        tried.append(proposal_id)
+        await request(conn, proposal_id, version)
+        if proposal_id in broken:
+            raise RuntimeError("request_driver")
+    monkeypatch.setattr(repository, "peek_handoff", peek_mine)
+    monkeypatch.setattr(dispatch, "request_driver", request_driver)
+    monkeypatch.setattr(proposals, "logger", SimpleNamespace(exception=lambda *args: logged.append(args)))
+
+    def consume_any():
+        tried.clear()
+        return run(api, proposals.consume_next)
+    before = traces(api, bad)
+    assert consume_any() == good.id and tried == [bad.id, good.id] and len(logged) == 1
+    assert rounds(api, good) == [(1, 1)] and unfinished(api, good) == 0
+    assert traces(api, bad) == before and rounds(api, bad) == [] and unfinished(api, bad) == 1
+    # 남은 일이 실패한 것뿐이면 한 번만 다시 해 보고, 넘길 것이 없다고 하지 않고 오류를 낸다
+    with pytest.raises(RuntimeError):
+        consume_any()
+    assert tried == [bad.id] and unfinished(api, bad) == 1
+    logged.clear()
+    with pytest.raises(RuntimeError):
+        consume(api, bad)
+    assert logged == []
+
+    broken.clear()
+    assert consume_any() == bad.id and rounds(api, bad) == [(1, 1)] and unfinished(api, bad) == 0
+    assert consume_any() is None and tried == []
 
 
 def test_both_views_agree_when_the_wait_ends(api, pair):

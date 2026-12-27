@@ -12,7 +12,7 @@ from bisect import insort
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from itertools import combinations, permutations
+from itertools import accumulate, combinations, permutations
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 CONTRACT_VERSION = "0.1"
 MAX_PARTY, MAX_PEOPLE = 2, 3
 LIMIT = 20  # 승차 지점과 합계 인원마다 남기는 후보 수
+SPOTS_PER_CHECK = 256  # 공통 지점을 찾는 동안 이만큼 볼 때마다 남은 시간을 확인한다
+LEAD_SECONDS = 1  # DB 후보의 승차 시각을 출력 시각보다 이만큼은 뒤로 잡는다. 0초를 걷는 일행도 적는 사이에 늦지 않는다
 DEADLINE_EXCEEDED, ROUTE_COST_MISSING = "DEADLINE_EXCEEDED", "ROUTE_COST_MISSING"
 # 뒤에 있을수록 더 많은 조건을 통과한 것이다. 지점마다 이유가 다르면 가장 뒤의 것을 알린다
 POINT_REASONS = ("NO_COMMON_POINT", "WALK_LIMIT", "WINDOW_CLOSED", "WAIT_LIMIT", ROUTE_COST_MISSING, "DETOUR_LIMIT")
@@ -29,6 +31,7 @@ POINT_REASONS = ("NO_COMMON_POINT", "WALK_LIMIT", "WINDOW_CLOSED", "WAIT_LIMIT",
 Count = Annotated[int, Field(ge=1)]
 Amount = Annotated[int, Field(ge=0)]
 Legs = dict[tuple[str, str], tuple[int, int]]
+OrderCosts = dict[tuple[str, ...], tuple[tuple[int, int], ...]]  # (승차 지점, 하차 순서대로) 한 번에 달린 길의 구간별 (초, m)
 
 
 class Budget:
@@ -414,6 +417,19 @@ def needed_legs(requests: Iterable[Request], excluded_pairs: Iterable[tuple[str,
     return list(legs)
 
 
+def needed_orders(requests: Iterable[Request], excluded_pairs: Iterable[tuple[str, str]], now: datetime, budget: Budget | None = None,
+                  first: Collection[str] = ()) -> Iterator[tuple[str, ...]]:
+    """OrderCosts를 채울 길 (승차 지점, 하차 순서대로). 혼자 곧장 가는 길도 준다. 급한 짝의 것이 앞에 오고 같은 길은 한 번만 준다."""
+    seen: set[tuple[str, ...]] = set()
+    for a, b in compatible_pairs(requests, excluded_pairs, now, budget, first):
+        drops = sorted({*a.dropoffs, *b.dropoffs})
+        for point in common_points(a, b):
+            for order in (*((drop,) for drop in drops), *permutations(drops)):
+                if (stops := (point, *order)) not in seen:
+                    seen.add(stops)
+                    yield stops
+
+
 @dataclass(frozen=True)
 class Route:
     hops: tuple[tuple[str, str, int, int], ...]  # 출발, 도착, 초, m
@@ -422,38 +438,38 @@ class Route:
     detours: dict[str, int]
 
 
-def best_route(point: str, limits: dict[str, int], legs: Legs, is_complete: bool = True) -> Route | str:
+def best_route(point: str, limits: dict[str, int], legs: Legs, is_complete: bool = True, order_costs: OrderCosts | None = None) -> Route | str:
     """모든 하차 순서 가운데 가장 많이 돌아가는 사람의 우회가 가장 짧은 것. 없으면 그 이유. limits는 하차 지점마다 우회 한도다.
 
-    legs를 다 구하지 못했으면(is_complete=False) 비용을 모르는 순서가 가능할 수도 있어 DETOUR_LIMIT로 단정하지 않는다.
+    order_costs를 주면 legs 대신 쓴다. 같은 두 지점 사이라도 앞에서 온 방향에 따라 길이 달라 순서마다 따로 구한 값이다.
+    비용을 다 구하지 못했으면(is_complete=False) 비용을 모르는 순서가 가능할 수도 있어 DETOUR_LIMIT로 단정하지 않는다.
     """
-    def leg(start: str, to: str) -> tuple[int, int] | None:
-        return (0, 0) if start == to else legs.get((start, to))
+    def costs(order: tuple[str, ...]) -> tuple[tuple[int, int], ...] | None:
+        if order_costs is not None:
+            return order_costs.get((point, *order))
+        found = tuple((0, 0) if start == to else legs.get((start, to)) for start, to in zip((point, *order), order))
+        return None if None in found else found
 
     stops = sorted(limits)
-    direct = {d: leg(point, d) for d in stops}
+    direct = {d: costs((d,)) for d in stops}
     if None in direct.values():
         return ROUTE_COST_MISSING
-    solo = {d: cost[0] for d, cost in direct.items()}
+    solo = {d: cost[0][0] for d, cost in direct.items()}
     best, reason, has_unknown = None, ROUTE_COST_MISSING, False
     for order in permutations(stops):
-        here, seconds, reached, hops = point, 0, {}, []
-        for stop in order:
-            moved = leg(here, stop)
-            if moved is None:
-                has_unknown = True
-                break
-            hops.append((here, stop, *moved))
-            here, seconds = stop, seconds + moved[0]
-            reached[stop] = seconds
-        else:
-            detours = {d: max(0, reached[d] - solo[d]) for d in stops}
-            if any(detours[d] > limits[d] for d in stops):
-                reason = "DETOUR_LIMIT"
-                continue
-            key = (max(detours.values()), seconds, order)
-            if best is None or key < best[0]:
-                best = key, Route(tuple(hops), reached, solo, detours)
+        moved = costs(order)
+        if moved is None:
+            has_unknown = True
+            continue
+        reached = dict(zip(order, accumulate(seconds for seconds, _ in moved)))
+        detours = {d: max(0, reached[d] - solo[d]) for d in stops}
+        if any(detours[d] > limits[d] for d in stops):
+            reason = "DETOUR_LIMIT"
+            continue
+        key = (max(detours.values()), reached[order[-1]], order)
+        if best is None or key < best[0]:
+            hops = tuple((here, stop, *cost) for here, stop, cost in zip((point, *order), order, moved))
+            best = key, Route(hops, reached, solo, detours)
     if best:
         return best[1]
     return ROUTE_COST_MISSING if has_unknown and not is_complete else reason
@@ -490,11 +506,12 @@ class Shortlist:
         return tuple(found for name in sorted(self.buckets) for _, found in self.buckets[name])
 
 
-def _candidate(point: str, walks: tuple[int, int], parties: tuple[Request, Request], legs: Legs, now: datetime, is_complete: bool) -> Candidate | str:
-    start, end = _ceil(now + timedelta(seconds=max(walks))), _floor(min(q.wait_limit_at for q in parties))
+def _candidate(point: str, walks: tuple[int, int], parties: tuple[Request, Request], legs: Legs, now: datetime, is_complete: bool,
+               order_costs: OrderCosts | None, lead_seconds: int) -> Candidate | str:
+    start, end = _ceil(now + timedelta(seconds=lead_seconds + max(walks))), _floor(min(q.wait_limit_at for q in parties))
     if start >= end:
         return "WINDOW_CLOSED"
-    route = best_route(point, _stop_limits((d, q.detour_limit_seconds) for q in parties for d in q.dropoffs), legs, is_complete)
+    route = best_route(point, _stop_limits((d, q.detour_limit_seconds) for q in parties for d in q.dropoffs), legs, is_complete, order_costs)
     if isinstance(route, str):
         return route
     waits = [max(0, int((start - q.requested_at).total_seconds())) for q in parties]
@@ -514,8 +531,12 @@ def _candidate(point: str, walks: tuple[int, int], parties: tuple[Request, Reque
                       for q, walk, wait, detour in zip(parties, walks, waits, detours)))
 
 
-def match(data: MatchInput, limit: int = LIMIT, budget: Budget | None = None, first: Collection[str] = (), is_complete: bool = True) -> MatchResult:
-    """시간이 다 되면 그때까지 찾은 후보를 PARTIAL로 돌려준다. 필요한 구간을 다 구하지 못했으면 is_complete를 False로 준다."""
+def match(data: MatchInput, limit: int = LIMIT, budget: Budget | None = None, first: Collection[str] = (), is_complete: bool = True,
+          order_costs: OrderCosts | None = None, lead_seconds: int = 0) -> MatchResult:
+    """시간이 다 되면 그때까지 찾은 후보를 PARTIAL로 돌려준다. 필요한 비용을 다 구하지 못했으면 is_complete를 False로 준다.
+
+    order_costs를 주면 data.travel은 보지 않는다. lead_seconds는 승차 시각에 더 두는 여유다.
+    """
     budget = budget or Budget()
     legs = {(t.from_, t.to): (t.seconds, t.meters) for t in data.travel}
     best, judged = Shortlist(limit), set()
@@ -525,7 +546,7 @@ def match(data: MatchInput, limit: int = LIMIT, budget: Budget | None = None, fi
             if budget.spent():
                 has_unknown = True
                 break
-            found = _candidate(point, walks, pair, legs, data.now, is_complete)
+            found = _candidate(point, walks, pair, legs, data.now, is_complete, order_costs, lead_seconds)
             if isinstance(found, Candidate):
                 is_possible = True
                 best.add((point, found.headcount), _rank(found.max_detour_seconds, found.total_wait_seconds, pair), found)
@@ -540,6 +561,52 @@ def match(data: MatchInput, limit: int = LIMIT, budget: Budget | None = None, fi
         status="PARTIAL" if is_partial else "OK", computed_at=_floor(data.now), candidates=best.finish(),
         ineligible=tuple(Ineligible(call_id=call_id, reason=reason) for call_id, reason in refused.items() if reason),
         unevaluated_call_ids=tuple(sorted(c for c, reason in refused.items() if not reason and c not in judged)) if is_partial else ())
+
+
+def recheck(data: MatchInput, result: MatchResult, now: datetime, limit: int = LIMIT, budget: Budget | None = None, first: Collection[str] = (),
+            is_complete: bool = True, order_costs: OrderCosts | None = None) -> MatchResult:
+    """match가 계산하는 사이 흐른 시간을 반영한다. now는 출력하는 시각이고 나머지는 match에 준 것과 같다.
+
+    지금 걷기 시작해 닿을 수 있게 승차 시각을 다시 잡고, 그러면 구간이 닫히는 후보를 뺀다. 모든 후보의 대기가 똑같이 늘어 순위는 그대로다.
+    뺀 후보가 있으면 상한에 밀렸던 짝이 들어올 수 있어 같은 비용으로 다시 계산한다. 그럴 시간이 없으면 남은 후보만 PARTIAL로 준다.
+    """
+    calls = {q.call_id: q for q in data.requests}
+    kept, lost = [], set()
+    for found in result.candidates:
+        start = _ceil(now + timedelta(seconds=LEAD_SECONDS + max(p.walk_seconds for p in found.parties)))
+        if start >= found.window.end_at:
+            lost |= {p.call_id for p in found.parties}
+            continue
+        waits = [max(0, int((start - calls[p.call_id].requested_at).total_seconds())) for p in found.parties]
+        kept.append(found.model_copy(update={
+            "window": Window(start_at=start, end_at=found.window.end_at), "pickup_at": start, "total_wait_seconds": sum(waits),
+            "parties": tuple(p.model_copy(update={"wait_seconds": wait}) for p, wait in zip(found.parties, waits))}))
+    refused = {i.call_id: i.reason for i in result.ineligible}
+    refused = {c: refused.get(c, "WAIT_EXPIRED") for c, q in calls.items() if c in refused or q.wait_limit_at <= now}
+    status, unevaluated = result.status, set(result.unevaluated_call_ids)
+    if lost:
+        # 처음에 빠진 호출은 그사이 준비 시각이 됐어도 길 비용을 묻지 않았으므로 넣지 않는다
+        alive = tuple(q for q in data.requests if q.call_id not in refused)
+        again = match(data.model_copy(update={"now": now, "requests": alive}), limit, budget, first, is_complete, order_costs, LEAD_SECONDS)
+        best, possible = Shortlist(limit), set()
+        for found in {found.candidate_id: found for found in (*kept, *again.candidates)}.values():
+            pair = [calls[p.call_id] for p in found.parties]
+            possible |= {q.call_id for q in pair}
+            best.add((found.pickup_point_id, found.headcount), _rank(found.max_detour_seconds, found.total_wait_seconds, pair), found)
+        kept, status, unevaluated = best.finish(), again.status, set(again.unevaluated_call_ids)
+        if status == "PARTIAL":  # 가능한 지점이 있어 다 본 것으로 쳤던 짝이다. 보지 못한 지점이 남아 있을 수 있다
+            unevaluated |= lost
+        unevaluated -= possible
+    return result.model_copy(update={
+        "status": status, "computed_at": _floor(now), "candidates": tuple(kept),
+        "ineligible": tuple(Ineligible(call_id=call_id, reason=reason) for call_id, reason in refused.items()),
+        "unevaluated_call_ids": tuple(sorted(unevaluated - refused.keys()))})
+
+
+def is_on_time(result: MatchResult, now: datetime) -> bool:
+    """모든 후보의 승차 시각이 아직 오지 않았고, 지금 걷기 시작해도 닿는지."""
+    return all(found.pickup_at > now and now + timedelta(seconds=max(p.walk_seconds for p in found.parties)) <= found.pickup_at
+               for found in result.candidates)
 
 
 def _call_reason(call: JobCall, party: PartySnapshot, as_of: datetime, now: datetime) -> str | None:
@@ -574,8 +641,8 @@ def _call_reason(call: JobCall, party: PartySnapshot, as_of: datetime, now: date
 
 
 def _job_candidate(job: Job, calls: tuple[JobCall, JobCall], parties: tuple[PartySnapshot, PartySnapshot],
-                   spots: tuple[PickupCandidate, PickupCandidate], legs: Legs, now: datetime) -> tuple[tuple, JobCandidate] | str:
-    """순위와 후보. 만들 수 없으면 그 이유."""
+                   spots: tuple[PickupCandidate, PickupCandidate], legs: Legs, now: datetime) -> JobCandidate | str:
+    """만들 수 없으면 그 이유."""
     if any(spot.walk_seconds > party.walk_limit_seconds for spot, party in zip(spots, parties)):
         return "WALK_LIMIT"
     # 탑승 구간에는 걷는 시간이 이미 들어 있다. 여기서 더하면 두 번 세게 된다
@@ -603,10 +670,49 @@ def _job_candidate(job: Job, calls: tuple[JobCall, JobCall], parties: tuple[Part
     refs = tuple(CallRef(call_id=c.call_id, version=c.version, party_route_version=c.party_route_version) for c in calls)
     window = Span(from_=start, until=end)
     route_plan_id = "route_" + _digest(job.route_cost_version, zone, point, [r.model_dump() for r in refs], plan.model_dump(mode="json", by_alias=True))
-    found = JobCandidate(
+    return JobCandidate(
         candidate_id="cand_" + _digest(job.job_id, route_plan_id, window.model_dump(mode="json", by_alias=True)), route_plan_id=route_plan_id,
         route_plan_version=1, calls=refs, zone_id=zone, pickup_point_id=point, boarding_window=window, seat_count=len(riders), route_plan=plan)
-    return _rank(max(route.detours.values()), sum(waits), calls), found
+
+
+def _add_job_candidate(best: Shortlist, found: JobCandidate, calls: dict[str, JobCall]) -> None:
+    pair, plan = [calls[ref.call_id] for ref in found.calls], found.route_plan
+    wait = sum(int((plan.pickup_at - call.requested_at).total_seconds()) for call in pair)
+    rank = _rank(max(p.detour_seconds for p in plan.passenger_times), wait, pair)
+    # B는 구역을 나누지 않고 지점과 인원으로만 상한을 센다. 구역은 같은 짝의 순위가 같을 때 순서를 정하는 데만 쓴다
+    best.add((found.pickup_point_id, found.seat_count), (*rank, found.zone_id), found)
+
+
+def _common_spots(a: JobCall, b: JobCall, budget: Budget) -> Iterator[tuple[PickupCandidate, PickupCandidate]]:
+    """구역과 지점이 모두 같은 승차 후보. 시간이 다 되면 도중에 끝나고 budget.stopped가 참이 된다."""
+    others: dict[tuple[str, str], list[PickupCandidate]] = {}
+    for i, spot in enumerate(b.pickup_candidates, 1):
+        if i % SPOTS_PER_CHECK == 0 and budget.spent():
+            return
+        others.setdefault((spot.zone_id, spot.pickup_point_id), []).append(spot)
+    for i, spot in enumerate(a.pickup_candidates, 1):
+        if i % SPOTS_PER_CHECK == 0 and budget.spent():
+            return
+        for other in others.get((spot.zone_id, spot.pickup_point_id), ()):
+            yield spot, other
+
+
+def _judge_spots(job: Job, calls: tuple[JobCall, JobCall], parties: tuple[PartySnapshot, PartySnapshot], legs: Legs, now: datetime, budget: Budget,
+                 keep: Callable[[JobCandidate], None]) -> str | None:
+    """공통 지점마다 만든 후보를 keep에 준다. 한 지점도 되지 않으면 그 이유를 돌려준다."""
+    reasons, is_possible = ["NO_COMMON_POINT"], False
+    for spots in _common_spots(*calls, budget):
+        if budget.spent():
+            break
+        found = _job_candidate(job, calls, parties, spots, legs, now)
+        if isinstance(found, str):
+            reasons.append(found)
+            continue
+        is_possible = True
+        keep(found)
+    if is_possible:
+        return None
+    return DEADLINE_EXCEEDED if budget.stopped else max(reasons, key=POINT_REASONS.index)
 
 
 def match_contract(job: Job, now: datetime, budget: Budget | None = None, first: Collection[str] = ()) -> JobResult:
@@ -621,7 +727,10 @@ def match_contract(job: Job, now: datetime, budget: Budget | None = None, first:
     calls = [call for call in job.calls if call.party_id in parties]
     refused = {call.call_id: _call_reason(call, parties[call.party_id], job.as_of, now) for call in calls}
     excluded = {frozenset(pair) for pair in job.excluded_combinations}
-    best = Shortlist(job.max_candidates_per_bucket)
+    best, by_id = Shortlist(job.max_candidates_per_bucket), {call.call_id: call for call in calls}
+
+    def keep(found: JobCandidate) -> None:
+        _add_job_candidate(best, found, by_id)
 
     def judge(a: JobCall, b: JobCall) -> str | None:
         if budget.spent():
@@ -633,28 +742,47 @@ def match_contract(job: Job, now: datetime, budget: Budget | None = None, first:
         pair = parties[a.party_id], parties[b.party_id]
         if reason := mismatch(*pair):
             return reason
-        reasons, is_possible = ["NO_COMMON_POINT"], False
-        for spots in ((p, q) for p in a.pickup_candidates for q in b.pickup_candidates
-                      if (p.zone_id, p.pickup_point_id) == (q.zone_id, q.pickup_point_id)):
-            if budget.spent():
-                return None if is_possible else DEADLINE_EXCEEDED
-            found = _job_candidate(job, (a, b), pair, spots, legs, now)
-            if isinstance(found, str):
-                reasons.append(found)
-                continue
-            is_possible = True
-            rank, candidate = found
-            # B는 구역을 나누지 않고 지점과 인원으로만 상한을 센다. 구역은 같은 짝의 순위가 같을 때 순서를 정하는 데만 쓴다
-            best.add((candidate.pickup_point_id, candidate.seat_count), (*rank, candidate.zone_id), candidate)
-        return None if is_possible else max(reasons, key=POINT_REASONS.index)
+        return _judge_spots(job, (a, b), pair, legs, now, budget, keep)
 
     failed = []
     for pair in combinations(_in_turn(calls, first), 2):
         a, b = sorted(pair, key=lambda call: call.call_id)
         if reason := judge(a, b):
             failed.append(PairReason(call_ids=(a.call_id, b.call_id), reason=reason))
-    failed.sort(key=lambda pair: pair.call_ids)
+    return _job_result(job, now, best.finish(), failed)
+
+
+def _job_result(job: Job, now: datetime, candidates: tuple[JobCandidate, ...], failed: Iterable[PairReason]) -> JobResult:
+    failed = sorted(failed, key=lambda pair: pair.call_ids)
     return JobResult(
-        job_id=job.job_id, route_cost_version=job.route_cost_version, computed_at=_floor(now), candidates=best.finish(),
+        job_id=job.job_id, route_cost_version=job.route_cost_version, computed_at=_floor(now), candidates=candidates,
         rejected=tuple(pair for pair in failed if pair.reason != DEADLINE_EXCEEDED),
         unevaluated=tuple(pair for pair in failed if pair.reason == DEADLINE_EXCEEDED))
+
+
+def recheck_contract(job: Job, result: JobResult, now: datetime, budget: Budget | None = None, first: Collection[str] = ()) -> JobResult:
+    """match_contract가 계산하는 사이 흐른 시간을 반영한다. now는 출력하는 시각이고 budget과 first는 match_contract에 준 것과 같다.
+
+    승차 시각이 된 후보가 있으면 상한에 밀렸던 쌍이 들어올 수 있어 지금 시각으로 다시 계산한다.
+    도중에 시간이 다 되면 남은 후보와 이미 난 거절은 그대로 두고, 다시 보지 못한 쌍은 unevaluated에 적는다.
+    """
+    budget = budget or Budget()
+    kept = tuple(found for found in result.candidates if found.route_plan.pickup_at > now)
+    if len(kept) == len(result.candidates):
+        return _job_result(job, now, kept, [*result.rejected, *result.unevaluated])
+    again = match_contract(job, now, budget, first)
+    if not budget.stopped:
+        return again
+    calls = {call.call_id: call for call in job.calls}
+    best, possible = Shortlist(job.max_candidates_per_bucket), set()
+    for found in {found.candidate_id: found for found in (*kept, *again.candidates)}.values():
+        possible.add(tuple(ref.call_id for ref in found.calls))
+        _add_job_candidate(best, found, calls)
+    # 시간이 흘러 거절이 풀리는 일은 없다. 다시 판정한 이유가 있으면 그것을 쓴다
+    failed = {pair.call_ids: pair for pair in (*again.unevaluated, *result.rejected, *again.rejected)}
+    return _job_result(job, now, best.finish(), [pair for ids, pair in failed.items() if ids not in possible])
+
+
+def is_on_time_contract(result: JobResult, now: datetime) -> bool:
+    """모든 후보의 승차 시각이 아직 오지 않았는지. 걷는 시간은 탑승 구간에 이미 들어 있다."""
+    return all(found.route_plan.pickup_at > now for found in result.candidates)

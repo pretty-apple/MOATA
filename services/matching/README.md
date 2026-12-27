@@ -26,11 +26,14 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 |---|---|
 | 0 | 계산했다. 일부만 계산했어도 0이다 |
 | 2 | 입력이나 인자가 틀렸거나 지도가 없다 |
-| 3 | 요청의 `deadline`이 지났다. 표준 출력에 아무것도 적지 않는다 |
+| 3 | 요청의 `deadline`이 지났거나, 세 번 다시 봐도 적기 전에 후보가 만료됐다(`--db`도 같다). 표준 출력에 아무것도 적지 않는다 |
 
 - `--now 2026-12-24T13:04:01Z`: 시험용 지금 시각. 없으면 실제 UTC다. 준 시각부터도 시간은 흐른다.
 - `--first CALL_ID`: 지난번에 차례가 오지 않은 호출을 먼저 계산한다. 여러 번 쓸 수 있고 순위는 바뀌지 않는다. 다음에 줄 호출은 계약 0.1에서는 `unevaluated`, `--db`에서는 `unevaluated_call_ids`에서 고른다.
 - `--limit`, `--seconds`: `--db`에서만 쓴다. 파일과 표준 입력은 요청의 `max_candidates_per_bucket`과 `deadline`을 따른다.
+- 적기 전에 그 사이 흐른 시간을 넣어 후보를 다시 본다. `computed_at`은 다시 본 시각이다.
+- 만료된 후보가 있으면 상한에 밀렸던 짝이 들어올 수 있게 같은 비용과 남은 계산 시간으로 다시 계산한다. 넘친 후보를 따로 저장해 두지는 않는다. 시간이 모자라면 남은 후보는 그대로 주고, 다시 보지 못한 것은 미평가(`unevaluated`, `--db`는 `PARTIAL`과 `unevaluated_call_ids`)로 적는다.
+- JSON으로 바꾼 뒤 적기 직전에도 실제 시각으로 `deadline`과 후보의 승차 시각을 확인한다. `--db`는 지금 걷기 시작해도 닿는지까지 본다. 그사이 만료됐으면 처음까지 합해 세 번까지 다시 본다.
 
 ## 후보 규칙
 
@@ -48,8 +51,9 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 - `party_snapshots`에 일행이 없는 호출은 짝을 만들기 전에 뺀다. 결과 어디에도 나오지 않는다.
 - 준비 시각은 `as_of`와, 대기 한도는 지금 시각과 비교한다. `rep_id`는 `participants` 안에 있어야 한다.
 - 후보 상한은 `pickup_point_id`와 `seat_count`로만 센다. 구역이 달라도 지점이 같으면 함께 세고, 같은 짝의 순위까지 같으면 `zone_id` 순이다.
-- 짝마다 `candidates`, `rejected`, `unevaluated` 가운데 하나다. 한 지점이라도 가능했는데 상한에 밀린 짝은 어디에도 없다.
-- `deadline`보다 남은 시간의 20%(길어야 1초) 먼저 멈춘다. 그때까지 보지 못한 짝은 `unevaluated`에 `DEADLINE_EXCEEDED`로 적는다.
+- 짝마다 `candidates`, `rejected`, `unevaluated` 가운데 하나다. 한 지점이라도 가능했는데 상한에 밀린 짝은 어디에도 없다. 다만 빈자리를 채우다 시간이 다 되면 다시 보지 못한 짝은 `unevaluated`에 적는다.
+- `deadline`보다 남은 시간의 20%(길어야 1초) 먼저 멈춘다. 그때까지 보지 못한 짝은 `unevaluated`에 `DEADLINE_EXCEEDED`로 적는다. 한 짝의 공통 지점을 찾는 도중에도 멈춘다.
+- 계산하는 사이 `pickup_at`이 된 후보는 빼고 받은 `route_costs`로 다시 계산해 빈자리를 채운다. 더는 안 되는 짝은 `rejected`(`WINDOW_CLOSED`, `WAIT_EXPIRED` 등)에 적는다.
 - 모르는 칸이 있거나 시각이 `Z`로 끝나는 초 단위가 아니면 받지 않는다.
 
 `rejected`의 이유는 `ROUTE_VERSION_MISMATCH` `NOT_POOL` `NOT_MEDIUM` `GENDER_RULE` `HEADCOUNT` `DUPLICATE_PARTICIPANT` `REP_MISSING` `NOT_ELIGIBLE`
@@ -58,10 +62,13 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 
 ### DB (`--db`)
 
-- 승차 구간은 `[지금 + 더 오래 걷는 쪽의 도보, 먼저 끝나는 대기 한도)`다. 빠진 호출은 `ineligible`에 이유를 적는다.
+- 승차 구간은 `[출력 시각 + 여유 1초 + 더 오래 걷는 쪽의 도보, 먼저 끝나는 대기 한도)`이고 초 단위로 올린다. 여유가 있어 0초를 걷는 일행의 승차 시각도 출력할 때 아직 오지 않은 시각이다. 빠진 호출은 `ineligible`에 이유를 적는다.
+- 지도를 읽는 시간은 `--seconds`에 넣지 않지만 지금 시각에는 넣는다. 그 사이 대기가 끝난 호출은 `WAIT_EXPIRED`다.
+- 하차 순서마다 전체를 경유지로 넣어 길찾기에 한 번 묻고, 구간별 시간과 거리를 받아 쓴다. 구간을 따로 물으면 하차 지점에서 아무 방향으로나 다시 출발해 회전 제약이 사라진다. 혼자 갈 때는 곧장 가는 길을 묻는다. 같은 지점과 순서는 한 번만 묻는다. 계약 0.1은 받은 `route_costs`를 그대로 쓴다.
 - `--seconds`의 80%를 길찾기에 쓴다. 다 구하지 못했거나 시간이 다 되면 `status: PARTIAL`이다.
 - 다 구하지 못했을 때 가능한 하차 순서가 없고 비용을 모르는 순서가 남아 있으면, 다른 순서가 우회 한도를 넘었어도 판정하지 않은 것으로 본다.
 - 짝은 한 지점이라도 가능했거나 모든 지점을 판정했을 때만 다 본 것이다. 다 본 짝이 하나도 없는 호출이 `unevaluated_call_ids`에 남는다.
+- 빈자리를 채울 때 길찾기에 다시 묻지 않고 처음에 받은 비용을 쓴다. 처음에 준비되지 않아 빠진 호출은 길을 묻지 않았으므로 넣지 않는다.
 
 ## API
 
@@ -70,15 +77,18 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 | 주소 (`/api/v1/customer`) | 누가 | 주요 오류 |
 |---|---|---|
 | `GET /calls/{call_id}/matching` | 일행 | 403 `NOT_CALL_MEMBER`, 404 `CALL_NOT_FOUND`, 409 `NOT_POOL_CALL` |
-| `PATCH /calls/{call_id}/preferences` | 대표 | 403 `NOT_REPRESENTATIVE`, 409 `VERSION_CONFLICT` `PROPOSAL_IN_PROGRESS` `WAIT_LIMIT_ELAPSED` `MIXED_CONSENT_REQUIRED` `CALL_NOT_SEARCHING` |
+| `PATCH /calls/{call_id}/preferences` | 대표 | 403 `NOT_REPRESENTATIVE`, 409 `VERSION_CONFLICT` `PROPOSAL_IN_PROGRESS` `WAIT_LIMIT_ELAPSED` `MIXED_CONSENT_REQUIRED` `GENDER_RULE_NOT_SUPPORTED` `CALL_NOT_SEARCHING` |
 | `GET /dispatch-proposals/{proposal_id}` | 두 일행 | 404 `PROPOSAL_NOT_FOUND` (남의 제안도 같다) |
 | `POST /dispatch-proposals/{proposal_id}/responses` | 대표 | 403 `NOT_REPRESENTATIVE`, 409 `PROPOSAL_EXPIRED` `PROPOSAL_CLOSED` `PROPOSAL_ALREADY_RESPONDED` `VERSION_CONFLICT` |
 | `GET /calls/{call_id}/dispatch` | 일행 | 403 `NOT_CALL_MEMBER`, 404 `CALL_NOT_FOUND` |
 
 - `PATCH`의 `version`은 `state_version`이고, 응답의 `version`은 제안의 `version`이다.
+- 요청한 사람의 권한을 확인한 뒤에만 끝난 제안을 정리하고, 잠근 뒤에 한 번 더 확인한다. 조회는 일행, `PATCH`와 `POST`는 대표여야 한다. 권한이 없는 요청은 제안, 점유, 이벤트를 바꾸지 않고, B가 연결되지 않았어도 503이 아니라 403이나 404를 받는다.
+- 중형은 `SAME_GENDER`만 된다. `ANY`는 모두 혼성에 동의했어도 `GENDER_RULE_NOT_SUPPORTED`(동의하지 않은 사람이 있으면 `MIXED_CONSENT_REQUIRED`)로 거절한다. 전에 `ANY`로 저장된 호출은 후보에서 뺀다.
 - 조건을 바꿔도 접수 시각은 그대로다. 새 대기 한도는 이미 기다린 시간보다 길어야 하고, 대기가 이미 끝난 호출은 무엇도 바꿀 수 없다.
 - 칸을 잡은 때부터 대표 응답은 45초, 기사 응답까지 90초다. 대기 한도, 점유, 정차가 먼저 끝나면 그 시각이 마감이다.
 - 제안을 받은 사람(`rep_id`)이 지금도 대표여야 응답할 수 있다. 응답은 그때의 제안 version에만 효력이 있다.
+- 제안을 받은 뒤 두 일행에 모두 속하게 된 사람은 지금 대표인 일행으로만 보고 응답한다. 권한 확인, 저장, 재응답, 반환이 모두 그 일행의 것이다. 양쪽 모두의 대표면 어느 쪽 응답인지 알 수 없어 `NOT_REPRESENTATIVE`로 거절한다.
 - 새 키로 같은 결정을 다시 보내면 기존 응답과 제안의 지금 상태를 준다. 다른 결정이면 `PROPOSAL_ALREADY_RESPONDED`다.
 - 조회 한 번은 한 시점의 내용만 읽는다.
 - 진행 중인 제안 없이 대기 한도가 지나면 `matching_status`는 `WAIT_EXPIRED`, `dispatch_status`는 `ENDED`다.
@@ -113,8 +123,8 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 B의 일꾼은 다음 순서로 부른다. 요금 견적은 부르는 쪽이 준다.
 
 1. `proposals.close_expired(conn)`. 부르지 않으면 앱이 조회하거나 응답할 때만 만료를 처리한다.
-2. 고른 후보로 `proposals.create(...)`. 승차 지점, 호출 version, 견적(유효 시간, 같은 경로, 절감)을 다시 확인하고, 맞지 않으면 `StaleCandidate`를 낸다. 그러면 다시 계산한다.
-3. `proposals.consume_next(conn)`. 넘긴 제안의 ID를 주고, 없으면 `None`이다. 두 대표의 동의, 취소, 마감, 점유를 다시 확인한 뒤 `request_driver`를 부른다.
+2. 고른 후보로 `proposals.create(...)`. 승차 지점, 호출 version, 견적(유효 시간, 같은 경로, 절감)을 다시 확인한다. 칸을 잡은 뒤에는 그때의 DB 시각에 두 일행이 걷기 시작해도 승차 시각에 닿는지 본다. 맞지 않으면 `StaleCandidate`를 내고 제안과 점유를 모두 되돌린다. 그러면 다시 계산한다. `pickup_at`은 제안을 저장하는 데 걸리는 시간만큼 여유를 두고 정한다.
+3. `proposals.consume_next(conn)`. 넘긴 제안의 ID를 주고, 없으면 `None`이다. 두 대표의 동의, 취소, 마감, 점유를 다시 확인한 뒤 `request_driver`를 부른다. 한 건에서 오류가 나면 로그에 적고 그 건만 되돌린 뒤 다음 일로 넘어간다. 남은 건은 다음에 부를 때 다시 시도한다. 하나도 넘기지 못했으면 처음 난 오류를 낸다. `proposal_id`를 주면 오류를 바로 낸다.
 
 - 마지막 수락과 `DRIVER_SEARCH_REQUESTED`는 같은 트랜잭션에 한 번 저장된다. `notified_at`이 비어 있으면 아직 넘기지 않은 일이다. 도중에 죽으면 다음 소비자가 다시 받는다.
 - `HOLD_RELEASE_REQUESTED`는 이미 푼 점유의 기록이다. 처리할 일이 아니다.

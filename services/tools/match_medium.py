@@ -3,7 +3,7 @@
     python -m tools.match_medium input.json      # B(배차)의 계약 0.1 요청 파일. -는 표준 입력
     python -m tools.match_medium --db            # DB의 대기 호출과 자체 길찾기 (NAV_GRAPH_FILE 필요)
 
-끝난 값: 0 계산함, 2 입력이나 설정이 틀림, 3 요청의 deadline이 지남(출력 없음).
+끝난 값: 0 계산함, 2 입력이나 설정이 틀림, 3 요청의 deadline이 지났거나 적기 전에 후보가 거듭 만료됨(출력 없음).
 """
 import argparse
 import asyncio
@@ -11,9 +11,10 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Collection
-from datetime import datetime, timezone
+from collections.abc import Callable, Collection
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import psycopg
 from pydantic import ValidationError
@@ -21,10 +22,29 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).parents[1]))
 from core.config import database_url  # noqa: E402
 from matching.engine import (  # noqa: E402
-    CONTRACT_VERSION, LIMIT, Budget, Job, MatchInput, Travel, match, match_contract, needed_legs, parse_utc)
+    CONTRACT_VERSION, LIMIT, Budget, Job, JobResult, MatchInput, MatchResult, OrderCosts, is_on_time, is_on_time_contract, match, match_contract,
+    needed_orders, parse_utc, recheck, recheck_contract)
 
 ROUTE_SHARE = 0.8  # 주어진 시간 가운데 길찾기에 쓰는 몫. 나머지는 짝을 고르는 데 남긴다
 RESERVE_SHARE, RESERVE_SECONDS = 0.2, 1  # deadline보다 이만큼 먼저 멈춰 결과를 적을 시간을 남긴다
+ATTEMPTS = 3  # JSON으로 바꾸는 사이 후보가 만료되면 이만큼까지 다시 본다
+
+
+def print_on_time(result: JobResult | MatchResult, refresh: Callable[[Any, datetime], JobResult | MatchResult], is_valid: Callable[[Any, datetime], bool],
+                  clock: Callable[[], datetime], deadline: datetime | None = None) -> int:
+    """JSON으로 바꾼 뒤 적기 직전의 시각에도 마감 전이고 모든 후보가 유효할 때만 적는다. 아니면 다시 보고, 끝내 안 되면 적지 않는다."""
+    for _ in range(ATTEMPTS):
+        result = refresh(result, clock())
+        printed = result.model_dump_json(by_alias=True, indent=2)
+        now = clock()
+        if deadline and now >= deadline:
+            print("deadline이 지나 결과를 내지 않아요", file=sys.stderr)
+            return 3
+        if is_valid(result, now):
+            print(printed)
+            return 0
+    print("적기 전에 후보가 거듭 만료되어 결과를 내지 않아요", file=sys.stderr)
+    return 3
 
 
 def run_job(text: str, now: datetime, first: Collection[str]) -> int:
@@ -32,51 +52,53 @@ def run_job(text: str, now: datetime, first: Collection[str]) -> int:
     began = time.monotonic()
     job = Job.model_validate_json(text)
     left = (job.deadline - now).total_seconds()
-    if left > 0:
-        budget = Budget(began + left - min(RESERVE_SECONDS, left * RESERVE_SHARE), time.monotonic)
-        printed = match_contract(job, now, budget, first).model_dump_json(by_alias=True, indent=2)
-        if time.monotonic() < began + left:
-            print(printed)
-            return 0
-    print("deadline이 지나 결과를 내지 않아요", file=sys.stderr)
-    return 3
+    if left <= 0:
+        print("deadline이 지나 결과를 내지 않아요", file=sys.stderr)
+        return 3
+    budget = Budget(began + left - min(RESERVE_SECONDS, left * RESERVE_SHARE), time.monotonic)
+    return print_on_time(match_contract(job, now, budget, first), lambda result, at: recheck_contract(job, result, at, budget, first),
+                         is_on_time_contract, lambda: now + timedelta(seconds=time.monotonic() - began), job.deadline)
 
 
-async def read_database(seconds: float, first: Collection[str]) -> tuple[MatchInput, bool, float]:
-    """입력, 필요한 구간을 다 구했는지, 마감 시각."""
-    from matching import repository
+async def find_order_costs(data: MatchInput, points: dict[str, tuple[float, float]], first: Collection[str], deadline: float) -> tuple[OrderCosts, bool]:
+    """하차 순서마다 한 번에 달린 길의 비용과, 필요한 것을 다 구했는지.
+
+    구간을 따로 물으면 하차 지점마다 아무 방향으로나 다시 출발해 회전 제약이 사라진다. 그래서 순서 전체를 경유지로 넣어 묻는다.
+    """
     from navigation import service as navigation
     from navigation.schemas import RouteIn, RoutePoint
-    async with await psycopg.AsyncConnection.connect(database_url()) as conn:
-        requests, points = await repository.load_requests(conn)
-        excluded = await repository.excluded_pairs(conn, [q.call_id for q in requests])
-        now = await repository.db_now(conn)
-    await navigation.prepare()  # 지도를 읽는 시간은 마감에 넣지 않는다
-    began = time.monotonic()
-    route_deadline = began + seconds * ROUTE_SHARE
-    budget = Budget(route_deadline)
-
-    def point(name: str) -> RoutePoint:
-        return RoutePoint(point_id=name, lat=points[name][0], lng=points[name][1])
-
-    legs = needed_legs(requests, excluded, now, budget, first)
-    travel, is_complete = [], not budget.stopped
-    for start, to in legs:
+    budget, costs, is_complete = Budget(deadline, time.monotonic), {}, True
+    for stops in needed_orders(data.requests, data.excluded_pairs, data.now, budget, first):
         if budget.spent():
-            is_complete = False
             break
+        origin, *waypoints, destination = (RoutePoint(point_id=name, lat=points[name][0], lng=points[name][1]) for name in stops)
+        asked = RouteIn(depart_at=data.now, origin=origin, waypoints=waypoints, destination=destination)
         try:
-            route = await asyncio.wait_for(navigation.calculate_route(RouteIn(depart_at=now, origin=point(start), destination=point(to))),
-                                           max(0.001, route_deadline - time.monotonic()))
+            route = await asyncio.wait_for(navigation.calculate_route(asked), max(0.001, deadline - time.monotonic()))
         except TimeoutError:
             is_complete = False
             break
         if route.status == "OK":
-            travel.append(Travel(from_=start, to=to, seconds=route.duration_seconds, meters=route.distance_meters))
+            costs[stops] = tuple((leg.duration_seconds, leg.distance_meters) for leg in route.legs)
         elif route.status != "NO_ROUTE":
             is_complete = False
-    data = MatchInput(contract_version=CONTRACT_VERSION, now=now, requests=requests, travel=travel, excluded_pairs=excluded)
-    return data, is_complete, began + seconds
+    return costs, is_complete and not budget.stopped
+
+
+async def read_database(seconds: float, first: Collection[str]) -> tuple[MatchInput, OrderCosts, bool, float]:
+    """입력, 길 비용, 비용을 다 구했는지, 입력의 now에 해당하는 time.monotonic() 값."""
+    from matching import repository
+    from navigation import service as navigation
+    async with await psycopg.AsyncConnection.connect(database_url()) as conn:
+        requests, points = await repository.load_requests(conn)
+        excluded = await repository.excluded_pairs(conn, [q.call_id for q in requests])
+        read_at = time.monotonic()
+        now = await repository.db_now(conn)
+    await navigation.prepare()
+    began = time.monotonic()  # 지도를 읽는 시간은 마감에 넣지 않지만 지금 시각에는 넣는다
+    data = MatchInput(contract_version=CONTRACT_VERSION, now=now + timedelta(seconds=began - read_at), requests=requests, travel=(),
+                      excluded_pairs=excluded)
+    return data, *await find_order_costs(data, points, first, began + seconds * ROUTE_SHARE), began
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -101,9 +123,11 @@ def main(argv: list[str] | None = None) -> int:
         if not os.getenv("NAV_GRAPH_FILE"):
             print("NAV_GRAPH_FILE이 없어 이동 시간을 구할 수 없어요", file=sys.stderr)
             return 2
-        data, is_complete, deadline = asyncio.run(read_database(seconds, args.first))
-        print(match(data, limit, Budget(deadline), args.first, is_complete).model_dump_json(indent=2))
-        return 0
+        data, costs, is_complete, began = asyncio.run(read_database(seconds, args.first))
+        budget = Budget(began + seconds, time.monotonic)
+        return print_on_time(match(data, limit, budget, args.first, is_complete, costs),
+                             lambda result, at: recheck(data, result, at, limit, budget, args.first, is_complete, costs),
+                             is_on_time, lambda: data.now + timedelta(seconds=time.monotonic() - began))
 
     if args.limit is not None or args.seconds is not None:
         parser.error("상한과 마감은 요청 안의 값을 써요")

@@ -2,10 +2,12 @@
 
 기사 찾기와 승차 칸 점유는 B(배차)의 일이다. B는 Dispatch를 구현해 connect_dispatch로 한 번 알려 준다.
 """
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -19,7 +21,11 @@ from core.outbox import add_event
 from matching import repository
 from matching.engine import Candidate, Request, common_points, ineligible_reason, mismatch
 
-REP_SECONDS, TOTAL_SECONDS = 45, 90  # P08: 칸을 잡은 때부터 대표 응답, 대표와 기사 응답을 합친 시간
+logger = logging.getLogger(__name__)
+
+Check = Callable[[], Awaitable[bool]]  # 요청한 사람이 지금 이 일을 해도 되는지
+
+REP_SECONDS, TOTAL_SECONDS = 45, 90 # P08: 칸을 잡은 때부터 대표 응답, 대표와 기사 응답을 합친 시간
 MINUTES = {"walk_limit": "walk_limit_minutes", "wait_limit": "wait_limit_minutes", "detour_limit": "detour_limit_minutes"}
 # proposals.close_reason에 그대로 저장하는 이유. 앞의 둘만 그 짝을 다시 제안하지 않는다(repository.excluded_pairs)
 REP_REJECTED, REP_TIMEOUT, CALL_CANCELED = "REP_REJECTED", "REP_TIMEOUT", "CALL_CANCELED"
@@ -105,7 +111,8 @@ async def create(conn: AsyncConnection, candidate: Candidate, quotes: dict[str, 
         pair = tuple(requests.values())
         if len(pair) != 2 or excluded or any(ineligible_reason(q, now) for q in pair) or mismatch(*pair):
             raise StaleCandidate("함께 제안할 수 없는 호출이다")
-        if candidate.pickup_point_id not in common_points(*pair):
+        walks = common_points(*pair).get(candidate.pickup_point_id)
+        if walks is None:
             raise StaleCandidate("승차 지점이 닫혔거나 걸어갈 수 없다")
         if any((q.route_plan_id, q.route_plan_version) != (candidate.route_plan_id, candidate.route_plan_version) for q in quotes.values()):
             raise StaleCandidate("다른 경로로 낸 견적이다")
@@ -118,8 +125,11 @@ async def create(conn: AsyncConnection, candidate: Candidate, quotes: dict[str, 
         total = min(hold.held_at + timedelta(seconds=TOTAL_SECONDS), hold.deadline_at, *(q.wait_limit_at for q in pair))
         rep_deadline = hold.held_at + timedelta(seconds=REP_SECONDS)
         expires_at = min(rep_deadline, total)
-        if min(total, pickup_at, *(q.expires_at for q in quotes.values())) <= await repository.db_now(conn):
+        now = await repository.db_now(conn)  # 잠금과 칸을 기다린 시간도 들어간다
+        if min(total, pickup_at, *(q.expires_at for q in quotes.values())) <= now:
             raise StaleCandidate("마감이나 견적의 유효 시간이 지났다")
+        if now + timedelta(seconds=max(walks)) > pickup_at:
+            raise StaleCandidate("지금 걷기 시작해도 승차 시각에 닿지 못한다")
         await repository.set_plan(conn, proposal_id, expires_at, {
             **candidate.model_dump(mode="json"), "pickup_at": utc_z(pickup_at), "total_expires_at": total.isoformat(),
             "deadline_reason": REP_TIMEOUT if expires_at == rep_deadline else DEADLINE_PASSED,
@@ -149,9 +159,15 @@ class Locked:
     is_held: bool
 
 
-async def _lock(conn: AsyncConnection, proposal_id: str, member_id: str | None = None, skip_locked: bool = False) -> Locked | None:
-    """제안 → 두 호출 → 구성원 → 점유 순으로 잠근 뒤에 읽는다. 그래야 잠금을 기다린 시간도 마감에 들어간다."""
+async def _lock(conn: AsyncConnection, proposal_id: str, member_id: str | None = None, skip_locked: bool = False,
+                is_allowed: Check | None = None) -> Locked | None:
+    """제안 → 두 호출 → 구성원 → 점유 순으로 잠근 뒤에 읽는다. 그래야 잠금을 기다린 시간도 마감에 들어간다.
+
+    구성원을 잠근 뒤 점유를 묻기 전에 권한을 다시 본다. 기다리는 사이 대표나 일행이 바뀌었으면 None이다.
+    """
     if not await repository.lock_proposal(conn, proposal_id, skip_locked):
+        return None
+    if is_allowed and not await is_allowed():
         return None
     is_held = await _port().is_held(conn, proposal_id)
     return Locked(await repository.read_proposal(conn, proposal_id), await repository.read_offers(conn, proposal_id, member_id), is_held)
@@ -182,9 +198,9 @@ async def _close(conn: AsyncConnection, locked: Locked, reason: str) -> None:
     await _announce(conn, "proposal.updated", proposal.proposal_id, "CLOSED", proposal.expires_at, ids, close_reason)
 
 
-async def _close_ended(conn: AsyncConnection, proposal_id: str) -> bool:
+async def _close_ended(conn: AsyncConnection, proposal_id: str, is_allowed: Check | None = None) -> bool:
     async with conn.transaction():
-        locked = await _lock(conn, proposal_id)
+        locked = await _lock(conn, proposal_id, is_allowed=is_allowed)
         if not locked:
             return False
         proposal, handoff = locked.proposal, None
@@ -199,14 +215,15 @@ async def _close_ended(conn: AsyncConnection, proposal_id: str) -> bool:
         return reason is not None
 
 
-async def close_expired(conn: AsyncConnection, proposal_id: str | None = None, call_id: str | None = None, limit: int = 100) -> int:
+async def close_expired(conn: AsyncConnection, proposal_id: str | None = None, call_id: str | None = None, limit: int = 100,
+                        is_allowed: Check | None = None) -> int:
     """대표 응답을 기다리다 시간이 지났거나 호출이나 대표가 바뀐 제안, B에 넘기지 못한 채 마감이 지난 제안을 닫는다.
 
-    바로 커밋되도록 다른 SQL을 쓰기 전의 연결을 준다.
+    바로 커밋되도록 다른 SQL을 쓰기 전의 연결을 준다. 승객의 요청이면 권한을 확인한 다음에 is_allowed와 함께 부른다.
     """
     async with conn.transaction():
         found = await repository.ended_proposals(conn, proposal_id, call_id, limit)
-    return sum([await _close_ended(conn, ended) for ended in found])
+    return sum([await _close_ended(conn, ended, is_allowed) for ended in found])
 
 
 async def consume_next(conn: AsyncConnection, proposal_id: str | None = None) -> str | None:
@@ -214,17 +231,29 @@ async def consume_next(conn: AsyncConnection, proposal_id: str | None = None) ->
 
     일마다 트랜잭션이 하나다. 도중에 죽으면 기사 요청과 처리 표시가 함께 되돌아가 다음 소비자가 다시 받는다.
     그 사이 취소되거나 마감이 지난 제안은 넘기지 않고 닫는다. 다른 SQL을 쓰기 전의 연결을 준다.
+    한 건에서 오류가 나면 그 건만 되돌려 다음 호출 때 다시 시도하게 두고 뒤의 일로 넘어간다. 한 번 부르는 동안 같은 일을 두 번 하지 않는다.
+    끝까지 하나도 넘기지 못했으면 처음 난 오류를 낸다. proposal_id를 주면 오류를 바로 낸다.
     """
     seen: list[str] = []
+    failure: Exception | None = None
     while True:
         async with conn.transaction():
             job = await repository.peek_handoff(conn, seen, proposal_id)
         if not job:
+            if failure:
+                raise failure
             return None
+        _port()  # 연결되지 않은 것은 한 건의 잘못이 아니다. 모든 일을 돌며 실패하지 않고 바로 알린다
         seen.append(str(job.dispatch_event_id))
-        async with conn.transaction():
-            if await _hand_over(conn, job):
-                return job.proposal_id
+        try:
+            async with conn.transaction():
+                if await _hand_over(conn, job):
+                    return job.proposal_id
+        except Exception as error:
+            if proposal_id:
+                raise
+            logger.exception("기사 찾기를 넘기지 못해 다시 시도하도록 남긴다: %s", job.dispatch_event_id)
+            failure = failure or error
 
 
 async def _hand_over(conn: AsyncConnection, job: Any) -> bool:
@@ -265,25 +294,54 @@ def _not_representative() -> ApiError:
     return ApiError(403, "NOT_REPRESENTATIVE", "일행의 대표만 할 수 있습니다.")
 
 
+def _own_offer(offers: list[Any], is_writing: bool = False) -> Any | None:
+    """요청한 사람의 줄. 권한 확인, 저장, 반환이 모두 이 줄을 쓴다.
+
+    두 일행에 모두 속하면 지금 대표인 줄이다. 응답(is_writing)은 대표인 줄이 꼭 하나일 때만 할 수 있다.
+    """
+    represented = [o for o in offers if o.is_representative]
+    if len(represented) == 1:
+        return represented[0]
+    return None if is_writing else next((o for o in offers if o.is_member), None)
+
+
+async def _can_use_proposal(conn: AsyncConnection, member_id: str, proposal_id: str, is_writing: bool = False) -> bool:
+    """두 일행이면 읽고, 제안을 받은 대표면 응답할 수 있다.
+
+    끝난 제안을 정리해도 되는지 볼 때 쓴다. 안 되면 정리만 건너뛰고 오류는 본 처리가 낸다. 그래야 대표가 바뀐 뒤에도 같은 멱등 키에는 처음 결과를 준다.
+    """
+    async with conn.transaction():
+        offers = await repository.read_offers(conn, proposal_id, member_id)
+    return _own_offer(offers, is_writing) is not None
+
+
+async def _can_use_call(conn: AsyncConnection, member_id: str, call_id: str, is_writing: bool = False) -> bool:
+    """일행이면 읽고, 대표면 조건을 바꿀 수 있다. 쓰임은 _can_use_proposal과 같다."""
+    async with conn.transaction():
+        call = await repository.read_call(conn, call_id, member_id)
+    return call is not None and (call.is_representative is True if is_writing else call.is_representative is not None)
+
+
 async def respond(member_id: str, proposal_id: str, decision: str, version: int, key: UUID, request_hash: str) -> dict:
     async with db.connection() as conn:
-        # 닫은 일은 남아야 하므로, 오류가 나면 되돌아가는 아래 트랜잭션과 나눈다
-        await _close_ended(conn, proposal_id)
+        is_allowed = partial(_can_use_proposal, conn, member_id, proposal_id, is_writing=True)
+        if await is_allowed():
+            # 닫은 일은 남아야 하므로, 오류가 나면 되돌아가는 아래 트랜잭션과 나눈다
+            await _close_ended(conn, proposal_id, is_allowed)
         return await once(conn, member_id, key, request_hash, lambda: _respond(conn, member_id, proposal_id, decision, version))
 
 
 async def _respond(conn: AsyncConnection, member_id: str, proposal_id: str, decision: str, version: int) -> dict:
-    locked = await _lock(conn, proposal_id, member_id)
-    mine = next((o for o in locked.offers if o.is_member), None) if locked else None
+    is_allowed = partial(_can_use_proposal, conn, member_id, proposal_id, is_writing=True)
+    locked = await _lock(conn, proposal_id, member_id, is_allowed=is_allowed) if await is_allowed() else None
+    mine = locked and _own_offer(locked.offers, is_writing=True)
     if not mine:
-        raise _proposal_not_found()
-    if not mine.is_representative:
-        raise _not_representative()
+        raise _not_representative() if await _can_use_proposal(conn, member_id, proposal_id) else _proposal_not_found()
     proposal = locked.proposal
     if mine.decision and proposal.version == version:
         if mine.decision != decision:
             raise ApiError(409, "PROPOSAL_ALREADY_RESPONDED", "이미 다르게 응답한 제안입니다.")
-        return await _response(conn, member_id, proposal_id)
+        return await _response(conn, member_id, proposal_id, mine.offer_party_id)
     if proposal.status == "CLOSED":
         raise _expired() if proposal.close_detail in (REP_TIMEOUT, DEADLINE_PASSED) else _closed()
     if proposal.version != version:
@@ -303,7 +361,7 @@ async def _respond(conn: AsyncConnection, member_id: str, proposal_id: str, deci
         raise _expired()
     if decision == "DECLINED":
         await _close(conn, locked, REP_REJECTED)
-        return await _response(conn, member_id, proposal_id)
+        return await _response(conn, member_id, proposal_id, mine.offer_party_id)
 
     ids, status, expires_at = [o.call_id for o in locked.offers], "REP_PENDING", proposal.expires_at
     if all(o.decision == "ACCEPTED" for o in offers):
@@ -315,13 +373,14 @@ async def _respond(conn: AsyncConnection, member_id: str, proposal_id: str, deci
         await repository.record(conn, proposal_id, min(ids), "ALL_ACCEPTED", "SYSTEM", proposal.version)
         await repository.record(conn, proposal_id, min(ids), repository.DRIVER_SEARCH, "SYSTEM", proposal.version)
     await _announce(conn, "proposal.updated", proposal_id, status, expires_at, ids)
-    return await _response(conn, member_id, proposal_id)
+    return await _response(conn, member_id, proposal_id, mine.offer_party_id)
 
 
-async def _response(conn: AsyncConnection, member_id: str, proposal_id: str) -> dict:
+async def _response(conn: AsyncConnection, member_id: str, proposal_id: str, offer_party_id: str) -> dict:
+    """offer_party_id는 응답을 저장한 줄이다. 다시 고르지 않고 그 줄을 돌려준다."""
     proposal = await repository.read_proposal(conn, proposal_id)
     offers = await repository.read_offers(conn, proposal_id, member_id)
-    mine = next(o for o in offers if o.is_member)
+    mine = next(o for o in offers if o.offer_party_id == offer_party_id)
     return {"proposal_id": proposal_id, "call_id": mine.call_id, "version": proposal.version, "decision": mine.decision,
             "replied_at": utc_z(mine.replied_at), "status": proposal.status,
             "is_all_accepted": len(offers) == 2 and all(o.decision == "ACCEPTED" for o in offers),
@@ -338,11 +397,13 @@ async def _snapshot(conn: AsyncConnection) -> AsyncIterator[None]:
 
 async def read_proposal(member_id: str, proposal_id: str) -> dict:
     async with db.connection() as conn:
-        await close_expired(conn, proposal_id=proposal_id)
+        is_allowed = partial(_can_use_proposal, conn, member_id, proposal_id)
+        if await is_allowed():
+            await close_expired(conn, proposal_id=proposal_id, is_allowed=is_allowed)
         async with _snapshot(conn):
             proposal = await repository.read_proposal(conn, proposal_id)
             offers = await repository.read_offers(conn, proposal_id, member_id)
-    mine = next((o for o in offers if o.is_member), None)
+    mine = _own_offer(offers)
     if not proposal or not mine:
         raise _proposal_not_found()
     plan = proposal.route_plan
@@ -350,8 +411,8 @@ async def read_proposal(member_id: str, proposal_id: str) -> dict:
     return {"proposal_id": proposal_id, "call_id": mine.call_id, "version": proposal.version, "status": proposal.status,
             "expires_at": utc_z(proposal.expires_at), "pickup_at": utc_z(proposal.pickup_at), "entrance": proposal.entrance,
             "is_representative": mine.is_representative,
-            "is_response_required": (mine.is_representative and proposal.status == "REP_PENDING" and mine.decision is None
-                                     and not proposal.is_expired),
+            "is_response_required": (_own_offer(offers, is_writing=True) is not None and proposal.status == "REP_PENDING"
+                                     and mine.decision is None and not proposal.is_expired),
             "decision": mine.decision, "replied_at": utc_z(mine.replied_at) if mine.decision else None,
             "companion_count": sum(p["headcount"] for p in plan.get("parties", []) if p["call_id"] != mine.call_id),
             "solo_fare_est": mine.solo_est, "pooled_fare_est": mine.pooled_est, "fare_cap": mine.cap,
@@ -388,7 +449,9 @@ def _is_wait_over(call: Any) -> bool:
 
 async def read_matching(member_id: str, call_id: str) -> dict:
     async with db.connection() as conn:
-        await close_expired(conn, call_id=call_id)
+        is_allowed = partial(_can_use_call, conn, member_id, call_id)
+        if await is_allowed():
+            await close_expired(conn, call_id=call_id, is_allowed=is_allowed)
         async with _snapshot(conn):
             call = await _own_call(conn, call_id, member_id)
             proposal = await repository.latest_proposal(conn, call_id)
@@ -410,7 +473,9 @@ async def read_matching(member_id: str, call_id: str) -> dict:
 
 async def edit_preferences(member_id: str, call_id: str, version: int, changes: dict, key: UUID, request_hash: str) -> dict:
     async with db.connection() as conn:
-        await close_expired(conn, call_id=call_id)
+        is_allowed = partial(_can_use_call, conn, member_id, call_id, is_writing=True)
+        if await is_allowed():
+            await close_expired(conn, call_id=call_id, is_allowed=is_allowed)
         return await once(conn, member_id, key, request_hash, lambda: _edit_preferences(conn, member_id, call_id, version, changes))
 
 
@@ -436,6 +501,8 @@ async def _edit_preferences(conn: AsyncConnection, member_id: str, call_id: str,
         raise invalid()
     if changes.get("gender_rule") == "ANY" and not call.is_mixed_agreed:
         raise ApiError(409, "MIXED_CONSENT_REQUIRED", "일행 모두 혼성 동승에 동의해야 합니다.")
+    if changes.get("gender_rule") == "ANY":  # 후보 계산이 같은 성별만 짝짓는다. 저장하면 상대를 영영 찾지 못한다
+        raise ApiError(409, "GENDER_RULE_NOT_SUPPORTED", "중형 동승은 같은 성별끼리만 할 수 있습니다.")
     # 접수 시각은 그대로 둔다. 조건을 바꿔도 이미 기다린 시간은 사라지지 않는다
     wait_limit_at = call.wait_limit_at
     if "wait_limit_minutes" in changes:
@@ -453,7 +520,9 @@ async def _edit_preferences(conn: AsyncConnection, member_id: str, call_id: str,
 
 async def read_dispatch(member_id: str, call_id: str) -> dict:
     async with db.connection() as conn:
-        await close_expired(conn, call_id=call_id)
+        is_allowed = partial(_can_use_call, conn, member_id, call_id)
+        if await is_allowed():
+            await close_expired(conn, call_id=call_id, is_allowed=is_allowed)
         async with _snapshot(conn):
             call = await _own_call(conn, call_id, member_id)
             proposal = await repository.latest_proposal(conn, call_id)

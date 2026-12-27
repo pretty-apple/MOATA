@@ -87,7 +87,7 @@ export function createServer(config: Config, wait?: (ms: number) => Promise<unkn
         await check("댓글 읽기", async () => `${(await client.get("/v1/comments", { block_id: sample.id })).results.length}개`);
       }
       await check("사용자 목록", async () => `${(await client.get("/v1/users", { page_size: 100 })).results.length}명 (게스트는 노션 API가 목록에 넣지 않음)`);
-      await check("팀 작업 공간", async () => { await Promise.all([hub.need("history"), hub.need("suggestions"), hub.need("calendar")]); return "변경 기록, 수정 제안, 팀 일정 준비됨"; });
+      await check("팀 작업 공간", async () => { await Promise.all([hub.need("history"), hub.need("suggestions"), hub.need("calendar")]); if (!(await hub.hasCalendarView())) throw new Error("팀 일정에 달력 보기가 없습니다. notion-setup-team-space를 다시 실행하면 보기만 만듭니다."); return "변경 기록, 수정 제안, 팀 일정 준비됨"; });
       if (test_parent) {
         let testPage: Json;
         await check("페이지 만들기 (Insert content)", async () => {
@@ -111,14 +111,14 @@ export function createServer(config: Config, wait?: (ms: number) => Promise<unkn
     READ, {
       query: z.string(), scope: z.enum(["all", "title", "content"]).default("all"),
       limit: z.number().int().min(1).max(100).default(20), max_pages: z.number().int().min(1).max(300).default(50).describe("이번에 새로 읽을 본문 수"),
-      cursor: z.string().optional().describe("제목 검색 다음 쪽"),
-    }, async ({ query, scope, limit, max_pages, cursor }) => ({
+      cursor: z.string().optional().describe("제목 검색 다음 쪽"), content_cursor: z.string().optional().describe("본문 검색 결과의 next_cursor"),
+    }, async ({ query, scope, limit, max_pages, cursor, content_cursor }) => ({
       ...(scope !== "content" ? { titles: await search.titles(query, limit, cursor) } : {}),
-      ...(scope !== "title" && query.trim() ? { contents: await search.contents(query, max_pages) } : {}),
+      ...(scope !== "title" && query.trim() ? { contents: await search.contents(query, max_pages, content_cursor) } : {}),
     }));
 
   tool("notion-list-backlinks", "이 페이지를 링크하거나 언급한 페이지를 찾는다. 연결된 페이지의 본문을 읽어 찾으므로 느리다.",
-    READ, { page: pageRef, max_pages: z.number().int().min(1).max(300).default(50) }, ({ page, max_pages }) => search.backlinks(parseId(page), max_pages));
+    READ, { page: pageRef, max_pages: z.number().int().min(1).max(300).default(50), cursor: z.string().optional() }, ({ page, max_pages, cursor }) => search.backlinks(parseId(page), max_pages, cursor));
 
   tool("notion-fetch", '페이지(속성과 마크다운 본문), 데이터베이스, 데이터 소스(속성 구조, 템플릿, 보기)를 읽는다. "markdown-guide"를 넣으면 작성 문법을 돌려준다.',
     READ, { id: z.string().describe("노션 주소, ID 또는 markdown-guide"), include_comments: z.boolean().default(false) }, async ({ id, include_comments }) => {
@@ -223,8 +223,12 @@ export function createServer(config: Config, wait?: (ms: number) => Promise<unkn
       }
       const saved = await history.save(pageId, command);
       const result = edit ? await pages.editMarkdown(pageId, ...edit) : undefined;
-      if (hasPageBody) await pages.update(pageId, pageBody);
-      return { status: "고쳤습니다.", page_id: pageId, ...saved, warnings: result?.warnings };
+      if (hasPageBody)
+        await pages.update(pageId, pageBody).catch((error: Error) => {
+          if (!edit) throw error;
+          throw new Error(`본문은 이미 고쳤지만 속성, 아이콘, 커버, 잠금은 바꾸지 못했습니다. 본문 수정을 다시 실행하면 중복되니 update_properties만 다시 하세요. 고치기 전 version_id: ${saved.version_id ?? "없음"}. ${error.message}`);
+        });
+      return { status: "고쳤습니다.", page_id: pageId, version_id: saved.version_id, warning: saved.warning, warnings: result?.warnings };
     });
 
   tool("notion-move-pages", "페이지를 다른 페이지나 데이터베이스 아래로 옮긴다.",
@@ -311,9 +315,10 @@ export function createServer(config: Config, wait?: (ms: number) => Promise<unkn
       database: z.string(), title: z.string().optional(), description: z.string().optional(), icon, cover, is_inline: z.boolean().optional(), is_locked: z.boolean().optional(),
       to_page: pageRef.optional().describe("옮길 상위 페이지"), in_trash: z.boolean().optional().describe("true는 사용자 확인을 받은 뒤에만"),
     }, async (input) => {
+      if (input.icon === "none" || input.cover === "none") throw new Error("데이터베이스의 아이콘과 커버는 노션 API로 없앨 수 없습니다. 노션에서 직접 지우거나 다른 것으로 바꾸세요.");
       const updated = await client.patch(`/v1/databases/${parseId(input.database)}`, {
         title: input.title === undefined ? undefined : richText(input.title), description: input.description === undefined ? undefined : richText(input.description),
-        icon: parseIcon(input.icon) ?? undefined, cover: parseCover(input.cover) ?? undefined, is_inline: input.is_inline, is_locked: input.is_locked, in_trash: input.in_trash,
+        icon: parseIcon(input.icon), cover: parseCover(input.cover), is_inline: input.is_inline, is_locked: input.is_locked, in_trash: input.in_trash,
         parent: input.to_page ? { type: "page_id", page_id: parseId(input.to_page) } : undefined,
       });
       return { status: "바꿨습니다.", id: updated.id, url: updated.url, title: titleOf(updated) };
@@ -347,7 +352,7 @@ export function createServer(config: Config, wait?: (ms: number) => Promise<unkn
     }, async ({ data_source, filter, sorts, properties, limit, cursor, archive_status }) => {
       const source = await pages.dataSource(data_source);
       const response = await pages.query(source, { filter, sorts, page_size: limit, start_cursor: cursor, archive_status }, properties);
-      return { rows: response.results.map((page: Json) => { const { id, url, properties: row } = describePage(page) as Json; return { id, url, ...row }; }), next_cursor: response.has_more ? response.next_cursor : null };
+      return { rows: response.results.map((page: Json) => { const { id, url, properties: row } = describePage(page) as Json; return { id, url, properties: row }; }), next_cursor: response.has_more ? response.next_cursor : null };
     });
 
   tool("notion-manage-view", "데이터베이스 보기(표, 보드, 달력, 타임라인 등)를 만들고, 고치고, 지우고, 그 보기의 필터 그대로 행을 조회한다. filter, sorts, configuration은 노션 API 형식이다.",
@@ -371,7 +376,7 @@ export function createServer(config: Config, wait?: (ms: number) => Promise<unkn
       if (input.action === "update") return client.patch(`/v1/views/${viewId}`, { name: input.name, filter: input.filter, sorts: input.sorts, configuration: input.configuration });
       if (input.action === "delete") { await client.delete(`/v1/views/${viewId}`); return { status: "보기를 지웠습니다. 데이터는 그대로입니다." }; }
       const query = await client.post(`/v1/views/${viewId}/queries`, { page_size: input.limit });
-      const rows = await Promise.all(query.results.map(async ({ id }: Json) => { const { properties, url } = describePage(await pages.retrieve(id)) as Json; return { id, url, ...properties }; }));
+      const rows = await Promise.all(query.results.map(async ({ id }: Json) => { const { properties, url } = describePage(await pages.retrieve(id)) as Json; return { id, url, properties }; }));
       return { total: query.total_count, rows, has_more: query.has_more };
     });
 
@@ -449,8 +454,8 @@ export function createServer(config: Config, wait?: (ms: number) => Promise<unkn
   tool("notion-create-suggested-edit", "본문을 바로 고치지 않고 수정 제안을 남긴다. 페이지에 댓글로 알린다.",
     WRITE, { page: pageRef, old_str: z.string().min(1).describe("바꿀 부분. notion-fetch의 markdown에서 그대로 복사"), new_str: z.string(), reason: z.string().max(1000).default("") },
     ({ page, old_str, new_str, reason }) => suggestions.create(parseId(page), old_str, new_str, reason));
-  tool("notion-list-suggested-edits", "수정 제안을 조회한다.", READ, { page: pageRef.optional(), status: z.enum(["대기", "수락", "거절", "전체"]).default("대기") },
-    ({ page, status }) => suggestions.list(page && parseId(page), status));
+  tool("notion-list-suggested-edits", "수정 제안을 조회한다.", READ, { page: pageRef.optional(), status: z.enum(["대기", "수락", "거절", "전체"]).default("대기"), cursor: z.string().optional().describe("이전 결과의 next_cursor") },
+    ({ page, status, cursor }) => suggestions.list(page && parseId(page), status, cursor));
   tool("notion-resolve-suggested-edit", "수정 제안을 수락해 본문에 반영하거나 거절한다. 사용자가 정한 대로만 실행한다.",
     DESTRUCTIVE, { suggestion_id: z.string(), decision: z.enum(["accept", "reject"]) }, ({ suggestion_id, decision }) => suggestions.resolve(parseId(suggestion_id), decision === "accept"));
 
@@ -468,17 +473,21 @@ export function createServer(config: Config, wait?: (ms: number) => Promise<unkn
   return server;
 }
 
-/** 옮길 부분을 지우고 새 위치에 넣는 두 번의 수정으로 순서를 바꾼다. 나머지 블록과 댓글은 건드리지 않는다. */
+/** 옮길 부분부터 기준 위치까지를 한 번에 바꾼다. 그 사이 누가 고쳤으면 전체가 실패해, 지워지기만 하는 일이 없다. */
 export function planMove(markdown: string, content: string, target: { type: string; anchor?: string }): Json[] {
   const part = content.trim();
   if (countMatches(markdown, part) !== 1) throw new Error("옮길 부분이 페이지에 정확히 한 번 있어야 합니다. notion-fetch의 markdown에서 그대로 복사하세요.");
   if (/<(page|database|folder)\b/.test(part)) throw new Error("하위 페이지나 데이터베이스가 있는 부분은 지워질 위험이 있어 옮기지 않습니다. 노션에서 직접 끌어 옮기세요.");
-  const rest = markdown.replace(part, () => "");
-  const lines = rest.split("\n").filter((line) => line.trim());
+  const partAt = markdown.indexOf(part), partEnd = partAt + part.length;
+  const lines = `${markdown.slice(0, partAt)}\n${markdown.slice(partEnd)}`.split("\n").filter((line) => line.trim());
   const anchor = target.type === "start" ? lines[0] : target.type === "end" ? lines.at(-1) : target.anchor?.trim();
-  if (!anchor || countMatches(rest, anchor) !== 1 || part.includes(anchor)) throw new Error("기준 위치가 한 곳으로 정해지지 않습니다. after_content나 before_content로 한 번만 나오는 문장을 anchor에 넣으세요.");
-  const isAfter = target.type === "end" || target.type === "after_content";
-  return [{ old_str: part, new_str: "" }, { old_str: anchor, new_str: isAfter ? `${anchor}\n\n${part}` : `${part}\n\n${anchor}` }];
+  const anchorAt = anchor ? markdown.indexOf(anchor) : -1;
+  if (!anchor || countMatches(markdown, anchor) !== 1 || (anchorAt < partEnd && partAt < anchorAt + anchor.length))
+    throw new Error("기준 위치가 한 곳으로 정해지지 않습니다. after_content나 before_content로 한 번만 나오는 문장을 anchor에 넣으세요.");
+  const moved = target.type === "end" || target.type === "after_content" ? `${anchor}\n\n${part}` : `${part}\n\n${anchor}`;
+  return [partAt < anchorAt
+    ? { old_str: markdown.slice(partAt, anchorAt + anchor.length), new_str: markdown.slice(partEnd, anchorAt).replace(/^\n+/, "") + moved }
+    : { old_str: markdown.slice(anchorAt, partEnd), new_str: moved + markdown.slice(anchorAt + anchor.length, partAt).replace(/\n+$/, "") }];
 }
 
 async function collectBlocks(client: NotionClient, rootId: string, limit = 300): Promise<{ items: Json[]; isTruncated: boolean }> {

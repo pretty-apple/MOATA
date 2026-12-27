@@ -5,6 +5,7 @@ import { codeBlock, NOT_SET_UP, readCodeBlocks, readRow, type Hub } from "./hub.
 import type { Pages } from "./pages.ts";
 
 const CHUNKS_PER_BLOCK = 50; // 코드 블록 하나에 10만 자. 요청당 500KB 제한을 넘지 않는다
+type Saved = { version_id?: string; restorable: boolean; warning?: string };
 type Snapshot = { pageId: string; title: string; markdown: string; isComplete: boolean; properties: Record<string, Json>; skipped: string[]; sha256: string };
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -14,9 +15,9 @@ export class History {
   constructor(private readonly client: NotionClient, private readonly pages: Pages, private readonly hub: Hub) {}
 
   /** 저장한 버전 ID를 돌려준다. 저장하지 못하면 이유를 warning으로 알린다. */
-  async save(pageId: string, action: string): Promise<{ version_id?: string; warning?: string }> {
+  async save(pageId: string, action: string): Promise<Saved & { skipped?: string[] }> {
     const dataSource = await this.hub.find("history");
-    if (!dataSource) return { warning: `이전 내용을 저장하지 못했습니다. ${NOT_SET_UP}` };
+    if (!dataSource) return { restorable: false, warning: `이전 내용을 저장하지 못했습니다. ${NOT_SET_UP}` };
     const [page, content] = await Promise.all([this.pages.retrieve(pageId), this.pages.readMarkdown(pageId)]);
     const { values, skipped } = toRestorable(page.properties);
     const meta = { pageId, title: titleOf(page), isComplete: content.isComplete, properties: values, skipped, sha256: hash(content.markdown) };
@@ -36,7 +37,7 @@ export class History {
       children: blocks.slice(0, 1),
     });
     for (const block of blocks.slice(1)) await this.client.patch(`/v1/blocks/${version.id}/children`, { children: [block] });
-    return { version_id: version.id, ...(content.isComplete ? {} : { warning: "페이지에 읽지 못한 블록이 있어 이 버전은 비교만 되고 되돌릴 수 없습니다." }) };
+    return { version_id: version.id, restorable: content.isComplete, ...(skipped.length ? { skipped } : {}), ...(content.isComplete ? {} : { warning: "페이지에 읽지 못한 블록이 있어 이 버전은 비교만 되고 되돌릴 수 없습니다." }) };
   }
 
   async list(pageId: string, limit: number): Promise<Json[]> {
@@ -70,11 +71,18 @@ export class History {
     if (!version.isComplete) throw new Error("이 버전은 일부 블록이 빠진 채 저장되어, 되돌리면 내용이 사라집니다. 비교해서 필요한 부분만 고치세요.");
     if (hash(version.markdown) !== version.sha256) throw new Error("저장된 버전이 원본과 다릅니다. 기록 페이지가 수정된 것 같아 되돌리지 않았습니다.");
     const backup = await this.save(version.pageId, "되돌리기");
+    if (!backup.restorable) throw new Error(`지금 내용을 완전히 저장할 수 없어 되돌리지 않았습니다. 되돌리면 지금 내용을 되찾을 수 없습니다. ${backup.warning}`);
     const result = await this.pages.editMarkdown(version.pageId, "replace_content", { new_str: version.markdown, allow_deleting_content: allowDeletingContent });
-    if (Object.keys(version.properties).length) await this.pages.update(version.pageId, { properties: version.properties });
+    // 지금 값을 저장하지 못한 속성(파일 등)은 덮어쓰면 되찾을 수 없으니 그대로 둔다
+    const kept = [...new Set([...version.skipped, ...(backup.skipped ?? [])])];
+    const properties = Object.fromEntries(Object.entries(version.properties).filter(([name]) => !kept.includes(name)));
+    if (Object.keys(properties).length)
+      await this.pages.update(version.pageId, { properties }).catch((error: Error) => {
+        throw new Error(`본문은 되돌렸지만 속성은 되돌리지 못했습니다. 되돌리기 전 내용은 undo_version_id ${backup.version_id}에 있습니다. ${error.message}`);
+      });
     return {
       status: "되돌렸습니다.", page_id: version.pageId, undo_version_id: backup.version_id, warnings: result.warnings,
-      ...(version.skipped.length ? { not_restored_properties: version.skipped } : {}),
+      ...(kept.length ? { not_restored_properties: kept } : {}),
     };
   }
 }

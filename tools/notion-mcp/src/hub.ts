@@ -13,8 +13,8 @@ const DATABASES: Record<HubKind, { title: string; properties: Record<string, Jso
     title: "MCP 수정 제안",
     properties: {
       제목: "title", "페이지 ID": "rich_text", 페이지: "url", 이유: "rich_text", 제안자: "rich_text", 처리자: "rich_text",
-      상태: { type: "select", options: [{ name: "대기", color: "yellow" }, { name: "수락", color: "green" }, { name: "거절", color: "red" }] },
-      "토론 ID": "rich_text", 시각: "created_time",
+      상태: { type: "select", options: [{ name: "대기", color: "yellow" }, { name: "반영 중", color: "orange" }, { name: "수락", color: "green" }, { name: "거절", color: "red" }] },
+      "토론 ID": "rich_text", "반영 정보": "rich_text", 시각: "created_time",
     },
   },
   calendar: {
@@ -67,34 +67,65 @@ export class Hub {
     const kinds = Object.keys(DATABASES) as HubKind[];
     const missing: HubKind[] = [];
     for (const kind of kinds) if (!(await this.find(kind))) missing.push(kind);
-    if (!missing.length) return { status: "이미 준비되어 있습니다.", databases: kinds.map((kind) => DATABASES[kind].title) };
 
-    const configured = this.client.config.hubPageId;
-    const hub = configured
-      ? await this.client.get(`/v1/pages/${parseId(configured)}`)
-      : await this.client.post("/v1/pages", {
-          parent: { type: "page_id", page_id: parentPageId },
-          icon: { type: "emoji", emoji: "🗂️" },
-          properties: { title: { title: richText(HUB_TITLE) } },
-          markdown: "Claude MCP가 쓰는 공간입니다. 변경 기록, 수정 제안, 팀 일정을 보관합니다. **데이터베이스 이름과 속성은 바꾸지 마세요.**",
-          markdown_version: "v2",
+    const created: string[] = [];
+    let hub: Json;
+    if (missing.length) {
+      const configured = this.client.config.hubPageId;
+      const hubId = configured ? parseId(configured) : (await this.claim(parentPageId, "child_page", HUB_TITLE, "pages", {
+        parent: { type: "page_id", page_id: parentPageId },
+        icon: { type: "emoji", emoji: "🗂️" },
+        properties: { title: { title: richText(HUB_TITLE) } },
+        markdown: "Claude MCP가 쓰는 공간입니다. 변경 기록, 수정 제안, 팀 일정을 보관합니다. **데이터베이스 이름과 속성은 바꾸지 마세요.**",
+        markdown_version: "v2",
+      })).id;
+      hub = await this.client.get(`/v1/pages/${hubId}`);
+      for (const kind of missing) {
+        const { title, properties } = DATABASES[kind];
+        const claimed = await this.claim(hubId, "child_database", title, "databases", {
+          parent: { type: "page_id", page_id: hubId },
+          title: richText(title),
+          initial_data_source: { properties: Object.fromEntries(Object.entries(properties).map(([name, schema]) => [name, toPropertySchema(schema)])) },
         });
-    for (const kind of missing) {
-      const { title, properties } = DATABASES[kind];
-      const database = await this.client.post("/v1/databases", {
-        parent: { type: "page_id", page_id: hub.id },
-        title: richText(title),
-        initial_data_source: { properties: Object.fromEntries(Object.entries(properties).map(([name, schema]) => [name, toPropertySchema(schema)])) },
-      });
-      const dataSource = await this.client.get(`/v1/data_sources/${database.data_sources[0].id}`);
-      this.found.set(kind, dataSource);
-      if (kind === "calendar")
-        await this.client.post("/v1/views", {
-          database_id: database.id, data_source_id: dataSource.id, name: "달력", type: "calendar",
-          configuration: { type: "calendar", date_property_id: dataSource.properties["날짜"].id },
-        });
+        const database = await this.client.get(`/v1/databases/${claimed.id}`);
+        this.found.set(kind, await this.client.get(`/v1/data_sources/${database.data_sources[0].id}`));
+        if (claimed.isMine) created.push(title);
+      }
     }
-    return { status: "만들었습니다.", hub_page_id: hub.id, url: hub.url, created: missing.map((kind) => DATABASES[kind].title) };
+    if (!(await this.hasCalendarView())) {
+      const calendar = await this.need("calendar");
+      await this.client.post("/v1/views", {
+        database_id: calendar.parent.database_id, data_source_id: calendar.id, name: "달력", type: "calendar",
+        configuration: { type: "calendar", date_property_id: calendar.properties["날짜"].id },
+      });
+      created.push("달력 보기");
+    }
+    if (!created.length) return { status: "이미 준비되어 있습니다.", databases: kinds.map((kind) => DATABASES[kind].title) };
+    return { status: "만들었습니다.", hub_page_id: hub?.id, url: hub?.url, created };
+  }
+
+  /**
+   * 상위 페이지 안에서 이름이 같은 첫 번째 것을 쓴다. 없으면 만들고 목록을 다시 읽는다.
+   * 새것은 목록 끝에 붙으므로 두 명이 동시에 만들어도 같은 것을 고른다. 늦은 쪽은 방금 만든 빈 것을 치운다.
+   */
+  private async claim(parentId: string, type: "child_page" | "child_database", title: string, kind: "pages" | "databases", body: Json): Promise<{ id: string; isMine: boolean }> {
+    const first = async () => {
+      const { items } = await this.client.collect((start_cursor) => this.client.get(`/v1/blocks/${parentId}/children`, { start_cursor, page_size: 100 }), Infinity);
+      return items.find((block) => block.type === type && block[type].title === title)?.id as string | undefined;
+    };
+    const existing = await first();
+    if (existing) return { id: existing, isMine: false };
+    const { id } = await this.client.post(`/v1/${kind}`, body);
+    const winner = (await first()) ?? id;
+    if (winner !== id) await this.client.patch(`/v1/${kind}/${id}`, { in_trash: true });
+    return { id: winner, isMine: winner === id };
+  }
+
+  async hasCalendarView(): Promise<boolean> {
+    const calendar = await this.need("calendar");
+    const { items } = await this.client.collect((start_cursor) => this.client.get("/v1/views", { data_source_id: calendar.id, start_cursor, page_size: 100 }));
+    for (const { id } of items) if ((await this.client.get(`/v1/views/${id}`)).type === "calendar") return true;
+    return false;
   }
 
   /** 작업 공간 자체의 기록은 전체 검색 결과에서 뺀다. */

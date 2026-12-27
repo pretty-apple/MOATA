@@ -1061,10 +1061,10 @@ var require_util = __commonJS({
     var codegen_1 = require_codegen();
     var code_1 = require_code();
     function toHash(arr) {
-      const hash3 = {};
+      const hash4 = {};
       for (const item of arr)
-        hash3[item] = true;
-      return hash3;
+        hash4[item] = true;
+      return hash4;
     }
     exports.toHash = toHash;
     function alwaysValidSchema(it, schema) {
@@ -36955,6 +36955,7 @@ function toRichTextRequest(item) {
   if (type === "mention" && mention?.type === "date") return { type, mention: { type: "date", date: mention.date }, annotations };
   return { type: "text", text: { content: plain_text ?? "" }, annotations };
 }
+var MAX_REFERENCES = 25;
 function toRestorable(properties) {
   const values2 = {};
   const skipped = [];
@@ -36963,7 +36964,8 @@ function toRestorable(properties) {
     switch (property.type) {
       case "title":
       case "rich_text":
-        values2[name] = { [property.type]: value.map(toRichTextRequest) };
+        if (value.filter((item) => item.type === "mention").length >= MAX_REFERENCES) skipped.push(name);
+        else values2[name] = { [property.type]: value.map(toRichTextRequest) };
         break;
       case "number":
       case "checkbox":
@@ -36981,7 +36983,8 @@ function toRestorable(properties) {
         values2[name] = { multi_select: value.map((option) => ({ name: option.name })) };
         break;
       case "people":
-        values2[name] = { people: value.map((person) => ({ object: "user", id: person.id })) };
+        if (value.length >= MAX_REFERENCES) skipped.push(name);
+        else values2[name] = { people: value.map((person) => ({ object: "user", id: person.id })) };
         break;
       case "relation":
         if (property.has_more) skipped.push(name);
@@ -36989,6 +36992,7 @@ function toRestorable(properties) {
         break;
       case "files":
         if (value.length) skipped.push(name);
+        else values2[name] = { files: [] };
         break;
       default:
         break;
@@ -37013,8 +37017,9 @@ var DATABASES = {
       \uC774\uC720: "rich_text",
       \uC81C\uC548\uC790: "rich_text",
       \uCC98\uB9AC\uC790: "rich_text",
-      \uC0C1\uD0DC: { type: "select", options: [{ name: "\uB300\uAE30", color: "yellow" }, { name: "\uC218\uB77D", color: "green" }, { name: "\uAC70\uC808", color: "red" }] },
+      \uC0C1\uD0DC: { type: "select", options: [{ name: "\uB300\uAE30", color: "yellow" }, { name: "\uBC18\uC601 \uC911", color: "orange" }, { name: "\uC218\uB77D", color: "green" }, { name: "\uAC70\uC808", color: "red" }] },
       "\uD1A0\uB860 ID": "rich_text",
+      "\uBC18\uC601 \uC815\uBCF4": "rich_text",
       \uC2DC\uAC01: "created_time"
     }
   },
@@ -37067,34 +37072,65 @@ var Hub = class {
     const kinds = Object.keys(DATABASES);
     const missing = [];
     for (const kind of kinds) if (!await this.find(kind)) missing.push(kind);
-    if (!missing.length) return { status: "\uC774\uBBF8 \uC900\uBE44\uB418\uC5B4 \uC788\uC2B5\uB2C8\uB2E4.", databases: kinds.map((kind) => DATABASES[kind].title) };
-    const configured = this.client.config.hubPageId;
-    const hub = configured ? await this.client.get(`/v1/pages/${parseId(configured)}`) : await this.client.post("/v1/pages", {
-      parent: { type: "page_id", page_id: parentPageId },
-      icon: { type: "emoji", emoji: "\u{1F5C2}\uFE0F" },
-      properties: { title: { title: richText(HUB_TITLE) } },
-      markdown: "Claude MCP\uAC00 \uC4F0\uB294 \uACF5\uAC04\uC785\uB2C8\uB2E4. \uBCC0\uACBD \uAE30\uB85D, \uC218\uC815 \uC81C\uC548, \uD300 \uC77C\uC815\uC744 \uBCF4\uAD00\uD569\uB2C8\uB2E4. **\uB370\uC774\uD130\uBCA0\uC774\uC2A4 \uC774\uB984\uACFC \uC18D\uC131\uC740 \uBC14\uAFB8\uC9C0 \uB9C8\uC138\uC694.**",
-      markdown_version: "v2"
-    });
-    for (const kind of missing) {
-      const { title, properties } = DATABASES[kind];
-      const database = await this.client.post("/v1/databases", {
-        parent: { type: "page_id", page_id: hub.id },
-        title: richText(title),
-        initial_data_source: { properties: Object.fromEntries(Object.entries(properties).map(([name, schema]) => [name, toPropertySchema(schema)])) }
-      });
-      const dataSource = await this.client.get(`/v1/data_sources/${database.data_sources[0].id}`);
-      this.found.set(kind, dataSource);
-      if (kind === "calendar")
-        await this.client.post("/v1/views", {
-          database_id: database.id,
-          data_source_id: dataSource.id,
-          name: "\uB2EC\uB825",
-          type: "calendar",
-          configuration: { type: "calendar", date_property_id: dataSource.properties["\uB0A0\uC9DC"].id }
+    const created = [];
+    let hub;
+    if (missing.length) {
+      const configured = this.client.config.hubPageId;
+      const hubId = configured ? parseId(configured) : (await this.claim(parentPageId, "child_page", HUB_TITLE, "pages", {
+        parent: { type: "page_id", page_id: parentPageId },
+        icon: { type: "emoji", emoji: "\u{1F5C2}\uFE0F" },
+        properties: { title: { title: richText(HUB_TITLE) } },
+        markdown: "Claude MCP\uAC00 \uC4F0\uB294 \uACF5\uAC04\uC785\uB2C8\uB2E4. \uBCC0\uACBD \uAE30\uB85D, \uC218\uC815 \uC81C\uC548, \uD300 \uC77C\uC815\uC744 \uBCF4\uAD00\uD569\uB2C8\uB2E4. **\uB370\uC774\uD130\uBCA0\uC774\uC2A4 \uC774\uB984\uACFC \uC18D\uC131\uC740 \uBC14\uAFB8\uC9C0 \uB9C8\uC138\uC694.**",
+        markdown_version: "v2"
+      })).id;
+      hub = await this.client.get(`/v1/pages/${hubId}`);
+      for (const kind of missing) {
+        const { title, properties } = DATABASES[kind];
+        const claimed = await this.claim(hubId, "child_database", title, "databases", {
+          parent: { type: "page_id", page_id: hubId },
+          title: richText(title),
+          initial_data_source: { properties: Object.fromEntries(Object.entries(properties).map(([name, schema]) => [name, toPropertySchema(schema)])) }
         });
+        const database = await this.client.get(`/v1/databases/${claimed.id}`);
+        this.found.set(kind, await this.client.get(`/v1/data_sources/${database.data_sources[0].id}`));
+        if (claimed.isMine) created.push(title);
+      }
     }
-    return { status: "\uB9CC\uB4E4\uC5C8\uC2B5\uB2C8\uB2E4.", hub_page_id: hub.id, url: hub.url, created: missing.map((kind) => DATABASES[kind].title) };
+    if (!await this.hasCalendarView()) {
+      const calendar = await this.need("calendar");
+      await this.client.post("/v1/views", {
+        database_id: calendar.parent.database_id,
+        data_source_id: calendar.id,
+        name: "\uB2EC\uB825",
+        type: "calendar",
+        configuration: { type: "calendar", date_property_id: calendar.properties["\uB0A0\uC9DC"].id }
+      });
+      created.push("\uB2EC\uB825 \uBCF4\uAE30");
+    }
+    if (!created.length) return { status: "\uC774\uBBF8 \uC900\uBE44\uB418\uC5B4 \uC788\uC2B5\uB2C8\uB2E4.", databases: kinds.map((kind) => DATABASES[kind].title) };
+    return { status: "\uB9CC\uB4E4\uC5C8\uC2B5\uB2C8\uB2E4.", hub_page_id: hub?.id, url: hub?.url, created };
+  }
+  /**
+   * 상위 페이지 안에서 이름이 같은 첫 번째 것을 쓴다. 없으면 만들고 목록을 다시 읽는다.
+   * 새것은 목록 끝에 붙으므로 두 명이 동시에 만들어도 같은 것을 고른다. 늦은 쪽은 방금 만든 빈 것을 치운다.
+   */
+  async claim(parentId, type, title, kind, body) {
+    const first = async () => {
+      const { items } = await this.client.collect((start_cursor) => this.client.get(`/v1/blocks/${parentId}/children`, { start_cursor, page_size: 100 }), Infinity);
+      return items.find((block) => block.type === type && block[type].title === title)?.id;
+    };
+    const existing = await first();
+    if (existing) return { id: existing, isMine: false };
+    const { id } = await this.client.post(`/v1/${kind}`, body);
+    const winner = await first() ?? id;
+    if (winner !== id) await this.client.patch(`/v1/${kind}/${id}`, { in_trash: true });
+    return { id: winner, isMine: winner === id };
+  }
+  async hasCalendarView() {
+    const calendar = await this.need("calendar");
+    const { items } = await this.client.collect((start_cursor) => this.client.get("/v1/views", { data_source_id: calendar.id, start_cursor, page_size: 100 }));
+    for (const { id } of items) if ((await this.client.get(`/v1/views/${id}`)).type === "calendar") return true;
+    return false;
   }
   /** 작업 공간 자체의 기록은 전체 검색 결과에서 뺀다. */
   async internalDataSourceIds() {
@@ -37160,7 +37196,7 @@ var toMs = (text) => Date.parse(hasTime(text) ? `${text.slice(0, 19)}Z` : text);
 function fillDates({ start, end }, saved) {
   if (!saved || start && end || !start && !end) return { start, end };
   const savedStart = toKoreaTime(saved.start);
-  if (!start) return { start: savedStart, end };
+  if (!start) return { start: savedStart, end: toKoreaTime(end) };
   if (!saved.end || hasTime(start) !== hasTime(savedStart)) return { start };
   const moved = new Date(toMs(toKoreaTime(start)) + toMs(toKoreaTime(saved.end)) - toMs(savedStart)).toISOString();
   return { start: toKoreaTime(start), end: moved.slice(0, hasTime(start) ? 19 : 10) };
@@ -37422,7 +37458,7 @@ var History = class {
   /** 저장한 버전 ID를 돌려준다. 저장하지 못하면 이유를 warning으로 알린다. */
   async save(pageId, action) {
     const dataSource = await this.hub.find("history");
-    if (!dataSource) return { warning: `\uC774\uC804 \uB0B4\uC6A9\uC744 \uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. ${NOT_SET_UP}` };
+    if (!dataSource) return { restorable: false, warning: `\uC774\uC804 \uB0B4\uC6A9\uC744 \uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. ${NOT_SET_UP}` };
     const [page, content] = await Promise.all([this.pages.retrieve(pageId), this.pages.readMarkdown(pageId)]);
     const { values: values2, skipped } = toRestorable(page.properties);
     const meta3 = { pageId, title: titleOf(page), isComplete: content.isComplete, properties: values2, skipped, sha256: hash2(content.markdown) };
@@ -37443,7 +37479,7 @@ var History = class {
       children: blocks.slice(0, 1)
     });
     for (const block of blocks.slice(1)) await this.client.patch(`/v1/blocks/${version2.id}/children`, { children: [block] });
-    return { version_id: version2.id, ...content.isComplete ? {} : { warning: "\uD398\uC774\uC9C0\uC5D0 \uC77D\uC9C0 \uBABB\uD55C \uBE14\uB85D\uC774 \uC788\uC5B4 \uC774 \uBC84\uC804\uC740 \uBE44\uAD50\uB9CC \uB418\uACE0 \uB418\uB3CC\uB9B4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." } };
+    return { version_id: version2.id, restorable: content.isComplete, ...skipped.length ? { skipped } : {}, ...content.isComplete ? {} : { warning: "\uD398\uC774\uC9C0\uC5D0 \uC77D\uC9C0 \uBABB\uD55C \uBE14\uB85D\uC774 \uC788\uC5B4 \uC774 \uBC84\uC804\uC740 \uBE44\uAD50\uB9CC \uB418\uACE0 \uB418\uB3CC\uB9B4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4." } };
   }
   async list(pageId, limit) {
     const dataSource = await this.hub.need("history");
@@ -37474,14 +37510,20 @@ var History = class {
     if (!version2.isComplete) throw new Error("\uC774 \uBC84\uC804\uC740 \uC77C\uBD80 \uBE14\uB85D\uC774 \uBE60\uC9C4 \uCC44 \uC800\uC7A5\uB418\uC5B4, \uB418\uB3CC\uB9AC\uBA74 \uB0B4\uC6A9\uC774 \uC0AC\uB77C\uC9D1\uB2C8\uB2E4. \uBE44\uAD50\uD574\uC11C \uD544\uC694\uD55C \uBD80\uBD84\uB9CC \uACE0\uCE58\uC138\uC694.");
     if (hash2(version2.markdown) !== version2.sha256) throw new Error("\uC800\uC7A5\uB41C \uBC84\uC804\uC774 \uC6D0\uBCF8\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uAE30\uB85D \uD398\uC774\uC9C0\uAC00 \uC218\uC815\uB41C \uAC83 \uAC19\uC544 \uB418\uB3CC\uB9AC\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.");
     const backup = await this.save(version2.pageId, "\uB418\uB3CC\uB9AC\uAE30");
+    if (!backup.restorable) throw new Error(`\uC9C0\uAE08 \uB0B4\uC6A9\uC744 \uC644\uC804\uD788 \uC800\uC7A5\uD560 \uC218 \uC5C6\uC5B4 \uB418\uB3CC\uB9AC\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \uB418\uB3CC\uB9AC\uBA74 \uC9C0\uAE08 \uB0B4\uC6A9\uC744 \uB418\uCC3E\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. ${backup.warning}`);
     const result = await this.pages.editMarkdown(version2.pageId, "replace_content", { new_str: version2.markdown, allow_deleting_content: allowDeletingContent });
-    if (Object.keys(version2.properties).length) await this.pages.update(version2.pageId, { properties: version2.properties });
+    const kept = [.../* @__PURE__ */ new Set([...version2.skipped, ...backup.skipped ?? []])];
+    const properties = Object.fromEntries(Object.entries(version2.properties).filter(([name]) => !kept.includes(name)));
+    if (Object.keys(properties).length)
+      await this.pages.update(version2.pageId, { properties }).catch((error62) => {
+        throw new Error(`\uBCF8\uBB38\uC740 \uB418\uB3CC\uB838\uC9C0\uB9CC \uC18D\uC131\uC740 \uB418\uB3CC\uB9AC\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uB418\uB3CC\uB9AC\uAE30 \uC804 \uB0B4\uC6A9\uC740 undo_version_id ${backup.version_id}\uC5D0 \uC788\uC2B5\uB2C8\uB2E4. ${error62.message}`);
+      });
     return {
       status: "\uB418\uB3CC\uB838\uC2B5\uB2C8\uB2E4.",
       page_id: version2.pageId,
       undo_version_id: backup.version_id,
       warnings: result.warnings,
-      ...version2.skipped.length ? { not_restored_properties: version2.skipped } : {}
+      ...kept.length ? { not_restored_properties: kept } : {}
     };
   }
 };
@@ -37583,7 +37625,9 @@ function detachReferences(markdown) {
 
 // src/search.ts
 var SNIPPET_RADIUS = 80;
+var PAGES_PER_CURSOR = 2e3;
 var Search = class {
+  // 페이지 ID → 읽기에 실패한 때의 수정 시각
   constructor(client, pages, hub) {
     this.client = client;
     this.pages = pages;
@@ -37593,6 +37637,7 @@ var Search = class {
   pages;
   hub;
   cache = /* @__PURE__ */ new Map();
+  failed = /* @__PURE__ */ new Map();
   async titles(query, limit, cursor) {
     const response = await this.client.post("/v1/search", { query, page_size: limit, start_cursor: cursor });
     return {
@@ -37600,9 +37645,9 @@ var Search = class {
       next_cursor: response.has_more ? response.next_cursor : null
     };
   }
-  async contents(query, maxPages) {
+  async contents(query, maxPages, cursor) {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    return this.scan(maxPages, (markdown, page) => {
+    return this.scan(maxPages, cursor, (markdown, page) => {
       const text = `${titleOf(page)}
 ${markdown}`;
       const lower = text.toLowerCase();
@@ -37611,52 +37656,72 @@ ${markdown}`;
       return text.slice(Math.max(0, at - SNIPPET_RADIUS), at + query.length + SNIPPET_RADIUS).replace(/\s+/g, " ");
     });
   }
-  backlinks(pageId, maxPages) {
+  backlinks(pageId, maxPages, cursor) {
     const compact = pageId.replaceAll("-", "");
-    return this.scan(maxPages, (markdown, page) => parseId(page.id) !== pageId && (markdown.includes(compact) || markdown.includes(pageId)) ? "\uC774 \uD398\uC774\uC9C0\uB97C \uB9C1\uD06C\uD558\uAC70\uB098 \uC5B8\uAE09\uD568" : void 0);
+    return this.scan(maxPages, cursor, (markdown, page) => parseId(page.id) !== pageId && (markdown.includes(compact) || markdown.includes(pageId)) ? "\uC774 \uD398\uC774\uC9C0\uB97C \uB9C1\uD06C\uD558\uAC70\uB098 \uC5B8\uAE09\uD568" : void 0);
   }
-  async scan(maxPages, match) {
+  async scan(maxPages, cursor, match) {
     const internal = await this.hub.internalDataSourceIds();
-    const { items, hasMore } = await this.client.collect((start_cursor) => this.client.post("/v1/search", {
-      filter: { property: "object", value: "page" },
-      sort: { timestamp: "last_edited_time", direction: "descending" },
-      page_size: 100,
-      start_cursor
-    }), 2e3);
-    const candidates = items.filter((page) => !internal.has(page.parent?.data_source_id));
-    let reads = 0;
-    const targets = candidates.filter((page) => this.cache.get(page.id)?.editedTime === page.last_edited_time || reads++ < maxPages);
-    let unreadable = 0;
-    const results = await Promise.all(targets.map(async (page) => {
-      const markdown = await this.read(page).catch((error62) => {
-        if (error62 instanceof NotionError && [400, 403, 404].includes(error62.status)) {
-          unreadable++;
-          return void 0;
-        }
-        throw error62;
+    const items = [];
+    let nextCursor = cursor;
+    do {
+      const response = await this.client.post("/v1/search", {
+        filter: { property: "object", value: "page" },
+        sort: { timestamp: "last_edited_time", direction: "descending" },
+        page_size: 100,
+        start_cursor: nextCursor
       });
-      const snippet = markdown === void 0 ? void 0 : match(markdown, page);
-      return snippet === void 0 ? [] : [{ ...summarizePage(page), snippet }];
-    }));
-    const remaining = candidates.length - targets.length;
+      items.push(...response.results);
+      nextCursor = response.has_more ? response.next_cursor : void 0;
+    } while (nextCursor && items.length < PAGES_PER_CURSOR);
+    const candidates = items.filter((page) => !internal.has(page.parent?.data_source_id));
+    const cached2 = candidates.filter((page) => this.cache.get(page.id)?.editedTime === page.last_edited_time);
+    const unread = candidates.filter((page) => !cached2.includes(page));
+    const hasFailed = (page) => this.failed.get(page.id) === page.last_edited_time;
+    const fresh = unread.filter((page) => !hasFailed(page));
+    const reading = [...fresh, ...unread.filter(hasFailed)].slice(0, maxPages);
+    await Promise.all(reading.map((page) => this.read(page)));
+    const results = [], incomplete = [];
+    let scanned = 0;
+    for (const page of candidates) {
+      const entry = this.cache.get(page.id);
+      if (!entry || entry.editedTime !== page.last_edited_time) continue;
+      scanned++;
+      const snippet = match(entry.markdown, page);
+      if (snippet !== void 0) results.push({ ...summarizePage(page), snippet });
+      if (!entry.isComplete) incomplete.push({ id: page.id, title: titleOf(page) });
+    }
+    const remaining = Math.max(0, fresh.length - maxPages);
+    const notes = [
+      remaining ? `\uC544\uC9C1 \uC77D\uC9C0 \uC54A\uC740 \uD398\uC774\uC9C0\uAC00 ${remaining}\uAC1C${nextCursor ? " \uC774\uC0C1" : ""} \uC788\uC2B5\uB2C8\uB2E4. \uAC19\uC740 \uAC80\uC0C9\uC744 \uB2E4\uC2DC \uC2E4\uD589\uD558\uBA74 \uC774\uC5B4\uC11C \uC77D\uC2B5\uB2C8\uB2E4.` : "",
+      !remaining && nextCursor ? "\uD398\uC774\uC9C0\uAC00 \uB354 \uC788\uC2B5\uB2C8\uB2E4. next_cursor\uB97C \uB123\uC5B4 \uB2E4\uC2DC \uC2E4\uD589\uD558\uBA74 \uADF8\uB2E4\uC74C \uD398\uC774\uC9C0\uB97C \uCC3E\uC2B5\uB2C8\uB2E4." : "",
+      incomplete.length ? "incomplete_pages\uB294 \uC77C\uBD80 \uBE14\uB85D\uC744 \uC77D\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uCC3E\uB294 \uB0B4\uC6A9\uC774 \uADF8 \uC548\uC5D0 \uC788\uC744 \uC218 \uC788\uC2B5\uB2C8\uB2E4." : ""
+    ].filter(Boolean);
     return {
-      results: results.flat(),
-      scanned_pages: targets.length - unreadable,
+      results,
+      scanned_pages: scanned,
       total_pages: candidates.length,
-      unreadable_pages: unreadable,
-      ...remaining || hasMore ? { note: `\uC544\uC9C1 \uC77D\uC9C0 \uC54A\uC740 \uD398\uC774\uC9C0\uAC00 ${remaining}\uAC1C${hasMore ? " \uC774\uC0C1" : ""} \uC788\uC2B5\uB2C8\uB2E4. \uAC19\uC740 \uAC80\uC0C9\uC744 \uB2E4\uC2DC \uC2E4\uD589\uD558\uBA74 \uC774\uC5B4\uC11C \uC77D\uC2B5\uB2C8\uB2E4.` } : {}
+      unreadable_pages: candidates.filter(hasFailed).length,
+      ...incomplete.length ? { incomplete_pages: incomplete } : {},
+      ...!remaining && nextCursor ? { next_cursor: nextCursor } : {},
+      ...notes.length ? { note: notes.join(" ") } : {}
     };
   }
   async read(page) {
-    const cached2 = this.cache.get(page.id);
-    if (cached2 && cached2.editedTime === page.last_edited_time) return cached2.markdown;
-    const { markdown } = await this.pages.readMarkdown(page.id);
-    this.cache.set(page.id, { editedTime: page.last_edited_time, markdown });
-    return markdown;
+    try {
+      const { markdown, isComplete } = await this.pages.readMarkdown(page.id);
+      this.cache.set(page.id, { editedTime: page.last_edited_time, markdown, isComplete });
+      this.failed.delete(page.id);
+    } catch (error62) {
+      if (!(error62 instanceof NotionError) || ![400, 403, 404].includes(error62.status)) throw error62;
+      this.failed.set(page.id, page.last_edited_time);
+    }
   }
 };
 
 // src/suggestions.ts
+import { createHash as createHash2 } from "node:crypto";
+var hash3 = (text) => createHash2("sha256").update(text).digest("hex");
 var Suggestions = class {
   constructor(client, pages, hub, history) {
     this.client = client;
@@ -37704,17 +37769,19 @@ var Suggestions = class {
     }
     return { status: "\uC81C\uC548\uD588\uC2B5\uB2C8\uB2E4. \uD398\uC774\uC9C0 \uBCF8\uBB38\uC740 \uC544\uC9C1 \uBC14\uB00C\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.", suggestion_id: saved.id, warning };
   }
-  async list(pageId, status) {
+  async list(pageId, status, cursor) {
     const dataSource = await this.hub.need("suggestions");
     const conditions = [];
     if (pageId) conditions.push({ property: "\uD398\uC774\uC9C0 ID", rich_text: { equals: pageId } });
-    if (status !== "\uC804\uCCB4") conditions.push({ property: "\uC0C1\uD0DC", select: { equals: status } });
-    const { results } = await this.pages.query(dataSource, {
+    const statuses = status === "\uB300\uAE30" ? ["\uB300\uAE30", "\uBC18\uC601 \uC911"] : [status];
+    if (status !== "\uC804\uCCB4") conditions.push({ or: statuses.map((equals) => ({ property: "\uC0C1\uD0DC", select: { equals } })) });
+    const { results, has_more, next_cursor } = await this.pages.query(dataSource, {
       ...conditions.length ? { filter: { and: conditions } } : {},
       sorts: [{ timestamp: "created_time", direction: "descending" }],
-      page_size: 25
+      page_size: 25,
+      start_cursor: cursor
     });
-    return Promise.all(results.map(async (page) => {
+    const suggestions = await Promise.all(results.map(async (page) => {
       const row = readRow(page);
       return {
         suggestion_id: page.id,
@@ -37727,22 +37794,40 @@ var Suggestions = class {
         ...await this.change(page.id)
       };
     }));
+    return { suggestions, next_cursor: has_more ? next_cursor : null };
   }
   async resolve(suggestionId, accept) {
     const row = readRow(await this.pages.retrieve(suggestionId));
-    if (row["\uC0C1\uD0DC"] !== "\uB300\uAE30") throw new Error(`\uC774\uBBF8 \uCC98\uB9AC\uB41C \uC81C\uC548\uC785\uB2C8\uB2E4. (\uC0C1\uD0DC: ${row["\uC0C1\uD0DC"] ?? "\uC218\uC815 \uC81C\uC548\uC774 \uC544\uB2D8"})`);
+    if (row["\uC0C1\uD0DC"] !== "\uB300\uAE30" && row["\uC0C1\uD0DC"] !== "\uBC18\uC601 \uC911") throw new Error(`\uC774\uBBF8 \uCC98\uB9AC\uB41C \uC81C\uC548\uC785\uB2C8\uB2E4. (\uC0C1\uD0DC: ${row["\uC0C1\uD0DC"] ?? "\uC218\uC815 \uC81C\uC548\uC774 \uC544\uB2D8"})`);
     const pageId = row["\uD398\uC774\uC9C0 ID"];
-    let backup = {};
+    const member = this.client.config.memberName;
+    const interrupted = row["\uC0C1\uD0DC"] === "\uBC18\uC601 \uC911" ? await this.checkInterrupted(pageId, row["\uBC18\uC601 \uC815\uBCF4"]) : void 0;
+    if (interrupted?.isApplied && !accept) throw new Error(`\uC774 \uC81C\uC548\uC740 \uC774\uBBF8 \uBCF8\uBB38\uC5D0 \uBC18\uC601\uB410\uC2B5\uB2C8\uB2E4. accept\uB85C \uB9C8\uBB34\uB9AC\uD55C \uB4A4, \uB418\uB3CC\uB9AC\uB824\uBA74 \uBC84\uC804 ${interrupted.version_id ?? "(\uC800\uC7A5\uB41C \uBC84\uC804 \uC5C6\uC74C)"}\uC744 \uC4F0\uC138\uC694.`);
+    let versionId = interrupted?.version_id;
+    let backupWarning;
     let warnings;
-    if (accept) {
+    if (accept && !interrupted?.isApplied) {
       const { oldText, newText } = await this.change(suggestionId);
-      requireSingleMatch((await this.pages.readMarkdown(pageId)).markdown, oldText);
-      backup = await this.history.save(pageId, "\uC218\uC815 \uC81C\uC548 \uC218\uB77D");
-      warnings = (await this.pages.editMarkdown(pageId, "update_content", { content_updates: [{ old_str: oldText, new_str: newText }] })).warnings;
+      const { markdown } = await this.pages.readMarkdown(pageId);
+      requireSingleMatch(markdown, oldText);
+      const backup = await this.history.save(pageId, "\uC218\uC815 \uC81C\uC548 \uC218\uB77D");
+      versionId = backup.version_id;
+      backupWarning = backup.warning;
+      const applying = { before: hash3(markdown), after: hash3(markdown.replace(oldText, () => newText)), version_id: versionId };
+      await this.setStatus(suggestionId, "\uBC18\uC601 \uC911", member, JSON.stringify(applying));
+      try {
+        warnings = (await this.pages.editMarkdown(pageId, "update_content", { content_updates: [{ old_str: oldText, new_str: newText }] })).warnings;
+      } catch (error62) {
+        if (error62 instanceof NotionError && error62.status >= 400 && error62.status < 500) await this.setStatus(suggestionId, "\uB300\uAE30", "", "").catch(() => {
+        });
+        throw error62;
+      }
     }
     const status = accept ? "\uC218\uB77D" : "\uAC70\uC808";
-    const member = this.client.config.memberName;
-    await this.pages.update(suggestionId, { properties: { \uC0C1\uD0DC: { select: { name: status } }, \uCC98\uB9AC\uC790: { rich_text: richText(member) } } });
+    await this.setStatus(suggestionId, status, member).catch((error62) => {
+      if (!accept) throw error62;
+      throw new Error(`\uBCF8\uBB38\uC5D0\uB294 \uBC18\uC601\uD588\uC9C0\uB9CC \uC81C\uC548 \uC0C1\uD0DC\uB97C \uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uAC19\uC740 \uC81C\uC548\uC744 \uB2E4\uC2DC \uC218\uB77D\uD558\uBA74 \uBCF8\uBB38\uC740 \uADF8\uB300\uB85C \uB450\uACE0 \uC0C1\uD0DC\uB9CC \uB9C8\uBB34\uB9AC\uD569\uB2C8\uB2E4. undo_version_id: ${versionId ?? "\uC5C6\uC74C"}. ${error62.message}`);
+    });
     let commentWarning;
     if (row["\uD1A0\uB860 ID"])
       await this.client.post("/v1/comments", {
@@ -37753,7 +37838,22 @@ var Suggestions = class {
       }).catch((error62) => {
         commentWarning = `\uCC98\uB9AC\uB294 \uB05D\uB0AC\uC9C0\uB9CC \uB313\uAE00\uC744 \uB0A8\uAE30\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. ${error62.message}`;
       });
-    return { status: `${status}\uD588\uC2B5\uB2C8\uB2E4.`, page_id: pageId, undo_version_id: backup.version_id, warnings: [backup.warning, commentWarning, ...warnings ?? []].filter(Boolean) };
+    return { status: `${status}\uD588\uC2B5\uB2C8\uB2E4.`, page_id: pageId, undo_version_id: versionId, warnings: [backupWarning, commentWarning, ...warnings ?? []].filter(Boolean) };
+  }
+  setStatus = (suggestionId, status, member, applying) => this.pages.update(suggestionId, {
+    properties: {
+      \uC0C1\uD0DC: { select: { name: status } },
+      \uCC98\uB9AC\uC790: { rich_text: richText(member) },
+      ...applying === void 0 ? {} : { "\uBC18\uC601 \uC815\uBCF4": { rich_text: richText(applying) } }
+    }
+  });
+  /** 반영하다 끊긴 제안이 본문에 들어갔는지 확인한다. */
+  async checkInterrupted(pageId, saved) {
+    const { before, after, version_id } = JSON.parse(saved);
+    const current = hash3((await this.pages.readMarkdown(pageId)).markdown);
+    if (current !== before && current !== after)
+      throw new Error(`\uC774 \uC81C\uC548\uC740 \uBC18\uC601\uD558\uB2E4 \uB04A\uACBC\uACE0 \uADF8 \uB4A4 \uD398\uC774\uC9C0\uAC00 \uBC14\uB00C\uC5B4, \uBC18\uC601\uB410\uB294\uC9C0 \uC54C \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uD398\uC774\uC9C0\uB97C \uD655\uC778\uD55C \uB4A4 \uB178\uC158\uC758 "MCP \uC218\uC815 \uC81C\uC548"\uC5D0\uC11C \uC0C1\uD0DC\uB97C \uC9C1\uC811 "\uC218\uB77D"\uC774\uB098 "\uB300\uAE30"\uB85C \uBC14\uAFB8\uC138\uC694. \uBC18\uC601 \uC804 \uBC84\uC804: ${version_id ?? "\uC5C6\uC74C"}`);
+    return { isApplied: current === after, version_id };
   }
   async change(suggestionId) {
     const blocks = await readCodeBlocks(this.client, suggestionId);
@@ -37850,6 +37950,7 @@ function createServer(config2, wait) {
       await check2("\uC0AC\uC6A9\uC790 \uBAA9\uB85D", async () => `${(await client.get("/v1/users", { page_size: 100 })).results.length}\uBA85 (\uAC8C\uC2A4\uD2B8\uB294 \uB178\uC158 API\uAC00 \uBAA9\uB85D\uC5D0 \uB123\uC9C0 \uC54A\uC74C)`);
       await check2("\uD300 \uC791\uC5C5 \uACF5\uAC04", async () => {
         await Promise.all([hub.need("history"), hub.need("suggestions"), hub.need("calendar")]);
+        if (!await hub.hasCalendarView()) throw new Error("\uD300 \uC77C\uC815\uC5D0 \uB2EC\uB825 \uBCF4\uAE30\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4. notion-setup-team-space\uB97C \uB2E4\uC2DC \uC2E4\uD589\uD558\uBA74 \uBCF4\uAE30\uB9CC \uB9CC\uB4ED\uB2C8\uB2E4.");
         return "\uBCC0\uACBD \uAE30\uB85D, \uC218\uC815 \uC81C\uC548, \uD300 \uC77C\uC815 \uC900\uBE44\uB428";
       });
       if (test_parent) {
@@ -37892,19 +37993,20 @@ function createServer(config2, wait) {
       scope: external_exports.enum(["all", "title", "content"]).default("all"),
       limit: external_exports.number().int().min(1).max(100).default(20),
       max_pages: external_exports.number().int().min(1).max(300).default(50).describe("\uC774\uBC88\uC5D0 \uC0C8\uB85C \uC77D\uC744 \uBCF8\uBB38 \uC218"),
-      cursor: external_exports.string().optional().describe("\uC81C\uBAA9 \uAC80\uC0C9 \uB2E4\uC74C \uCABD")
+      cursor: external_exports.string().optional().describe("\uC81C\uBAA9 \uAC80\uC0C9 \uB2E4\uC74C \uCABD"),
+      content_cursor: external_exports.string().optional().describe("\uBCF8\uBB38 \uAC80\uC0C9 \uACB0\uACFC\uC758 next_cursor")
     },
-    async ({ query, scope, limit, max_pages, cursor }) => ({
+    async ({ query, scope, limit, max_pages, cursor, content_cursor }) => ({
       ...scope !== "content" ? { titles: await search.titles(query, limit, cursor) } : {},
-      ...scope !== "title" && query.trim() ? { contents: await search.contents(query, max_pages) } : {}
+      ...scope !== "title" && query.trim() ? { contents: await search.contents(query, max_pages, content_cursor) } : {}
     })
   );
   tool(
     "notion-list-backlinks",
     "\uC774 \uD398\uC774\uC9C0\uB97C \uB9C1\uD06C\uD558\uAC70\uB098 \uC5B8\uAE09\uD55C \uD398\uC774\uC9C0\uB97C \uCC3E\uB294\uB2E4. \uC5F0\uACB0\uB41C \uD398\uC774\uC9C0\uC758 \uBCF8\uBB38\uC744 \uC77D\uC5B4 \uCC3E\uC73C\uBBC0\uB85C \uB290\uB9AC\uB2E4.",
     READ,
-    { page: pageRef, max_pages: external_exports.number().int().min(1).max(300).default(50) },
-    ({ page, max_pages }) => search.backlinks(parseId(page), max_pages)
+    { page: pageRef, max_pages: external_exports.number().int().min(1).max(300).default(50), cursor: external_exports.string().optional() },
+    ({ page, max_pages, cursor }) => search.backlinks(parseId(page), max_pages, cursor)
   );
   tool(
     "notion-fetch",
@@ -38049,8 +38151,12 @@ function createServer(config2, wait) {
       }
       const saved = await history.save(pageId, command);
       const result = edit ? await pages.editMarkdown(pageId, ...edit) : void 0;
-      if (hasPageBody) await pages.update(pageId, pageBody);
-      return { status: "\uACE0\uCCE4\uC2B5\uB2C8\uB2E4.", page_id: pageId, ...saved, warnings: result?.warnings };
+      if (hasPageBody)
+        await pages.update(pageId, pageBody).catch((error62) => {
+          if (!edit) throw error62;
+          throw new Error(`\uBCF8\uBB38\uC740 \uC774\uBBF8 \uACE0\uCCE4\uC9C0\uB9CC \uC18D\uC131, \uC544\uC774\uCF58, \uCEE4\uBC84, \uC7A0\uAE08\uC740 \uBC14\uAFB8\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uBCF8\uBB38 \uC218\uC815\uC744 \uB2E4\uC2DC \uC2E4\uD589\uD558\uBA74 \uC911\uBCF5\uB418\uB2C8 update_properties\uB9CC \uB2E4\uC2DC \uD558\uC138\uC694. \uACE0\uCE58\uAE30 \uC804 version_id: ${saved.version_id ?? "\uC5C6\uC74C"}. ${error62.message}`);
+        });
+      return { status: "\uACE0\uCCE4\uC2B5\uB2C8\uB2E4.", page_id: pageId, version_id: saved.version_id, warning: saved.warning, warnings: result?.warnings };
     }
   );
   tool(
@@ -38182,11 +38288,12 @@ function createServer(config2, wait) {
       in_trash: external_exports.boolean().optional().describe("true\uB294 \uC0AC\uC6A9\uC790 \uD655\uC778\uC744 \uBC1B\uC740 \uB4A4\uC5D0\uB9CC")
     },
     async (input2) => {
+      if (input2.icon === "none" || input2.cover === "none") throw new Error("\uB370\uC774\uD130\uBCA0\uC774\uC2A4\uC758 \uC544\uC774\uCF58\uACFC \uCEE4\uBC84\uB294 \uB178\uC158 API\uB85C \uC5C6\uC568 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uB178\uC158\uC5D0\uC11C \uC9C1\uC811 \uC9C0\uC6B0\uAC70\uB098 \uB2E4\uB978 \uAC83\uC73C\uB85C \uBC14\uAFB8\uC138\uC694.");
       const updated = await client.patch(`/v1/databases/${parseId(input2.database)}`, {
         title: input2.title === void 0 ? void 0 : richText(input2.title),
         description: input2.description === void 0 ? void 0 : richText(input2.description),
-        icon: parseIcon(input2.icon) ?? void 0,
-        cover: parseCover(input2.cover) ?? void 0,
+        icon: parseIcon(input2.icon),
+        cover: parseCover(input2.cover),
         is_inline: input2.is_inline,
         is_locked: input2.is_locked,
         in_trash: input2.in_trash,
@@ -38237,7 +38344,7 @@ function createServer(config2, wait) {
       const response = await pages.query(source, { filter, sorts, page_size: limit, start_cursor: cursor, archive_status }, properties);
       return { rows: response.results.map((page) => {
         const { id, url: url2, properties: row } = describePage(page);
-        return { id, url: url2, ...row };
+        return { id, url: url2, properties: row };
       }), next_cursor: response.has_more ? response.next_cursor : null };
     }
   );
@@ -38281,7 +38388,7 @@ function createServer(config2, wait) {
       const query = await client.post(`/v1/views/${viewId}/queries`, { page_size: input2.limit });
       const rows = await Promise.all(query.results.map(async ({ id }) => {
         const { properties, url: url2 } = describePage(await pages.retrieve(id));
-        return { id, url: url2, ...properties };
+        return { id, url: url2, properties };
       }));
       return { total: query.total_count, rows, has_more: query.has_more };
     }
@@ -38408,8 +38515,8 @@ function createServer(config2, wait) {
     "notion-list-suggested-edits",
     "\uC218\uC815 \uC81C\uC548\uC744 \uC870\uD68C\uD55C\uB2E4.",
     READ,
-    { page: pageRef.optional(), status: external_exports.enum(["\uB300\uAE30", "\uC218\uB77D", "\uAC70\uC808", "\uC804\uCCB4"]).default("\uB300\uAE30") },
-    ({ page, status }) => suggestions.list(page && parseId(page), status)
+    { page: pageRef.optional(), status: external_exports.enum(["\uB300\uAE30", "\uC218\uB77D", "\uAC70\uC808", "\uC804\uCCB4"]).default("\uB300\uAE30"), cursor: external_exports.string().optional().describe("\uC774\uC804 \uACB0\uACFC\uC758 next_cursor") },
+    ({ page, status, cursor }) => suggestions.list(page && parseId(page), status, cursor)
   );
   tool(
     "notion-resolve-suggested-edit",
@@ -38443,16 +38550,19 @@ function planMove(markdown, content, target) {
   const part = content.trim();
   if (countMatches(markdown, part) !== 1) throw new Error("\uC62E\uAE38 \uBD80\uBD84\uC774 \uD398\uC774\uC9C0\uC5D0 \uC815\uD655\uD788 \uD55C \uBC88 \uC788\uC5B4\uC57C \uD569\uB2C8\uB2E4. notion-fetch\uC758 markdown\uC5D0\uC11C \uADF8\uB300\uB85C \uBCF5\uC0AC\uD558\uC138\uC694.");
   if (/<(page|database|folder)\b/.test(part)) throw new Error("\uD558\uC704 \uD398\uC774\uC9C0\uB098 \uB370\uC774\uD130\uBCA0\uC774\uC2A4\uAC00 \uC788\uB294 \uBD80\uBD84\uC740 \uC9C0\uC6CC\uC9C8 \uC704\uD5D8\uC774 \uC788\uC5B4 \uC62E\uAE30\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. \uB178\uC158\uC5D0\uC11C \uC9C1\uC811 \uB04C\uC5B4 \uC62E\uAE30\uC138\uC694.");
-  const rest = markdown.replace(part, () => "");
-  const lines = rest.split("\n").filter((line) => line.trim());
+  const partAt = markdown.indexOf(part), partEnd = partAt + part.length;
+  const lines = `${markdown.slice(0, partAt)}
+${markdown.slice(partEnd)}`.split("\n").filter((line) => line.trim());
   const anchor2 = target.type === "start" ? lines[0] : target.type === "end" ? lines.at(-1) : target.anchor?.trim();
-  if (!anchor2 || countMatches(rest, anchor2) !== 1 || part.includes(anchor2)) throw new Error("\uAE30\uC900 \uC704\uCE58\uAC00 \uD55C \uACF3\uC73C\uB85C \uC815\uD574\uC9C0\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. after_content\uB098 before_content\uB85C \uD55C \uBC88\uB9CC \uB098\uC624\uB294 \uBB38\uC7A5\uC744 anchor\uC5D0 \uB123\uC73C\uC138\uC694.");
-  const isAfter = target.type === "end" || target.type === "after_content";
-  return [{ old_str: part, new_str: "" }, { old_str: anchor2, new_str: isAfter ? `${anchor2}
+  const anchorAt = anchor2 ? markdown.indexOf(anchor2) : -1;
+  if (!anchor2 || countMatches(markdown, anchor2) !== 1 || anchorAt < partEnd && partAt < anchorAt + anchor2.length)
+    throw new Error("\uAE30\uC900 \uC704\uCE58\uAC00 \uD55C \uACF3\uC73C\uB85C \uC815\uD574\uC9C0\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. after_content\uB098 before_content\uB85C \uD55C \uBC88\uB9CC \uB098\uC624\uB294 \uBB38\uC7A5\uC744 anchor\uC5D0 \uB123\uC73C\uC138\uC694.");
+  const moved = target.type === "end" || target.type === "after_content" ? `${anchor2}
 
 ${part}` : `${part}
 
-${anchor2}` }];
+${anchor2}`;
+  return [partAt < anchorAt ? { old_str: markdown.slice(partAt, anchorAt + anchor2.length), new_str: markdown.slice(partEnd, anchorAt).replace(/^\n+/, "") + moved } : { old_str: markdown.slice(anchorAt, partEnd), new_str: moved + markdown.slice(anchorAt + anchor2.length, partAt).replace(/\n+$/, "") }];
 }
 async function collectBlocks(client, rootId, limit = 300) {
   const items = [];

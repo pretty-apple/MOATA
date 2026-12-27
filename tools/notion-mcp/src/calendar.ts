@@ -57,7 +57,7 @@ const toMs = (text: string) => Date.parse(hasTime(text) ? `${text.slice(0, 19)}Z
 export function fillDates({ start, end }: EventInput, saved: Json): { start?: string; end?: string } {
   if (!saved || (start && end) || (!start && !end)) return { start, end };
   const savedStart = toKoreaTime(saved.start);
-  if (!start) return { start: savedStart, end };
+  if (!start) return { start: savedStart, end: toKoreaTime(end!) };
   if (!saved.end || hasTime(start) !== hasTime(savedStart)) return { start };
   const moved = new Date(toMs(toKoreaTime(start)) + toMs(toKoreaTime(saved.end)) - toMs(savedStart)).toISOString();
   return { start: toKoreaTime(start), end: moved.slice(0, hasTime(start) ? 19 : 10) };

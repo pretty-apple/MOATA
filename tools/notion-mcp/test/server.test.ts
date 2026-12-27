@@ -8,7 +8,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { fillDates } from "../src/calendar.ts";
 import { loadConfig, resolveBaseUrl } from "../src/config.ts";
 import { isSensitivePath } from "../src/files.ts";
-import { chunkText, parseId } from "../src/format.ts";
+import { chunkText, parseId, toRestorable } from "../src/format.ts";
 import { diffLines } from "../src/history.ts";
 import { detachReferences } from "../src/pages.ts";
 import { createServer, planMove } from "../src/server.ts";
@@ -82,6 +82,27 @@ describe("페이지", () => {
     assert.throws(() => planMove('x\n<page url="u">하위</page>\ny', '<page url="u">하위</page>', { type: "end" }), /하위 페이지/);
     assert.throws(() => planMove("a\nb\na", "a", { type: "end" }), /한 번/);
   });
+  test("옮기는 사이 다른 사람이 고치면 아무것도 지우지 않는다", async () => {
+    const page = notion.addPage("순서", "# A\n\n# B\n\n# C");
+    for (const [content, position, expected] of [
+      ["# C", { type: "start" }, "# C\n\n# A\n\n# B"], ["# C", { type: "after_content", anchor: "# A" }, "# A\n\n# C\n\n# B"], ["# A", { type: "before_content", anchor: "# C" }, "# B\n\n# A\n\n# C"],
+    ] as const) {
+      const [{ old_str, new_str }, ...others] = planMove(notion.markdown.get(page.id)!, content, position);
+      assert.equal(others.length, 0);
+      assert.equal(notion.markdown.get(page.id)!.replace(old_str, new_str), expected);
+    }
+    const [update] = planMove("# A\n\n# B", "# A", { type: "end" });
+    notion.markdown.set(page.id, "# A\n\n# B 고침");
+    await assert.rejects(call("notion-update-page", { page: page.id, command: "update_content", content_updates: [{ ...update, old_str: `${update.old_str}\n` }] }));
+    assert.equal(notion.markdown.get(page.id), "# A\n\n# B 고침");
+  });
+  test("본문만 고쳐지고 속성이 실패하면 그 사실과 되돌릴 버전을 알려준다", async () => {
+    await setUp();
+    const page = notion.addPage("글", "가");
+    notion.failures.push({ status: 400, code: "validation_error", when: (each) => each.method === "PATCH" && Boolean(each.body?.icon) });
+    await assert.rejects(call("notion-update-page", { page: page.id, command: "insert_content", content: "나", icon: "📄" }), /본문은 이미 고쳤지만.*version_id: [0-9a-f]/);
+    assert.equal(notion.markdown.get(page.id), "가\n나");
+  });
   test("하위 페이지가 지워지는 수정은 막는다", async () => {
     const page = notion.addPage("부모", '<page url="https://app.notion.com/p/x">자식</page>');
     await assert.rejects(call("notion-update-page", { page: page.id, command: "replace_content", content: "덮어쓰기" }), /delete child pages/);
@@ -111,14 +132,19 @@ describe("데이터베이스", () => {
     await call("notion-update-data-source", { data_source: id, set_properties: { 태그: { type: "multi_select", options: ["백엔드"] } }, rename_properties: { 금액: "비용" }, delete_properties: ["마감"] });
     const { done } = await call("notion-create-pages", { parent: { database: id }, add_author: false, pages: [{ title: "로그인", properties: { 상태: "완료", 비용: "1000", 태그: ["백엔드"] } }] });
     const { rows } = await call("notion-query-data-source", { data_source: id, filter: { property: "상태", select: { equals: "완료" } }, sorts: [{ property: "이름", direction: "ascending" }] });
-    assert.deepEqual(rows[0], { id: done[0].id, url: done[0].url, 이름: "로그인", 상태: "완료", 비용: 1000, 태그: ["백엔드"] });
+    assert.deepEqual(rows[0], { id: done[0].id, url: done[0].url, properties: { 이름: "로그인", 상태: "완료", 비용: 1000, 태그: ["백엔드"] } });
     assert.equal((await call("notion-fetch", { id })).data_sources[0].properties["상태"].options.length, 2);
     await call("notion-update-database", { database: id, title: "새 이름", icon: "✅" });
+    await assert.rejects(call("notion-update-database", { database: id, icon: "none" }), /없앨 수 없습니다/);
+    await call("notion-update-data-source", { data_source: id, set_properties: { id: "number" } });
+    const { done: [numbered] } = await call("notion-create-pages", { parent: { database: id }, pages: [{ title: "번호", properties: { id: 42 } }] });
+    const row = (await call("notion-query-data-source", { data_source: id })).rows.find((each: Json) => each.id === numbered.id);
+    assert.equal(row.properties.id, 42);
     await assert.rejects(call("notion-create-pages", { parent: { database: id }, pages: [{ title: "x", properties: { 없음: 1 } }] }), /"없음" 속성이 없습니다.*이름/);
     await assert.rejects(call("notion-create-pages", { parent: { database: id }, pages: [{ title: "x", properties: { 비용: "많음" } }] }), /숫자가 아닙니다/);
     const view = await call("notion-manage-view", { action: "create", database: id, name: "표", type: "table" });
-    for (const action of ["get", "query", "delete"]) await call("notion-manage-view", { action, view: view.id });
     await call("notion-manage-view", { action: "update", view: view.id, name: "새 표", filter: null });
+    for (const action of ["get", "query", "delete"]) await call("notion-manage-view", { action, view: view.id });
   });
 });
 
@@ -131,6 +157,30 @@ describe("검색과 읽기", () => {
     assert.equal(first.contents.results[0].title, "회의");
     const partial = await call("notion-search", { query: "없는말", scope: "content", max_pages: 1 }, await connect());
     assert.match(partial.contents.note, /2개/);
+  });
+  test("읽지 못한 페이지가 뒤 페이지 검색을 막지 않는다", async () => {
+    notion.addPage("뒤", "찾는말");
+    const isBroken = (each: Json) => each.path === `/v1/pages/${home.id}/markdown`;
+    const input = { query: "찾는말", scope: "content", max_pages: 1 };
+    notion.failures.push({ status: 400, code: "validation_error", when: isBroken }, { status: 400, code: "validation_error", when: isBroken });
+    assert.equal((await call("notion-search", input)).contents.results.length, 0);
+    const second = (await call("notion-search", input)).contents;
+    assert.deepEqual([second.results[0].title, second.unreadable_pages], ["뒤", 1]);
+  });
+  test("일부만 읽은 페이지를 알리고, 2,000개 뒤도 이어서 찾는다", async () => {
+    notion.unknownBlocks = ["22222222-2222-4222-8222-222222222222"];
+    const partial = (await call("notion-search", { query: "없는말", scope: "content" })).contents;
+    assert.equal(partial.incomplete_pages[0].id, home.id);
+    assert.deepEqual((await call("notion-search", { query: "없는말", scope: "content" })).contents.incomplete_pages, partial.incomplete_pages);
+    notion.unknownBlocks = [];
+    notion.searchPageSize = 100;
+    for (let count = 0; count < 1999; count++) notion.addPage("채움", "");
+    notion.addPage("마지막", "찾는말");
+    let contents: Json;
+    for (let run = 0; run < 7; run++) contents = (await call("notion-search", { query: "찾는말", scope: "content", max_pages: 300 })).contents;
+    assert.equal(contents.results.length, 0);
+    contents = (await call("notion-search", { query: "찾는말", scope: "content", content_cursor: contents.next_cursor })).contents;
+    assert.equal(contents.results[0].title, "마지막");
   });
   test("역링크, 사용자, 회의록, 작성 문법", async () => {
     notion.addPage("링크", `[홈](${home.url})`);
@@ -159,6 +209,8 @@ describe("댓글과 파일", () => {
     writeFileSync(join(folder, "화면.png"), "png");
     writeFileSync(join(folder, "영상.mp4"), Buffer.alloc(21 * 1024 * 1024));
     writeFileSync(join(folder, ".env"), "SECRET=1");
+    const textBlock = "11111111-1111-4111-8111-111111111111";
+    notion.children.set("글", [{ id: textBlock, type: "paragraph", paragraph: { rich_text: [] } }]);
     const image = await call("notion-upload-file", { path: join(folder, "화면.png"), page: home.id, caption: "화면" });
     assert.equal(notion.children.get(home.id)![0].type, "image");
     const video = await call("notion-upload-file", { path: join(folder, "영상.mp4") });
@@ -166,7 +218,8 @@ describe("댓글과 파일", () => {
     await call("notion-upload-file", { url: "https://example.com/a.pdf", page: home.id });
     assert.equal(notion.children.get(home.id)![1].type, "pdf");
     await assert.rejects(call("notion-upload-file", { path: join(folder, ".env") }), /올릴 수 없습니다/);
-    await assert.rejects(call("notion-get-file-url", { block_id: image.block_id }), /파일 블록이 아닙니다/);
+    assert.match((await call("notion-get-file-url", { block_id: image.block_id })).url, /^https:\/\/files\.example\//);
+    await assert.rejects(call("notion-get-file-url", { block_id: textBlock }), /파일 블록이 아닙니다/);
     assert.equal((await call("notion-get-file-url", { block_id: notion.children.get(home.id)![1].id })).url, "https://example.com/a.pdf");
     for (const path of ["/a/.ssh/x.txt", "/a/prod.tfvars", "/a/secrets.json", "/a/server.pem"]) assert.ok(isSensitivePath(path), path);
     assert.ok(!isSensitivePath("/a/회의.v2.pdf"));
@@ -209,6 +262,37 @@ describe("버전 기록", () => {
     assert.match((await call("notion-setup-team-space", { parent_page: home.id }, teammate)).status, /이미/);
     assert.equal(notion.databases.size, 3);
   });
+  test("동시에 준비해도 같은 데이터베이스를 쓰고, 빠진 달력 보기는 다시 만든다", async () => {
+    const teammate = await connect();
+    await Promise.all([setUp(), call("notion-setup-team-space", { parent_page: home.id }, teammate)]);
+    assert.equal([...notion.databases.values()].filter((each) => !each.in_trash).length, 3);
+    const page = notion.addPage("글", "본문");
+    await call("notion-save-version", { page: page.id });
+    await call("notion-save-version", { page: page.id }, teammate);
+    assert.equal((await call("notion-list-versions", { page: page.id })).length, 2);
+    notion.views.clear();
+    assert.equal((await call("notion-check-access")).ok, false);
+    assert.deepEqual((await setUp()).created, ["달력 보기"]);
+    assert.equal(notion.views.size, 1);
+  });
+  test("지금 내용을 완전히 저장할 수 없으면 되돌리지 않고, 되찾을 수 없는 속성은 덮어쓰지 않는다", async () => {
+    await setUp();
+    const files = { 파일: { id: "f", type: "files", files: [] }, 담당: { id: "p", type: "people", people: [] } };
+    const page = notion.addPage("글", "처음", undefined, files);
+    const { version_id } = await call("notion-save-version", { page: page.id });
+    notion.markdown.set(page.id, "나중");
+    notion.unknownBlocks = ["22222222-2222-4222-8222-222222222222"];
+    await assert.rejects(call("notion-restore-version", { version_id }), /되돌리지 않았습니다/);
+    assert.equal(notion.markdown.get(page.id), "나중");
+    notion.unknownBlocks = [];
+    page.properties["파일"].files = [{ name: "a", type: "external", external: { url: "https://example.com/a" } }];
+    page.properties["담당"].people = Array.from({ length: 25 }, (_, id) => ({ object: "user", id: String(id) }));
+    assert.deepEqual((await call("notion-restore-version", { version_id })).not_restored_properties.sort(), ["담당", "파일"]);
+    assert.equal(page.properties["파일"].files.length, 1);
+    notion.failures.push({ status: 400, code: "validation_error", when: (each) => each.method === "PATCH" && Boolean(each.body?.properties?.title) });
+    await assert.rejects(call("notion-restore-version", { version_id }), /본문은 되돌렸지만.*undo_version_id [0-9a-f]/);
+    assert.deepEqual(toRestorable({ 파일: { type: "files", files: [] } }), { values: { 파일: { files: [] } }, skipped: [] });
+  });
   test("바뀐 줄만 보여준다", () => assert.equal(diffLines("a\nb\nc", "a\nx\nc"), "  a\n- b\n+ x\n  c"));
 });
 
@@ -219,7 +303,7 @@ describe("수정 제안", () => {
     const { suggestion_id } = await call("notion-create-suggested-edit", { page: page.id, old_str: "30초", new_str: "60초", reason: "너무 짧음" });
     assert.match(notion.markdown.get(page.id)!, /30초/);
     assert.match(notion.comments[0].rich_text[0].plain_text, /수정 제안/);
-    const [listed] = await call("notion-list-suggested-edits", { page: page.id });
+    const { suggestions: [listed] } = await call("notion-list-suggested-edits", { page: page.id });
     assert.deepEqual([listed.oldText, listed.newText, listed.by], ["30초", "60초", "윤_종휘"]);
     const accepted = await call("notion-resolve-suggested-edit", { suggestion_id, decision: "accept" });
     assert.match(notion.markdown.get(page.id)!, /60초/);
@@ -235,7 +319,49 @@ describe("수정 제안", () => {
     await assert.rejects(call("notion-resolve-suggested-edit", { suggestion_id, decision: "accept" }), /페이지에 없습니다/);
     await call("notion-resolve-suggested-edit", { suggestion_id, decision: "reject" });
     assert.equal(notion.markdown.get(page.id), "45초");
-    assert.equal((await call("notion-list-suggested-edits", { status: "거절" })).length, 1);
+    assert.equal((await call("notion-list-suggested-edits", { status: "거절" })).suggestions.length, 1);
+  });
+  const isStatusSave = (status: string) => (each: Json) => each.method === "PATCH" && each.body?.properties?.["상태"]?.select?.name === status;
+  test("본문 반영 뒤 상태 저장이 실패하면, 다시 수락해도 본문을 두 번 바꾸지 않는다", async () => {
+    await setUp();
+    const page = notion.addPage("규칙", "30초");
+    const { suggestion_id } = await call("notion-create-suggested-edit", { page: page.id, old_str: "30초", new_str: "130초" });
+    notion.failures.push({ status: 500, code: "internal_server_error", when: isStatusSave("수락") });
+    await assert.rejects(call("notion-resolve-suggested-edit", { suggestion_id, decision: "accept" }), /본문에는 반영했지만.*undo_version_id: [0-9a-f]/);
+    assert.equal((await call("notion-list-suggested-edits")).suggestions[0].status, "반영 중");
+    await assert.rejects(call("notion-resolve-suggested-edit", { suggestion_id, decision: "reject" }), /이미 본문에 반영/);
+    assert.ok((await call("notion-resolve-suggested-edit", { suggestion_id, decision: "accept" })).undo_version_id);
+    assert.equal(notion.markdown.get(page.id), "130초");
+  });
+  test("본문 수정 응답이 끊기면 반영 여부를 확인하고 이어간다", async () => {
+    await setUp();
+    const isEdit = (each: Json) => each.method === "PATCH" && each.path.endsWith("/markdown");
+    for (const isApplied of [true, false]) {
+      const page = notion.addPage("규칙", "30초");
+      const { suggestion_id } = await call("notion-create-suggested-edit", { page: page.id, old_str: "30초", new_str: "130초" });
+      notion.failures.push({ status: 500, code: "internal_server_error", when: isEdit, isApplied });
+      await assert.rejects(call("notion-resolve-suggested-edit", { suggestion_id, decision: "accept" }));
+      await call("notion-resolve-suggested-edit", { suggestion_id, decision: "accept" });
+      assert.equal(notion.markdown.get(page.id), "130초");
+    }
+    const page = notion.addPage("규칙", "30초");
+    const { suggestion_id } = await call("notion-create-suggested-edit", { page: page.id, old_str: "30초", new_str: "60초" });
+    notion.failures.push({ status: 400, code: "validation_error", when: isEdit });
+    await assert.rejects(call("notion-resolve-suggested-edit", { suggestion_id, decision: "accept" }));
+    assert.equal(notion.pages.get(suggestion_id).properties["상태"].select.name, "대기");
+    notion.failures.push({ status: 500, code: "internal_server_error", when: isEdit });
+    await assert.rejects(call("notion-resolve-suggested-edit", { suggestion_id, decision: "accept" }));
+    notion.markdown.set(page.id, "다른 글");
+    await assert.rejects(call("notion-resolve-suggested-edit", { suggestion_id, decision: "accept" }), /알 수 없습니다/);
+  });
+  test("25개가 넘는 제안도 다음 쪽으로 이어 본다", async () => {
+    await setUp();
+    const page = notion.addPage("규칙", "30초");
+    for (let count = 0; count < 26; count++) await call("notion-create-suggested-edit", { page: page.id, old_str: "30초", new_str: `${count}초` });
+    const first = await call("notion-list-suggested-edits");
+    assert.equal(first.suggestions.length, 25);
+    const second = await call("notion-list-suggested-edits", { cursor: first.next_cursor });
+    assert.deepEqual([second.suggestions.length, second.next_cursor], [1, null]);
   });
 });
 
@@ -248,6 +374,7 @@ test("팀 일정: 등록, 조회, 수정, 취소", async () => {
   await call("notion-calendar-update-event", { event_id, start: "2026-12-29T14:00" });
   assert.equal(notion.pages.get(event_id).properties["날짜"].date.end, "2026-12-29T14:30:00");
   assert.deepEqual(fillDates({ end: "2026-12-29T11:00" }, { start: "2026-12-29T01:00:00.000+00:00" }), { start: "2026-12-29T10:00:00", end: "2026-12-29T11:00" });
+  assert.deepEqual(fillDates({ end: "2026-12-29T11:00:00+09:00" }, { start: "2026-12-29T10:00:00+09:00" }), { start: "2026-12-29T10:00:00", end: "2026-12-29T11:00:00" });
   await call("notion-calendar-update-event", { event_id, start: "2026-12-29", memo: "종일" });
   assert.deepEqual(notion.pages.get(event_id).properties["날짜"].date, { start: "2026-12-29" });
   await call("notion-calendar-cancel-event", { event_id });

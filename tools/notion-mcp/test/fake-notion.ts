@@ -7,7 +7,7 @@ import addFormats from "ajv-formats";
 
 type Json = any;
 export type Call = { method: string; path: string; body: Json; query: URLSearchParams; headers: IncomingMessage["headers"] };
-type Failure = { status: number; code: string; message?: string; headers?: Record<string, string>; when?: (call: Call) => boolean };
+type Failure = { status: number; code: string; message?: string; headers?: Record<string, string>; when?: (call: Call) => boolean; isApplied?: boolean };
 
 /** 노션 공식 OpenAPI 명세로 요청을 검사한다. NOTION_OPENAPI_PATH가 없으면 건너뛴다. */
 function loadValidator() {
@@ -48,6 +48,8 @@ export class FakeNotion {
   uploads = new Map<string, number[]>();
   failures: Failure[] = [];
   unknownBlocks: string[] = [];
+  views = new Map<string, Json>();
+  searchPageSize = 1000;
   baseUrl = "";
   private clock = Date.parse("2026-12-28T00:00:00Z");
   private readonly validate = loadValidator();
@@ -67,6 +69,7 @@ export class FakeNotion {
       created_time: this.now(), last_edited_time: this.now(), properties: { title: { id: "title", type: "title", title: text([{ type: "text", text: { content: title } }]) }, ...properties },
     };
     this.pages.set(id, page); this.markdown.set(id, markdown); this.children.set(id, []);
+    this.children.get(parent.page_id)?.push({ id, type: "child_page", child_page: { title } });
     return page;
   }
 
@@ -82,7 +85,8 @@ export class FakeNotion {
     if (problem) { this.schemaErrors.push(problem); return { status: 400, body: { code: "validation_error", message: problem } }; }
     const failing = this.failures.findIndex((each) => !each.when || each.when(call));
     if (failing >= 0) {
-      const [{ status, code, message, headers }] = this.failures.splice(failing, 1);
+      const [{ status, code, message, headers, isApplied }] = this.failures.splice(failing, 1);
+      if (isApplied) this.route(call, rawBody);
       return { status, body: { code, message: message ?? code }, headers };
     }
     const result = this.route(call, rawBody);
@@ -124,22 +128,31 @@ export class FakeNotion {
   private route({ method, path, body, query }: Call, rawBody: Buffer): Json {
     const [, , kind, id, action] = path.split("/");
     const route = `${method} ${kind}${action ? `/${action}` : ""}`;
-    const list = (results: Json[]) => ({ object: "list", results, has_more: false, next_cursor: null });
+    const list = (results: Json[], size = Infinity) => {
+      const start = Number((body?.start_cursor ?? query.get("start_cursor") ?? "0").slice(-12)), end = start + size;
+      const hasMore = results.length > end;
+      return { object: "list", results: results.slice(start, end), has_more: hasMore, next_cursor: hasMore ? `00000000-0000-4000-8000-${String(end).padStart(12, "0")}` : null };
+    };
+    // 노션은 올린 파일을 내려받기 주소가 있는 file 형식으로 바꿔 돌려준다
+    const stored = (block: Json) => {
+      const { file_upload, ...rest } = block[block.type];
+      return { id: randomUUID(), ...block, ...(file_upload ? { [block.type]: { ...rest, type: "file", file: { url: `https://files.example/${file_upload.id}`, expiry_time: this.now() } } } : {}) };
+    };
     const page = this.pages.get(id);
     if (path === "/v1/users/me") return { object: "user", id: randomUUID(), name: "모아타 MCP", type: "bot", bot: { workspace_name: "모아타" } };
     if (path === "/v1/users") return list([{ id: randomUUID(), name: "소유자", type: "person" }]);
     if (path === "/v1/search") {
       const all = [...this.pages.values(), ...this.sources.values()].filter((each) => !each.in_trash && (!body.filter?.value || each.object === body.filter.value));
       const name = (each: Json) => (each.title ?? (Object.values(each.properties) as Json[]).find((property) => property.type === "title")?.title ?? []).map((item: Json) => item.plain_text).join("");
-      return list(all.filter((each) => name(each).includes(body.query ?? "")));
+      return list(all.filter((each) => name(each).includes(body.query ?? "")), this.searchPageSize);
     }
     switch (route) {
       case "POST pages": {
         const source = this.sources.get(body.parent.data_source_id);
         if (!source && !this.pages.has(body.parent.page_id)) return undefined;
-        const created = this.addPage("", body.markdown ?? "", { type: body.parent.type, ...body.parent });
+        const created = this.addPage((body.properties.title?.title ?? [])[0]?.text.content ?? "", body.markdown ?? "", { type: body.parent.type, ...body.parent });
         Object.assign(created, { properties: this.fill(body.properties, source?.properties), icon: body.icon ?? null, cover: body.cover ?? null });
-        this.children.set(created.id, (body.children ?? []).map((block: Json) => ({ id: randomUUID(), ...block })));
+        this.children.set(created.id, (body.children ?? []).map(stored));
         return created;
       }
       case "GET pages": return page;
@@ -162,7 +175,9 @@ export class FakeNotion {
           const { content, position } = body.insert_content;
           markdown = position.type === "start" ? `${content}\n${markdown}` : position.type === "end" ? `${markdown}\n${content}` : markdown.replace(position.anchor, () => (position.type === "after_content" ? `${position.anchor}\n${content}` : `${content}\n${position.anchor}`));
         }
-        for (const { old_str, new_str } of body.update_content?.content_updates ?? []) {
+        const updates = body.update_content?.content_updates ?? [];
+        if (updates.length && !updates.some((each: Json) => markdown.includes(each.old_str))) return { status: 400, body: { code: "validation_error", message: "No content matched old_str" } };
+        for (const { old_str, new_str } of updates) {
           if (!markdown.includes(old_str)) warnings.push({ code: "no_match", message: old_str });
           markdown = markdown.replace(old_str, () => new_str);
         }
@@ -173,9 +188,9 @@ export class FakeNotion {
         return { object: "page_markdown", id, markdown, truncated: false, unknown_block_ids: [], ...(warnings.length ? { warnings } : {}) };
       }
       case "GET blocks": return [...this.children.values()].flat().find((block) => block.id === id);
-      case "GET blocks/children": return list((this.children.get(id) ?? []).map((block) => ({ has_children: false, ...block, [block.type]: { ...block[block.type], rich_text: text(block[block.type]?.rich_text) } })));
+      case "GET blocks/children": return list((this.children.get(id) ?? []).filter((block) => !(this.pages.get(block.id) ?? this.databases.get(block.id))?.in_trash).map((block) => ({ has_children: false, ...block, [block.type]: { ...block[block.type], rich_text: text(block[block.type]?.rich_text) } })));
       case "PATCH blocks/children": {
-        const added = body.children.map((block: Json) => ({ id: randomUUID(), ...block }));
+        const added = body.children.map(stored);
         this.children.get(id)?.push(...added);
         return list(added);
       }
@@ -188,7 +203,7 @@ export class FakeNotion {
         return database;
       }
       case "GET databases": return this.databases.get(id);
-      case "PATCH databases": { const database = this.databases.get(id); return database && Object.assign(database, body, body.title ? { title: text(body.title) } : {}); }
+      case "PATCH databases": { const database = this.databases.get(id); if (body.in_trash) this.sources.get(database.data_sources[0].id).in_trash = true; return database && Object.assign(database, body, body.title ? { title: text(body.title) } : {}); }
       case "GET data_sources": return this.sources.get(id);
       case "PATCH data_sources": {
         const source = this.sources.get(id);
@@ -203,9 +218,12 @@ export class FakeNotion {
       case "POST data_sources/query": {
         const rows = [...this.pages.values()].filter((each) => each.parent.data_source_id === id && !each.in_trash && this.matches(each, body.filter));
         const wanted = query.getAll("filter_properties");
-        return list((body.sorts?.[0]?.direction === "descending" ? rows.reverse() : rows).map((row) => ({ ...row, properties: Object.fromEntries(Object.entries(row.properties as Json).filter(([name]) => wanted.includes(decodeURIComponent(this.sources.get(id).properties[name].id)))) })));
+        return list((body.sorts?.[0]?.direction === "descending" ? rows.reverse() : rows).map((row) => ({ ...row, properties: Object.fromEntries(Object.entries(row.properties as Json).filter(([name]) => wanted.includes(decodeURIComponent(this.sources.get(id).properties[name].id)))) })), body.page_size);
       }
-      case "POST views": case "PATCH views": case "GET views": case "DELETE views": return id || method === "POST" ? { object: "view", id: id ?? randomUUID(), ...body } : list([]);
+      case "POST views": { const view = { object: "view", id: randomUUID(), ...body }; this.views.set(view.id, view); return view; }
+      case "PATCH views": return Object.assign(this.views.get(id), body);
+      case "DELETE views": { const view = this.views.get(id); this.views.delete(id); return view; }
+      case "GET views": return id ? this.views.get(id) : list([...this.views.values()].filter((view) => view.data_source_id === query.get("data_source_id")).map((view) => ({ object: "view", id: view.id })));
       case "POST views/queries": return { object: "view_query", id: randomUUID(), total_count: 1, results: [{ object: "page", id: [...this.pages.keys()][0] }], has_more: false, next_cursor: null };
       case "POST comments": {
         const comment = { object: "comment", id: randomUUID(), discussion_id: body.discussion_id ?? randomUUID(), parent: body.parent, rich_text: text([{ type: "text", text: { content: body.markdown } }]), display_name: { type: "custom", resolved_name: body.display_name?.custom?.name }, created_time: this.now() };

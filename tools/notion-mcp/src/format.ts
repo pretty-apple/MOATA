@@ -156,6 +156,8 @@ function toRichTextRequest(item: Json): Json {
   return { type: "text", text: { content: plain_text ?? "" }, annotations };
 }
 
+const MAX_REFERENCES = 25; // 페이지를 읽을 때 사람과 언급은 이만큼만 오고, 잘렸다는 표시가 없다
+
 /** 읽은 속성을 다시 쓸 수 있는 형식으로 바꾼다. 되살릴 수 없는 속성은 skipped에 담는다. */
 export function toRestorable(properties: Record<string, Json>): { values: Record<string, Json>; skipped: string[] } {
   const values: Record<string, Json> = {};
@@ -163,16 +165,25 @@ export function toRestorable(properties: Record<string, Json>): { values: Record
   for (const [name, property] of Object.entries(properties)) {
     const value = property[property.type];
     switch (property.type) {
-      case "title": case "rich_text": values[name] = { [property.type]: value.map(toRichTextRequest) }; break;
+      case "title": case "rich_text":
+        if (value.filter((item: Json) => item.type === "mention").length >= MAX_REFERENCES) skipped.push(name);
+        else values[name] = { [property.type]: value.map(toRichTextRequest) };
+        break;
       case "number": case "checkbox": case "url": case "email": case "phone_number": case "date": values[name] = { [property.type]: value }; break;
       case "select": case "status": values[name] = { [property.type]: value ? { name: value.name } : null }; break;
       case "multi_select": values[name] = { multi_select: value.map((option: Json) => ({ name: option.name })) }; break;
-      case "people": values[name] = { people: value.map((person: Json) => ({ object: "user", id: person.id })) }; break;
+      case "people":
+        if (value.length >= MAX_REFERENCES) skipped.push(name);
+        else values[name] = { people: value.map((person: Json) => ({ object: "user", id: person.id })) };
+        break;
       case "relation":
         if (property.has_more) skipped.push(name);
         else values[name] = { relation: value.map((each: Json) => ({ id: each.id })) };
         break;
-      case "files": if (value.length) skipped.push(name); break;
+      case "files":
+        if (value.length) skipped.push(name);
+        else values[name] = { files: [] };
+        break;
       default: break; // 수식, 롤업, 생성일처럼 노션이 계산하는 값
     }
   }

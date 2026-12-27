@@ -1,8 +1,13 @@
-import type { Json, NotionClient } from "./client.ts";
+import { createHash } from "node:crypto";
+import { NotionError, type Json, type NotionClient } from "./client.ts";
 import { chunkText, escapeMarkdown, richText, titleOf } from "./format.ts";
 import type { History } from "./history.ts";
 import { codeBlock, readCodeBlocks, readRow, type Hub } from "./hub.ts";
 import { countMatches, type Pages } from "./pages.ts";
+
+/** 반영 전후의 본문 해시. 중간에 끊겨도 본문에 이미 반영됐는지 알 수 있다. */
+type Applying = { before: string; after: string; version_id?: string };
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** 공개 API에 수정 제안이 없어, 제안을 노션에 저장하고 수락할 때 실제로 고친다. */
 export class Suggestions {
@@ -36,46 +41,83 @@ export class Suggestions {
     return { status: "제안했습니다. 페이지 본문은 아직 바뀌지 않았습니다.", suggestion_id: saved.id, warning };
   }
 
-  async list(pageId: string | undefined, status: string): Promise<Json[]> {
+  async list(pageId: string | undefined, status: string, cursor?: string): Promise<Json> {
     const dataSource = await this.hub.need("suggestions");
     const conditions: Json[] = [];
     if (pageId) conditions.push({ property: "페이지 ID", rich_text: { equals: pageId } });
-    if (status !== "전체") conditions.push({ property: "상태", select: { equals: status } });
-    const { results } = await this.pages.query(dataSource, {
+    const statuses = status === "대기" ? ["대기", "반영 중"] : [status]; // 반영하다 끊긴 제안도 처리할 일로 보여준다
+    if (status !== "전체") conditions.push({ or: statuses.map((equals) => ({ property: "상태", select: { equals } })) });
+    const { results, has_more, next_cursor } = await this.pages.query(dataSource, {
       ...(conditions.length ? { filter: { and: conditions } } : {}),
-      sorts: [{ timestamp: "created_time", direction: "descending" }], page_size: 25,
+      sorts: [{ timestamp: "created_time", direction: "descending" }], page_size: 25, start_cursor: cursor,
     });
-    return Promise.all(results.map(async (page: Json) => {
+    const suggestions = await Promise.all(results.map(async (page: Json) => {
       const row = readRow(page);
       return {
         suggestion_id: page.id, page: row["제목"], page_url: row["페이지"], status: row["상태"], by: row["제안자"],
         reason: row["이유"], resolved_by: row["처리자"] || undefined, ...(await this.change(page.id)),
       };
     }));
+    return { suggestions, next_cursor: has_more ? next_cursor : null };
   }
 
   async resolve(suggestionId: string, accept: boolean): Promise<Json> {
     const row = readRow(await this.pages.retrieve(suggestionId));
-    if (row["상태"] !== "대기") throw new Error(`이미 처리된 제안입니다. (상태: ${row["상태"] ?? "수정 제안이 아님"})`);
+    if (row["상태"] !== "대기" && row["상태"] !== "반영 중") throw new Error(`이미 처리된 제안입니다. (상태: ${row["상태"] ?? "수정 제안이 아님"})`);
     const pageId: string = row["페이지 ID"];
-    let backup: Json = {};
+    const member = this.client.config.memberName;
+    const interrupted = row["상태"] === "반영 중" ? await this.checkInterrupted(pageId, row["반영 정보"]) : undefined;
+    if (interrupted?.isApplied && !accept) throw new Error(`이 제안은 이미 본문에 반영됐습니다. accept로 마무리한 뒤, 되돌리려면 버전 ${interrupted.version_id ?? "(저장된 버전 없음)"}을 쓰세요.`);
+
+    let versionId = interrupted?.version_id;
+    let backupWarning: string | undefined;
     let warnings: Json;
-    if (accept) {
+    if (accept && !interrupted?.isApplied) {
       const { oldText, newText } = await this.change(suggestionId);
-      requireSingleMatch((await this.pages.readMarkdown(pageId)).markdown, oldText);
-      backup = await this.history.save(pageId, "수정 제안 수락");
-      warnings = (await this.pages.editMarkdown(pageId, "update_content", { content_updates: [{ old_str: oldText, new_str: newText }] })).warnings;
+      const { markdown } = await this.pages.readMarkdown(pageId);
+      requireSingleMatch(markdown, oldText);
+      const backup = await this.history.save(pageId, "수정 제안 수락");
+      versionId = backup.version_id;
+      backupWarning = backup.warning;
+      const applying: Applying = { before: hash(markdown), after: hash(markdown.replace(oldText, () => newText)), version_id: versionId };
+      await this.setStatus(suggestionId, "반영 중", member, JSON.stringify(applying));
+      try {
+        warnings = (await this.pages.editMarkdown(pageId, "update_content", { content_updates: [{ old_str: oldText, new_str: newText }] })).warnings;
+      } catch (error) {
+        // 4xx는 반영되지 않은 것이 확실하다. 그 밖에는 반영됐을 수 있어 "반영 중"으로 두고 다음에 확인한다
+        if (error instanceof NotionError && error.status >= 400 && error.status < 500) await this.setStatus(suggestionId, "대기", "", "").catch(() => {});
+        throw error;
+      }
     }
     const status = accept ? "수락" : "거절";
-    const member = this.client.config.memberName;
-    await this.pages.update(suggestionId, { properties: { 상태: { select: { name: status } }, 처리자: { rich_text: richText(member) } } });
+    await this.setStatus(suggestionId, status, member).catch((error: Error) => {
+      if (!accept) throw error;
+      throw new Error(`본문에는 반영했지만 제안 상태를 저장하지 못했습니다. 같은 제안을 다시 수락하면 본문은 그대로 두고 상태만 마무리합니다. undo_version_id: ${versionId ?? "없음"}. ${error.message}`);
+    });
     let commentWarning: string | undefined;
     if (row["토론 ID"])
       await this.client.post("/v1/comments", {
         discussion_id: row["토론 ID"], markdown: `${accept ? "✅" : "❌"} ${status}: ${escapeMarkdown(member)}`, markdown_version: "v2",
         display_name: { type: "custom", custom: { name: `${member} (Claude)` } },
       }).catch((error: Error) => { commentWarning = `처리는 끝났지만 댓글을 남기지 못했습니다. ${error.message}`; });
-    return { status: `${status}했습니다.`, page_id: pageId, undo_version_id: backup.version_id, warnings: [backup.warning, commentWarning, ...(warnings ?? [])].filter(Boolean) };
+    return { status: `${status}했습니다.`, page_id: pageId, undo_version_id: versionId, warnings: [backupWarning, commentWarning, ...(warnings ?? [])].filter(Boolean) };
+  }
+
+  private setStatus = (suggestionId: string, status: string, member: string, applying?: string) =>
+    this.pages.update(suggestionId, {
+      properties: {
+        상태: { select: { name: status } }, 처리자: { rich_text: richText(member) },
+        ...(applying === undefined ? {} : { "반영 정보": { rich_text: richText(applying) } }),
+      },
+    });
+
+  /** 반영하다 끊긴 제안이 본문에 들어갔는지 확인한다. */
+  private async checkInterrupted(pageId: string, saved: string): Promise<{ isApplied: boolean; version_id?: string }> {
+    const { before, after, version_id }: Applying = JSON.parse(saved);
+    const current = hash((await this.pages.readMarkdown(pageId)).markdown);
+    if (current !== before && current !== after)
+      throw new Error(`이 제안은 반영하다 끊겼고 그 뒤 페이지가 바뀌어, 반영됐는지 알 수 없습니다. 페이지를 확인한 뒤 노션의 "MCP 수정 제안"에서 상태를 직접 "수락"이나 "대기"로 바꾸세요. 반영 전 버전: ${version_id ?? "없음"}`);
+    return { isApplied: current === after, version_id };
   }
 
   private async change(suggestionId: string): Promise<{ oldText: string; newText: string }> {

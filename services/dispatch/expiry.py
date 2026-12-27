@@ -21,13 +21,17 @@ HELD = """
     )
     select proposal_id from held where """
 OVERDUE = "least(expires_at, sooner, rep_by) <= clock_timestamp()"
-ANY_DUE = f"{HELD}{OVERDUE} or is_ours and sooner < expires_at limit 1"
 OURS_DUE = f"{HELD}is_ours and ({OVERDUE} or sooner < expires_at) order by least(expires_at, sooner), proposal_id limit %s"
 
 
-async def has_due(conn: AsyncConnection) -> bool:
-    """정리가 밀려 아직 차나 칸을 쥐고 있는 제안이 있는지. 매칭이 닫을 제안도 센다."""
-    return await repo.row(conn, ANY_DUE) is not None
+async def find_due(conn: AsyncConnection) -> set[str]:
+    """기한이 지났는데 아직 차나 칸을 쥐고 있는 제안. 매칭이 닫을 제안도 들어 있다."""
+    return {p["proposal_id"] for p in await repo.rows(conn, HELD + OVERDUE)}
+
+
+async def has_ours_due(conn: AsyncConnection) -> bool:
+    """settle이 정리할 제안이 있는지."""
+    return await repo.row(conn, OURS_DUE, 1) is not None
 
 
 async def settle(conn: AsyncConnection, limit: int = 100) -> int:

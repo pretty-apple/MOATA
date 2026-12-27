@@ -272,7 +272,9 @@ def test_offer_that_differs_is_not_held(w, spoil):
 
 @pytest.mark.parametrize("change, error", [
     ({"supply": "MAP-9"}, "STALE_COST"), ({"quote": 1}, "REQUOTE"),
-    ({"sql": "update party_members set dropoff = 'SRID=4326;POINT(126.9794 37.5665)' where participant_id = 'P1'"}, "ROUTE_CHANGED")])
+    ({"sql": "update party_members set dropoff = 'SRID=4326;POINT(126.9794 37.5665)' where participant_id = 'P1'"}, "ROUTE_CHANGED"),
+    ({"sql": "update party_members set pool_consent_at = null where participant_id = 'P1'"}, "PARTY_INELIGIBLE"),
+    ({"sql": "update registrations set capacity = 2 where vehicle_id = 'V1'"}, "RESELECT_RESOURCE")])
 def test_changed_condition_holds_nothing(w, change, error):
     select_j17(w)
     ask_quote(w, w.quote())
@@ -303,7 +305,50 @@ def test_every_held_group_can_still_get_its_own_car(w):
     assert hold(other)["outcome"] == "APPLIED"
 
 
+@pytest.mark.parametrize("saved_at, error", [("13:11:00", None), ("13:11:01", "PICKUP_UNREACHABLE")])
+@pytest.mark.parametrize("is_alone", [False, True])
+def test_hold_is_undone_when_it_is_too_late_to_walk(w, monkeypatch, is_alone, saved_at, error):
+    """240초를 걸어 13:15:00에 타려면 13:11:00에는 나서야 한다. 검사한 뒤 호출을 바꾸기 직전에 늦어진 경우다."""
+    if not is_alone:
+        select_j17(w)
+    w.set("13:11:00")
+    w.seen("V1", "13:11:00")
+    change = repo.change
+
+    async def slow(conn, query, *values):
+        if "set status = 'PROVISIONAL'" in query:
+            w.set(saved_at)
+        return await change(conn, query, *values)
+    monkeypatch.setattr(repo, "change", slow)
+    until = w.z("13:12:00")
+    done = hold_alone(w, valid_until=until) if is_alone else hold(w, quote=w.quote(valid_until=until))
+    assert (done["outcome"], done["error"]) == ("REJECTED" if error else "APPLIED", error)
+    if error:
+        assert_untouched(w)
+
+
 # --- 해제와 만료
+
+def test_unrelated_expired_hold_does_not_delay_the_answer(w):
+    """막고 있는 제안이 살아 있으면, 다른 제안이 만료됐더라도 확보할 수 없다고 바로 답한다."""
+    w.driver("V2", zone="B", phase="WAITING", arrived="13:01:00")
+    alive = w.another("-two", bay="B-4")
+    same_member = w.another("-three", bay="B-5", members={"P3-three": "M-P3-two"})
+    same_bay = w.another("-four", bay="B-4")
+    for one in (w, alive, same_member, same_bay):
+        select_j17(one)
+    assert hold(w)["outcome"] == "APPLIED"
+    w.set("13:04:30")
+    assert hold(alive)["outcome"] == "APPLIED"
+    w.set("13:04:47")
+    for vehicle in ("V1", "V2"):
+        w.seen(vehicle, "13:04:47")
+    assert run(w, lambda c: expiry.find_due(c)) == {w.pid()}
+    assert ask_quote(same_member, same_member.quote())["error"] == "MEMBER_BUSY"
+    assert hold(same_bay)["error"] == "RESELECT_RESOURCE"
+    w.set("13:05:15")
+    assert ask_quote(same_member, same_member.quote())["error"] == "CLEANUP_PENDING"
+
 
 def test_expired_pool_is_released_once_by_matching(w):
     other = w.another("-two")
@@ -312,7 +357,7 @@ def test_expired_pool_is_released_once_by_matching(w):
     assert hold(w)["outcome"] == "APPLIED"
     w.set("13:04:47")
     w.seen("V1", "13:04:47")
-    assert run(w, lambda c: expiry.has_due(c)) and settle(w) == 0
+    assert run(w, lambda c: expiry.find_due(c)) == {w.pid()} and settle(w) == 0
     assert hold(other)["error"] == "CLEANUP_PENDING"
     done = run(w, *[close(w, step=True)] * 8)
     assert sorted(done, key=len) == [{}] * 7 + [BOTH] and w.count("dispatch_exclusions") == 1
@@ -333,7 +378,7 @@ def test_only_the_call_that_ran_out_is_unmatched(w):
     assert [e[2] for e in w.events("call.unmatched")] == ["C-1042"] and w.count("dispatch_exclusions") == 0
 
 
-def hold_alone(w):
+def hold_alone(w, **changes):
     """C-1042 일행만 타는 일행 전용 제안."""
     w.sql("update calls set mode = 'PARTY_ONLY' where call_id = 'C-1042'")
     whole, fare = w.j["result"]["candidates"][0], w.quote()["parties"][0]
@@ -343,16 +388,16 @@ def hold_alone(w):
     alone = {**copy.deepcopy(whole), "candidate_id": "S1", "calls": whole["calls"][:1], "seat_count": 2, "route_plan": plan}
     fare |= {"solo_estimate_krw": 24000, "pooled_estimate_krw": 24000, "saving_krw": 0, "offered_cap_krw": 24000,
              "shares": [{"participant_id": "P1", "estimate_krw": 12000}, {"participant_id": "P2", "estimate_krw": 12000}]}
-    quote = w.quote(candidate_id="S1", parties=[fare], leg_fares_krw=[18000, 6000], estimated_income_krw=24000)
+    quote = w.quote(candidate_id="S1", parties=[fare], leg_fares_krw=[18000, 6000], estimated_income_krw=24000, **changes)
     w.j["request"] |= {"job_id": "J40", "calls": w.j["request"]["calls"][:1], "party_snapshots": w.j["request"]["party_snapshots"][:1]}
     register(w)
     assert ask_quote(w, quote, alone)["outcome"] == "APPLIED"
-    done = run(w, lambda c: service.hold_alone(c, "J40", alone, "B-3", quote, w.supply()))
-    assert (done["data"]["proposal_status"], done["data"]["respond_by"], done["data"]["hold_expires_at"]) == ("DRIVER_PENDING", None, w.z("13:05:32"))
+    return run(w, lambda c: service.hold_alone(c, "J40", alone, "B-3", quote, w.supply()))
 
 
 def test_party_only_hold_is_settled_once(w):
-    hold_alone(w)
+    data = hold_alone(w)["data"]
+    assert (data["proposal_status"], data["respond_by"], data["hold_expires_at"]) == ("DRIVER_PENDING", None, w.z("13:05:32"))
     assert counts(w) == (1, 1, 1, 2, 1, 0)
     w.set("13:05:32")
     assert sum(run(w, *[lambda c: expiry.settle(c)] * 4)) == 1

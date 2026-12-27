@@ -140,10 +140,31 @@ def basis_of(calls: dict[str, dict]) -> dict[str, dict]:
     return {i: {"members": members_of(c), "dropoffs": dropoffs_of(c)} for i, c in calls.items()}
 
 
+def _member_ids(calls: dict[str, dict]) -> list[str]:
+    return sorted(x["member_id"] for c in calls.values() for x in c["people"])
+
+
 async def is_busy(conn: AsyncConnection, calls: dict[str, dict]) -> bool:
     """같은 회원이 두 일행에 있거나, 다른 제안·운행에 묶여 있는지."""
-    members = sorted(x["member_id"] for c in calls.values() for x in c["people"])
-    if len(set(members)) != len(members) or await row(conn, "select 1 from dispatch_member_holds where member_id = any(%s) limit 1", members):
+    return await is_double_booked(conn, calls) or bool(await find_member_holders(conn, calls))
+
+
+async def find_member_holders(conn: AsyncConnection, calls: dict[str, dict]) -> set[str]:
+    """이 회원들을 쥔 제안."""
+    return {h["proposal_id"] for h in await rows(conn, "select proposal_id from dispatch_member_holds where member_id = any(%s)", _member_ids(calls))}
+
+
+async def find_bay_holders(conn: AsyncConnection, bay_id: str, start_at: datetime, end_at: datetime) -> set[str]:
+    """이 칸을 겹치는 시간에 쥔 제안."""
+    return {r["proposal_id"] for r in await rows(
+        conn, "select proposal_id from reservations where bay_id = %s and status <> 'RELEASED' and tstzrange(start_at, end_at) && tstzrange(%s, %s)",
+        bay_id, start_at, end_at)}
+
+
+async def is_double_booked(conn: AsyncConnection, calls: dict[str, dict]) -> bool:
+    """같은 회원이 두 일행에 있거나 이미 운행에 있는지. 만료를 정리해도 풀리지 않는다."""
+    members = _member_ids(calls)
+    if len(set(members)) != len(members):
         return True
     return await row(
         conn, "select 1 from trip_passengers x join trip_parties y using (trip_party_id) join trips t using (trip_id) join party_members m using (participant_id)"

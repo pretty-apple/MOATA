@@ -26,7 +26,7 @@ DROPPED = ("LATE_RESULT", "SELECTION_DEADLINE_EXCEEDED", "SELECTION_BUDGET_EXCEE
 
 
 class Late(Exception):
-    """쓰는 순간 마감이 지나 있었다. 이 명령이 쓴 것을 되돌리고 만료로 처리한다."""
+    """쓰는 순간 마감이 지나 있었다. 이 명령이 쓴 것을 되돌린다. 값은 거절 사유다."""
 
 
 def result(outcome: str, data: dict | None = None, error: str | None = None) -> dict:
@@ -184,7 +184,7 @@ async def request_quote(conn: AsyncConnection, job_id: str, candidate_id: str, a
             return rejected("NOT_SELECTED")
         calls, now = await repo.load_calls(conn, [c["call_id"] for c in candidate["calls"]]), await repo.clock(conn)
         if error := await _check_calls(conn, job, candidate, calls, now):
-            return await _blocked(conn, error) if error == "MEMBER_BUSY" else rejected(error)
+            return await _member_busy(conn, calls) if error == "MEMBER_BUSY" else rejected(error)
         if error := _find_job_change(job, calls):
             return rejected(error)
         request_id, basis = f"qr_{uuid4().hex}", _quote_basis(job, candidate, calls)
@@ -230,9 +230,29 @@ async def hold_alone(conn: AsyncConnection, job_id: str, candidate: dict, bay_id
     return await _hold(conn, job_id, candidate["candidate_id"], lambda job: (candidate, bay_id) if _is_alone(job, candidate) else None, quote, supply)
 
 
-async def _blocked(conn: AsyncConnection, error: str) -> dict:
-    """차·칸·사람이 없다는 결론. 정리할 만료가 아직 남아 있으면 그것이 쥔 것일 수 있어 결론을 미룬다."""
-    return result("DEFERRED", error="CLEANUP_PENDING") if await expiry.has_due(conn) else rejected(error)
+async def _blocked(conn: AsyncConnection, error: str, holders: set[str]) -> dict:
+    """holders가 쥐고 있어 확보할 수 없다. 모두 정리만 남은 만료 제안이면 곧 풀리므로 결론을 미룬다."""
+    return result("DEFERRED", error="CLEANUP_PENDING") if holders and holders <= await expiry.find_due(conn) else rejected(error)
+
+
+async def _member_busy(conn: AsyncConnection, calls: dict) -> dict:
+    return await _blocked(conn, "MEMBER_BUSY", set() if await repo.is_double_booked(conn, calls) else await repo.find_member_holders(conn, calls))
+
+
+async def _check_cars(conn: AsyncConnection, need: dict, supply: dict, now: datetime) -> dict | None:
+    """이미 확보한 조까지 모두 다른 차를 탈 수 있으면 None. 만료 제안만 정리하면 탈 수 있을 때는 결론을 미룬다."""
+    needs, drivers = await repo.load_needs(conn, now), await repo.load_drivers(conn)
+    edges, is_unknown = repo.find_edges([need, *needs], drivers, supply, now)
+    if rules.can_cover(edges):
+        return None
+    if is_unknown:
+        return result("DEFERRED", error="ETA_UNKNOWN")
+    if due := await expiry.find_due(conn):
+        freed = [{**d, "asked_by": None} if d["asked_by"] in due else d for d in drivers]
+        edges, is_unknown = repo.find_edges([need, *(n for n in needs if n["proposal_id"] not in due)], freed, supply, now)
+        if is_unknown or rules.can_cover(edges):
+            return result("DEFERRED", error="CLEANUP_PENDING")
+    return rejected("RESELECT_RESOURCE")
 
 
 async def _hold(conn, job_id, candidate_id, pick, quote, supply) -> dict:
@@ -283,10 +303,10 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
         error = await _check_calls(conn, job, candidate, calls, now)
         if error and error != "MEMBER_BUSY":
             return rejected(error)
-        if not is_last and await expiry.has_due(conn):
+        if not is_last and await expiry.has_ours_due(conn):
             return None
         if error:
-            return await _blocked(conn, error)
+            return await _member_busy(conn, calls)
         if supply["route_cost_version"] is None:
             return result("DEFERRED", error="ROUTE_COST_UNKNOWN")
         if supply["route_cost_version"] != job["request_body"]["route_cost_version"]:
@@ -322,9 +342,8 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
 
         is_pool = proposal_id is not None
         need = {"proposal_id": proposal_id or "", "zone_id": place["zone_id"], "pickup_at": pickup_at, "seat_count": seats, "is_pool": is_pool}
-        edges, is_unknown = repo.find_edges([need, *await repo.load_needs(conn, now)], await repo.load_drivers(conn), supply, now)
-        if not rules.can_cover(edges):
-            return result("DEFERRED", error="ETA_UNKNOWN") if is_unknown else await _blocked(conn, "RESELECT_RESOURCE")
+        if reply := await _check_cars(conn, need, supply, now):
+            return reply
 
         plan = {"candidate_id": candidate_id, "route_plan_id": candidate["route_plan_id"], "version": candidate["route_plan_version"], **candidate["route_plan"]}
         snapshot = {"quote": quote, "quote_request_id": linked["quote_request_id"], "route_plan": plan, "route_cost_version": supply["route_cost_version"],
@@ -340,16 +359,19 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
              "zone_id": place["zone_id"], "held_at": now, "rep_by": rules.rep_until(now, until) if is_pool else None, "secure_by": secure_by,
              "quote_id": quote["quote_id"], "quote_until": quote_until, "snapshot": snapshot, "calls": calls, "place": place, "bay_id": bay_id,
              "job_id": job_id, "candidate_id": candidate_id, "end_at": end_at,
+             "leave_by": pickup_at - timedelta(seconds=max(walks.values())),
              "reservation": {"expires_at": until}}
         try:
             async with conn.transaction():
                 await _save_hold(conn, p, quote, now)
-        except Late:
-            return rejected("HOLD_EXPIRED")
+        except Late as e:
+            return rejected(str(e))
         except (UniqueViolation, ExclusionViolation) as e:
             if e.diag.constraint_name not in CONFLICTS:
                 raise
-            return await _blocked(conn, CONFLICTS[e.diag.constraint_name])
+            if CONFLICTS[e.diag.constraint_name] == "MEMBER_BUSY":
+                return await _member_busy(conn, calls)
+            return await _blocked(conn, "RESELECT_RESOURCE", await repo.find_bay_holders(conn, bay_id, pickup_at, end_at))
         return result("APPLIED", _held(p))
 
 
@@ -397,10 +419,13 @@ async def _save_hold(conn, p, quote, now) -> None:
                        (p["bay_id"], pid, p["pickup_at"], p["end_at"], p["snapshot"]["seat_count"], until))
     changed = await repo.change(
         conn, "update calls set status = 'PROVISIONAL', active_proposal_id = %s, dispatch_job_id = null, dispatch_generation = dispatch_generation + 1"
-        " where call_id = any(%s) and status = 'REQUESTED' and dispatch_job_id = %s and active_proposal_id is null and %s > clock_timestamp()",
-        pid, list(p["calls"]), p["job_id"], until)
+        " where call_id = any(%s) and status = 'REQUESTED' and dispatch_job_id = %s and active_proposal_id is null and %s > clock_timestamp()"
+        " and %s >= clock_timestamp()", pid, list(p["calls"]), p["job_id"], until, p["leave_by"])
     if changed != len(p["calls"]):
-        raise Late if await repo.clock(conn) >= until else repo.DispatchLost(pid)
+        now = await repo.clock(conn)
+        if now >= until:
+            raise Late("HOLD_EXPIRED")
+        raise Late("PICKUP_UNREACHABLE") if now > p["leave_by"] else repo.DispatchLost(pid)
     await repo.note(conn, p, "HELD", "SYSTEM", now)
     for call_id in p["calls"]:
         await repo.note_call(conn, call_id, "REQUESTED", "PROVISIONAL", None, "SYSTEM", now)

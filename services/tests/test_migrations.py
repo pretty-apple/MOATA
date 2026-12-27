@@ -1,5 +1,7 @@
 """마이그레이션을 빈 DB에 올리고 내리고 다시 올린다. Postgres가 있어야 돈다 (DATABASE_URL)."""
 import os
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -115,3 +117,58 @@ def test_work_in_progress_stops_the_downgrade(world, is_held, to):
     with pytest.raises(DBAPIError, match=w.pid() if is_held else "J17"):
         w.down(to)
     assert tables(w.conn) == before
+
+
+def wait_for_lock(w):
+    until = time.monotonic() + 4
+    while not w.one("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"):
+        assert time.monotonic() < until, "잠금을 기다리지 않음"
+        time.sleep(0.005)
+
+
+def in_thread(errors, act):
+    def go():
+        try:
+            act()
+        except Exception as e:  # noqa: BLE001 (다른 스레드의 오류를 테스트 본문으로 넘긴다)
+            errors.append(e)
+    return threading.Thread(target=go)
+
+
+@pytest.mark.parametrize("uses_dispatch_lock", [True, False])
+def test_write_before_the_downgrade_is_kept(world, uses_dispatch_lock):
+    import psycopg
+    w, errors = world, []
+    thread = in_thread(errors, lambda: w.down("0013"))
+    with psycopg.connect(w.dsn) as writer:
+        if uses_dispatch_lock:
+            writer.execute("select pg_advisory_xact_lock(2, 1)")
+        writer.execute("insert into dispatch_jobs (job_id, request_body, basis) values ('J17', '{}', '{}')")
+        writer.execute("update calls set dispatch_job_id = 'J17' where call_id = 'C-1042'")
+        thread.start()
+        wait_for_lock(w)
+    thread.join(20)
+    assert "J17" in str(errors[0]) and w.count("dispatch_jobs", "basis is not null") == 1 and w.one("select version_num from alembic_version") == "0014"
+
+
+def test_write_during_the_downgrade_is_not_half_saved(world):
+    import psycopg
+    import test_dispatch_store as steps
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+    w, errors = world, []
+    thread = in_thread(errors, lambda: steps.register(w))
+
+    def start(conn, cursor, statement, *_):
+        if "drop basis" in statement:
+            thread.start()
+            wait_for_lock(w)
+    event.listen(Engine, "before_cursor_execute", start)
+    try:
+        w.down("0013")
+    finally:
+        event.remove(Engine, "before_cursor_execute", start)
+    thread.join(20)
+    assert isinstance(errors[0], psycopg.errors.UndefinedColumn)
+    assert w.count("dispatch_jobs") == w.count("calls", "dispatch_job_id is not null") == 0
+    w.up("head")

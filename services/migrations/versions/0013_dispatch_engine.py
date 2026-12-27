@@ -5,9 +5,19 @@ revision = "0013"
 down_revision = "0012"
 
 OPEN = "where decision is null and closed_at is null"
+CHANGED = "calls, proposals, offer_parties, driver_requests, shifts, call_events, dispatch_events, trip_events"
+ADDED = "dispatch_context, dispatch_quotes, dispatch_member_holds, dispatch_exclusions, dispatch_presence, dispatch_pickup_policy"
+
+
+def lock(tables):
+    """배차 쓰기를 멈추고 자료를 확인한다. 먼저 들어온 쓰기는 끝나기를 기다리고, 5초 안에 못 얻으면 아무것도 바꾸지 않고 실패한다."""
+    op.execute("set local lock_timeout = '5s'")
+    op.execute("select pg_advisory_xact_lock(2, 1)")  # dispatch.repository.lock과 같은 잠금
+    op.execute(f"lock table {tables} in access exclusive mode")  # 이 잠금을 쓰지 않는 쓰기도 막는다. 순서는 배차 코드의 잠금 순서다
 
 
 def upgrade():
+    lock(f"{CHANGED}, outbox")
     # 누구의 요청인지 복원할 수 없는 진행 건은 고치지 않고 멈춘다. 먼저 기존 경로에서 끝내야 한다
     op.execute("""
         do $$
@@ -149,6 +159,7 @@ def upgrade():
 
 
 def downgrade():
+    lock(f"dispatch_jobs, {CHANGED}, {ADDED}")
     # 되돌리면 표와 열이 사라져 복원할 수 없는 기록이 하나라도 있으면 멈춘다. 마지막 위치(dispatch_presence)는 앱이 다시 보내므로 막지 않는다
     op.execute("""
         do $$

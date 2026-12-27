@@ -1,6 +1,7 @@
 """배차 후보 선택 시험. DB·Redis 없이 unittest만으로도 돈다."""
 
 import copy
+import io
 import itertools
 import json
 import os
@@ -14,7 +15,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
+from dispatch import selection
 from dispatch.selection import SelectionInputError, evaluate_selection, select
+from tools import select_dispatch
 
 SERVICES = Path(__file__).resolve().parents[1]
 PICKUP_AT = "2026-12-24T13:15:00Z"
@@ -1499,6 +1502,455 @@ def exhaustive_best(result, state):
     return best[1] if best else []
 
 
+def make_option(name, calls, people, vehicles, bays, rank=None, seats=2):
+    """유효성 검사를 마친 후보. 자원과 겹침만 정해 조합 비교를 시험한다."""
+    return selection._Option(
+        {"candidate_id": name, "seat_count": seats},
+        tuple(calls),
+        frozenset(people),
+        rank or (-seats, name),
+        list(vehicles),
+        list(bays),
+    )
+
+
+def shared_person_points(points):
+    """지점마다 후보 3개가 한 사람을 공유하고 차량과 칸이 2개씩 있다."""
+    return [
+        make_option(
+            f"K{p:02}-{n}",
+            (f"C{p}-{n}-1", f"C{p}-{n}-2"),
+            (f"P{p}", f"P{p}-{n}"),
+            (f"V{p}-1", f"V{p}-2"),
+            (f"B{p}-1", f"B{p}-2"),
+        )
+        for p in range(points)
+        for n in range(3)
+    ]
+
+
+def choose(options):
+    budget = selection._Budget("J17")
+    rows = [
+        (option.candidate["candidate_id"], vehicle, bay)
+        for option, vehicle, bay in selection._choose_options(options, budget)
+    ]
+    return rows, budget
+
+
+def best_of_all(options):
+    """모든 조합과 배정을 늘어놓고 비교하는 느린 기준."""
+    options = sorted(options, key=lambda o: o.rank)
+    best = (0, [], []), []
+    for count in range(1, len(options) + 1):
+        for group in itertools.combinations(options, count):
+            calls = [c for o in group for c in o.pair]
+            people = [p for o in group for p in o.people]
+            if len(set(calls)) < len(calls) or len(set(people)) < len(people):
+                continue
+            seats = -sum(o.candidate["seat_count"] for o in group)
+            for vehicles in itertools.product(*(o.vehicles for o in group)):
+                if len(set(vehicles)) < count:
+                    continue
+                for bays in itertools.product(*(o.bays for o in group)):
+                    if len(set(bays)) < count:
+                        continue
+                    places = [
+                        (o.vehicles.index(v), o.bays.index(b))
+                        for o, v, b in zip(group, vehicles, bays)
+                    ]
+                    key = seats, [o.rank for o in group], places
+                    if key < best[0]:
+                        names = [o.candidate["candidate_id"] for o in group]
+                        best = key, list(zip(names, vehicles, bays))
+    return best[1]
+
+
+class ComponentTest(unittest.TestCase):
+    def split(self, *options):
+        groups = selection._split_options(list(options), selection._Budget("J17"))
+        return [[o.candidate["candidate_id"] for o in group] for group in groups]
+
+    def test_any_shared_id_links_candidates(self):
+        first = make_option("A", ("C1", "C2"), ("P1",), ("V1", "V2"), ("B1", "B2"))
+        apart = {
+            "calls": ("C3", "C4"),
+            "people": ("P3",),
+            "vehicles": ("V3", "V4"),
+            "bays": ("B3", "B4"),
+        }
+        self.assertEqual(self.split(first, make_option("B", **apart)), [["A"], ["B"]])
+        for kind, ids in (
+            ("calls", ("C2", "C4")),
+            ("people", ("P1",)),
+            ("vehicles", ("V3", "V2")),
+            ("bays", ("B3", "B2")),
+        ):
+            with self.subTest(kind):
+                other = make_option("B", **{**apart, kind: ids})
+                self.assertEqual(self.split(first, other), [["A", "B"]])
+
+    def test_links_are_transitive(self):
+        a = make_option("A", ("C1", "C2"), ("P1",), ("V1",), ("B1",))
+        b = make_option("B", ("C3", "C4"), ("P2",), ("V2",), ("B2",))
+        c = make_option("C", ("C5", "C6"), ("P3",), ("V1",), ("B2",))
+        self.assertEqual(self.split(a, b), [["A"], ["B"]])
+        self.assertEqual(self.split(a, b, c), [["A", "B", "C"]])
+
+    def test_same_text_of_another_kind_is_not_a_link(self):
+        a = make_option("A", ("X", "C2"), ("P1",), ("V1",), ("B1",))
+        b = make_option("B", ("C3", "C4"), ("X",), ("V2",), ("B2",))
+        c = make_option("C", ("C5", "C6"), ("P3",), ("P1",), ("V2",))
+        self.assertEqual(self.split(a, b, c), [["A"], ["B"], ["C"]])
+
+    def test_rows_of_separate_components_follow_the_overall_rank(self):
+        options = [
+            make_option(name, (f"{name}1", f"{name}2"), (name,), (car,), (car,), rank)
+            for name, car, rank in (
+                ("A", "V1", (1,)),
+                ("B", "V2", (2,)),
+                ("C", "V1", (3,)),
+                ("D", "V2", (4,)),
+            )
+        ]
+        options[0].vehicles.append("V3")
+        options[0].bays.append("B3")
+        expected = [("A", "V3", "B3"), ("B", "V2", "V2"), ("C", "V1", "V1")]
+        for order in itertools.permutations(options):
+            self.assertEqual(choose(order)[0], expected)
+        self.assertEqual(best_of_all(options), expected)
+
+    def test_matches_every_combination(self):
+        rng = random.Random(53)
+        components = Counter()
+        for number in range(300):
+            options = []
+            for n in range(6):
+                zone = rng.randrange(number % 3 + 1)  # 구역마다 ID가 다르다.
+                ids = [f"{zone}-{i}" for i in range(4)]
+                options.append(
+                    make_option(
+                        f"K{n}",
+                        rng.sample(ids, 2),
+                        rng.sample(ids, rng.choice([1, 1, 2])),
+                        rng.sample(ids[:3], rng.choice([1, 2])),
+                        rng.sample(ids[:3], rng.choice([1, 2])),
+                        (rng.randrange(3), n),
+                        rng.choice([2, 3]),
+                    )
+                )
+            components[len(self.split(*options))] += 1
+            with self.subTest(number=number):
+                self.assertEqual(choose(options)[0], best_of_all(options))
+        for count in (1, 2, 3):
+            self.assertGreater(components[count], 20, components)
+
+    def test_separate_points_do_not_multiply_the_search(self):
+        for points in (6, 8, 10):
+            with self.subTest(points=points):
+                rows, budget = choose(shared_person_points(points))
+                self.assertEqual(
+                    rows,
+                    [(f"K{p:02}-0", f"V{p}-1", f"B{p}-1") for p in range(points)],
+                )
+                self.assertLessEqual(budget.nodes, points * 3)
+
+
+def expire_at(read, remaining):
+    """read번째(0부터) 읽을 때부터 마감이 된 시계와 읽은 횟수를 세는 목록."""
+    reads = []
+
+    def elapsed():
+        reads.append(None)
+        return remaining if len(reads) > read else 0
+
+    return elapsed, reads
+
+
+def two_components():
+    """서로 자원을 나누지 않는 두 묶음. 앞 묶음에는 밀린 후보도 있다."""
+    result, state = contest()
+    others = [
+        make_call(f"D-{n}", ["STOP-1"], points=("POINT-02",)) for n in range(1, 5)
+    ]
+    more = make_inputs(
+        others,
+        [
+            make_candidate(others, name, pair, "POINT-02", ["STOP-1"])
+            for name, pair in (("KC", ("D-1", "D-2")), ("KD", ("D-3", "D-4")))
+        ],
+        [make_vehicle("V9", "POINT-02")],
+        [make_bay("A-9", "POINT-02")],
+    )
+    result["candidates"] += more[0]["candidates"]
+    for key in ("vehicles", "bays", "latest_calls"):
+        state[key] += more[1][key]
+    for key in ("calls", "party_snapshots"):
+        state["request"][key] += more[1]["request"][key]
+    return result, state
+
+
+class StopTest(SelectionCase):
+    """끝까지 비교하지 못하면 찾아 둔 답도 내지 않는다."""
+
+    def assert_stopped(self, evaluation, reason):
+        self.assertEqual(
+            evaluation.selection,
+            {"job_id": "J17", "action": "DROP_RESULT", "selected": []},
+        )
+        self.assertEqual(len(evaluation.diagnostics), 1)
+        found = evaluation.diagnostics[0]
+        self.assertEqual(
+            (found.stage, found.target_id, found.reason), ("SELECTION", "J17", reason)
+        )
+        return found.details
+
+    def stop_until_enough(self, name, cause):
+        """한도를 0부터 올리며 답이 나올 때까지의 중단 기록을 모은다."""
+        inputs = two_components()
+        expected = evaluate_selection(*inputs)
+        self.assertEqual(len(expected.selection["selected"]), 2)
+        stops = []
+        for limit in range(5000):
+            with mock.patch.object(selection, name, limit):
+                evaluation = evaluate_selection(*inputs)
+            if evaluation == expected:
+                break
+            details = self.assert_stopped(evaluation, "SELECTION_BUDGET_EXCEEDED")
+            self.assertEqual(details["cause"], cause)
+            self.assertEqual((details["limit"], details["used"]), (limit, limit))
+            stops.append(details.get("component"))
+        with mock.patch.object(selection, name, limit + 1):
+            self.assertEqual(evaluate_selection(*inputs), expected)
+        return stops
+
+    def test_node_budget_is_shared_by_all_components(self):
+        stops = self.stop_until_enough("MAX_NODES", "nodes")
+        self.assertEqual(sorted(set(stops)), [1, 2])
+        self.assertEqual(stops, sorted(stops))
+
+    def test_work_budget_covers_search_assignment_and_diagnostics(self):
+        stops = self.stop_until_enough("MAX_WORK", "work")
+        self.assertEqual(set(stops), {1, 2, None})
+        self.assertIsNone(stops[-1])  # 마지막은 탈락 사유를 적는 도중이다.
+
+    def test_depth_limit(self):
+        with mock.patch.object(selection, "MAX_DEPTH", 1):
+            evaluation = evaluate_selection(*two_components())
+        details = self.assert_stopped(evaluation, "SELECTION_BUDGET_EXCEEDED")
+        self.assertEqual(details["cause"], "depth")
+
+    def test_long_chain_stops_before_python_recursion_limit(self):
+        # 앞 후보가 자원을 하나씩 밀어내야 마지막 후보가 들어간다.
+        for count, is_stopped in ((200, False), (400, True)):
+            choices = [[f"V{n}", f"V{n + 1}"] for n in range(count)] + [["V0"]]
+            with self.subTest(count=count):
+                budget = selection._Budget("J17")
+                if is_stopped:
+                    with self.assertRaises(selection._DropResultError) as caught:
+                        selection._can_match(choices, budget)
+                    details = caught.exception.diagnostic.details
+                    self.assertEqual(details["cause"], "depth")
+                else:
+                    self.assertTrue(selection._can_match(choices, budget))
+
+    def test_one_large_component_stops(self):
+        # 모든 지점이 차량 한 대를 함께 쓸 수 있어 나눌 수 없다.
+        options = shared_person_points(10)
+        for option in options:
+            option.vehicles.append("V-ANY")
+        with self.assertRaises(selection._DropResultError) as caught:
+            choose(options)
+        self.assertEqual(
+            caught.exception.diagnostic.details,
+            {
+                "cause": "nodes",
+                "limit": selection.MAX_NODES,
+                "used": selection.MAX_NODES,
+                "component": 1,
+            },
+        )
+
+    def remaining(self, inputs):
+        request = inputs[1]["request"]
+        times = [
+            datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+            for text in (inputs[1]["now"], request["deadline"])
+        ]
+        return (times[1] - times[0]).total_seconds()
+
+    def test_deadline_is_exclusive(self):
+        inputs = two_components()
+        left = self.remaining(inputs)
+        self.assertGreater(left, 0)
+        expected = evaluate_selection(*inputs)
+        self.assertEqual(
+            evaluate_selection(*inputs, elapsed=lambda: left - 0.001), expected
+        )
+        for elapsed in (left, left + 1):
+            clock, _ = expire_at(0, elapsed)
+            evaluation = evaluate_selection(*inputs, elapsed=clock)
+            self.assert_stopped(evaluation, "SELECTION_DEADLINE_EXCEEDED")
+
+    def test_deadline_is_checked_throughout(self):
+        """시계를 n번째 읽을 때 마감이 되게 하며 처음부터 끝까지 훑는다."""
+        inputs = two_components()
+        left, expected = self.remaining(inputs), evaluate_selection(*inputs)
+        for read in range(5000):
+            clock, reads = expire_at(read, left)
+            evaluation = evaluate_selection(*inputs, elapsed=clock)
+            if evaluation == expected:
+                break
+            self.assert_stopped(evaluation, "SELECTION_DEADLINE_EXCEEDED")
+        self.assertGreater(read, 20)
+        self.assertEqual(len(reads), read)  # 반환 직전에도 확인했다.
+
+    def assert_stops_soon(self, run, count, total):
+        """일이 시작되자마자 마감이 되면 전체(total)를 다 보기 전에 멈춘다."""
+        with self.assertRaises(selection._DropResultError) as caught:
+            run()
+        self.assertEqual(
+            caught.exception.diagnostic.reason, "SELECTION_DEADLINE_EXCEEDED"
+        )
+        self.assertGreater(count(), 0)
+        self.assertLess(count(), total / 4)
+
+    def test_deadline_stops_the_resource_scan(self):
+        calls = [make_call(f"C{n}", ["STOP-1"]) for n in range(55)]
+        candidates = [
+            make_candidate(calls, f"K{n}", ("C0", f"C{n}"), "POINT-01", ["STOP-1"])
+            for n in range(1, 55)
+        ]
+        inputs = make_inputs(
+            calls,
+            candidates,
+            [make_vehicle(f"V{n}", "POINT-02") for n in range(64)],
+            [make_bay(f"B{n}", "POINT-02") for n in range(64)],
+        )
+        inputs[1]["request"]["max_candidates_per_bucket"] = 54
+        left = self.remaining(inputs)
+        checked = []
+
+        def count_checks(frame, event, _):
+            if event == "call" and frame.f_code.co_name == "find_problem":
+                checked.append(None)
+
+        sys.setprofile(count_checks)
+        try:
+            evaluation = evaluate_selection(
+                *inputs, elapsed=lambda: left if checked else 0
+            )
+        finally:
+            sys.setprofile(None)
+        self.assert_stopped(evaluation, "SELECTION_DEADLINE_EXCEEDED")
+        self.assertGreater(len(checked), 0)
+        self.assertLess(len(checked), 54 * 128 / 4)
+
+    def test_deadline_stops_long_id_scans(self):
+        used = []
+
+        class CountedId(str):
+            """집합에 넣거나 비교한 횟수를 세는 ID."""
+
+            __slots__ = ()
+
+            def __hash__(self):
+                used.append(None)
+                return super().__hash__()
+
+            def __eq__(self, other):
+                used.append(None)
+                return super().__eq__(other)
+
+        many = [CountedId(f"V{n}") for n in range(2048)]
+        options = [
+            make_option(f"K{n}", (f"C{n}-1", f"C{n}-2"), (f"P{n}",), many, (f"B{n}",))
+            for n in range(5)
+        ]
+        budget = selection._Budget("J17", 1, lambda: int(bool(used)))
+        for name, run in (
+            ("split", lambda: selection._split_options(options[:1], budget)),
+            ("limit", lambda: selection._limit_seats(options, [], budget)),
+            ("limit_used", lambda: selection._limit_seats([], options, budget)),
+            ("match", lambda: selection._match([o.vehicles for o in options], budget)),
+        ):
+            with self.subTest(name):
+                used.clear()
+                self.assert_stops_soon(run, lambda: len(used), 2048)
+
+    def test_deadline_stops_long_candidate_scans(self):
+        compared = []
+
+        class CountedOption(selection._Option):
+            def is_compatible(self, other):
+                compared.append(None)
+                return super().is_compatible(other)
+
+        options = [
+            CountedOption(
+                {"candidate_id": f"K{n}", "seat_count": 2},
+                ("C0", f"C{n}"),
+                frozenset([f"P{n}"]),
+                (n,),
+                ["V1"],
+                ["B1"],
+            )
+            for n in range(1, 1025)
+        ]
+        budget = selection._Budget("J17", 1, lambda: int(bool(compared)))
+        selected = [(options[0], "V1", "B1")]
+        for name, run in (
+            ("explore", lambda: selection._choose_in_component(options, budget)),
+            (
+                "explain",
+                lambda: selection._explain_conflicts(options, selected, [], budget),
+            ),
+        ):
+            with self.subTest(name):
+                compared.clear()
+                self.assert_stops_soon(run, lambda: len(compared), 1024)
+
+    def test_deadline_comes_before_budget(self):
+        inputs = two_components()
+        left = self.remaining(inputs)
+        with mock.patch.object(selection, "MAX_NODES", 0):
+            clock, reads = expire_at(5000, left)
+            evaluation = evaluate_selection(*inputs, elapsed=clock)
+            self.assert_stopped(evaluation, "SELECTION_BUDGET_EXCEEDED")
+            # 예산이 끝난 바로 그 자리에서 마감도 되면 마감을 적는다.
+            clock, _ = expire_at(len(reads) - 1, left)
+            evaluation = evaluate_selection(*inputs, elapsed=clock)
+            self.assert_stopped(evaluation, "SELECTION_DEADLINE_EXCEEDED")
+
+    def test_result_received_late_keeps_its_own_reason(self):
+        result, state = normal()
+        state["now"] = state["request"]["deadline"]
+        evaluation = evaluate_selection(result, state, elapsed=lambda: 10**6)
+        self.assertEqual(evaluation.diagnostics[0].reason, "LATE_RESULT")
+
+    def test_deadline_applies_without_candidates(self):
+        result, state = normal()
+        result["candidates"] = []
+        evaluation = evaluate_selection(result, state, elapsed=lambda: 10**6)
+        self.assert_stopped(evaluation, "SELECTION_DEADLINE_EXCEEDED")
+
+
+class PartySizeTest(SelectionCase):
+    def test_two_or_three_people_from_two_parties(self):
+        for sizes in ((1, 1), (1, 2), (2, 1)):
+            for seats in (2, 3):
+                with self.subTest(sizes=sizes, seats=seats):
+                    result, state = contest(sizes=(*sizes, 1, 1))
+                    del result["candidates"][1]
+                    state["vehicles"] = [make_vehicle("V1", seats=seats)]
+                    if sum(sizes) <= seats:
+                        self.assert_selected((result, state), ("KA", "V1", "B-1"))
+                    else:
+                        self.assert_empty(
+                            (result, state), "RESELECT_RESOURCE", "INSUFFICIENT_SEATS"
+                        )
+
+
 class CommandTest(unittest.TestCase):
     def run_tool(self, result, state, request, encoding="utf-8"):
         with tempfile.TemporaryDirectory() as folder:
@@ -1545,6 +1997,38 @@ class CommandTest(unittest.TestCase):
         )
         logged = [json.loads(line) for line in done.stderr.splitlines()]
         self.assertIn("INSUFFICIENT_SEATS", [row["reason"] for row in logged])
+
+    def test_deadline_counts_from_the_start_of_the_command(self):
+        """파일을 읽는 동안 흐른 시간도 남은 시간에서 뺀다."""
+        result, state, request = self.files()
+        with tempfile.TemporaryDirectory() as folder:
+            args = ["select_dispatch"]
+            for name, content in (
+                ("result", result),
+                ("state", state),
+                ("request", request),
+            ):
+                path = Path(folder) / f"{name}.json"
+                path.write_text(json.dumps(content), encoding="utf-8")
+                args += [f"--{name}", str(path)]
+            for seconds, action in ((0, "PREPARE_PROPOSAL"), (3600, "DROP_RESULT")):
+                monotonic = mock.Mock(
+                    side_effect=itertools.chain(
+                        [100.0], itertools.repeat(100.0 + seconds)
+                    )
+                )
+                with (
+                    self.subTest(seconds=seconds),
+                    mock.patch.object(sys, "argv", args),
+                    mock.patch.object(select_dispatch.time, "monotonic", monotonic),
+                    mock.patch("sys.stdout", io.StringIO()) as out,
+                    mock.patch("sys.stderr", io.StringIO()) as err,
+                ):
+                    self.assertEqual(select_dispatch.main(), 0)
+                self.assertEqual(json.loads(out.getvalue())["action"], action)
+                self.assertEqual(
+                    "SELECTION_DEADLINE_EXCEEDED" in err.getvalue(), bool(seconds)
+                )
 
     def test_missing_request_file_drops_result(self):
         result, state, _ = self.files()

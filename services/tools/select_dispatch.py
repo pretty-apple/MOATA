@@ -1,6 +1,7 @@
 r"""원 요청·A 결과·B 상태 파일로 배차 후보를 고른다.
 
 services/에서 실행한다. 선택 JSON은 stdout에, 탈락 근거는 stderr에 한 줄씩 쓴다.
+명령이 시작된 때를 state.now로 보고, 원 요청의 deadline까지 고르지 못하면 버린다.
     python -m tools.select_dispatch \\
         --request request.json --result result.json --state state.json
 """
@@ -8,6 +9,7 @@ services/에서 실행한다. 선택 JSON은 stdout에, 탈락 근거는 stderr�
 import argparse
 import json
 import sys
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -30,6 +32,7 @@ def write_json(value, stream):
 
 
 def main() -> int:
+    started = time.monotonic()
     parser = argparse.ArgumentParser(description="배차 후보를 고릅니다")
     for name in ("request", "result", "state"):
         parser.add_argument(f"--{name}", required=True, help=f"{name} JSON 파일")
@@ -42,7 +45,9 @@ def main() -> int:
             request = None  # 원 요청이 없으면 MISSING_REQUEST로 폐기한다.
         if isinstance(state, dict):
             state = {**state, "request": request}
-        evaluation = evaluate_selection(result, state)
+        evaluation = evaluate_selection(
+            result, state, elapsed=lambda: time.monotonic() - started
+        )
     except (OSError, ValueError, RecursionError) as error:
         print(f"입력 오류: {error}", file=sys.stderr)
         return 2

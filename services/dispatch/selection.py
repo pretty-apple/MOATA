@@ -1,18 +1,26 @@
 """A의 동승 후보와 B가 확보한 상태로 제안할 조·차량·칸을 고른다.
 
-파일·DB·Redis·시계를 읽지 않는 동기 순수 함수다. 견적, 임시 확보, 기사 요청은
-호출부가 이어서 처리한다. A↔B 명세 v0.1 기준이며 입력의 시각은 모두 UTC다.
+파일·DB·Redis·시계를 읽지 않는 동기 순수 함수다. 수신 마감까지 지키려면 호출부가
+흐른 시간을 넘긴다. 견적, 임시 확보, 기사 요청은 호출부가 이어서 처리한다.
+A↔B 명세 v0.1 기준이며 입력의 시각은 모두 UTC다.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 CONTRACT_VERSION = "0.1"
 MAX_SEAT_COUNT = 3
+
+# 작업 하나에서 모든 묶음이 함께 쓰는 계산 한도. 다 쓰면 결과를 버린다.
+MAX_NODES = 20_000  # 조합 탐색에 들어간 횟수
+MAX_WORK = 1_000_000  # 인원 상한 계산과 자원 검사 횟수
+MAX_DEPTH = 256  # 재귀 깊이. Python 기본 한도(1000)보다 먼저 멈춘다.
+_ROWS_PER_CLOCK = 64  # 긴 반복에서 이만큼 볼 때마다 마감을 확인한다.
 
 DROP_RESULT = "DROP_RESULT"
 PREPARE_PROPOSAL = "PREPARE_PROPOSAL"
@@ -51,33 +59,102 @@ class _FormatError(Exception):
     pass
 
 
+class _Budget:
+    """작업 하나의 계산 한도와 수신 마감. 넘으면 그때까지 찾은 답까지 버린다."""
+
+    def __init__(self, job_id, remaining=None, elapsed=None):
+        self.job_id = job_id
+        self.remaining = remaining
+        self.elapsed = elapsed
+        self.component = None
+        self.nodes = self.work = self.rows = 0
+
+    def check_deadline(self):
+        if self.elapsed is not None and self.elapsed() >= self.remaining:
+            raise _DropResultError(
+                "SELECTION", self.job_id, "SELECTION_DEADLINE_EXCEEDED"
+            )
+
+    def watch(self, rows):
+        """차례로 보는 동안 마감도 확인한다. 짧은 반복이 이어져도 합쳐서 센다."""
+        if self.elapsed is None:
+            return rows
+        return self._watch(rows)
+
+    def _watch(self, rows):
+        for row in rows:
+            self.rows += 1
+            if self.rows % _ROWS_PER_CLOCK == 0:
+                self.check_deadline()
+            yield row
+
+    def enter(self, depth):
+        self.check_deadline()
+        self._check_depth(depth)
+        if self.nodes >= MAX_NODES:
+            self._stop("nodes", MAX_NODES, self.nodes)
+        self.nodes += 1
+
+    def spend(self, depth=0):
+        self.check_deadline()
+        self._check_depth(depth)
+        if self.work >= MAX_WORK:
+            self._stop("work", MAX_WORK, self.work)
+        self.work += 1
+
+    def _check_depth(self, depth):
+        if depth > MAX_DEPTH:
+            self._stop("depth", MAX_DEPTH, depth)
+
+    def _stop(self, cause, limit, used):
+        details = {"cause": cause, "limit": limit, "used": used}
+        if self.component is not None:
+            details["component"] = self.component
+        raise _DropResultError(
+            "SELECTION", self.job_id, "SELECTION_BUDGET_EXCEEDED", **details
+        )
+
+
 def select(result: dict, state: dict) -> dict:
     """제안할 조·차량·칸을 고른다. state["request"]는 A에 보낸 원 요청이다."""
     return evaluate_selection(result, state).selection
 
 
-def evaluate_selection(result: dict, state: dict) -> Evaluation:
-    """select와 같은 판정에 탈락 근거를 붙인다."""
+def evaluate_selection(
+    result: dict, state: dict, *, elapsed: Callable[[], float] | None = None
+) -> Evaluation:
+    """select와 같은 판정에 탈락 근거를 붙인다.
+
+    elapsed는 결과를 받은 뒤 흐른 초를 돌려준다. 넘기면 계산하는 동안에도
+    request.deadline - state.now 안에 끝나는지 보고, 넘기지 않으면 계산 한도만 지킨다.
+    """
     job_id = state.get("job_id") if isinstance(state, dict) else None
     if not isinstance(job_id, str) or not job_id.strip():
         raise SelectionInputError("state.job_id가 필요합니다")
-    diagnostics = []
     try:
         result, state = _parse_inputs(result, state)
         _check_job(result, state)
         _check_references(result, state["request"])
+        remaining = (state["request"]["deadline"] - state["now"]).total_seconds()
+        budget = _Budget(job_id, remaining, elapsed)
+        budget.check_deadline()
+        evaluation = _evaluate(result, state, budget)
+        budget.check_deadline()
     except _DropResultError as error:
         return _finish(job_id, DROP_RESULT, [], [error.diagnostic])
+    return evaluation
 
-    for row in sorted(result["rejected"] + result["unevaluated"], key=_pair):
-        diagnostics.append(
-            Diagnostic("MATCH_RESULT", "+".join(_pair(row)), row["reason"])
-        )
+
+def _evaluate(result, state, budget):
+    diagnostics = [
+        Diagnostic("MATCH_RESULT", "+".join(_pair(row)), row["reason"])
+        for row in sorted(result["rejected"] + result["unevaluated"], key=_pair)
+    ]
     calls = _find_live_calls(state, diagnostics)
-    options = _find_options(result, state, calls, diagnostics)
-    selected = _choose_options([o for o in options if o.vehicles and o.bays])
+    options = _find_options(result, state, calls, diagnostics, budget)
+    selected = _choose_options([o for o in options if o.vehicles and o.bays], budget)
     if selected:
-        _explain_conflicts(options, selected, diagnostics)
+        _explain_conflicts(options, selected, diagnostics, budget)
         action = PREPARE_PROPOSAL
     elif options:
         action = RESELECT_RESOURCE
@@ -85,7 +162,7 @@ def evaluate_selection(result: dict, state: dict) -> Evaluation:
         action = RETRY_MATCH
     else:
         action = WAIT_NEXT_BATCH
-    return _finish(job_id, action, selected, diagnostics)
+    return _finish(state["job_id"], action, selected, diagnostics)
 
 
 def _finish(job_id, action, selected, diagnostics):
@@ -513,12 +590,13 @@ class _Option:
         )
 
 
-def _find_options(result, state, calls, diagnostics):
+def _find_options(result, state, calls, diagnostics, budget):
     request = state["request"]
     excluded = {tuple(sorted(pair)) for pair in request["excluded_combinations"]}
     costs = {(row["from"], row["to"]): row for row in request["route_costs"]}
     options = []
-    for candidate in sorted(result["candidates"], key=lambda c: c["candidate_id"]):
+    candidates = sorted(result["candidates"], key=lambda c: c["candidate_id"])
+    for candidate in budget.watch(candidates):
         pair = _pair(candidate)
         if any(call_id not in calls for call_id in pair):
             continue  # 호출별 사유를 이미 남겼다.
@@ -541,8 +619,8 @@ def _find_options(result, state, calls, diagnostics):
                 pair,
                 frozenset(_list_people(members)),
                 _rank(candidate, pair, members),
-                _find_vehicles(candidate, state, diagnostics),
-                _find_bays(candidate, state, diagnostics),
+                _find_vehicles(candidate, state, diagnostics, budget),
+                _find_bays(candidate, state, diagnostics, budget),
             )
         )
     return options
@@ -700,7 +778,7 @@ def _has_retryable_pair(result, request, calls, diagnostics):
 # ---------- 차량과 칸 ----------
 
 
-def _find_vehicles(candidate, state, diagnostics):
+def _find_vehicles(candidate, state, diagnostics, budget):
     pickup_at, seats = candidate["route_plan"]["pickup_at"], candidate["seat_count"]
 
     def find_problem(vehicle):
@@ -727,7 +805,7 @@ def _find_vehicles(candidate, state, diagnostics):
         return None
 
     usable = _keep_usable(
-        candidate, state["vehicles"], "vehicle_id", find_problem, diagnostics
+        candidate, state["vehicles"], "vehicle_id", find_problem, diagnostics, budget
     )
     if not usable:
         diagnostics.append(
@@ -737,7 +815,7 @@ def _find_vehicles(candidate, state, diagnostics):
     return [vehicle["vehicle_id"] for vehicle in usable]
 
 
-def _find_bays(candidate, state, diagnostics):
+def _find_bays(candidate, state, diagnostics, budget):
     start = candidate["route_plan"]["pickup_at"]
     until = _add_seconds(start, state["required_stop_seconds"])
 
@@ -762,15 +840,17 @@ def _find_bays(candidate, state, diagnostics):
             }
         return None
 
-    usable = _keep_usable(candidate, state["bays"], "bay_id", find_problem, diagnostics)
+    usable = _keep_usable(
+        candidate, state["bays"], "bay_id", find_problem, diagnostics, budget
+    )
     if not usable:
         diagnostics.append(Diagnostic("BAY", candidate["candidate_id"], "NO_FREE_BAY"))
     return [bay["bay_id"] for bay in usable]
 
 
-def _keep_usable(candidate, resources, id_key, find_problem, diagnostics):
+def _keep_usable(candidate, resources, id_key, find_problem, diagnostics, budget):
     usable = []
-    for resource in sorted(resources, key=lambda r: r[id_key]):
+    for resource in budget.watch(sorted(resources, key=lambda r: r[id_key])):
         found = find_problem(resource)
         if found is None:
             usable.append(resource)
@@ -790,27 +870,70 @@ def _keep_usable(candidate, resources, id_key, find_problem, diagnostics):
 # ---------- 조합 비교 ----------
 
 
-def _choose_options(options):
+def _choose_options(options, budget):
     """총인원이 가장 많고, 같으면 순위 목록이 가장 앞선 배정을 고른다.
 
-    순위대로 '넣는 쪽'부터 탐색하므로 총인원이 같은 안 중 처음 찾은 것이 순위도 앞선다.
-    최악의 경우 후보 수에 지수적이다. 지점·인원별 상한이 있는 v0.1 배치를 전제로 한다.
+    호출·참여자·차량·칸을 나누지 않는 묶음끼리는 서로의 선택을 바꾸지 않는다. 따로
+    골라 순위대로 합쳐도 전체에서 고른 것과 같다.
     """
+    selected = []
+    for number, group in enumerate(_split_options(options, budget), 1):
+        budget.component = number
+        selected += _choose_in_component(group, budget)
+    budget.component = None
+    return sorted(selected, key=lambda row: row[0].rank)
+
+
+def _split_options(options, budget):
+    """같은 ID를 하나라도 쓰는 후보를 한 묶음으로 잇는다. 묶음도 순위 순이다."""
     options = sorted(options, key=lambda option: option.rank)
+    parents = list(range(len(options)))
+
+    def find_root(position):
+        while parents[position] != position:
+            parents[position] = parents[parents[position]]
+            position = parents[position]
+        return position
+
+    first_users = {}
+    for position, option in enumerate(options):
+        budget.check_deadline()
+        keys = [("call", i) for i in option.pair]
+        keys += [("participant", i) for i in option.people]
+        keys += [("vehicle", i) for i in option.vehicles]
+        keys += [("bay", i) for i in option.bays]
+        for key in budget.watch(keys):
+            roots = (
+                find_root(first_users.setdefault(key, position)),
+                find_root(position),
+            )
+            parents[max(roots)] = min(roots)
+    groups = {}
+    for position, option in enumerate(options):
+        groups.setdefault(find_root(position), []).append(option)
+    return list(groups.values())
+
+
+def _choose_in_component(options, budget):
+    """순위대로 '넣는 쪽'부터 탐색해, 총인원이 같으면 처음 찾은 것이 순위도 앞선다.
+
+    최악의 경우 후보 수에 지수적이라 budget으로 막는다.
+    """
     best, best_seats = [], 0
 
     def explore(rest, chosen, seats):
         nonlocal best, best_seats
+        budget.enter(len(chosen))
         if seats > best_seats:
             best, best_seats = chosen, seats
         for position, option in enumerate(rest):
-            if seats + _limit_seats(rest[position:], chosen) <= best_seats:
+            if seats + _limit_seats(rest[position:], chosen, budget) <= best_seats:
                 return
-            if _is_assignable([*chosen, option]):
+            if _is_assignable([*chosen, option], budget):
                 explore(
                     [
                         other
-                        for other in rest[position + 1 :]
+                        for other in budget.watch(rest[position + 1 :])
                         if option.is_compatible(other)
                     ],
                     [*chosen, option],
@@ -818,31 +941,32 @@ def _choose_options(options):
                 )
 
     explore(options, [], 0)
-    vehicles = _match([option.vehicles for option in best])
-    bays = _match([option.bays for option in best])
+    vehicles = _match([option.vehicles for option in best], budget)
+    bays = _match([option.bays for option in best], budget)
     return list(zip(best, vehicles, bays))
 
 
-def _limit_seats(rest, chosen):
+def _limit_seats(rest, chosen, budget):
     """남은 후보로 더 태울 수 있는 인원의 상한. 자원 수와 호출 수로 어림한다."""
+    budget.spend()
     calls = {call_id for option in rest for call_id in option.pair}
     slots = len(calls) // 2
     for name in ("vehicles", "bays"):
         used = [getattr(option, name) for option in chosen]
-        resources = {r for ids in used for r in ids}
-        resources |= {r for option in rest for r in getattr(option, name)}
+        resources = {r for ids in used for r in budget.watch(ids)}
+        resources |= {r for option in rest for r in budget.watch(getattr(option, name))}
         slots = min(slots, len(resources) - len(chosen))
     seats = sorted((o.candidate["seat_count"] for o in rest), reverse=True)
     return sum(seats[:slots])
 
 
-def _is_assignable(chosen):
-    return _can_match([option.vehicles for option in chosen]) and _can_match(
-        [option.bays for option in chosen]
+def _is_assignable(chosen, budget):
+    return _can_match([option.vehicles for option in chosen], budget) and _can_match(
+        [option.bays for option in chosen], budget
     )
 
 
-def _match(choices):
+def _match(choices, budget):
     """행마다 서로 다른 ID를 하나씩 준다. 앞 행부터 가장 앞선 ID를 쓴다.
 
     전부 배정할 수 있는 입력만 받는다.
@@ -856,42 +980,47 @@ def _match(choices):
                 for resource in ids
                 if resource not in chosen
                 and _can_match(
-                    [[r for r in row if r not in (*chosen, resource)] for row in rest]
+                    [
+                        [r for r in budget.watch(row) if r not in (*chosen, resource)]
+                        for row in rest
+                    ],
+                    budget,
                 )
             )
         )
     return chosen
 
 
-def _can_match(choices):
+def _can_match(choices, budget):
     owner = {}
 
-    def place(row, visited):
+    def place(row, visited, depth):
         for resource in choices[row]:
+            budget.spend(depth)
             if resource in visited:
                 continue
             visited.add(resource)
-            if resource not in owner or place(owner[resource], visited):
+            if resource not in owner or place(owner[resource], visited, depth + 1):
                 owner[resource] = row
                 return True
         return False
 
-    return all(place(row, set()) for row in range(len(choices)))
+    return all(place(row, set(), 1) for row in range(len(choices)))
 
 
-def _explain_conflicts(options, selected, diagnostics):
+def _explain_conflicts(options, selected, diagnostics, budget):
     chosen = [option for option, _, _ in selected]
     chosen_ids = {option.candidate["candidate_id"] for option in chosen}
-    for option in options:
+    for option in budget.watch(options):
         candidate_id = option.candidate["candidate_id"]
         if candidate_id in chosen_ids or not (option.vehicles and option.bays):
             continue
-        rivals = [o for o in chosen if not option.is_compatible(o)]
+        rivals = [o for o in budget.watch(chosen) if not option.is_compatible(o)]
         if any(not set(o.pair).isdisjoint(option.pair) for o in rivals):
             reason = "CALL_CONFLICT"
         elif rivals:
             reason = "PARTICIPANT_CONFLICT"
-        elif not _can_match([o.vehicles for o in [*chosen, option]]):
+        elif not _can_match([o.vehicles for o in [*chosen, option]], budget):
             reason = "VEHICLE_CONFLICT"
         else:
             reason = "BAY_CONFLICT"

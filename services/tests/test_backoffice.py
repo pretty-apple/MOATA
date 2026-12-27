@@ -201,7 +201,10 @@ def test_calls(api, add, get, approved, trip):  # noqa: F811
     me, other = approved(), approved()
     made = trip(me, riders=("ALIGHTED", "ALIGHTED"))
     ask = {"proposal_id": made["proposal_id"], "expires_at": AT}
-    add("driver_requests", **ask, attempt_no=1, shift_id=start_shift(api, other, "ONLINE"), requested_at="2026-12-24T12:59:00Z")
+    shift = start_shift(api, other, "ONLINE")
+    [(driver, vehicle)] = api.sql("select driver_id, vehicle_id from shifts where shift_id = %s", shift)
+    add("driver_requests", **ask, attempt_no=1, shift_id=shift, driver_id=driver, vehicle_id=vehicle, requested_at="2026-12-24T12:59:00Z",
+        closed_at=AT, close_reason="TIMEOUT")
     add("driver_requests", **ask, attempt_no=2, shift_id=made["shift_id"], requested_at=AT, decision="ACCEPTED", replied_at="2026-12-24T13:00:08Z")
     path = f"drivers/{me['driver_id']}/calls"
     [found] = get(path)["items"]

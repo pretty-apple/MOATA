@@ -1,0 +1,531 @@
+{
+ "request": {
+  "job_id": "J17",
+  "as_of": "2026-12-24T13:04:00Z",
+  "deadline": "2026-12-24T13:04:05Z",
+  "route_cost_version": "MAP-2",
+  "excluded_combinations": [],
+  "calls": [
+   {
+    "call_id": "C-1042",
+    "version": 1,
+    "party_id": "PA-1",
+    "requested_at": "2026-12-24T13:03:03Z",
+    "wait_limit_at": "2026-12-24T13:18:03Z",
+    "policy_id": "FARE-12",
+    "party_route_version": 1,
+    "pickup_candidates": [
+     {
+      "zone_id": "B",
+      "pickup_point_id": "POINT-01",
+      "walk_seconds": 240,
+      "boarding_window": {
+       "from": "2026-12-24T13:14:00Z",
+       "until": "2026-12-24T13:16:00Z"
+      }
+     },
+     {
+      "zone_id": "A",
+      "pickup_point_id": "POINT-02",
+      "walk_seconds": 120,
+      "boarding_window": {
+       "from": "2026-12-24T13:15:00Z",
+       "until": "2026-12-24T13:16:00Z"
+      }
+     }
+    ]
+   },
+   {
+    "call_id": "C-1043",
+    "version": 1,
+    "party_id": "PA-2",
+    "requested_at": "2026-12-24T13:03:21Z",
+    "wait_limit_at": "2026-12-24T13:18:21Z",
+    "policy_id": "FARE-12",
+    "party_route_version": 1,
+    "pickup_candidates": [
+     {
+      "zone_id": "B",
+      "pickup_point_id": "POINT-01",
+      "walk_seconds": 180,
+      "boarding_window": {
+       "from": "2026-12-24T13:15:00Z",
+       "until": "2026-12-24T13:16:00Z"
+      }
+     }
+    ]
+   }
+  ],
+  "contract_version": "0.1",
+  "party_snapshots": [
+   {
+    "party_id": "PA-1",
+    "rep_id": "P2",
+    "route_version": 1,
+    "mode": "EXTERNAL_POOL",
+    "taxi_type": "MEDIUM",
+    "gender_rule": "SAME",
+    "headcount": 2,
+    "max_size": 3,
+    "ready_at": "2026-12-24T13:03:03Z",
+    "walk_limit_seconds": 480,
+    "wait_limit_seconds": 900,
+    "detour_limit_seconds": 600,
+    "participants": [
+     {
+      "participant_id": "P1",
+      "invite_seq": 1,
+      "dropoff_id": "STOP-1",
+      "eligible": true,
+      "pool_consent": true,
+      "matching_group": "G1"
+     },
+     {
+      "participant_id": "P2",
+      "invite_seq": 0,
+      "dropoff_id": "STOP-2",
+      "eligible": true,
+      "pool_consent": true,
+      "matching_group": "G1"
+     }
+    ]
+   },
+   {
+    "party_id": "PA-2",
+    "rep_id": "P3",
+    "route_version": 1,
+    "mode": "EXTERNAL_POOL",
+    "taxi_type": "MEDIUM",
+    "gender_rule": "SAME",
+    "headcount": 1,
+    "max_size": 3,
+    "ready_at": "2026-12-24T13:03:21Z",
+    "walk_limit_seconds": 480,
+    "wait_limit_seconds": 900,
+    "detour_limit_seconds": 600,
+    "participants": [
+     {
+      "participant_id": "P3",
+      "invite_seq": 0,
+      "dropoff_id": "STOP-3",
+      "eligible": true,
+      "pool_consent": true,
+      "matching_group": "G1"
+     }
+    ]
+   }
+  ],
+  "max_candidates_per_bucket": 3,
+  "route_costs": [
+   {
+    "from": "POINT-01",
+    "to": "STOP-1",
+    "duration_seconds": 1080,
+    "distance_m": 4800
+   },
+   {
+    "from": "POINT-01",
+    "to": "STOP-2",
+    "duration_seconds": 1560,
+    "distance_m": 6900
+   },
+   {
+    "from": "POINT-01",
+    "to": "STOP-3",
+    "duration_seconds": 1680,
+    "distance_m": 7400
+   },
+   {
+    "from": "POINT-02",
+    "to": "STOP-1",
+    "duration_seconds": 1020,
+    "distance_m": 4500
+   },
+   {
+    "from": "POINT-02",
+    "to": "STOP-2",
+    "duration_seconds": 1500,
+    "distance_m": 6600
+   },
+   {
+    "from": "POINT-02",
+    "to": "STOP-3",
+    "duration_seconds": 1620,
+    "distance_m": 7100
+   },
+   {
+    "from": "STOP-1",
+    "to": "STOP-2",
+    "duration_seconds": 480,
+    "distance_m": 2100
+   },
+   {
+    "from": "STOP-1",
+    "to": "STOP-3",
+    "duration_seconds": 600,
+    "distance_m": 2600
+   },
+   {
+    "from": "STOP-2",
+    "to": "STOP-1",
+    "duration_seconds": 540,
+    "distance_m": 2300
+   },
+   {
+    "from": "STOP-2",
+    "to": "STOP-3",
+    "duration_seconds": 240,
+    "distance_m": 1000
+   },
+   {
+    "from": "STOP-3",
+    "to": "STOP-1",
+    "duration_seconds": 720,
+    "distance_m": 3200
+   },
+   {
+    "from": "STOP-3",
+    "to": "STOP-2",
+    "duration_seconds": 300,
+    "distance_m": 1200
+   }
+  ]
+ },
+ "result": {
+  "job_id": "J17",
+  "computed_at": "2026-12-24T13:04:01Z",
+  "route_cost_version": "MAP-2",
+  "candidates": [
+   {
+    "candidate_id": "K7",
+    "route_plan_id": "R7",
+    "route_plan_version": 1,
+    "calls": [
+     {
+      "call_id": "C-1042",
+      "version": 1,
+      "party_route_version": 1
+     },
+     {
+      "call_id": "C-1043",
+      "version": 1,
+      "party_route_version": 1
+     }
+    ],
+    "zone_id": "B",
+    "pickup_point_id": "POINT-01",
+    "boarding_window": {
+     "from": "2026-12-24T13:15:00Z",
+     "until": "2026-12-24T13:16:00Z"
+    },
+    "seat_count": 3,
+    "route_plan": {
+     "pickup_at": "2026-12-24T13:15:00Z",
+     "stops": [
+      {
+       "sequence": 1,
+       "stop_id": "STOP-1",
+       "alight": [
+        "P1"
+       ],
+       "eta": "2026-12-24T13:33:00Z"
+      },
+      {
+       "sequence": 2,
+       "stop_id": "STOP-2",
+       "alight": [
+        "P2"
+       ],
+       "eta": "2026-12-24T13:41:00Z"
+      },
+      {
+       "sequence": 3,
+       "stop_id": "STOP-3",
+       "alight": [
+        "P3"
+       ],
+       "eta": "2026-12-24T13:45:00Z"
+      }
+     ],
+     "passenger_times": [
+      {
+       "participant_id": "P1",
+       "solo_seconds": 1080,
+       "pooled_seconds": 1080,
+       "detour_seconds": 0
+      },
+      {
+       "participant_id": "P2",
+       "solo_seconds": 1560,
+       "pooled_seconds": 1560,
+       "detour_seconds": 0
+      },
+      {
+       "participant_id": "P3",
+       "solo_seconds": 1680,
+       "pooled_seconds": 1800,
+       "detour_seconds": 120
+      }
+     ],
+     "legs": [
+      {
+       "from": "POINT-01",
+       "to": "STOP-1",
+       "distance_m": 4800,
+       "duration_seconds": 1080,
+       "on_board": [
+        "P1",
+        "P2",
+        "P3"
+       ]
+      },
+      {
+       "from": "STOP-1",
+       "to": "STOP-2",
+       "distance_m": 2100,
+       "duration_seconds": 480,
+       "on_board": [
+        "P2",
+        "P3"
+       ]
+      },
+      {
+       "from": "STOP-2",
+       "to": "STOP-3",
+       "distance_m": 1000,
+       "duration_seconds": 240,
+       "on_board": [
+        "P3"
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "rejected": [],
+  "unevaluated": [],
+  "contract_version": "0.1"
+ },
+ "state": {
+  "job_id": "J17",
+  "now": "2026-12-24T13:04:02Z",
+  "route_cost_version": "MAP-2",
+  "latest_calls": [
+   {
+    "call_id": "C-1042",
+    "version": 1,
+    "party_route_version": 1,
+    "wait_limit_at": "2026-12-24T13:18:03Z",
+    "status": "REQUESTED"
+   },
+   {
+    "call_id": "C-1043",
+    "version": 1,
+    "party_route_version": 1,
+    "wait_limit_at": "2026-12-24T13:18:21Z",
+    "status": "REQUESTED"
+   }
+  ],
+  "vehicles": [
+   {
+    "vehicle_id": "V1",
+    "pickup_point_id": "POINT-01",
+    "free_seats": 3,
+    "taxi_type": "MEDIUM",
+    "eligible": true,
+    "eta": "2026-12-24T13:14:40Z"
+   },
+   {
+    "vehicle_id": "V2",
+    "pickup_point_id": "POINT-02",
+    "free_seats": 3,
+    "taxi_type": "MEDIUM",
+    "eligible": true,
+    "eta": "2026-12-24T13:14:50Z"
+   },
+   {
+    "vehicle_id": "V3",
+    "pickup_point_id": "POINT-01",
+    "free_seats": 2,
+    "taxi_type": "MEDIUM",
+    "eligible": true,
+    "eta": "2026-12-24T13:13:50Z"
+   }
+  ],
+  "bays": [
+   {
+    "bay_id": "B-3",
+    "pickup_point_id": "POINT-01",
+    "available": true,
+    "free_from": "2026-12-24T13:15:00Z",
+    "free_until": "2026-12-24T13:16:00Z"
+   },
+   {
+    "bay_id": "A-2",
+    "pickup_point_id": "POINT-02",
+    "available": true,
+    "free_from": "2026-12-24T13:15:00Z",
+    "free_until": "2026-12-24T13:16:00Z"
+   }
+  ],
+  "required_stop_seconds": 60
+ },
+ "selection": {
+  "job_id": "J17",
+  "action": "PREPARE_PROPOSAL",
+  "selected": [
+   {
+    "candidate_id": "K7",
+    "vehicle_id": "V1",
+    "bay_id": "B-3"
+   }
+  ]
+ },
+ "quote": {
+  "candidate_id": "K7",
+  "route_plan_id": "R7",
+  "route_plan_version": 1,
+  "quote_id": "Q7",
+  "valid_until": "2026-12-24T13:06:00Z",
+  "leg_fares_krw": [
+   18000,
+   6000,
+   1000
+  ],
+  "estimated_income_krw": 25000,
+  "parties": [
+   {
+    "call_id": "C-1042",
+    "policy_id": "FARE-12",
+    "solo_estimate_krw": 24000,
+    "pooled_estimate_krw": 15000,
+    "saving_krw": 9000,
+    "offered_cap_krw": 15000,
+    "shares": [
+     {
+      "participant_id": "P1",
+      "estimate_krw": 6000
+     },
+     {
+      "participant_id": "P2",
+      "estimate_krw": 9000
+     }
+    ]
+   },
+   {
+    "call_id": "C-1043",
+    "policy_id": "FARE-12",
+    "solo_estimate_krw": 18000,
+    "pooled_estimate_krw": 10000,
+    "saving_krw": 8000,
+    "offered_cap_krw": 10000,
+    "shares": [
+     {
+      "participant_id": "P3",
+      "estimate_krw": 10000
+     }
+    ]
+   }
+  ]
+ },
+ "p08": {
+  "C-1042": {
+   "proposal_id": "PR-5",
+   "version": 1,
+   "call_id": "C-1042",
+   "quote_id": "Q7",
+   "proposal_status": "REP_PENDING",
+   "hold_started_at": "2026-12-24T13:04:02Z",
+   "hold_expires_at": "2026-12-24T13:05:32Z",
+   "respond_by": "2026-12-24T13:04:47Z",
+   "can_respond": true,
+   "pickup": {
+    "zone_id": "B",
+    "pickup_point_id": "POINT-01",
+    "bay_id": "B-3",
+    "pickup_at": "2026-12-24T13:15:00Z"
+   },
+   "total_passenger_count": 3,
+   "my_party_fare": {
+    "call_id": "C-1042",
+    "policy_id": "FARE-12",
+    "solo_estimate_krw": 24000,
+    "pooled_estimate_krw": 15000,
+    "saving_krw": 9000,
+    "offered_cap_krw": 15000,
+    "shares": [
+     {
+      "participant_id": "P1",
+      "estimate_krw": 6000
+     },
+     {
+      "participant_id": "P2",
+      "estimate_krw": 9000
+     }
+    ]
+   },
+   "my_party_stops": [
+    {
+     "participant_id": "P1",
+     "sequence": 1,
+     "eta": "2026-12-24T13:33:00Z",
+     "detour_seconds": 0
+    },
+    {
+     "participant_id": "P2",
+     "sequence": 2,
+     "eta": "2026-12-24T13:41:00Z",
+     "detour_seconds": 0
+    }
+   ],
+   "other_party_dropoff_area": "서초동 일대",
+   "wait_seconds": 385,
+   "walk_seconds": 240,
+   "expected_assignment_at": "2026-12-24T13:04:35Z"
+  },
+  "C-1043": {
+   "proposal_id": "PR-5",
+   "version": 1,
+   "call_id": "C-1043",
+   "quote_id": "Q7",
+   "proposal_status": "REP_PENDING",
+   "hold_started_at": "2026-12-24T13:04:02Z",
+   "hold_expires_at": "2026-12-24T13:05:32Z",
+   "respond_by": "2026-12-24T13:04:47Z",
+   "can_respond": true,
+   "pickup": {
+    "zone_id": "B",
+    "pickup_point_id": "POINT-01",
+    "bay_id": "B-3",
+    "pickup_at": "2026-12-24T13:15:00Z"
+   },
+   "total_passenger_count": 3,
+   "my_party_fare": {
+    "call_id": "C-1043",
+    "policy_id": "FARE-12",
+    "solo_estimate_krw": 18000,
+    "pooled_estimate_krw": 10000,
+    "saving_krw": 8000,
+    "offered_cap_krw": 10000,
+    "shares": [
+     {
+      "participant_id": "P3",
+      "estimate_krw": 10000
+     }
+    ]
+   },
+   "my_party_stops": [
+    {
+     "participant_id": "P3",
+     "sequence": 3,
+     "eta": "2026-12-24T13:45:00Z",
+     "detour_seconds": 120
+    }
+   ],
+   "other_party_dropoff_area": "강남구 일대",
+   "wait_seconds": 445,
+   "walk_seconds": 180,
+   "expected_assignment_at": "2026-12-24T13:04:35Z"
+  }
+ }
+}

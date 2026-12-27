@@ -1,0 +1,141 @@
+# 매칭
+
+`rules.py`와 `service.py`는 처음 만든 시험용(Redis 대기 풀)이다. 아래는 `/api/v1`의 중형 외부 동승 매칭이고 둘은 서로 쓰지 않는다.
+
+| 파일 | 하는 일 |
+|---|---|
+| `engine.py` | 후보 계산. B(배차)와 주고받는 계약 0.1(`Job`, `JobResult`)과 DB에서 읽은 입력(`MatchInput`)은 형식이 따로고, 경로·짝 조건·순위 계산은 같이 쓴다 |
+| `repository.py` | SQL, 분→초 변환, 잠금 |
+| `proposals.py` | 제안 만들기, 대표 응답, 만료, 조회, 조건 변경, B와 잇는 자리(`Dispatch`) |
+| `router.py` | 주소 5개 |
+| `../tools/match_medium.py` | 후보만 계산하는 명령. DB에 쓰지 않는다 |
+
+## 실행
+
+저장소 루트에서 실행한다.
+
+```bash
+docker compose run --rm --build api pytest -q tests/test_medium_matching.py tests/test_matching_api.py
+docker compose run --rm -T --no-deps api python -m tools.match_medium - < input.json
+docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.match_medium --db --seconds 5
+```
+
+`test_matching_api.py`는 `DATABASE_URL`과 `REDIS_URL`이 없으면 건너뛴다. 입력 예시는 `test_medium_matching.py`의 `normal()`에 있다.
+
+| 끝난 값 | 뜻 |
+|---|---|
+| 0 | 계산했다. 일부만 계산했어도 0이다 |
+| 2 | 입력이나 인자가 틀렸거나 지도가 없다 |
+| 3 | 요청의 `deadline`이 지났다. 표준 출력에 아무것도 적지 않는다 |
+
+- `--now 2026-12-24T13:04:01Z`: 시험용 지금 시각. 없으면 실제 UTC다. 준 시각부터도 시간은 흐른다.
+- `--first CALL_ID`: 지난번에 차례가 오지 않은 호출을 먼저 계산한다. 여러 번 쓸 수 있고 순위는 바뀌지 않는다. 다음에 줄 호출은 계약 0.1에서는 `unevaluated`, `--db`에서는 `unevaluated_call_ids`에서 고른다.
+- `--limit`, `--seconds`: `--db`에서만 쓴다. 파일과 표준 입력은 요청의 `max_candidates_per_bucket`과 `deadline`을 따른다.
+
+## 후보 규칙
+
+- 중형, 같은 성별만(`SAME`), 모두 자격 있음, 모두 동승 동의, 모두 같은 그룹, 1+1 또는 2+1. 준비 시각이 아직 오지 않은 일행은 뺀다.
+- 같은 일행이거나 같은 사람이 겹치는 짝, 제외한 짝은 뺀다.
+- 도보, 대기, 우회, 최대 인원은 두 일행의 한도를 모두 지켜야 한다. 우회는 사람마다 `max(0, 함께 갈 때 - 곧장 갈 때)`다.
+- 모든 하차 순서 가운데 최대 우회가 가장 짧은 것을 고르고, 같으면 총시간이 짧은 것을 고른다. 같은 하차지는 한 번만 선다.
+- 승차 지점과 합계 인원마다 최대 우회 → 합산 대기(`승차 시각 - 접수 시각`의 합) → 두 접수 시각 → 정렬한 호출 ID 순으로 상한까지만 남긴다. 넘친 것은 개수만 로그에 적는다.
+- 이동 시간을 모르는 구간은 어림하지 않고 버린다.
+- ID는 내용으로 정한다. 같은 입력이면 다시 계산해도 같다.
+
+### 계약 0.1 (파일, 표준 입력)
+
+- `boarding_window`에는 걷는 시간이 이미 들어 있다. 더하지 않고 늦은 쪽의 `from`이 `pickup_at`, 이른 쪽의 `until`이 끝(포함하지 않음)이다. `pickup_at`이 지금이거나 지났으면 `WINDOW_CLOSED`다.
+- `party_snapshots`에 일행이 없는 호출은 짝을 만들기 전에 뺀다. 결과 어디에도 나오지 않는다.
+- 준비 시각은 `as_of`와, 대기 한도는 지금 시각과 비교한다. `rep_id`는 `participants` 안에 있어야 한다.
+- 후보 상한은 `pickup_point_id`와 `seat_count`로만 센다. 구역이 달라도 지점이 같으면 함께 세고, 같은 짝의 순위까지 같으면 `zone_id` 순이다.
+- 짝마다 `candidates`, `rejected`, `unevaluated` 가운데 하나다. 한 지점이라도 가능했는데 상한에 밀린 짝은 어디에도 없다.
+- `deadline`보다 남은 시간의 20%(길어야 1초) 먼저 멈춘다. 그때까지 보지 못한 짝은 `unevaluated`에 `DEADLINE_EXCEEDED`로 적는다.
+- 모르는 칸이 있거나 시각이 `Z`로 끝나는 초 단위가 아니면 받지 않는다.
+
+`rejected`의 이유는 `ROUTE_VERSION_MISMATCH` `NOT_POOL` `NOT_MEDIUM` `GENDER_RULE` `HEADCOUNT` `DUPLICATE_PARTICIPANT` `REP_MISSING` `NOT_ELIGIBLE`
+`NO_POOL_CONSENT` `MIXED_PARTY` `MAX_SIZE` `NOT_READY` `WAIT_EXPIRED` `EXCLUDED` `SAME_PARTY` `GROUP_MISMATCH` `NO_COMMON_POINT` `WALK_LIMIT`
+`WINDOW_CLOSED` `WAIT_LIMIT` `ROUTE_COST_MISSING` `DETOUR_LIMIT`다. 지점마다 이유가 다르면 가장 많은 조건을 통과한 지점의 것을 적는다.
+
+### DB (`--db`)
+
+- 승차 구간은 `[지금 + 더 오래 걷는 쪽의 도보, 먼저 끝나는 대기 한도)`다. 빠진 호출은 `ineligible`에 이유를 적는다.
+- `--seconds`의 80%를 길찾기에 쓴다. 다 구하지 못했거나 시간이 다 되면 `status: PARTIAL`이다.
+- 다 구하지 못했을 때 가능한 하차 순서가 없고 비용을 모르는 순서가 남아 있으면, 다른 순서가 우회 한도를 넘었어도 판정하지 않은 것으로 본다.
+- 짝은 한 지점이라도 가능했거나 모든 지점을 판정했을 때만 다 본 것이다. 다 본 짝이 하나도 없는 호출이 `unevaluated_call_ids`에 남는다.
+
+## API
+
+모두 승객 토큰이 필요하다. `PATCH`와 `POST`는 `Idempotency-Key`도 필요하다.
+
+| 주소 (`/api/v1/customer`) | 누가 | 주요 오류 |
+|---|---|---|
+| `GET /calls/{call_id}/matching` | 일행 | 403 `NOT_CALL_MEMBER`, 404 `CALL_NOT_FOUND`, 409 `NOT_POOL_CALL` |
+| `PATCH /calls/{call_id}/preferences` | 대표 | 403 `NOT_REPRESENTATIVE`, 409 `VERSION_CONFLICT` `PROPOSAL_IN_PROGRESS` `WAIT_LIMIT_ELAPSED` `MIXED_CONSENT_REQUIRED` `CALL_NOT_SEARCHING` |
+| `GET /dispatch-proposals/{proposal_id}` | 두 일행 | 404 `PROPOSAL_NOT_FOUND` (남의 제안도 같다) |
+| `POST /dispatch-proposals/{proposal_id}/responses` | 대표 | 403 `NOT_REPRESENTATIVE`, 409 `PROPOSAL_EXPIRED` `PROPOSAL_CLOSED` `PROPOSAL_ALREADY_RESPONDED` `VERSION_CONFLICT` |
+| `GET /calls/{call_id}/dispatch` | 일행 | 403 `NOT_CALL_MEMBER`, 404 `CALL_NOT_FOUND` |
+
+- `PATCH`의 `version`은 `state_version`이고, 응답의 `version`은 제안의 `version`이다.
+- 조건을 바꿔도 접수 시각은 그대로다. 새 대기 한도는 이미 기다린 시간보다 길어야 하고, 대기가 이미 끝난 호출은 무엇도 바꿀 수 없다.
+- 칸을 잡은 때부터 대표 응답은 45초, 기사 응답까지 90초다. 대기 한도, 점유, 정차가 먼저 끝나면 그 시각이 마감이다.
+- 제안을 받은 사람(`rep_id`)이 지금도 대표여야 응답할 수 있다. 응답은 그때의 제안 version에만 효력이 있다.
+- 새 키로 같은 결정을 다시 보내면 기존 응답과 제안의 지금 상태를 준다. 다른 결정이면 `PROPOSAL_ALREADY_RESPONDED`다.
+- 조회 한 번은 한 시점의 내용만 읽는다.
+- 진행 중인 제안 없이 대기 한도가 지나면 `matching_status`는 `WAIT_EXPIRED`, `dispatch_status`는 `ENDED`다.
+
+제안을 닫은 이유. API와 이벤트에는 `close_reason`만 나간다.
+
+| `proposals.close_reason` | 상세 사유 (`dispatch_events.reason`) | 언제 | 짝을 제외하나 |
+|---|---|---|---|
+| `REP_REJECTED` | `REP_REJECTED` | 대표가 거절 | 네 |
+| `REP_TIMEOUT` | `REP_TIMEOUT` | 대표가 45초 안에 답하지 않음 | 네 |
+| `CALL_CANCELED` | `CALL_CANCELED` | 호출이 취소됨 | 아니요 |
+| `RECHECK_FAILED` | `DEADLINE_PASSED` | 대기, 점유, 정차가 45초보다 먼저 끝났거나 기사에게 넘기기 전에 전체 마감이 지남 | 아니요 |
+| `RECHECK_FAILED` | `OFFER_INVALID` | 대표가 바뀌는 등 취소 말고 다른 까닭으로 제안이 맞지 않음 | 아니요 |
+| `RECHECK_FAILED` | `HOLD_LOST` | 칸 점유가 사라짐 | 아니요 |
+
+- `close_reason`은 DB 제약(0005)이 받는 다섯 값만 쓴다. 나머지 하나인 `NO_DRIVER`는 매칭이 쓰지 않는다.
+- 상세 사유는 `HOLD_RELEASE_REQUESTED` 줄에 있다. 상세 사유가 `REP_TIMEOUT`이나 `DEADLINE_PASSED`면 응답은 `PROPOSAL_EXPIRED`, 나머지는 `PROPOSAL_CLOSED`다.
+- 닫을 때 이미 마감이 지났으면 호출이 취소됐어도 마감 사유를 적는다.
+
+## B(배차)와 나누는 일
+
+**실제 구현은 아직 없다.** B가 `proposals.Dispatch`의 네 가지를 구현해 앱을 시작할 때 `connect_dispatch(...)`로 알려 줘야 제안이 생긴다.
+연결하지 않으면 제안을 만들거나 응답하거나 닫을 때 503 `DISPATCH_UNAVAILABLE`이 난다. 네 함수는 받은 연결로만 저장하고 커밋하지 않는다.
+
+| 함수 | 매칭이 부르는 때 (같은 트랜잭션) |
+|---|---|
+| `hold` | 제안을 만들 때 |
+| `is_held` | 응답, 만료, 기사 요청 직전. 점유 줄을 잠그고 답한다 |
+| `release` | 거절, 만료, 취소로 제안을 닫을 때. `reason`은 상세 사유다 |
+| `request_driver` | 전원이 동의한 제안을 넘길 때. 첫 기사 요청 회차를 저장한다 |
+
+B의 일꾼은 다음 순서로 부른다. 요금 견적은 부르는 쪽이 준다.
+
+1. `proposals.close_expired(conn)`. 부르지 않으면 앱이 조회하거나 응답할 때만 만료를 처리한다.
+2. 고른 후보로 `proposals.create(...)`. 승차 지점, 호출 version, 견적(유효 시간, 같은 경로, 절감)을 다시 확인하고, 맞지 않으면 `StaleCandidate`를 낸다. 그러면 다시 계산한다.
+3. `proposals.consume_next(conn)`. 넘긴 제안의 ID를 주고, 없으면 `None`이다. 두 대표의 동의, 취소, 마감, 점유를 다시 확인한 뒤 `request_driver`를 부른다.
+
+- 마지막 수락과 `DRIVER_SEARCH_REQUESTED`는 같은 트랜잭션에 한 번 저장된다. `notified_at`이 비어 있으면 아직 넘기지 않은 일이다. 도중에 죽으면 다음 소비자가 다시 받는다.
+- `HOLD_RELEASE_REQUESTED`는 이미 푼 점유의 기록이다. 처리할 일이 아니다.
+- 잠금은 제안 → 두 호출(`call_id` 순) → 두 일행의 구성원(`party_id`, `participant_id` 순) → 점유 → 할 일 순서로 잡는다. 대표와 참여 상태는 구성원을 잠근 뒤에 읽는다. 제안을 새로 만들 때는 잠글 제안이 없어 호출부터 잠근다.
+- 전원이 동의했지만 넘기지 못한 채 마감이 지난 제안은 `consume_next`나 `close_expired`(조회 때도 부른다) 가운데 먼저 잠근 쪽이 닫고, 남은 일도 함께 끝낸다.
+- 기사에게 넘긴 뒤의 마감과 취소는 B가 처리한다. 매칭은 `calls.status`, `trips`, `driver_requests`를 바꾸지 않는다.
+
+테스트에서 실제인 것과 대신한 것
+
+| 실제 | 대신한 것 |
+|---|---|
+| Postgres, HTTP, 인증, 멱등 키, 매칭 SQL과 잠금 | 칸 점유와 기사 요청(`FakeDispatch`), 요금 견적, 길찾기 시간 |
+
+## 확정되지 않아 가정한 것
+
+- **계약 0.1.** 전달받은 칸 이름으로 만들었다. Architect가 PR #53(`736a9e6`)의 실제 `normal`(후보 1개)과 `two_points`(후보 2개)를 돌려 각각 V1 한 건 통과를 확인했다. `rejected`의 이유 이름과 끝난 값 3은 우리가 정했다.
+- 계약 0.1에서 `route_costs`의 출발 이름은 `pickup_point_id`, `stop_id`는 `dropoff_id`와 같다고 본다. 경로 version은 숫자와 문자열을 모두 받는다. `policy_id`는 비교하지 않는다.
+- DB의 참여 자격은 성별이 있고 다른 진행 중 호출(`PROVISIONAL`, `CONFIRMED`, `BOARDED`)에 들어 있지 않은 것으로 본다. 정지나 탈퇴한 회원은 가리지 않는다.
+- API의 칸 이름, 오류 코드, 입력 범위, 이벤트 이름(`proposal.created`, `proposal.updated`, `matching.updated`).
+- 정차 시간은 0으로 본다.
+- `--db`의 후보 수 상한은 20이다.
+- 걷는 시간은 승차 안내와 같이 직선거리 ÷ 1.2m/s다. `call_conditions.zone_id`가 있으면 그 구역만 본다.
+- `offer_parties`의 `detour`와 `wait`는 초로 저장한다.
+- 대표가 거절했거나 답하지 않은 짝은 조건을 바꿔도 다시 제안하지 않는다.

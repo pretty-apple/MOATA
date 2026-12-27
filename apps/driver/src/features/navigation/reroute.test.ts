@@ -194,7 +194,7 @@ test('재탐색을 취소하면 찾는 중 음성을 멈추고, 다른 안내는
   assert.equal(app.state.say, null);
   for (let i = 0; i < 12; i++) await app.act({ type: 'tick' });
   const { say } = app.state;
-  assert.equal(say!.text, '290m 앞에서 좌회전하세요');
+  assert.equal(say!.text, '300m 앞에서 좌회전하세요');
   await app.act({ type: 'stray', on: true });
   await app.act({ type: 'stray', on: false });
   await app.source(true);
@@ -350,7 +350,7 @@ test('찾는 동안에는 이전 경로의 회전 안내를 말하지 않고, �
   await app.off(5, 120);
   assert.deepEqual(app.said, [SEARCHING]);
   await app.go(120);
-  assert.deepEqual(app.said, [SEARCHING, '280m 앞에서 좌회전하세요']);
+  assert.deepEqual(app.said, [SEARCHING, '300m 앞에서 좌회전하세요']);
 });
 
 test('도착한 뒤에는 멀어져도 요청하지 않는다', async (t) => {

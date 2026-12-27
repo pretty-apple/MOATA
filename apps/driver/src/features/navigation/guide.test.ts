@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  advanceLeg, carAt, hasArrived, instructionText, moveGuide, nextManeuver, pointAt, snapToRoute, startGuide, toPosition,
+  advanceLeg, announceText, carAt, createSpeaker, hasArrived, instructionText, moveGuide, nextManeuver, pointAt, snapToRoute, spokenText, startGuide, toPosition,
   type Maneuver, type Position, type Route,
 } from './guide.ts';
 import { overviewCamera } from './map-props.ts';
@@ -140,40 +140,189 @@ test('안내 문구', () => {
 
 const turning = route([[0, 0], [600, 0], [600, -300]], [maneuver(600), arrive(900)]);
 
-function announcements(...left: number[]) {
-  let guide = { ...startGuide(), along: 600 - left[0] };
-  return left.map((meters) => {
-    const moved = moveGuide(guide, turning, here(600 - meters, 0, { heading: 90 }));
+const said = (on: Route, start: number, points: number[], legIndex = 0) => {
+  let guide = { ...startGuide(), along: start, legIndex };
+  return points.map((along) => {
+    const moved = moveGuide(guide, on, { ...pointAt(on, along), accuracy: 5, time: 0 });
     guide = moved.guide;
     return moved.announce;
   });
-}
+};
+const announcements = (...left: number[]) => said(turning, 600 - left[0], left.map((meters) => 600 - meters));
 
 test('같은 안내를 반복하지 않는다', () => {
   assert.deepEqual(announcements(320, 290, 310, 250, 90, 80),
-    [null, '290m 앞에서 우회전하세요', null, null, '90m 앞에서 우회전하세요', null]);
+    [null, '300m 앞에서 우회전하세요', null, null, '90m 앞에서 우회전하세요', null]);
   assert.deepEqual(announcements(90, 80), ['90m 앞에서 우회전하세요', null]);
+});
+
+test('300m, 100m, 30m에서 한 번씩만 말하고 GPS가 흔들려도 반복하지 않는다', () => {
+  assert.deepEqual(announcements(310, 295, 308, 290), [null, '300m 앞에서 우회전하세요', null, null]);
+  assert.deepEqual(announcements(110, 98, 104, 96), [null, '100m 앞에서 우회전하세요', null, null]);
+  assert.deepEqual(announcements(34, 28, 33, 27), ['30m 앞에서 우회전하세요', '우회전하세요', null, null]);
+});
+
+test('여러 시점을 건너뛰면 가장 가까운 안내만 하고 지나친 안내는 나중에도 하지 않는다', () => {
+  assert.deepEqual(announcements(350, 20, 28, 45, 15), [null, '우회전하세요', null, null, null]);
+});
+
+test('150m 안에서 시작하면 300m용 안내를 건너뛰고 100m부터 말한다', () => {
+  assert.deepEqual(announcements(148, 120, 99, 140), [null, null, '100m 앞에서 우회전하세요', null]);
+  assert.deepEqual(announcements(160, 140, 99), ['200m 앞에서 우회전하세요', null, '100m 앞에서 우회전하세요']);
+});
+
+function speaker() {
+  const log: string[] = [];
+  const ends: (() => void)[] = [];
+  const say = createSpeaker({ speak: (text, onEnd) => { log.push(text); ends.push(onEnd); }, stop: () => log.push('멈춤') });
+  return { log, ends, say };
+}
+
+test('하던 말을 끝내고 가장 최근 안내만 이어서 말한다', () => {
+  const { log, ends, say } = speaker();
+  say('가', 0);
+  say('나', 1000);
+  say('다', 1500);
+  assert.deepEqual(log, ['멈춤', '가']);
+  ends[0]();
+  assert.deepEqual(log, ['멈춤', '가', '멈춤', '다']);
+  ends[1]();
+  assert.equal(log.length, 4);
+});
+
+test('안내가 취소되면 바로 멈추고, 기다리던 말도 하지 않는다', () => {
+  const { log, ends, say } = speaker();
+  say('가', 0);
+  say('나', 1000);
+  say(null, 1200);
+  ends[0]();
+  assert.deepEqual(log, ['멈춤', '가', '멈춤']);
+  say('다', 2000);
+  say('라', 2100);
+  ends[0]();
+  assert.deepEqual(log, ['멈춤', '가', '멈춤', '멈춤', '다']);
+  ends[1]();
+  assert.equal(log.at(-1), '라');
+});
+
+test('급한 안내는 하던 말을 멈추고 바로 말한다', () => {
+  const { log, ends, say } = speaker();
+  say('가', 0);
+  say('나', 500);
+  say('다시 찾기', 1000, true);
+  assert.deepEqual(log, ['멈춤', '가', '멈춤', '다시 찾기']);
+  ends[0]();
+  ends[1]();
+  assert.equal(log.length, 4);
+});
+
+test('끝났다는 신호가 오지 않아도 10초 뒤의 안내는 말한다', () => {
+  const { log, say } = speaker();
+  say('가', 0);
+  say('나', 9_000);
+  say('다', 10_000);
+  assert.deepEqual(log, ['멈춤', '가', '멈춤', '다']);
+});
+
+test('도로 이름을 넣어 말하고, 이름이 없으면 넣지 않는다', () => {
+  const text = (more: Partial<Maneuver>, left: number) => announceText(maneuver(0, more), left);
+  assert.equal(text({ name: '올림픽로' }, 300), '300m 앞에서 올림픽로 방면으로 우회전하세요');
+  assert.equal(text({ name: '올림픽로', modifier: 'uturn' }, 300), '300m 앞에서 올림픽로 방면으로 유턴하세요');
+  assert.equal(text({ name: '올림픽로', type: 'fork', modifier: 'left' }, 300), '300m 앞에서 올림픽로 방면 왼쪽 길로 가세요');
+  assert.equal(text({}, 300), '300m 앞에서 우회전하세요');
+  assert.equal(text({ name: '올림픽로' }, 30), '우회전하세요');
+  assert.equal(instructionText(maneuver(0, { name: '올림픽로' }), 300), '300m 앞에서 우회전하세요');
+});
+
+test('음성 거리는 100m 단위, 100m 이하는 10m 단위다', () => {
+  const text = (left: number) => spokenText(announceText(maneuver(0), left));
+  assert.equal(text(290), '300미터 앞에서 우회전하세요');
+  assert.equal(text(240), '200미터 앞에서 우회전하세요');
+  assert.equal(text(101), '100미터 앞에서 우회전하세요');
+  assert.equal(text(96), '100미터 앞에서 우회전하세요');
+  assert.equal(text(94), '90미터 앞에서 우회전하세요');
+  assert.equal(instructionText(maneuver(0), 290), '290m 앞에서 우회전하세요');
+});
+
+const zigzag = (gap: number, ...rest: Maneuver[]) => route([[0, 0], [600, 0], [600, -gap], [1600, -gap]],
+  [maneuver(600, { name: '올림픽로' }), maneuver(600 + gap, { modifier: 'left', name: '송파대로' }), ...rest, arrive(1600 + gap)]);
+
+test('100m 안의 두 회전은 묶어 말하고, 두 번째는 30m 앞에서 한 번 더 말한다', () => {
+  assert.deepEqual(said(zigzag(80), 250, [250, 305, 503, 575, 602, 640, 655, 670]), [
+    null, '300m 앞에서 우회전한 뒤 바로 좌회전하세요', '100m 앞에서 우회전한 뒤 바로 좌회전하세요', '우회전하세요',
+    null, null, '좌회전하세요', null,
+  ]);
+  assert.deepEqual(said(zigzag(100), 250, [305]), ['300m 앞에서 우회전한 뒤 바로 좌회전하세요']);
+  assert.deepEqual(said(zigzag(101), 250, [305, 605]), ['300m 앞에서 올림픽로 방면으로 우회전하세요', '100m 앞에서 송파대로 방면으로 좌회전하세요']);
+  assert.deepEqual(said(zigzag(25), 560, [575, 602, 610]), ['우회전하세요', '좌회전하세요', null]);
+});
+
+test('묶을 때 갈림길과 유턴도 자연스럽게 잇는다', () => {
+  const text = (one: Partial<Maneuver>, two: Partial<Maneuver>) => announceText(maneuver(0, one), 300, maneuver(50, two));
+  assert.equal(text({ type: 'fork', modifier: 'left' }, { modifier: 'left' }), '300m 앞에서 왼쪽 길로 간 뒤 바로 좌회전하세요');
+  assert.equal(text({ modifier: 'uturn' }, { type: 'fork' }), '300m 앞에서 유턴한 뒤 바로 오른쪽 길로 가세요');
+  assert.equal(instructionText(maneuver(0), 290, maneuver(50, { modifier: 'left' })), '290m 앞에서 우회전한 뒤 바로 좌회전하세요');
+});
+
+test('세 번째 회전은 묶지 않고 30m 앞에서 한 번만 말한다', () => {
+  const three = route([[0, 0], [600, 0], [600, -80], [680, -80], [680, -1000]],
+    [maneuver(600), maneuver(680, { modifier: 'left' }), maneuver(760), arrive(1680)]);
+  assert.deepEqual(said(three, 250, [305, 503, 575, 655, 690, 735, 745]), [
+    '300m 앞에서 우회전한 뒤 바로 좌회전하세요', '100m 앞에서 우회전한 뒤 바로 좌회전하세요', '우회전하세요', '좌회전하세요', null, '우회전하세요', null,
+  ]);
+  assert.deepEqual([500, 640, 700].map((along) => nextManeuver(three.maneuvers, along, 0)!.then?.along_meters), [680, undefined, undefined]);
+});
+
+test('첫 회전 앞뒤로 흔들리거나 건너뛰어도 안내를 반복하지 않는다', () => {
+  assert.deepEqual(said(zigzag(80), 480, [503, 590, 603, 596, 604, 595, 652, 646, 655]), [
+    '100m 앞에서 우회전한 뒤 바로 좌회전하세요', '우회전하세요', null, null, null, null, '좌회전하세요', null, null,
+  ]);
+  assert.deepEqual(said(zigzag(80), 410, [605, 595, 655, 648]), [null, null, '좌회전하세요', null]);
+  assert.deepEqual(said(zigzag(80), 410, [655, 640, 660]), ['좌회전하세요', null, null]);
+});
+
+test('하차 확인 전에는 다음 구간의 회전을 묶지 않는다', () => {
+  const legs = route([[0, 0], [600, 0], [600, -300]], [maneuver(500), arrive(550), maneuver(560, { modifier: 'left' }), arrive(900)]);
+  assert.deepEqual(said(legs, 150, [205, 403]), ['300m 앞에서 우회전하세요', '100m 앞에서 우회전하세요']);
+  assert.equal(nextManeuver(legs.maneuvers, 205, 0)!.then, null);
+});
+
+test('다음 안내까지 2km 이상이면 직진 안내를 한 번만 한다', () => {
+  const long = (gap: number) => route([[0, 0], [600, 0], [600, -gap - 500]], [maneuver(600), maneuver(600 + gap), arrive(1100 + gap)]);
+  assert.deepEqual(said(long(2310), 560, [575, 605, 597, 606, 700, ...Array.from({ length: 9 }, (_, i) => 900 + i * 200), 2605, 2615]),
+    ['우회전하세요', '약 2.3km 계속 직진하세요', ...Array(12).fill(null), null, '300m 앞에서 우회전하세요']);
+  assert.deepEqual(said(long(1900), 560, [575, 601]), ['우회전하세요', null]);
+  const start = route([[0, 0], [2300, 0]], [arrive(2300)]);
+  assert.deepEqual(said(start, 0, [5, 10]), ['약 2.3km 계속 직진하세요', null]);
+  assert.equal(spokenText('약 2.3km 계속 직진하세요'), '약 2.3킬로미터 계속 직진하세요');
+});
+
+test('경로에서 벗어나 있으면 안내를 말하지 않는다', () => {
+  const start = route([[0, 0], [2300, 0]], [arrive(2300)]);
+  assert.equal(moveGuide(startGuide(), start, here(0, 60)).announce, null);
+  assert.equal(moveGuide({ ...startGuide(), along: 350 }, turning, here(350, 60)).announce, null);
 });
 
 test('도착은 한 번만 알린다', () => {
   let guide = { ...startGuide(), along: 940 };
-  const said = [960, 969, 971, 980, 1000].map((east) => {
-    const moved = moveGuide(guide, straight, here(east, 0));
+  const heard = [960, 969, 971, 980, 1000].map((east) => {
+    const moved = moveGuide(guide, straight, here(east, 0), { p1000: '잠실새내역' });
     guide = moved.guide;
     return moved.announce;
   });
-  assert.deepEqual(said, [null, null, '목적지에 도착했습니다', null, null]);
+  assert.deepEqual(heard, [null, null, '잠실새내역에 도착했습니다', null, null]);
+  assert.equal(moveGuide({ ...startGuide(), along: 960 }, straight, here(980, 0), { stop_9: '석촌역' }).announce, '목적지에 도착했습니다');
 });
 
 test('도착한 뒤에는 남은 회전을 안내하지 않고 도착만 한 번 알린다', () => {
   const on = route([[0, 0], [985, 0], [985, -15]], [maneuver(985), arrive(1000)]);
   let guide = { ...startGuide(), along: 940 };
-  const said = [here(960, 0), here(971, 0), here(980, 0), here(985, -5), here(985, -15)].map((position) => {
+  const heard = [here(960, 0), here(971, 0), here(980, 0), here(985, -5), here(985, -15)].map((position) => {
     const moved = moveGuide(guide, on, position);
     guide = moved.guide;
     return moved.announce;
   });
-  assert.deepEqual(said, ['30m 앞에서 우회전하세요', '목적지에 도착했습니다', null, null, null]);
+  assert.deepEqual(heard, ['우회전하세요', '목적지에 도착했습니다', null, null, null]);
   assert.deepEqual([969, 970, 999].map((along) => nextManeuver(on.maneuvers, along, 0)!.maneuver.type), ['turn', 'arrive', 'arrive']);
 });
 

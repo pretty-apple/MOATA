@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "team-notion": {
+      "command": "node",
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/tools/notion-mcp/server.mjs"],
+      "env": {
+        "TEAM_NOTION_TOKEN": "${TEAM_NOTION_TOKEN:-}",
+        "TEAM_NOTION_MEMBER": "${TEAM_NOTION_MEMBER:-}",
+        "TEAM_NOTION_HUB_PAGE_ID": "${TEAM_NOTION_HUB_PAGE_ID:-}"
+      }
+    }
+  }
+}

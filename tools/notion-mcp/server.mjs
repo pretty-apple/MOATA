@@ -37115,14 +37115,20 @@ var Hub = class {
    * 새것은 목록 끝에 붙으므로 두 명이 동시에 만들어도 같은 것을 고른다. 늦은 쪽은 방금 만든 빈 것을 치운다.
    */
   async claim(parentId, type, title, kind, body) {
-    const first = async () => {
+    const list = async () => {
       const { items } = await this.client.collect((start_cursor) => this.client.get(`/v1/blocks/${parentId}/children`, { start_cursor, page_size: 100 }), Infinity);
-      return items.find((block) => block.type === type && block[type].title === title)?.id;
+      return items.filter((block) => block.type === type && block[type].title === title).map((block) => block.id);
     };
-    const existing = await first();
+    const [existing] = await list();
     if (existing) return { id: existing, isMine: false };
     const { id } = await this.client.post(`/v1/${kind}`, body);
-    const winner = await first() ?? id;
+    let ids = await list();
+    for (let attempt = 1; !ids.includes(id) && attempt <= 5; attempt++) {
+      await this.client.wait(attempt * 1e3);
+      ids = await list();
+    }
+    if (!ids.includes(id)) throw new Error(`"${title}"\uC744(\uB97C) \uB9CC\uB4E4\uC5C8\uC9C0\uB9CC \uB178\uC158 \uBAA9\uB85D\uC5D0 \uC544\uC9C1 \uB098\uD0C0\uB098\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. \uC7A0\uC2DC \uB4A4 notion-setup-team-space\uB97C \uB2E4\uC2DC \uC2E4\uD589\uD558\uBA74 \uC774\uC5B4\uC11C \uC900\uBE44\uD569\uB2C8\uB2E4.`);
+    const winner = ids[0];
     if (winner !== id) await this.client.patch(`/v1/${kind}/${id}`, { in_trash: true });
     return { id: winner, isMine: winner === id };
   }
@@ -38145,18 +38151,30 @@ function createServer(config2, wait) {
       if (command === "update_content") edit = ["update_content", { content_updates: need(input2.content_updates, "content_updates"), allow_deleting_content: input2.allow_deleting_content }];
       if (command === "insert_content") edit = ["insert_content", { content: need(input2.content, "content"), position: input2.position ?? { type: "end" } }];
       if (command === "replace_content") edit = ["replace_content", { new_str: need(input2.content, "content"), allow_deleting_content: input2.allow_deleting_content }];
-      if (command === "move_content") {
+      const plan = async () => {
         const { markdown } = await pages.readMarkdown(pageId);
-        edit = ["update_content", { content_updates: planMove(markdown, need(input2.content, "content"), need(input2.position, "position")), allow_deleting_content: false }];
-      }
+        const update = planMove(markdown, need(input2.content, "content"), need(input2.position, "position"));
+        edit = ["update_content", { content_updates: [update], allow_deleting_content: false }];
+        return { ...update, isAtEnd: markdown.trimEnd().endsWith(update.old_str) };
+      };
+      if (command === "move_content") await plan();
       const saved = await history.save(pageId, command);
+      const move = command === "move_content" ? await plan() : void 0;
       const result = edit ? await pages.editMarkdown(pageId, ...edit) : void 0;
+      const isMixed = move?.isAtEnd && !result.markdown.trimEnd().endsWith(move.new_str.trimEnd());
       if (hasPageBody)
         await pages.update(pageId, pageBody).catch((error62) => {
           if (!edit) throw error62;
           throw new Error(`\uBCF8\uBB38\uC740 \uC774\uBBF8 \uACE0\uCCE4\uC9C0\uB9CC \uC18D\uC131, \uC544\uC774\uCF58, \uCEE4\uBC84, \uC7A0\uAE08\uC740 \uBC14\uAFB8\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uBCF8\uBB38 \uC218\uC815\uC744 \uB2E4\uC2DC \uC2E4\uD589\uD558\uBA74 \uC911\uBCF5\uB418\uB2C8 update_properties\uB9CC \uB2E4\uC2DC \uD558\uC138\uC694. \uACE0\uCE58\uAE30 \uC804 version_id: ${saved.version_id ?? "\uC5C6\uC74C"}. ${error62.message}`);
         });
-      return { status: "\uACE0\uCCE4\uC2B5\uB2C8\uB2E4.", page_id: pageId, version_id: saved.version_id, warning: saved.warning, warnings: result?.warnings };
+      return {
+        status: "\uACE0\uCCE4\uC2B5\uB2C8\uB2E4.",
+        page_id: pageId,
+        version_id: saved.version_id,
+        warning: saved.warning,
+        warnings: result?.warnings,
+        ...isMixed ? { check_needed: "\uC62E\uAE30\uB294 \uC21C\uAC04 \uB2E4\uB978 \uC0AC\uB78C\uC774 \uD398\uC774\uC9C0 \uB05D\uC744 \uACE0\uCE5C \uAC83 \uAC19\uC2B5\uB2C8\uB2E4. \uADF8 \uB0B4\uC6A9\uC774 \uB2E4\uB978 \uC904\uC5D0 \uBD99\uC5C8\uC744 \uC218 \uC788\uC73C\uB2C8 \uD398\uC774\uC9C0\uB97C \uB2E4\uC2DC \uC77D\uC5B4 \uD655\uC778\uD558\uC138\uC694." } : {}
+      };
     }
   );
   tool(
@@ -38562,7 +38580,10 @@ ${markdown.slice(partEnd)}`.split("\n").filter((line) => line.trim());
 ${part}` : `${part}
 
 ${anchor2}`;
-  return [partAt < anchorAt ? { old_str: markdown.slice(partAt, anchorAt + anchor2.length), new_str: markdown.slice(partEnd, anchorAt).replace(/^\n+/, "") + moved } : { old_str: markdown.slice(anchorAt, partEnd), new_str: moved + markdown.slice(anchorAt + anchor2.length, partAt).replace(/\n+$/, "") }];
+  const start = Math.min(partAt, anchorAt), end = Math.max(partEnd, anchorAt + anchor2.length);
+  const between = partAt < anchorAt ? markdown.slice(partEnd, anchorAt).replace(/^\n+/, "") + moved : moved + markdown.slice(anchorAt + anchor2.length, partAt).replace(/\n+$/, "");
+  const before = markdown.slice(0, start).match(/[^\n]+\n+$/)?.[0] ?? "", after = markdown.slice(end).match(/^\n+[^\n]+/)?.[0] ?? "";
+  return { old_str: before + markdown.slice(start, end) + after, new_str: before + between + after };
 }
 async function collectBlocks(client, rootId, limit = 300) {
   const items = [];

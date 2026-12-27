@@ -87,14 +87,25 @@ describe("페이지", () => {
     for (const [content, position, expected] of [
       ["# C", { type: "start" }, "# C\n\n# A\n\n# B"], ["# C", { type: "after_content", anchor: "# A" }, "# A\n\n# C\n\n# B"], ["# A", { type: "before_content", anchor: "# C" }, "# B\n\n# A\n\n# C"],
     ] as const) {
-      const [{ old_str, new_str }, ...others] = planMove(notion.markdown.get(page.id)!, content, position);
-      assert.equal(others.length, 0);
+      const { old_str, new_str } = planMove(notion.markdown.get(page.id)!, content, position);
       assert.equal(notion.markdown.get(page.id)!.replace(old_str, new_str), expected);
     }
-    const [update] = planMove("# A\n\n# B", "# A", { type: "end" });
-    notion.markdown.set(page.id, "# A\n\n# B 고침");
-    await assert.rejects(call("notion-update-page", { page: page.id, command: "update_content", content_updates: [{ ...update, old_str: `${update.old_str}\n` }] }));
-    assert.equal(notion.markdown.get(page.id), "# A\n\n# B 고침");
+    // 기준 줄 끝에 글자가 덧붙어도, 앞에 글자가 붙어도 일치하지 않는다
+    const down = planMove("# Z\n\n# A\n\n# B\n\n# C", "# A", { type: "after_content", anchor: "# B" });
+    for (const edited of ["# Z\n\n# A\n\n# B 고침\n\n# C", "# Z\n\n고침 # A\n\n# B\n\n# C"]) {
+      notion.markdown.set(page.id, edited);
+      await assert.rejects(call("notion-update-page", { page: page.id, command: "update_content", content_updates: [down] }));
+      assert.equal(notion.markdown.get(page.id), edited);
+    }
+  });
+  test("옮기는 순간 페이지 끝이 바뀌면 확인하라고 알린다", async () => {
+    const page = notion.addPage("순서", "# A\n\n# B");
+    const move = () => call("notion-update-page", { page: page.id, command: "move_content", content: "# A", position: { type: "end" } });
+    notion.beforeEdit = () => notion.markdown.set(page.id, "# A\n\n# B 고침");
+    assert.match((await move()).check_needed, /다시 읽어/);
+    notion.beforeEdit = undefined;
+    notion.markdown.set(page.id, "# A\n\n# B");
+    assert.equal((await move()).check_needed, undefined);
   });
   test("본문만 고쳐지고 속성이 실패하면 그 사실과 되돌릴 버전을 알려준다", async () => {
     await setUp();
@@ -274,6 +285,21 @@ describe("버전 기록", () => {
     assert.equal((await call("notion-check-access")).ok, false);
     assert.deepEqual((await setUp()).created, ["달력 보기"]);
     assert.equal(notion.views.size, 1);
+  });
+  test("만든 것이 목록에 늦게 나타나면 기다리고, 끝내 안 나타나면 다시 실행해 이어간다", async () => {
+    notion.hiddenListings = 2;
+    await setUp();
+    assert.deepEqual(waits, [1000, 2000]);
+    for (const each of [...notion.pages.values()].filter((page) => page.parent.page_id === home.id)) each.in_trash = true;
+    for (const each of [...notion.databases.values(), ...notion.sources.values()]) each.in_trash = true;
+    const teammate = await connect();
+    const again = () => call("notion-setup-team-space", { parent_page: home.id }, teammate);
+    notion.hiddenListings = 100;
+    await assert.rejects(again(), /다시 실행하면 이어서/);
+    notion.hiddenListings = 0;
+    await again();
+    assert.equal([...notion.databases.values()].filter((each) => !each.in_trash).length, 3);
+    assert.equal([...notion.pages.values()].filter((page) => page.parent.page_id === home.id && !page.in_trash).length, 1);
   });
   test("지금 내용을 완전히 저장할 수 없으면 되돌리지 않고, 되찾을 수 없는 속성은 덮어쓰지 않는다", async () => {
     await setUp();

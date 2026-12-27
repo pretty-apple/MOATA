@@ -109,14 +109,21 @@ export class Hub {
    * 새것은 목록 끝에 붙으므로 두 명이 동시에 만들어도 같은 것을 고른다. 늦은 쪽은 방금 만든 빈 것을 치운다.
    */
   private async claim(parentId: string, type: "child_page" | "child_database", title: string, kind: "pages" | "databases", body: Json): Promise<{ id: string; isMine: boolean }> {
-    const first = async () => {
+    const list = async (): Promise<string[]> => {
       const { items } = await this.client.collect((start_cursor) => this.client.get(`/v1/blocks/${parentId}/children`, { start_cursor, page_size: 100 }), Infinity);
-      return items.find((block) => block.type === type && block[type].title === title)?.id as string | undefined;
+      return items.filter((block) => block.type === type && block[type].title === title).map((block) => block.id);
     };
-    const existing = await first();
+    const [existing] = await list();
     if (existing) return { id: existing, isMine: false };
     const { id } = await this.client.post(`/v1/${kind}`, body);
-    const winner = (await first()) ?? id;
+    // 목록 반영이 늦을 수 있어, 방금 만든 것이 보일 때까지 기다린 뒤에 고른다
+    let ids = await list();
+    for (let attempt = 1; !ids.includes(id) && attempt <= 5; attempt++) {
+      await this.client.wait(attempt * 1000);
+      ids = await list();
+    }
+    if (!ids.includes(id)) throw new Error(`"${title}"을(를) 만들었지만 노션 목록에 아직 나타나지 않습니다. 잠시 뒤 notion-setup-team-space를 다시 실행하면 이어서 준비합니다.`);
+    const winner = ids[0];
     if (winner !== id) await this.client.patch(`/v1/${kind}/${id}`, { in_trash: true });
     return { id: winner, isMine: winner === id };
   }

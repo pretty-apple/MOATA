@@ -217,18 +217,25 @@ export function createServer(config: Config, wait?: (ms: number) => Promise<unkn
       if (command === "update_content") edit = ["update_content", { content_updates: need(input.content_updates, "content_updates"), allow_deleting_content: input.allow_deleting_content }];
       if (command === "insert_content") edit = ["insert_content", { content: need(input.content, "content"), position: input.position ?? { type: "end" } }];
       if (command === "replace_content") edit = ["replace_content", { new_str: need(input.content, "content"), allow_deleting_content: input.allow_deleting_content }];
-      if (command === "move_content") {
+      const plan = async () => {
         const { markdown } = await pages.readMarkdown(pageId);
-        edit = ["update_content", { content_updates: planMove(markdown, need(input.content, "content"), need(input.position, "position")), allow_deleting_content: false }];
-      }
+        const update = planMove(markdown, need(input.content, "content"), need(input.position, "position"));
+        edit = ["update_content", { content_updates: [update], allow_deleting_content: false }];
+        return { ...update, isAtEnd: markdown.trimEnd().endsWith(update.old_str) };
+      };
+      if (command === "move_content") await plan(); // 옮길 수 없으면 저장하기 전에 알린다
       const saved = await history.save(pageId, command);
+      const move = command === "move_content" ? await plan() : undefined; // 저장하는 동안 바뀐 내용을 반영한다
       const result = edit ? await pages.editMarkdown(pageId, ...edit) : undefined;
+      const isMixed = move?.isAtEnd && !result.markdown.trimEnd().endsWith(move.new_str.trimEnd());
       if (hasPageBody)
         await pages.update(pageId, pageBody).catch((error: Error) => {
           if (!edit) throw error;
           throw new Error(`본문은 이미 고쳤지만 속성, 아이콘, 커버, 잠금은 바꾸지 못했습니다. 본문 수정을 다시 실행하면 중복되니 update_properties만 다시 하세요. 고치기 전 version_id: ${saved.version_id ?? "없음"}. ${error.message}`);
         });
-      return { status: "고쳤습니다.", page_id: pageId, version_id: saved.version_id, warning: saved.warning, warnings: result?.warnings };
+      return { status: "고쳤습니다.", page_id: pageId, version_id: saved.version_id, warning: saved.warning, warnings: result?.warnings,
+        ...(isMixed ? { check_needed: "옮기는 순간 다른 사람이 페이지 끝을 고친 것 같습니다. 그 내용이 다른 줄에 붙었을 수 있으니 페이지를 다시 읽어 확인하세요." } : {}),
+      };
     });
 
   tool("notion-move-pages", "페이지를 다른 페이지나 데이터베이스 아래로 옮긴다.",
@@ -473,8 +480,9 @@ export function createServer(config: Config, wait?: (ms: number) => Promise<unkn
   return server;
 }
 
-/** 옮길 부분부터 기준 위치까지를 한 번에 바꾼다. 그 사이 누가 고쳤으면 전체가 실패해, 지워지기만 하는 일이 없다. */
-export function planMove(markdown: string, content: string, target: { type: string; anchor?: string }): Json[] {
+/** 옮길 부분부터 기준 위치까지를 한 번에 바꾼다. 그 사이 누가 고쳤으면 전체가 실패해, 지워지기만 하는 일이 없다.
+ * 앞뒤 이웃 줄도 함께 찾아, 양 끝 줄에 글자가 덧붙은 경우도 실패하게 한다. */
+export function planMove(markdown: string, content: string, target: { type: string; anchor?: string }): { old_str: string; new_str: string } {
   const part = content.trim();
   if (countMatches(markdown, part) !== 1) throw new Error("옮길 부분이 페이지에 정확히 한 번 있어야 합니다. notion-fetch의 markdown에서 그대로 복사하세요.");
   if (/<(page|database|folder)\b/.test(part)) throw new Error("하위 페이지나 데이터베이스가 있는 부분은 지워질 위험이 있어 옮기지 않습니다. 노션에서 직접 끌어 옮기세요.");
@@ -485,9 +493,12 @@ export function planMove(markdown: string, content: string, target: { type: stri
   if (!anchor || countMatches(markdown, anchor) !== 1 || (anchorAt < partEnd && partAt < anchorAt + anchor.length))
     throw new Error("기준 위치가 한 곳으로 정해지지 않습니다. after_content나 before_content로 한 번만 나오는 문장을 anchor에 넣으세요.");
   const moved = target.type === "end" || target.type === "after_content" ? `${anchor}\n\n${part}` : `${part}\n\n${anchor}`;
-  return [partAt < anchorAt
-    ? { old_str: markdown.slice(partAt, anchorAt + anchor.length), new_str: markdown.slice(partEnd, anchorAt).replace(/^\n+/, "") + moved }
-    : { old_str: markdown.slice(anchorAt, partEnd), new_str: moved + markdown.slice(anchorAt + anchor.length, partAt).replace(/\n+$/, "") }];
+  const start = Math.min(partAt, anchorAt), end = Math.max(partEnd, anchorAt + anchor.length);
+  const between = partAt < anchorAt
+    ? markdown.slice(partEnd, anchorAt).replace(/^\n+/, "") + moved
+    : moved + markdown.slice(anchorAt + anchor.length, partAt).replace(/\n+$/, "");
+  const before = markdown.slice(0, start).match(/[^\n]+\n+$/)?.[0] ?? "", after = markdown.slice(end).match(/^\n+[^\n]+/)?.[0] ?? "";
+  return { old_str: before + markdown.slice(start, end) + after, new_str: before + between + after };
 }
 
 async function collectBlocks(client: NotionClient, rootId: string, limit = 300): Promise<{ items: Json[]; isTruncated: boolean }> {

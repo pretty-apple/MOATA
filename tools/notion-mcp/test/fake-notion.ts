@@ -50,6 +50,8 @@ export class FakeNotion {
   unknownBlocks: string[] = [];
   views = new Map<string, Json>();
   searchPageSize = 1000;
+  hiddenListings = 0; // 새로 만든 것이 하위 목록에 늦게 나타나는 횟수
+  beforeEdit?: () => void; // 읽기와 고치기 사이에 다른 사람이 고친 상황
   baseUrl = "";
   private clock = Date.parse("2026-12-28T00:00:00Z");
   private readonly validate = loadValidator();
@@ -167,6 +169,7 @@ export class FakeNotion {
       case "GET pages/markdown": return page && { object: "page_markdown", id, markdown: this.markdown.get(id), truncated: false, unknown_block_ids: this.unknownBlocks };
       case "PATCH pages/markdown": {
         if (!page) return undefined;
+        this.beforeEdit?.();
         let markdown = this.markdown.get(id)!;
         const warnings: Json[] = [];
         const before = markdown;
@@ -188,7 +191,7 @@ export class FakeNotion {
         return { object: "page_markdown", id, markdown, truncated: false, unknown_block_ids: [], ...(warnings.length ? { warnings } : {}) };
       }
       case "GET blocks": return [...this.children.values()].flat().find((block) => block.id === id);
-      case "GET blocks/children": return list((this.children.get(id) ?? []).filter((block) => !(this.pages.get(block.id) ?? this.databases.get(block.id))?.in_trash).map((block) => ({ has_children: false, ...block, [block.type]: { ...block[block.type], rich_text: text(block[block.type]?.rich_text) } })));
+      case "GET blocks/children": return list((this.children.get(id) ?? []).filter((block) => !(block.type.startsWith("child_") && this.hiddenListings-- > 0) && !(this.pages.get(block.id) ?? this.databases.get(block.id))?.in_trash).map((block) => ({ has_children: false, ...block, [block.type]: { ...block[block.type], rich_text: text(block[block.type]?.rich_text) } })));
       case "PATCH blocks/children": {
         const added = body.children.map(stored);
         this.children.get(id)?.push(...added);

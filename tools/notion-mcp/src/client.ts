@@ -45,7 +45,7 @@ export class NotionClient {
   private active = 0;
   private waiting: (() => void)[] = [];
 
-  constructor(readonly config: Config, private readonly wait: (ms: number) => Promise<unknown> = sleep) {}
+  constructor(readonly config: Config, readonly wait: (ms: number) => Promise<unknown> = sleep) {}
 
   get = (path: string, query?: Json) => this.request("GET", path, { query });
   post = (path: string, body: Json = {}, query?: Json) => this.request("POST", path, { body, query });

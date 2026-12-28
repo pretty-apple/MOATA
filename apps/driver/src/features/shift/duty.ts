@@ -17,7 +17,8 @@ export type Me = {
   shift: { shift_id: string; vehicle_id: string; duty_status: DutyStatus; online_at: string } | null;
 };
 /** 배정 요청과 운행의 내용은 배차 화면이 읽는다. 근무는 있는지만 본다. */
-export type Current = { server_time: string; duty_status: DutyStatus; state_version: number | null; pending_request: object | null; trip: object | null };
+/** `shift_id`는 서버가 줄 때만 있다. */
+export type Current = { shift_id?: string | null; server_time: string; duty_status: DutyStatus; state_version: number | null; pending_request: object | null; trip: object | null };
 type DutyState = { me: Me | null; current: Current | null; error: string; locationProblem: string };
 export type Duty = ReturnType<typeof createDuty>;
 
@@ -32,6 +33,8 @@ export function blockReason({ account_status, approval_status, vehicle }: Me): s
   if (account_status !== 'ACTIVE' || approval_status !== 'APPROVED') return '심사를 통과한 뒤에 영업을 시작할 수 있어요.';
   return vehicle ? '' : '등록된 차량이 없어요. 차량을 먼저 등록해 주세요.';
 }
+
+const unstable = () => new ApiError(0, 'UNSTABLE', '영업 상태를 확인하지 못했어요. 잠시 후 다시 확인할게요.');
 
 /** 기사의 근무. 이벤트는 다시 조회할 계기로만 쓴다. */
 export function createDuty(request: Api['request']) {
@@ -52,10 +55,15 @@ export function createDuty(request: Api['request']) {
       const before = store.get().me?.shift;
       if (before && before.shift_id !== me.shift?.shift_id && isCurrent()) store.set({ me, current: null });
       const current = await get<Current>('/driver/dispatch/current');
+      if (me.shift && current.duty_status !== 'OFFLINE' && current.shift_id !== undefined && current.shift_id !== me.shift.shift_id) {
+        if (isCurrent()) store.set({ current: null }); // 다른 근무의 순번을 내 근무에 섞지 않는다
+        if (!left) throw unstable();
+        continue;
+      }
       const isBehind = !!me.shift && (current.state_version ?? 0) < sequence.latest('SHIFT', me.shift.shift_id);
       if (!!me.shift === (current.duty_status !== 'OFFLINE') && !isBehind) return { me, current };
       if (current.duty_status === 'OFFLINE' && isCurrent()) store.set({ me: { ...me, shift: null }, current }); // 뒤에 읽은 쪽이 새것이다
-      if (!left) throw new ApiError(0, 'UNSTABLE', '영업 상태를 확인하지 못했어요. 잠시 후 다시 확인할게요.');
+      if (!left) throw unstable();
     }
   }
 

@@ -1,6 +1,7 @@
 import { Button, Failure, Note, Rows, useTask } from '@moata/shared';
 import { ActivityIndicator } from 'react-native';
 
+import { ShiftSettings } from './settings';
 import { vehicleRows } from '../application/labels';
 import { findStartPlace } from '../location/permission';
 import { blockReason, type DutyStatus } from './duty';
@@ -43,6 +44,7 @@ export function DutyCard() {
           <Button title="배차 대기 시작" busy={starting.busy} disabled={!!reason} onPress={start} />
         </>
       )}
+      <ShiftSettings key={me.shift?.shift_id ?? me.driver_id} />
     </>
   );
 }

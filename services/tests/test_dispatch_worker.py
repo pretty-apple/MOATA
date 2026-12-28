@@ -54,6 +54,7 @@ def test_worker_opens_one_request_and_stops(w, connect):  # noqa: F811
 @pytest.mark.parametrize("failing", [None, "prepare", "running"])
 def test_api_lifespan_links_and_always_cleans_up(monkeypatch, failing):
     import api as server
+    monkeypatch.setenv("DISPATCH_ENABLED", "1")
     done = []
 
     async def step(name):

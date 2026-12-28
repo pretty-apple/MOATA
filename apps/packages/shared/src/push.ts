@@ -48,3 +48,32 @@ export function usePushToken(app: 'customer' | 'driver', api: Api, loggedIn: boo
     };
   }, [app, api, loggedIn]);
 }
+
+export function usePushTap(ready: boolean, open: (target: { type: string; id: string } | null) => void) {
+  useEffect(() => {
+    if (!ready || Platform.OS === 'web') return;
+    let ended = false;
+    let stop = () => {};
+
+    async function start() {
+      const push = await import('expo-notifications');
+      if (ended) return;
+      const take = () => {
+        const tapped = push.getLastNotificationResponse();
+        if (!tapped) return;
+        push.clearLastNotificationResponse();
+        const { target_type: type, target_id: id } = tapped.notification.request.content.data ?? {};
+        open(typeof type === 'string' && typeof id === 'string' ? { type, id } : null);
+      };
+      const listener = push.addNotificationResponseReceivedListener(take);
+      stop = () => listener.remove();
+      take();
+    }
+
+    start().catch(() => {});
+    return () => {
+      ended = true;
+      stop();
+    };
+  }, [ready]);
+}

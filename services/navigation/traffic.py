@@ -4,8 +4,8 @@ import hashlib
 import io
 import json
 import logging
-import math
 import os
+import time
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -29,7 +29,7 @@ UPDATE_SECONDS = 300
 REQUEST_SECONDS = 10
 MAX_AGE = timedelta(minutes=15)
 MAX_AHEAD = timedelta(minutes=5)
-MAX_KMH = 150
+MIN_KMH, MAX_KMH = 0.1, 150
 transport: httpx.AsyncBaseTransport | None = None
 
 Matches = Mapping[int, tuple[tuple[str, float, float], ...]]
@@ -106,7 +106,7 @@ def _read_speed(value) -> float | None:
         kmh = float(str(value))
     except ValueError:
         return None
-    return kmh if math.isfinite(kmh) and 0 < kmh <= MAX_KMH else None
+    return kmh if MIN_KMH <= kmh <= MAX_KMH else None
 
 
 def make_traffic(graph: Graph, matches: Matches,
@@ -242,18 +242,28 @@ async def _run(graph: Graph, osm_path: str, key: str) -> None:
         return
     links: dict[str, LinkSpeed] = {}
     while True:
+        due = time.monotonic() + UPDATE_SECONDS
         items = []
         try:
             items = await _fetch(key)
         except Exception as error:
             _warn("교통 정보를 받지 못함", error)
         try:
-            links = await asyncio.to_thread(read_items, items, links, _now())
-            _current = await asyncio.to_thread(make_traffic, graph, matches, links)
+            while True:
+                links = await asyncio.to_thread(read_items, items, links, _now())
+                _current = await asyncio.to_thread(make_traffic, graph, matches, links)
+                oldest = min((link.observed_at for link in links.values()), default=None)
+                if oldest is None:
+                    break
+                expires = (oldest + MAX_AGE - _now()).total_seconds() + 0.1
+                if time.monotonic() + expires >= due:
+                    break
+                items = []
+                await asyncio.sleep(expires)
         except Exception as error:
             _current = None
             _warn("교통 시간표를 만들지 못해 고정 속도로 길을 찾음", error)
-        await asyncio.sleep(UPDATE_SECONDS)
+        await asyncio.sleep(due - time.monotonic())
 
 
 def _warn(what: str, error: Exception) -> None:

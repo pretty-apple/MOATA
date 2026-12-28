@@ -11,7 +11,7 @@ from core.auth import Driver
 from core.http import ApiError, ok, utc_z
 from navigation import service
 from navigation.schemas import RouteIn
-from navigation.traffic import MAX_KMH
+from navigation.traffic import MAX_KMH, MIN_KMH
 
 CONGESTION_SECONDS = 30 * 60
 _clock = time.monotonic
@@ -19,7 +19,7 @@ _clock = time.monotonic
 
 class Congestion(BaseModel):
     road_name: str
-    kmh: Annotated[float, Field(gt=0, le=MAX_KMH, allow_inf_nan=False)]
+    kmh: Annotated[float, Field(ge=MIN_KMH, le=MAX_KMH, allow_inf_nan=False)]
 
 
 @dataclass(frozen=True)

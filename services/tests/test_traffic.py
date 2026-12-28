@@ -178,7 +178,7 @@ def test_older_news_does_not_replace_newer():
     assert read_items([item("L", "10", 5)], before, NOW) == before
 
 
-BAD_SPEEDS = ["0", 0, "-5", -5, "", None, "빠름", "NaN", "Infinity", "-Infinity",
+BAD_SPEEDS = ["1e-320", 1e-310, "0", 0, "-5", -5, "", None, "빠름", "NaN", "Infinity", "-Infinity",
               math.nan, math.inf, -math.inf, "150.1", 151, [], {}, True]
 
 
@@ -227,8 +227,9 @@ BAD_FILES = [
 @pytest.mark.parametrize("bad", BAD_FILES)
 def test_rejects_the_whole_bad_file(build, tmp_path, bad):  # noqa: F811
     graph = build(ROAD, {1: ("ab", {"highway": "primary"})})
-    with pytest.raises(Exception):
-        read_matches(graph, save(tmp_path, graph, **bad))
+    osm = save(tmp_path, graph, **bad)
+    with pytest.raises(ValueError):
+        read_matches(graph, osm)
 
 
 class Its:
@@ -350,6 +351,27 @@ def test_old_links_drop_out_while_requests_fail(server, monkeypatch):
         await until(lambda: traffic.current() is None)
 
     server(lambda count: news() if count == 1 else httpx.Response(500), check)
+
+
+def test_links_expire_between_requests(server, monkeypatch):
+    save(server.folder, server.graph, "0,L,0,0.5\n0,M,0.5,1\n")
+    monkeypatch.setattr(traffic, "UPDATE_SECONDS", 300)
+    monkeypatch.setattr(traffic, "MAX_AGE", timedelta(seconds=2))
+    fixed = server.graph.edges[0].seconds
+
+    def answer(count):
+        now = datetime.now(timezone.utc)
+        return reply(item("L", "18", now=now), item("M", "18", -1, now=now))
+
+    async def check(its):
+        await until(lambda: traffic.current())
+        first = traffic.current()
+        assert first.seconds[0] == pytest.approx(72, abs=.5)
+        await until(lambda: traffic.current() is not first)
+        assert traffic.current().seconds[0] == pytest.approx(36 + fixed / 2, abs=.5)
+        assert first.seconds[0] == pytest.approx(72, abs=.5)
+
+    assert len(server(answer, check)) == 1
 
 
 def test_snapshot_failure_falls_back_to_fixed_speed(server, monkeypatch):

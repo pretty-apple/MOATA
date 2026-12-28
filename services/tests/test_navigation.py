@@ -581,7 +581,7 @@ def test_congestion_ends_after_30_minutes(jammed):
 
 
 @pytest.mark.parametrize("bad", [
-    {"road_name": "없는길"}, {"road_name": ""}, {"kmh": 0}, {"kmh": -5}, {"kmh": 151},
+    {"road_name": "없는길"}, {"road_name": ""}, {"kmh": 1e-310}, {"kmh": 0}, {"kmh": -5}, {"kmh": 151},
     {"kmh": "NaN"}, {"kmh": "Infinity"}, {"kmh": None}])
 def test_rejects_bad_congestion(jammed, bad):
     fixed = jammed.drive(jammed.me)

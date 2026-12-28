@@ -75,3 +75,7 @@ class GuideQuery(BaseModel):
         if (self.lat is None) != (self.lng is None):
             raise ValueError("위도와 경도는 함께 보내야 한다")
         return self
+
+
+class CheckInIn(GuideQuery):
+    proposal_id: text(50)

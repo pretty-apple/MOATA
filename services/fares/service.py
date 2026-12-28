@@ -19,6 +19,8 @@ from fares.rules import (
     split_early_exits,
     split_trip,
 )
+from payments import pg
+from payments.benefits import apply_call_benefits
 
 # 1이면 같이 타다가 먼저 내린 사람도 원래 목적지까지 간 만큼 낸다. 규칙 정의서 FEE-03과
 # 달라서 팀이 정하기 전에는 끈다
@@ -43,6 +45,7 @@ class Party:
     policy_id: str
     cap: int | None
     payment_type: str
+    mode: str
     before: dict[str, int]  # {사람: 상한을 적용하기 전 몫}
     # {사람: 실제로 탄 구간만 냈을 때의 몫}. 먼저 내린 규칙을 쓰지 않으면 before와 같다
     ridden: dict[str, int]
@@ -87,11 +90,14 @@ async def settle_trip(conn: AsyncConnection, trip_id: str) -> bool:
         ).fetchone():
             return False
         split, extras, parties = await _calculate_shares(conn, trip_id)
-        # 마지막 구간까지 타고 있던 사람이 끝까지 못 간 승객이다. 중단은 내리지 않은
-        # 승객이 있을 때만 할 수 있다
-        held = set(list(split.values())[-1]) if trip[0] == "INTERRUPTED" else set()
+        held = await _list_interrupted_rides(conn, trip_id)
+        # 외부 동승은 승객이 본 견적과 이 정산의 계산 방식이 아직 다르다. 둘을 맞추기
+        # 전에는 진짜 돈을 청구하지 않는다. 맞춘 뒤 이 두 줄을 지운다
+        if not pg.FAKE:
+            held |= {r for p in parties if p.mode == "EXTERNAL_POOL" for r in p.before}
         for party in parties:
             await _insert_order(conn, party, trip[1], split, extras, held)
+        await apply_call_benefits(conn, trip_id)
     return True
 
 
@@ -166,6 +172,16 @@ async def _list_early_exits(
     }
 
 
+async def _list_interrupted_rides(conn: AsyncConnection, trip_id: str) -> set[str]:
+    """중단한 곳에서 내려 끝까지 못 간 사람. 모두 내린 뒤에 중단했으면 없다."""
+    cur = await conn.execute(
+        "select ride_id from trip_passengers r join trip_stops s on s.stop_id ="
+        " r.dropoff_stop_id where s.trip_id = %s and s.status = 'INTERRUPTED'",
+        (trip_id,),
+    )
+    return {ride_id for (ride_id,) in await cur.fetchall()}
+
+
 async def _list_segments(conn: AsyncConnection, trip_id: str) -> list[Segment]:
     rows = await (
         await conn.execute(
@@ -186,16 +202,18 @@ async def _list_segments(conn: AsyncConnection, trip_id: str) -> list[Segment]:
 async def _list_passengers(
     conn: AsyncConnection, trip_id: str
 ) -> tuple[list[Passenger], dict]:
-    """실제로 탄 사람을 먼저 신청한 순서로. 미탑승자는 뺀다."""
+    """실제로 탄 사람을 먼저 신청한 순서로. 미탑승자와 출발 전에 빠진 일행은 뺀다."""
     rows = await (
         await conn.execute(
             "select r.ride_id, trip_party_id, a.sequence, b.sequence, call_id,"
-            " c.policy_id, c.agreed_cap, c.payment_type from trip_passengers r join"
-            " trip_parties p using (trip_party_id) join calls c using (call_id) join"
-            " party_members m on m.participant_id = r.participant_id left join"
-            " trip_stops a on a.stop_id = r.pickup_stop_id left join trip_stops b on"
-            " b.stop_id = r.dropoff_stop_id where p.trip_id = %s and r.status in"
-            " ('BOARDED', 'ALIGHTED') order by c.requested_at, c.call_no, m.invite_seq",
+            " c.policy_id, c.agreed_cap, c.payment_type, c.mode from trip_passengers r"
+            " join trip_parties p using (trip_party_id) join trips t on t.trip_id ="
+            " p.trip_id join calls c using (call_id) join party_members m on"
+            " m.participant_id = r.participant_id left join trip_stops a on a.stop_id ="
+            " r.pickup_stop_id left join trip_stops b on b.stop_id = r.dropoff_stop_id"
+            " where p.trip_id = %s and r.status in ('BOARDED', 'ALIGHTED') and"
+            " (p.left_at is null or p.left_at >= t.started_at) order by"
+            " c.requested_at, c.call_no, m.invite_seq",
             (trip_id,),
         )
     ).fetchall()

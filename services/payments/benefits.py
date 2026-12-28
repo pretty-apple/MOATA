@@ -3,6 +3,9 @@
 잔액은 줄의 amount를 모두 더한 값이다. 결제를 시작하면 RESERVE(-)로 잡고, 승인되면
 USE(0)를 더한다. 결제한 돈을 모두 환불하면 RESTORE(+)로 돌려준다.
 카드가 거절돼도 잡아 둔 채로 두고, 승객이 혜택을 다시 고르면 RELEASE(+)로 돌려준다.
+
+호출할 때 잡은 것은 아직 분담금이 없어 participant_id에 적는다. 정산이 그것을 풀고
+낼 금액만큼만 분담금(share_id)에 다시 잡는다.
 """
 
 from datetime import datetime, timedelta
@@ -44,6 +47,18 @@ async def get_point_balance(conn: AsyncConnection, member_id: str) -> int:
         (member_id,),
     )
     return (await cur.fetchone())[0]
+
+
+async def get_available_coupon_amount(
+    conn: AsyncConnection, member_id: str, coupon_id: str
+) -> int:
+    """지금 쓸 수 있는 내 쿠폰의 금액. 쓸 수 없으면 0."""
+    cur = await conn.execute(
+        COUPONS + " where status = 'AVAILABLE' and coupon_id = %s",
+        (member_id, coupon_id),
+    )
+    coupon = await cur.fetchone()
+    return coupon[2] if coupon else 0
 
 
 async def get_benefits(member_id: str) -> dict:
@@ -214,13 +229,98 @@ async def _is_pooled(conn: AsyncConnection, share_id: str) -> bool:
 
 
 async def reserve_benefits(
-    conn: AsyncConnection, member_id: str, share_id: str, key: str, chosen: list[tuple]
+    conn: AsyncConnection,
+    member_id: str,
+    share_id: str | None,
+    key: str,
+    chosen: list[tuple],
+    participant_id: str | None = None,
 ) -> None:
+    """결제할 때는 share_id에, 호출할 때는 participant_id에 잡는다."""
     for kind, coupon_id, amount in chosen:
         await conn.execute(
-            "insert into benefit_entries (member_id, share_id, coupon_id, kind, action,"
-            " amount, request_key) values (%s, %s, %s, %s, 'RESERVE', %s, %s)",
-            (member_id, share_id, coupon_id, kind, -amount, f"{key}:{kind}:RESERVE"),
+            "insert into benefit_entries (member_id, share_id, participant_id,"
+            " coupon_id, kind, action, amount, request_key) values (%s, %s, %s, %s, %s,"
+            " 'RESERVE', %s, %s)",
+            (
+                member_id,
+                share_id,
+                participant_id,
+                coupon_id,
+                kind,
+                -amount,
+                f"{key}:{kind}:RESERVE",
+            ),
+        )
+
+
+async def release_call_benefits(
+    conn: AsyncConnection, participant_ids: list[str]
+) -> list[tuple]:
+    """호출할 때 잡은 혜택을 푼다. 이번에 푼 것을 (참여자, 종류, 쿠폰, 금액, 조건)으로.
+
+    동시에 두 번 불러도 request_key가 같아 한 번만 풀린다.
+    """
+    cur = await conn.execute(
+        "with released as (insert into benefit_entries (member_id, participant_id,"
+        " coupon_id, kind, action, amount, prior_entry_id, request_key) select"
+        " member_id, participant_id, coupon_id, kind, 'RELEASE', -amount, entry_id,"
+        " entry_id || ':RELEASE' from benefit_entries b where participant_id = any(%s)"
+        " and share_id is null and action = 'RESERVE' and not exists (select 1 from"
+        " benefit_entries where prior_entry_id = b.entry_id) order by entry_id on"
+        " conflict (request_key) do nothing returning participant_id, kind, coupon_id,"
+        " amount) select r.participant_id, r.kind, r.coupon_id, r.amount, c.condition"
+        " from released r left join coupons c using (coupon_id) order by r.kind",
+        (participant_ids,),
+    )
+    return await cur.fetchall()
+
+
+async def apply_call_benefits(conn: AsyncConnection, trip_id: str) -> None:
+    """호출할 때 잡은 혜택을 분담금에서 뺀다.
+
+    정산이 그 운행의 분담금을 모두 저장한 뒤 같은 트랜잭션에서 한 번 부른다. 잡은 것을
+    풀고 분담금까지만 다시 잡으므로, 남는 포인트와 타지 않은 사람의 혜택은 돌아온다.
+    출발 전에 빠진 일행은 다른 운행에서 쓸 수 있으니 건드리지 않는다.
+    """
+    riders = await (
+        await conn.execute(
+            "select m.participant_id, m.member_id, s.share_id, s.amount, s.status,"
+            " s.billing_hold from trip_parties tp join trips t on t.trip_id ="
+            " tp.trip_id join calls c using (call_id) join party_members m on"
+            " m.party_id = c.party_id left join trip_passengers r on r.trip_party_id ="
+            " tp.trip_party_id and r.participant_id = m.participant_id left join"
+            " order_shares s on s.ride_id = r.ride_id where tp.trip_id = %s and"
+            " (tp.left_at is null or tp.left_at >= t.started_at)",
+            (trip_id,),
+        )
+    ).fetchall()
+    released = await release_call_benefits(conn, [rider[0] for rider in riders])
+    if not released:
+        return
+    for participant_id, member_id, share_id, left, status, is_held in riders:
+        if status != "UNPAID":  # 타지 않았거나, 0원이거나, 기사에게 직접 냈다
+            continue
+        chosen = []
+        for owner, kind, coupon_id, amount, condition in released:  # 쿠폰이 먼저다
+            if owner != participant_id or not left:
+                continue
+            if condition == "POOL_ONLY" and not await _is_pooled(conn, share_id):
+                continue
+            chosen.append((kind, coupon_id, min(amount, left)))
+            left -= chosen[-1][2]
+        if not chosen:
+            continue
+        await reserve_benefits(conn, member_id, share_id, f"{share_id}:CALL", chosen)
+        # 혜택으로 다 냈으면 결제할 것이 없다. 보류한 사람은 냈다고 보지 않는다
+        is_paid = not left and not is_held
+        if is_paid:
+            await close_benefits(conn, share_id, True)
+        await conn.execute(
+            "update order_shares set effective_amount = %(left)s, status = case when"
+            " %(paid)s then 'PAID' else status end, paid_at = case when %(paid)s then"
+            " now() end where share_id = %(share)s",
+            {"left": left, "paid": is_paid, "share": share_id},
         )
 
 

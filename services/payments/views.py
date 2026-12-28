@@ -38,8 +38,8 @@ TRIP_NO = (  # 운영자 화면의 운행 번호와 같다
 # 쿠폰과 포인트를 뺀 금액이 payable이다. effective는 정정한 뒤의 분담금이고 할인 전
 # 금액이다
 SHARE = """select s.share_id, s.order_id, s.ride_id, tp.trip_id, m.member_id as
-    customer_id, s.amount as amount_krw, s.effective_amount + b.coupon + b.point as
-    effective_amount_krw,
+    customer_id, c.mode, s.amount as amount_krw,
+    s.effective_amount + b.coupon + b.point as effective_amount_krw,
     b.coupon as coupon_discount_krw, b.point as point_discount_krw, s.booking_fee as
         booking_fee_krw, s.cancel_fee as cancel_fee_krw, s.effective_amount as
         payable_amount_krw,
@@ -47,7 +47,7 @@ SHARE = """select s.share_id, s.order_id, s.ride_id, tp.trip_id, m.member_id as
         coalesce((s.basis->>'before_cap')::int, s.amount) - s.amount as
         cap_adjustment_krw
     from order_shares s join orders o on o.order_id = s.order_id join trip_parties tp on
-        tp.trip_party_id = o.trip_party_id
+        tp.trip_party_id = o.trip_party_id join calls c on c.call_id = tp.call_id
     join trip_passengers r on r.ride_id = s.ride_id join party_members m on
         m.participant_id = r.participant_id
     cross join lateral (select coalesce(-sum(amount) filter (where kind = 'COUPON'),
@@ -196,8 +196,9 @@ async def calculate_order_breakdown(conn: AsyncConnection, order_id: str) -> dic
     """구간별 일행 몫 → 상한 → 일행 요금. 다른 일행의 금액은 넣지 않는다."""
     orders = await fetch_all(
         conn,
-        "select order_id, policy_id, agreed_cap, final_fare from orders where order_id"
-        " = %s",
+        "select order_id, policy_id, agreed_cap, base_fare, final_fare, (select"
+        " sum(booking_fee)::int from order_shares where order_id = o.order_id) as"
+        " booking_fee from orders o where order_id = %s",
         order_id,
     )
     if not orders:
@@ -217,8 +218,9 @@ async def calculate_order_breakdown(conn: AsyncConnection, order_id: str) -> dic
         "policy_id": order["policy_id"],
         "segments": segments,
         "subtotal_krw": subtotal,
+        "booking_fee_krw": order["booking_fee"],
         "cap_krw": order["agreed_cap"],
-        "cap_adjustment_krw": subtotal - order["final_fare"],
+        "cap_adjustment_krw": order["base_fare"] - order["final_fare"],
         "final_fare_krw": order["final_fare"],
     }
 
@@ -311,6 +313,7 @@ async def get_my_share(member_id: str, order_id: str) -> dict:
         "share_id",
         "order_id",
         "trip_id",
+        "mode",
         "amount_krw",
         "effective_amount_krw",
         "coupon_discount_krw",
@@ -325,7 +328,7 @@ async def get_my_share(member_id: str, order_id: str) -> dict:
 
 
 async def get_share_breakdown(member_id: str, share_id: str) -> dict:
-    """구간별 내 몫 → 일행 상한 → 쿠폰 → 포인트(P13-1)."""
+    """구간별 내 몫 → 동승 호출료 → 일행 상한 → 쿠폰 → 포인트(P13-1)."""
     async with db.connection() as conn:
         rows = await fetch_all(conn, f"{SHARE} where s.share_id = %s", share_id)
         if not rows:
@@ -346,6 +349,8 @@ async def get_share_breakdown(member_id: str, share_id: str) -> dict:
         "subtotal_krw": sum(s["my_amount_krw"] for s in segments),
         **pick(
             rows[0],
+            "mode",
+            "booking_fee_krw",
             "cap_adjustment_krw",
             "coupon_discount_krw",
             "point_discount_krw",
@@ -381,7 +386,9 @@ async def get_payment_receipt(member_id: str, payment_id: str) -> dict:
         **ride,
         "share_amount_krw": mine["effective_amount_krw"],
         "service_support_krw": mine["cap_adjustment_krw"],
-        **pick(mine, "coupon_discount_krw", "point_discount_krw"),
+        **pick(
+            mine, "mode", "booking_fee_krw", "coupon_discount_krw", "point_discount_krw"
+        ),
         "paid_amount_krw": mine["amount_krw"],
         **pick(mine, "method_label", "approved_at"),
     }
@@ -400,6 +407,7 @@ def format_receipt(r: dict) -> str:
     def won(n):
         return f"{n:,}원"
 
+    fee_name = "동승 호출료" if r["mode"] == "EXTERNAL_POOL" else "예약료"
     lines = [
         ("운행 번호", r["trip_no"]),
         ("출발", r["origin_name"]),
@@ -410,6 +418,11 @@ def format_receipt(r: dict) -> str:
         ("기사", r["driver_name"]),
         ("일행 탑승 인원", f"{r['party_passenger_count']}명"),
         ("내 분담금", won(r["share_amount_krw"])),
+        *(
+            [(f"{fee_name}(분담금에 들어 있음)", won(r["booking_fee_krw"]))]
+            if r["booking_fee_krw"]
+            else []
+        ),
         ("서비스 부담(분담금에서 이미 뺌)", won(r["service_support_krw"])),
         ("쿠폰", f"-{won(r['coupon_discount_krw'])}"),
         ("포인트", f"-{won(r['point_discount_krw'])}"),

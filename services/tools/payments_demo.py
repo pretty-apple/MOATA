@@ -132,6 +132,9 @@ def make_trip(
                 kind="DROPOFF" if i else "PICKUP",
                 name=f"{i}번째 하차" if i else "잠실 동문",
                 location=POINT,
+                status="INTERRUPTED"
+                if is_interrupted and i == len(fares)
+                else "ARRIVED",
                 arrived_at=now,
                 meter_total=sum(fares[:i]),
             )
@@ -339,14 +342,11 @@ def open_page():
     """로그인할 수 있는 승객과 낼 요금을 만든다. 정산은 worker-payments가 한다."""
     login, password = f"pay{uuid.uuid4().hex[:6]}", f"moata-{uuid.uuid4().hex[:10]}"
     with psycopg.connect(database_url()) as conn:
-        payer = make_trip(conn).people["민지"].member
-        stopped = {"parties": [{"민지": 1}], "fares": (6000,), "is_interrupted": True}
+        # 외부 동승은 진짜 결제사로 청구하지 않아(fares/service.py) 혼자 탄 운행을 쓴다
+        alone = {"parties": [{"민지": 1}], "fares": (6000,)}
+        payer = make_trip(conn, **alone).people["민지"].member
         # 성공과 실패를 여러 번 해 볼 수 있게 세 건, 중단돼 보류된 것 한 건
-        for example in (
-            {},
-            {},
-            stopped,
-        ):
+        for example in (alone, alone, {**alone, "is_interrupted": True}):
             conn.execute(
                 "update party_members set member_id = %s where member_id = %s",
                 (payer, make_trip(conn, **example).people["민지"].member),

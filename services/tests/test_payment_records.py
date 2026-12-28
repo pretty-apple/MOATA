@@ -20,6 +20,8 @@ from test_payments import (  # noqa: F401
     work,
 )
 
+from tools.payments_demo import make_trip
+
 SOLO = {"parties": [{"가": 1}], "fares": (9000,)}
 
 
@@ -79,6 +81,75 @@ def issue(api, trip, who, status=201, error=None, headers=None, code="FIRST_POOL
 # --- 일행 주문 ---
 
 
+@pytest.mark.parametrize(
+    "parties, mode, name",
+    [
+        ([{"가": 1}, {"나": 1}], "EXTERNAL_POOL", "동승 호출료"),
+        ([{"가": 1, "나": 1}], "PARTY_ONLY", "예약료"),
+    ],
+)
+def test_booking_fee_is_part_of_the_share(api, ride, parties, mode, name):  # noqa: F811
+    """금액 담당이 호출료를 넣으면(분담금과 주문 금액에 포함) 근거와 영수증이 맞는다."""
+    trip = ride(parties=parties, fares=(9000,), caps=(8000,))
+    order, share = my_order(api, trip, "가"), receipt(api, trip, "가")["share_id"]
+    api.sql(
+        "update order_shares set booking_fee = 1500, amount = amount + 1500,"
+        " effective_amount = effective_amount + 1500, basis = basis ||"
+        " jsonb_build_object('before_cap', (basis->>'before_cap')::int + 1500) where"
+        " share_id = %s",
+        share,
+    )
+    api.sql(
+        "update orders set base_fare = base_fare + 1500, final_fare = final_fare +"
+        " 1500 where order_id = %s",
+        order,
+    )
+    path, token = f"/customer/order-shares/{share}/breakdown", trip.token["가"]
+    mine = api("GET", path, token)
+    assert (mine["mode"], mine["booking_fee_krw"]) == (mode, 1500)
+    assert mine["cap_adjustment_krw"] >= 0 and mine["payable_amount_krw"] == (
+        mine["subtotal_krw"] + mine["booking_fee_krw"] - mine["cap_adjustment_krw"]
+    )
+    whole = api("GET", f"/customer/orders/{order}/fare-breakdown", token)
+    assert whole["cap_adjustment_krw"] >= 0 and whole["final_fare_krw"] == (
+        whole["subtotal_krw"] + whole["booking_fee_krw"] - whole["cap_adjustment_krw"]
+    )
+    paid = pay(api, trip, "가", seen=mine["payable_amount_krw"])
+    text = api.client.get(
+        f"/api/v1/customer/payments/{paid['payment_id']}/receipt?format=TXT",
+        headers={"Authorization": f"Bearer {token}"},
+    ).text
+    assert f"{name}(분담금에 들어 있음): 1,500원" in text
+
+
+@pytest.mark.parametrize(
+    "parties, is_held", [([{"가": 1}, {"나": 1}], True), ([{"가": 1, "나": 1}], False)]
+)
+def test_real_pg_does_not_bill_external_pool(api, monkeypatch, parties, is_held):
+    """견적과 정산의 계산 방식을 맞추기 전까지 외부 동승은 진짜 돈을 청구하지 않는다."""
+    from accounts.customer import unpaid_amount
+    from core.db import db
+    from fares.service import settle_trip
+    from payments import pg
+
+    monkeypatch.setattr(pg, "FAKE", False)
+    trip = make_trip(api.conn, parties=parties, fares=(9000,))
+
+    async def settle():
+        async with db.connection() as conn:
+            await settle_trip(conn, trip.id)
+            return await unpaid_amount(conn, trip.people["가"].member)
+
+    # 보류한 금액은 미납이 아니라서 다음 호출을 막지 않는다
+    assert api.client.portal.call(settle) == (0 if is_held else 4500)
+    assert api.sql(
+        "select distinct billing_hold, settlement_status, s.status, amount from"
+        " order_shares s join trip_passengers using (ride_id) join trip_parties using"
+        " (trip_party_id) where trip_id = %s",
+        trip.id,
+    ) == [(is_held, "ESTIMATED" if is_held else "BILLED", "UNPAID", 4500)]
+
+
 def test_party_sees_its_order(api, ride, admin):  # noqa: F811
     trip = ride(
         parties=[{"가": 1, "나": 2}, {"다": 2}], fares=(9000, 6000), caps=(5000,)
@@ -115,6 +186,7 @@ def test_party_sees_its_order(api, ride, admin):  # noqa: F811
             },
         ],
         "subtotal_krw": 9000,
+        "booking_fee_krw": 0,
         "cap_krw": 5000,
         "cap_adjustment_krw": 4000,
         "final_fare_krw": 5000,

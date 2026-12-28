@@ -141,7 +141,8 @@ def portone(monkeypatch, no_fakes):
 
 @pytest.fixture
 def trip(ride):  # noqa: F811
-    return ride()
+    # 외부 동승은 진짜 결제사로 청구하지 않아 일행끼리 탄 운행을 쓴다
+    return ride(parties=[{"민지": 1, "윤서": 2, "지호": 3}])
 
 
 @pytest.fixture

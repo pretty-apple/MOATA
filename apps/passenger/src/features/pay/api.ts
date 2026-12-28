@@ -31,7 +31,9 @@ export type Trip = {
 };
 export type Share = {
     share_id: string;
+    mode: 'SOLO' | 'PARTY_ONLY' | 'EXTERNAL_POOL';
     payable_amount_krw: number;
+    booking_fee_krw: number; // 외부 동승이면 동승 호출료다. 낼 금액에 이미 들어 있다
     is_billing_held: boolean;
 };
 export type Fare = Trip & { share?: Share }; // share는 아직 내지 않은 요금에만 있다

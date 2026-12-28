@@ -67,6 +67,7 @@ PENDING ─승인─▶ APPROVED
 | 결제사가 두 번 승인 | 남는 승인을 `DUPLICATE_CORRECTION`으로 취소 | `test_double_approval_is_returned` |
 | 원금보다 많은 환불 | 결제 줄 잠금(`for update`) 뒤 잔액 계산 | `test_refunds_never_exceed_the_payment` |
 | 같은 포인트를 두 번 사용 | 회원 줄 잠금 + 불변 원장 | `test_points_are_not_spent_twice_at_once` |
+| 호출할 때 잡은 혜택을 정산과 결제에서 두 번 뺌 | 정산이 예약을 풀고 분담금에 다시 잡음 | `test_reserved_benefits_are_taken_off_once` |
 | 1원이 사라짐 | `divmod`, 합계 확인 | `test_no_won_is_lost` |
 | 카드 교체 중 결제가 사라짐 | 새 승인 뒤 옛 승인 취소 | `test_card_change_cancels_the_old_one_after_the_new` |
 
@@ -81,7 +82,7 @@ PENDING ─승인─▶ APPROVED
 2. `payments/pg.py`: 고장 나는 카드 7종
 3. `payments/service.py`: `create_payment` → `_request_approval` → `_finish_payment` 순서로
 4. `payments/service.py`: `create_refund` → `run_tasks` → `_cancel_approval`. 카드 변경은 `create_card_change` → `run_tasks` → `_replace_card`
-5. `payments/benefits.py`: 줄을 더하기만 하는 원장
+5. `payments/benefits.py`: 줄을 더하기만 하는 원장. 호출할 때 잡은 것은 `apply_call_benefits`가 분담금으로 옮긴다
 6. `payments/corrections.py`: 이중 결제 신고. 사람이 확인하기 전에는 돈이 움직이지 않는다
 
 조회는 `views.py`(승객·기사)와 `admin_views.py`(운영자)에 있다.
@@ -127,7 +128,7 @@ PENDING ─승인─▶ APPROVED
 Docker가 켜져 있으면 compose 안에서 돌린다. `api`는 이미지에 든 코드를 쓰므로 고친 뒤에는 `--build`가 필요하다.
 
 ```powershell
-docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_payments.py tests/test_payment_records.py
+docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_payments.py tests/test_payment_records.py tests/test_payment_calls.py tests/test_trip_settlement.py
 ```
 
 ## 진짜 결제사 켜기 (포트원)
@@ -201,6 +202,8 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 | 상한을 나눌 때는 버린 소수가 큰 사람부터. 같으면 위 순서 | 팀 |
 | `amount`는 할인 전, `effective_amount`는 실제로 낼 금액 | A·D (ERD) |
 | 정산하면 바로 청구한다(`BILLED`) | 팀 |
+| 외부 동승은 견적과 정산의 계산 방식을 맞추기 전까지 진짜 결제사로 청구하지 않는다. 정산할 때 청구 보류로 저장한다. 가짜 결제사에서는 청구한다 | 금액 담당과 합의 |
+| 동승 호출료는 `booking_fee`에 넣고 분담금에 포함한다. `mode`가 `EXTERNAL_POOL`이면 "동승 호출료", 아니면 "예약료"로 보여 준다. 지금은 넣는 코드가 없어 0이다 | 금액 담당과 합의 |
 | 카드가 거절돼도 쿠폰·포인트를 잡아 둔다(명세). 다시 고르면 바뀐다. 포인트는 한 번에 1,000P까지(규칙 정의서) | - |
 | 이용 내역의 `CANCELED`에는 배차 실패와 미탑승도 넣는다. 진행 중인 호출은 넣지 않는다 | 팀 |
 | 기사 운행 내역의 날짜는 끝난 시각(한국 시간)이다 | 팀 |
@@ -209,9 +212,31 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 | 중단된 운행에서 누구 책임인지 정하는 기준과, 보류를 푸는 사람 | 팀 |
 | 전원 미탑승 일행은 주문을 만들지 않는다. 취소·미탑승 수수료(`cancel_fee`, `booking_fee`)는 규칙이 없어 0이다 | 팀 |
 | 결제한 돈을 모두 환불하면 쓴 쿠폰·포인트를 돌려준다. 일부 환불, 카드 변경, 이중 결제 정정은 돌려주지 않는다 | 팀 |
+| 호출할 때 잡은 혜택이 분담금보다 크면 쿠폰, 포인트 순서로 분담금까지만 쓴다. 남은 포인트는 돌려주고, 쿠폰의 남은 금액은 없어진다 | 팀 |
+| 호출할 때 잡은 혜택으로 다 냈으면 정산할 때 바로 `PAID`다. 청구 보류면 `UNPAID`로 둔다 | 팀 |
+| 같이 타기로 불렀지만 다른 일행과 타지 않았으면 같이 타기 쿠폰만 돌려주고 포인트는 그대로 쓴다 | 팀 |
 | `FIRST_POOL` 쿠폰은 아직 같이 탄 적이 없는 사람에게 한 번 주고, 같이 탄 운행에만 쓴다. 다음 달 말일까지다 | 팀 |
 | 정정 내역의 금액 이름은 모두 `amount_krw`다. 명세의 예시 하나만 `amount`로 적혀 있다 | 팀 |
 | 환불은 `ADMIN`만 요청한다(`PAYMENT_WRITE`) | 팀 |
+
+## 호출 접수·종료와 맞물리는 곳 (호출·배차 담당에게)
+
+`payments/calls.py`의 두 함수를 호출을 저장하는 트랜잭션 안에서 부른다. 둘 다 받은 `conn`만 쓰고 커밋하지 않는다.
+
+**`prepare_payment(conn, *, member_id, participant_id, payment_type, method_id, coupon_id, point_amount)`**: 접수할 때, `party_members`를 저장한 뒤 부른다. 카드를 확인해 `party_members.method_id`에 저장하고 쿠폰·포인트를 예약한다.
+
+| 결과 | 언제 |
+|---|---|
+| `{"method_id", "coupon_id", "coupon_amount_krw", "point_amount"}` | 성공. 안 쓴 값은 `null` 또는 0 |
+| 400 `INVALID_REQUEST` | `CARD`인데 카드가 없음. 포인트가 0보다 작거나 1,000보다 큼 |
+| 404 `PAYMENT_METHOD_NOT_FOUND` | 카드가 없거나, 삭제됐거나, 본인 것이 아님 |
+| 422 `BENEFIT_NOT_APPLICABLE` | 쓸 수 없는 쿠폰, 포인트 부족, 같이 타기 앱 결제가 아닌데 혜택을 씀 |
+
+- 오류는 잡지 말고 그대로 올린다. 그래야 호출 저장까지 함께 취소된다.
+- 같이 타기인지는 `parties.mode`가 `EXTERNAL_POOL`인지로 본다. 부르기 전에 이번 호출의 방식으로 저장해 둔다.
+- `ON_SITE`에 카드가 함께 오면 저장하지 않고 `method_id`를 `null`로 돌려준다.
+
+**`release_benefits(conn, participant_id)`**: 호출이 취소되거나 매칭 없이 끝날 때 부른다. 여러 번 불러도 한 번만 돌려준다. 매칭 없이 끝나는 곳은 `dispatch/repository.py`의 `end_call`(`UNMATCHED`)이고, **아직 연결하지 않았다.** 운행이 끝난 뒤 타지 않은 사람의 혜택은 정산이 돌려준다.
 
 ## 운행 종료와 맞물리는 곳 (C 담당에게)
 
@@ -222,7 +247,8 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 | `trips` | `status`는 `COMPLETED` 또는 `INTERRUPTED`, `ended_at`, 중단이면 `interruption_reason` |
 | `trip_segments` | `from_stop_id`, `to_stop_id`, `meter_fare`(누적이 아니라 그 구간 금액), `rider_count`, `status = CLOSED` |
 | `trip_passengers` | `pickup_stop_id`, 실제로 내린 `dropoff_stop_id`, `status`는 `ALIGHTED`. 타지 않았으면 `NO_SHOW` |
-| `trip_stops` | 중단한 곳도 한 줄. 마지막 구간의 `to_stop_id`이고, 남은 승객의 `dropoff_stop_id`다 |
+| `trip_stops` | 중단한 곳도 `status = INTERRUPTED`로 한 줄. 남은 승객이 있으면 마지막 구간의 `to_stop_id`이고, 그 승객의 `dropoff_stop_id`다 |
+| `trip_parties` | 출발 전에 빠진 일행은 `left_at`. 그 일행은 이 운행에서 정산하지 않고, 호출할 때 잡은 혜택도 그대로 둔다 |
 
 서로 맞지 않으면 정산하지 않고 워커 로그에 남긴다.
 
@@ -247,7 +273,7 @@ fare_krw = fares.get(call_id)             # 계산할 수 없으면 None
 | 승객 | 처리 |
 |---|---|
 | 중단 전에 내린 사람 | 평소처럼 청구한다 |
-| 마지막 구간까지 타고 있던 사람 | `billing_hold = true`, `settlement_status = ESTIMATED`. 결제를 누르면 409 `BILLING_ON_HOLD` |
+| 중단할 때 타고 있던 사람(`dropoff_stop_id`가 `INTERRUPTED`인 지점) | `billing_hold = true`, `settlement_status = ESTIMATED`. 결제를 누르면 409 `BILLING_ON_HOLD` |
 
 명세의 규칙은 "사업자 귀책이면 0원, 귀책 미확정이면 청구 보류"다. 어떤 사유를 사업자 귀책으로 볼지 팀이 정하지 않아 **모두 보류한다. 보류를 풀거나 0원으로 바꾸는 기능은 아직 없다.**
 
@@ -283,7 +309,7 @@ C 담당이 저장할 값:
 | 표 | 저장할 값 |
 |---|---|
 | `trip_events` | `event_type = EARLY_ALIGHTED`, `ride_id`, `reason`에 원래 내릴 `stop_id` |
-| `trip_stops` | 실제로 내린 곳을 한 줄 추가하고 `sequence`는 지나간 순서로. 원래 목적지 줄은 들르지 않아도 남긴다 |
+| `trip_stops` | `sequence`는 지나간 순서로. 원래 목적지 줄은 들르지 않아도 남긴다 |
 | `trip_passengers`, `trip_segments` | 실제로 내린 `dropoff_stop_id`, 실제 인원 `rider_count` |
 
 켜기 전에 남은 일: 1인 예상액을 계산하는 견적 기능(아직 없다. 없으면 들르지 않은 경우는 탄 구간만 받는다), 먼저 내리기 전에 요금을 알리는 앱 안내.

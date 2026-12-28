@@ -205,7 +205,7 @@ async def delete_card(member_id: str, method_id: str) -> dict:
     return {"method_id": method_id}
 
 
-async def _get_card(conn: AsyncConnection, member_id: str, method_id: str) -> Any:
+async def get_card(conn: AsyncConnection, member_id: str, method_id: str) -> Any:
     card = await fetch_one(
         conn,
         "select method_id, card_company || ' ' || last_four as label from"
@@ -333,7 +333,7 @@ async def create_payment(
             await _insert_payment(
                 conn,
                 share,
-                await _get_card(conn, member_id, body.method_id),
+                await get_card(conn, member_id, body.method_id),
                 "INITIAL",
                 amount,
                 f"{member_id}:{key}",
@@ -385,7 +385,7 @@ async def create_card_change(
             raise ApiError(
                 409, "CARD_CHANGE_NOT_ALLOWED", "카드를 바꿀 수 없는 결제입니다."
             )
-        await _get_card(conn, member_id, body.new_method_id)
+        await get_card(conn, member_id, body.new_method_id)
         row = await fetch_one(
             conn,
             "insert into payment_tasks (payment_id, kind, amount, requested_by_type,"
@@ -761,7 +761,7 @@ async def _replace_card(task: Any) -> None:
                 (task.task_id,),
             )
             try:
-                card = await _get_card(conn, share.member_id, task.new_method_id)
+                card = await get_card(conn, share.member_id, task.new_method_id)
             except ApiError as e:  # 접수한 뒤에 카드를 지웠다
                 return await _fail_task(conn, task.task_id, e.message)
             new_id = await _insert_payment(

@@ -293,6 +293,11 @@ export default function Pay() {
                                         ],
                                     ]}
                                 />
+                                {share?.booking_fee_krw ? (
+                                    <Text style={styles.note}>
+                                        {`${share.mode === 'EXTERNAL_POOL' ? '동승 호출료' : '예약료'} ${won(share.booking_fee_krw)} 포함`}
+                                    </Text>
+                                ) : null}
                                 {!share ? null : share.is_billing_held ? (
                                     <Text style={styles.empty}>
                                         요금을 확인하고 있어요. 확인이 끝날
@@ -333,4 +338,5 @@ const styles = StyleSheet.create({
     trip: { gap: 8 },
     done: { fontSize: 15, fontWeight: '700', color: color.ink },
     empty: { fontSize: 15, color: color.ink },
+    note: { fontSize: 13, color: color.sub },
 });

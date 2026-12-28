@@ -4,7 +4,7 @@ import { createSequence, isStateEvent, type StreamEvent } from '@moata/shared/sr
 import { createSynced } from '@moata/shared/src/synced.ts';
 
 import type { Vehicle } from '../application/documents.ts';
-import type { Place } from '../location/start.ts';
+import type { Measured } from '../location/start.ts';
 
 export type DutyStatus = 'OFFLINE' | 'ONLINE' | 'ASSIGNED' | 'ON_TRIP';
 export type Me = {
@@ -71,21 +71,28 @@ export function createDuty(request: Api['request']) {
     if (reason) throw new ApiError(0, 'NOT_READY', reason);
   }
 
-  async function startShift(measure: () => Promise<Place>) {
+  async function startShift(measure: () => Promise<Measured>) {
     checkReady();
-    const body = await measure();
+    const { place, isFresh } = await measure();
     if (!store.isOpen() || get().me?.shift) return; // 위치를 재는 동안 로그아웃했거나 근무가 생겼다
     checkReady();
-    const failure = await request('POST', '/driver/shifts', { body }).then(() => null, (e: unknown) => e);
+    const canResend = () => {
+      const { me } = get();
+      return store.isOpen() && !!me && !me.shift && !blockReason(me) && isFresh();
+    };
+    const failure = await request('POST', '/driver/shifts', { body: place, canResend }).then(() => null, (e: unknown) => e);
     await load();
     await settled();
-    if (failure && !get().me?.shift) throw failure;
+    if (!failure || get().me?.shift) return;
+    if (!(failure instanceof ApiError) || failure.code !== 'NOT_RESENT') throw failure;
+    checkReady();
+    throw new ApiError(0, 'NO_LOCATION', '위치를 다시 확인해야 해요. 한 번 더 눌러 주세요.');
   }
 
   return {
     ...store,
     /** 근무를 연다. `measure`는 지금 위치를 재고, 재지 못하면 이유를 담아 실패해야 한다. */
-    start: async (measure: () => Promise<Place>) => {
+    start: async (measure: () => Promise<Measured>) => {
       if (get().me?.shift) return;
       await (starting ??= startShift(measure).finally(() => (starting = null)));
     },

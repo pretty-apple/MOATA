@@ -49,10 +49,11 @@ def cell_of(point: LatLng) -> tuple[int, int]:
 
 
 def load_graph(path: str) -> Graph:
-    """.osm이면 도로망을 새로 만들고, 아니면 tools.pack_graph가 만든 파일을 읽는다"""
-    if not path.endswith(".osm"):
-        return read_graph(path)
-    nodes, signals, ways, restrictions = _read_osm(path)
+    """tools.pack_graph가 만든 파일이면 그대로 읽고, OSM 파일이면 도로망을 새로 만든다"""
+    with open(path, "rb") as file:
+        if file.read(1) == b"{":
+            return read_graph(path)
+    nodes, signals, ways, restrictions, osm_sha256 = _read_osm(path)
     edges, next_edges, reverse_of = _make_edges(nodes, signals, ways)
     banned = _apply_restrictions(edges, next_edges, reverse_of, restrictions)
     links = {way_id for way_id, _, tags in ways if tags["highway"].endswith("_link")}
@@ -69,8 +70,6 @@ def load_graph(path: str) -> Graph:
     leads_in = _reachable(main, prev_edges) - main
     leads_out = _reachable(main, next_edges) - main
     cells = _make_cells(edges, main | leads_in | leads_out)
-    with open(path, "rb") as file:
-        osm_sha256 = hashlib.file_digest(file, "sha256").hexdigest()
     return Graph(pack_edges(edges), pack_rows(next_edges),
                  array("B", (i in main for i in range(len(edges)))), leads_in, leads_out,
                  {cell: array("i", ids) for cell, ids in cells.items()},
@@ -100,13 +99,30 @@ def _reachable(sources: set[int], neighbors: list[list[int]]) -> set[int]:
     return seen
 
 
+class _HashedFile:
+    """읽은 내용 그대로의 해시를 남겨, 읽는 사이 파일이 바뀌어도 도로망과 해시가 어긋나지 않는다"""
+    def __init__(self, file):
+        self.file, self.sha256 = file, hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        data = self.file.read(size)
+        self.sha256.update(data)
+        return data
+
+
 def _read_osm(path: str):
+    with open(path, "rb") as file:
+        hashed = _HashedFile(file)
+        return *_parse_osm(hashed), hashed.sha256.hexdigest()
+
+
+def _parse_osm(file):
     nodes: dict[int, LatLng] = {}
     signals: set[int] = set()
     ways: list[tuple[int, list[int], dict[str, str]]] = []
     restrictions: list[Restriction] = []
     unusable = 0
-    events = ET.iterparse(path, events=("start", "end"))
+    events = ET.iterparse(file, events=("start", "end"))
     _, root = next(events)
     for event, item in events:
         if event == "start" or item.tag not in ("node", "way", "relation"):

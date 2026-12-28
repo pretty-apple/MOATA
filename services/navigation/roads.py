@@ -6,6 +6,7 @@ from array import array
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import accumulate
+from uuid import uuid4
 
 LatLng = tuple[float, float]
 
@@ -72,6 +73,7 @@ class Rows(Sequence):
         return len(self.first) - 1
 
     def __getitem__(self, i: int) -> list[int]:
+        i = range(len(self))[i]
         return self.values[self.first[i]:self.first[i + 1]].tolist()
 
 
@@ -143,11 +145,17 @@ def save_graph(graph: Graph, path: str) -> None:
         "turn_states": graph.turn_states, "turns": list(graph.turns.items()),
         "uturns": sorted(graph.uturns)}
     # 쓰다가 멈춰도 반쪽 파일이 남지 않게 다 쓴 뒤 이름을 바꾼다
-    with open(path + ".tmp", "wb") as file:
-        file.write(json.dumps(head).encode() + b"\n")
-        for values in arrays:
-            values.tofile(file)
-    os.replace(path + ".tmp", path)
+    part = f"{path}.{uuid4().hex}.tmp"
+    try:
+        with open(part, "wb") as file:
+            file.write(json.dumps(head).encode() + b"\n")
+            for values in arrays:
+                values.tofile(file)
+        os.replace(part, path)
+    except BaseException:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
 
 
 def read_graph(path: str) -> Graph:

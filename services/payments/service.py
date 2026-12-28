@@ -313,7 +313,7 @@ async def create_payment(
             tried = await fetch_one(
                 conn, "select 1 from payments where share_id = %s", (share_id,)
             )
-            await _mark_share_paid(conn, share_id)
+            await mark_share_paid(conn, share_id)
             return {
                 "payment_id": None,
                 "share_id": share_id,
@@ -495,7 +495,7 @@ async def _finish_payment(
 
 async def _apply_approval(conn: AsyncConnection, p: Any) -> None:
     if p.payment_type != "REPLACEMENT":
-        return await _mark_share_paid(conn, p.share_id)
+        return await mark_share_paid(conn, p.share_id)
     await conn.execute(
         "insert into refunds (payment_id, task_id, amount, reason, refund_key) select"
         " payment_id, task_id, amount, reason, request_key from payment_tasks where"
@@ -504,7 +504,7 @@ async def _apply_approval(conn: AsyncConnection, p: Any) -> None:
     )
 
 
-async def _mark_share_paid(conn: AsyncConnection, share_id: str) -> None:
+async def mark_share_paid(conn: AsyncConnection, share_id: str) -> None:
     await benefits.close_benefits(conn, share_id, True)
     await conn.execute(
         "update order_shares set status = 'PAID', paid_at = now() where share_id = %s",
@@ -653,49 +653,54 @@ async def create_refund(
                 " 환불은 이보다 적은 금액을 적어 주세요.",
             )
         await _validate_case(conn, body.case_id)
-        request_key = f"{operator_id}:{key}"
-        task = _task(
-            await fetch_one(
-                conn,
-                "insert into payment_tasks (payment_id, operator_id, case_id, kind,"
-                " amount, requested_by_type, reason, request_key) values (%s, %s, %s,"
-                f" 'REFUND', %s, 'OPERATOR', %s, %s) returning {TASK}",
-                (
-                    payment_id,
-                    operator_id,
-                    body.case_id,
-                    body.amount_krw,
-                    body.reason,
-                    request_key,
-                ),
-            )
-        )
-        await conn.execute(
-            "insert into refunds (payment_id, task_id, operator_id, amount, reason,"
-            " refund_key) values (%s, %s, %s, %s, %s, %s)",
-            (
-                payment_id,
-                task["task_id"],
-                operator_id,
-                body.amount_krw,
-                body.reason,
-                request_key,
-            ),
-        )
-        await audit(
+        return await insert_refund(
             conn,
             operator_id,
-            "REFUND_REQUEST",
-            "CHANGE",
-            "PAYMENT",
             payment_id,
-            reason=body.reason,
-            after={"task_id": task["task_id"], "amount_krw": body.amount_krw},
+            body.amount_krw,
+            body.reason,
+            body.case_id,
+            f"{operator_id}:{key}",
         )
-        return task
 
     async with db.connection() as conn:
         return await once(conn, operator_id, key, request_hash, work)
+
+
+async def insert_refund(
+    conn: AsyncConnection,
+    operator_id: str,
+    payment_id: str,
+    amount: int,
+    reason: str,
+    case_id: str | None,
+    request_key: str,
+) -> dict:
+    task = _task(
+        await fetch_one(
+            conn,
+            "insert into payment_tasks (payment_id, operator_id, case_id, kind,"
+            " amount, requested_by_type, reason, request_key) values (%s, %s, %s,"
+            f" 'REFUND', %s, 'OPERATOR', %s, %s) returning {TASK}",
+            (payment_id, operator_id, case_id, amount, reason, request_key),
+        )
+    )
+    await conn.execute(
+        "insert into refunds (payment_id, task_id, operator_id, amount, reason,"
+        " refund_key) values (%s, %s, %s, %s, %s, %s)",
+        (payment_id, task["task_id"], operator_id, amount, reason, request_key),
+    )
+    await audit(
+        conn,
+        operator_id,
+        "REFUND_REQUEST",
+        "CHANGE",
+        "PAYMENT",
+        payment_id,
+        reason=reason,
+        after={"task_id": task["task_id"], "amount_krw": amount},
+    )
+    return task
 
 
 # --- 워커가 부르는 것 ---------------------------------------------------------

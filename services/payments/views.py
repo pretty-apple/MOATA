@@ -71,7 +71,8 @@ SHARE = """select s.share_id, s.order_id, s.ride_id, tp.trip_id, m.member_id as
     cross join lateral (select coalesce(-sum(amount) filter (where kind = 'COUPON'),
         0)::int as coupon, coalesce(-sum(amount) filter (where kind = 'POINT'), 0)::int
         as point
-      from benefit_entries e where e.share_id = s.share_id and action = 'RESERVE'
+      from benefit_entries e where e.share_id = s.share_id and s.status <> 'VOIDED'
+      and action = 'RESERVE'
       and not exists (select 1 from benefit_entries where prior_entry_id = e.entry_id
           and action = 'RELEASE')) b"""
 MINE = (
@@ -458,7 +459,8 @@ async def get_trip_receipt(member_id: str, trip_id: str) -> dict:
             conn,
             "select s.share_id, s.order_id, t.trip_id, s.ride_id, s.status, s.amount as"
             " share_krw,"
-            " s.amount - s.effective_amount as discount_krw, s.effective_amount as"
+            " case when s.status = 'VOIDED' then 0 else s.amount - s.effective_amount"
+            " end as discount_krw, s.effective_amount as"
             " payable_krw, s.billing_hold as is_billing_held, s.paid_at, o.base_fare"
             " as party_base_krw, o.agreed_cap as party_cap_krw, o.final_fare as"
             " party_final_krw, t.plate_shown as plate_number, d.name as driver_name,"

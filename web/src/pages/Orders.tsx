@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiError, request, type Operator } from '../api/client.ts'
 import { useFetch } from '../api/useFetch.ts'
 import { useSearch } from '../api/useSearch.ts'
@@ -11,7 +11,7 @@ type Summary = {
 }
 export type Share = {
   share_id: string; customer_id: string; amount_krw: number; effective_amount_krw: number; discount_krw: number
-  net_paid_krw: number; status: string; is_billing_held: boolean
+  net_paid_krw: number; status: string; is_billing_held: boolean; non_boarding_case_id: string | null
 }
 export type OrderDetail = Summary & { agreed_cap_krw: number | null; service_support_krw: number; shares: Share[] }
 export type Payment = {
@@ -86,6 +86,49 @@ function Recheck({ paymentId, onDone }: { paymentId: string; onDone: () => void 
   )
 }
 
+function HoldDecision({ share, onDone }: { share: Share; onDone: () => void }) {
+  const [decision, setDecision] = useState<'CHARGE' | 'VOID'>(share.is_billing_held ? 'CHARGE' : 'VOID')
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const sent = useRef({ body: '', key: '' })
+
+  async function send(event: FormEvent) {
+    event.preventDefault()
+    const body = { decision, reason: reason.trim() }
+    const text = JSON.stringify(body)
+    if (sent.current.body !== text) sent.current = { body: text, key: crypto.randomUUID() }
+    setBusy(true)
+    setError('')
+    try {
+      await request('POST', `/order-shares/${encodeURIComponent(share.share_id)}/hold-decisions`, body, sent.current.key)
+      onDone()
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="card narrow decision" onSubmit={(event) => void send(event)}>
+      <h2>{share.is_billing_held ? '청구 보류 처리' : '미탑승 신고 처리'}</h2>
+      <Facts items={{ 회원: share.customer_id, 분담금: won(share.amount_krw), '납부한 금액': won(share.net_paid_krw), '미탑승 신고 ID': share.non_boarding_case_id }} />
+      <fieldset disabled={busy}>
+        <legend>결정</legend>
+        {share.is_billing_held && (
+          <label className="check"><input type="radio" name="decision" checked={decision === 'CHARGE'} onChange={() => setDecision('CHARGE')} />탑승 확인 · 다시 청구</label>
+        )}
+        <label className="check"><input type="radio" name="decision" checked={decision === 'VOID'} onChange={() => setDecision('VOID')} />청구 취소 · 0원으로 바꾸고 환불</label>
+      </fieldset>
+      <label>확인한 근거<textarea value={reason} maxLength={500} rows={3} required disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
+      {decision === 'VOID' && <p className="warn">되돌릴 수 없습니다. 이미 낸 금액은 전액 환불을 접수합니다.</p>}
+      {error && <p role="alert" className="error">{error}</p>}
+      <button disabled={busy || !reason.trim()}>{busy ? '저장하고 있어요' : '결정 저장'}</button>
+    </form>
+  )
+}
+
 export function Order({ id, operator }: { id: string; operator: Operator }) {
   const path = `/orders/${encodeURIComponent(id)}`
   const order = useFetch<OrderDetail>(path)
@@ -145,7 +188,7 @@ export function Order({ id, operator }: { id: string; operator: Operator }) {
         <Table<Share>
           name="개인별 분담금" items={o.shares}
           columns={{
-            회원: (s) => s.customer_id, 분담금: (s) => won(s.amount_krw), 할인: (s) => won(s.discount_krw), '납부한 금액': (s) => won(s.net_paid_krw),
+            회원: (s) => s.customer_id, 분담금: (s) => won(s.amount_krw), 할인: (s) => won(s.discount_krw), '정정 후 금액': (s) => won(s.effective_amount_krw), '납부한 금액': (s) => won(s.net_paid_krw),
             상태: (s) => `${label(s.status)}${s.is_billing_held ? ' (청구 보류)' : ''}`,
           }}
         />
@@ -153,6 +196,9 @@ export function Order({ id, operator }: { id: string; operator: Operator }) {
           분담금 합계 {won(total)}{total === o.final_fare_krw ? '이 최종 청구액과 같습니다.' : `이 최종 청구액 ${won(o.final_fare_krw)}과 다릅니다.`}
         </p>
       </section>
+      {operator.permissions.includes('PAYMENT_WRITE') && o.shares
+        .filter((s) => s.status !== 'VOIDED' && (s.is_billing_held || s.non_boarding_case_id))
+        .map((s) => <HoldDecision key={`${s.share_id}-${s.is_billing_held}`} share={s} onDone={reload} />)}
       <section className="card">
         <h2>결제 시도</h2>
         <Table<Payment>

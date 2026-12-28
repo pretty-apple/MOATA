@@ -3,6 +3,7 @@
 from backoffice.field import TASK, _task
 from core.db import db
 from core.http import ApiError
+from payments.holds import NON_BOARDING_CASE
 from payments.schemas import OrderQuery, RefundQuery, TransactionQuery
 from payments.views import (
     PAYMENT,
@@ -38,7 +39,8 @@ ORDERS = (
     " from orders o join trip_parties tp using (trip_party_id) join trips t using"
     " (trip_id) join calls c on c.call_id = tp.call_id cross join"
     f" {build_money_sql('p.order_id = o.order_id')} w cross join lateral (select"
-    " coalesce(sum(amount - effective_amount), 0)::int as discount,"
+    " coalesce(sum(amount - effective_amount) filter (where status <> 'VOIDED'),"
+    " 0)::int as discount,"
     " coalesce(sum(effective_amount) filter (where status = 'UNPAID' and"
     " settlement_status <> 'ESTIMATED'), 0)::int as unpaid from order_shares where"
     " order_id = o.order_id) a"
@@ -91,8 +93,9 @@ async def get_order(order_id: str) -> dict:
             raise order_not_found()
         shares = await fetch_all(
             conn,
-            f"select a.*, w.approved - w.refunded as net_paid_krw from ({SHARE} where"
-            " s.order_id = %s) a cross join"
+            f"select a.*, w.approved - w.refunded as net_paid_krw, {NON_BOARDING_CASE}"
+            f" as non_boarding_case_id from ({SHARE} where s.order_id = %s) a join"
+            " order_shares s using (share_id) cross join"
             f" {build_money_sql('p.share_id = a.share_id')} w order by a.share_id",
             order_id,
         )
@@ -104,7 +107,13 @@ async def get_order(order_id: str) -> dict:
                     s, "share_id", "customer_id", "amount_krw", "effective_amount_krw"
                 ),
                 "discount_krw": s["coupon_discount_krw"] + s["point_discount_krw"],
-                **pick(s, "net_paid_krw", "status", "is_billing_held"),
+                **pick(
+                    s,
+                    "net_paid_krw",
+                    "status",
+                    "is_billing_held",
+                    "non_boarding_case_id",
+                ),
             }
             for s in shares
         ],

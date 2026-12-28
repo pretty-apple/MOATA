@@ -20,6 +20,7 @@ const LABELS: Record<string, string> = {
   REQUESTED: '접수', REVIEWING: '검토 중', REFUNDED: '환불 완료', APPROVAL: '승인', CANCEL: '승인 취소',
   INITIAL: '첫 결제', RETRY: '재결제', REPLACEMENT: '카드 변경',
   SOLO: '혼자', PARTY_ONLY: '우리 일행만', EXTERNAL_POOL: '다른 팀과 함께', SAME_GENDER: '동성만', ANY: '상관없음',
+  BILLING_CHARGE: '보류 해제·청구', BILLING_VOID: '청구 취소', ORDER_SHARE: '분담금',
   OPERATOR: '운영자', APPLICATION: '심사 신청', CASE: '문의', API: '요청 주소',
 }
 

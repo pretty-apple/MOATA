@@ -1525,6 +1525,7 @@ def test_what_drivers_and_operators_see(api, ride, operator):  # noqa: F811
                 "net_paid_krw": 6000,
                 "status": "PAID",
                 "is_billing_held": False,
+                "non_boarding_case_id": None,
             }
         ],
     }

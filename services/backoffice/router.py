@@ -3,9 +3,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 
 from backoffice import field, service
-from backoffice.schemas import AuditQuery, DriverQuery, Page, PathId, PaymentTaskQuery, PeriodQuery, RegistrationQuery, ZoneQuery
+from backoffice.schemas import AccuracyQuery, AuditQuery, DriverQuery, Page, PathId, PaymentTaskQuery, PeriodQuery, RegistrationQuery, ZoneQuery
 from core.http import ok
 from core.permissions import allowed
+from prediction import admin_views
 
 router = APIRouter(prefix="/api/v1/admin")
 DriverReader = Annotated[str, Depends(allowed("DRIVER_READ"))]
@@ -67,6 +68,16 @@ async def read_trip(request: Request, operator_id: TripReader, trip_id: PathId):
 @router.get("/pickup-zones", dependencies=TRIP)
 async def read_zones(request: Request, query: Annotated[ZoneQuery, Query()]):
     return ok(request, await field.read_zones(query.event_venue_id), "승차장 운영 현황 조회를 완료했습니다.")
+
+
+@router.get("/pickup-zones/trends", dependencies=TRIP)
+async def read_zone_trends(request: Request, query: Annotated[ZoneQuery, Query()]):
+    return ok(request, await admin_views.list_trends(query.event_venue_id), "승차장 대기 인원 추이 조회를 완료했습니다.")
+
+
+@router.get("/forecasts/accuracy", dependencies=TRIP)
+async def read_forecast_accuracy(request: Request, query: Annotated[AccuracyQuery, Query()]):
+    return ok(request, await admin_views.list_accuracy(query.hours), "예측 모델별 오차 조회를 완료했습니다.")
 
 
 @router.get("/payment-tasks", dependencies=PAYMENT)

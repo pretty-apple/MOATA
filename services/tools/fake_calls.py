@@ -64,6 +64,12 @@ def prepare(conn):
                 " eligibility, fare_rule) values (%s, 1, '서울', now(), '{}', '{}')",
                 (VENUE,),
             )
+    conn.execute(  # 기사 앱의 진입로별 혼잡도에 보인다
+        "insert into entrances (zone_id, name) select zone_id, left(name, 1) || ' 진입로'"
+        " from zones z where event_venue_id = %s and not exists (select 1 from"
+        " entrances where zone_id = z.zone_id)",
+        found,
+    )
     zones = dict(
         conn.execute(
             "select name, zone_id from zones where event_venue_id = %s", found

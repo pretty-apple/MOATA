@@ -49,6 +49,11 @@ async def list_zone_estimates(
     )
 
 
+@router.get("/driver/event-venues")
+async def list_venues(request: Request, user: Driver):
+    return ok(request, await views.list_venues(), "행사장 목록 조회를 완료했습니다.")
+
+
 @router.get("/driver/entrances/congestion")
 async def list_entrances(
     request: Request, user: Driver, query: Annotated[VenueQuery, Query()]

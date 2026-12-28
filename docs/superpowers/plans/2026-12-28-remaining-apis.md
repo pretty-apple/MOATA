@@ -16,7 +16,7 @@
 |---|---|---|---|
 | 1차 | 가. 승차 | `GET /customer/calls/{call_id}/boarding`, `GET .../boarding-info`, `POST·GET .../check-ins` | 없음 |
 | 1차 | 나. 운영자 운행 | `GET /admin/trips`, `GET /admin/trips/{trip_id}/parties`, `GET /admin/pools`, `GET /admin/pools/{pool_id}` | 없음 |
-| 2차 | 다. 안전 | `POST /customer/calls/{call_id}/share-links`, `DELETE /customer/share-links/{share_id}`, `POST .../safety-events`, `POST .../non-boarding-reports` | 없음. 정산 전 신고의 청구 보류는 E 확인 |
+| 2차 | 다. 안전 | `POST /customer/calls/{call_id}/share-links`, `DELETE /customer/share-links/{share_id}`, `POST .../safety-events`, `POST .../non-boarding-reports` | 정산할 때 신고를 보고 청구를 보류하는 E의 변경(#170, #174). 이 변경 없이 신고 API를 배포하지 않는다 |
 | 2차 | 라. 분실물 | `GET /admin/lost-items`, `POST /admin/lost-item-pairs`, `POST .../{pair_id}/unlink`, `POST .../{pair_id}/handover` | 없음. 승객 분실 접수는 #158 |
 | #151 머지 뒤 | 마. 기사 앱 연결 | 이미 만든 도착·출발·하차·종료·중단 | #151 |
 | 마지막 | 바. 운행 경로 | `GET /customer/trips/{trip_id}/route` | 차량 위치를 받아 저장하는 서버(담당 미정) |

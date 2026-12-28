@@ -139,6 +139,7 @@ def in_thread(errors, act):
 def test_write_before_the_downgrade_is_kept(world, uses_dispatch_lock):
     import psycopg
     w, errors = world, []
+    before = w.one("select version_num from alembic_version")
     thread = in_thread(errors, lambda: w.down("0013"))
     with psycopg.connect(w.dsn) as writer:
         if uses_dispatch_lock:
@@ -148,7 +149,7 @@ def test_write_before_the_downgrade_is_kept(world, uses_dispatch_lock):
         thread.start()
         wait_for_lock(w)
     thread.join(20)
-    assert "J17" in str(errors[0]) and w.count("dispatch_jobs", "basis is not null") == 1 and w.one("select version_num from alembic_version") == "0014"
+    assert "J17" in str(errors[0]) and w.count("dispatch_jobs", "basis is not null") == 1 and w.one("select version_num from alembic_version") == before
 
 
 def test_write_during_the_downgrade_is_not_half_saved(world):

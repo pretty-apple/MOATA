@@ -72,9 +72,11 @@ async def _read(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
                      where r.proposal_id = %s""", trip["proposal_id"])
         riders = await _riders(conn, trip_id)
         stops = await _stops(conn, trip, riders)
+    else:  # 취소된 운행은 이력으로만 보인다. 사유와 시각 말고는 주지 않는다
+        trip |= dict.fromkeys(("entrance", "pickup_at", "boarding_deadline_at", "estimated_income_krw", "meter_total_krw"))
     return {
         "trip_id": trip_id, "status": trip["status"], "state_version": trip["state_version"],
-        "pickup": pickup, "entrance_name": trip["entrance"], "pickup_at": utc_z(trip["pickup_at"]),
+        "pickup": pickup, "entrance_name": trip["entrance"], "pickup_at": trip["pickup_at"] and utc_z(trip["pickup_at"]),
         "boarding_deadline_at": trip["boarding_deadline_at"] and utc_z(trip["boarding_deadline_at"]),
         "passenger_count": len(riders), "party_count": len({r["call_id"] for r in riders}), "stops": stops,
         "estimated_income_krw": trip["estimated_income_krw"], "meter_total_krw": trip["meter_total_krw"],

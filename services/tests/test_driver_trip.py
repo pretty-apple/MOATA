@@ -2,6 +2,8 @@
 from itertools import count
 
 import pytest
+from psycopg.types.json import Jsonb
+from test_boarding import add, make_shift
 from test_trips import VERSION, arrive, make_trip, snapshot
 
 from core.http import utc_z
@@ -16,6 +18,16 @@ def separate_accounts(monkeypatch):
 
 def detail(api, trip):
     return api("GET", f"/driver/trips/{trip.id}", trip.driver.token)
+
+
+def save_quote(api, trip, income):
+    """배차가 확보할 때 남기는 견적 기록."""
+    zone = api.sql("select zone_id from bays where bay_id = %s", trip.bay)[0][0]
+    add(api, "dispatch_pickup_policy", zone_id=zone, pickup_point_id=f"P-{zone}", stop_seconds=60, cutoff_lead_seconds=60, revision=1)
+    job = add(api, "dispatch_jobs", job_id=f"J-{trip.id}", request_body="{}")
+    api.sql("insert into dispatch_context (proposal_id, job_id, candidate_id, zone_id, held_at, secure_by, quote_id, quote_until, snapshot)"
+            " values (%s, %s, 'C1', %s, now(), now() + interval '90 seconds', 'Q1', now() + interval '90 seconds', %s)",
+            trip.proposal, job, zone, Jsonb({"quote": {"estimated_income_krw": income}}))
 
 
 def test_only_assigned_driver_can_read(api):
@@ -76,6 +88,11 @@ def test_left_party_and_absent_riders_keep_original_sequence(api):
 @pytest.mark.parametrize("reason", ["ALL_PARTIES_CANCELED", "ALL_NO_SHOW"])
 def test_cancellation_visible_after_release_without_rider_data(api, reason):
     trip = make_trip(api, [2])
+    save_quote(api, trip, 14000)
+    arrive(api, trip)
+    api.sql("update trip_stops set meter_total = 12300 where stop_id = %s", trip.stops[2])
+    hidden = ("entrance_name", "pickup_at", "boarding_deadline_at", "estimated_income_krw", "meter_total_krw")
+    assert all(detail(api, trip)[name] is not None for name in hidden)
     end = api.sql("update trips set status = 'CANCELED', cancel_reason = %s, ended_at = now() where trip_id = %s returning ended_at",
                   reason, trip.id)[0][0]
     api.sql("update shifts set duty_status = 'ONLINE', state_version = state_version + 1 where shift_id = %s", trip.driver.shift)
@@ -83,11 +100,28 @@ def test_cancellation_visible_after_release_without_rider_data(api, reason):
     before = snapshot(api, trip)
     data = detail(api, trip)
     assert (data["status"], data["cancel_reason"], data["canceled_at"]) == ("CANCELED", reason, utc_z(end))
-    assert data["state_version"] == VERSION + 1
-    assert data["stops"] == [] and data["pickup"] is None
+    assert data["state_version"] == VERSION + 2  # 도착과 취소
+    assert data["stops"] == [] and data["pickup"] is None and [data[name] for name in hidden] == [None] * 5
     assert data["passenger_count"] == data["party_count"] == 0
     assert trip.people[0].participant not in str(data) and "'lat'" not in str(data)
     assert snapshot(api, trip) == before
+
+
+def test_estimated_income_comes_from_the_saved_quote(api):
+    trip = make_trip(api, [2])
+    save_quote(api, trip, 14000)
+    assert detail(api, trip)["estimated_income_krw"] == 14000
+
+
+def test_past_trip_is_readable_from_the_next_shift(api):
+    """지금 근무가 아니라 그 운행을 맡았던 기사로 확인한다."""
+    trip = make_trip(api, [2])
+    api.sql("update trips set status = 'COMPLETED', ended_at = now() where trip_id = %s", trip.id)
+    api.sql("update shifts set duty_status = 'OFFLINE', offline_at = now() where shift_id = %s", trip.driver.shift)
+    api.sql("insert into shifts (driver_id, vehicle_id, registration_id) select driver_id, vehicle_id, registration_id from shifts where shift_id = %s",
+            trip.driver.shift)
+    assert detail(api, trip)["status"] == "COMPLETED"
+    api("GET", f"/driver/trips/{trip.id}", make_shift(api).token, 403, "NOT_ASSIGNED_DRIVER")
 
 
 def test_completed_trip_keeps_meter_and_does_not_report_cancellation(api):

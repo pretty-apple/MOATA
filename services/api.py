@@ -24,6 +24,7 @@ from payments.router import router as payments_router
 from places.router import router as places_router
 from prediction.router import router as prediction_router
 from rides.router import router as rides_router
+from saved_places.router import router as saved_places_router
 from support.router import router as support_router
 from trips.router import router as trips_router
 
@@ -42,6 +43,7 @@ http.install(app)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
 app.include_router(rides_router)
 app.include_router(accounts_router)
+app.include_router(saved_places_router)
 app.include_router(drivers_router)
 app.include_router(backoffice_router)
 app.include_router(notifications_router)

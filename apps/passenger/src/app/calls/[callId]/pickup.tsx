@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
 import { api, useSession } from '../../../features/auth/api';
+import { BenefitsLink } from '../../../features/benefits/BenefitsLink';
 import { AiCall } from '../../../features/pickup/ai-call';
 import { DriverMessages } from '../../../features/pickup/driver-messages';
 import { ShareLocation } from '../../../features/pickup/share-location';
@@ -85,6 +86,7 @@ function PickupGuide({ callId }: { callId: string }) {
           {guide.vehicle_location ? null : <Note title="차량 위치는 아직 볼 수 없어요">승차 지점에서 차량 번호를 확인해 주세요.</Note>}
           <AiCall key={ride} callId={callId} ride={ride} />
           <ShareLocation callId={callId} />
+          <BenefitsLink callId={decodeURIComponent(callId)} />
         </>
       ) : busy ? (
         <ActivityIndicator accessibilityLabel="불러오는 중" />

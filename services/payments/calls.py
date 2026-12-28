@@ -1,8 +1,8 @@
 """호출을 접수하거나 끝낼 때 결제 쪽이 할 일. 호출 담당 코드가 부른다.
 
 받은 conn으로만 저장한다. 커밋, 새 연결, 결제사 호출을 하지 않는다. 그래서 오류를 잡지
-않고 그대로 올리면 호출 저장까지 함께 취소된다. change_benefits만 다르다. 승객 앱이
-API로 바로 부르므로 스스로 연결을 연다.
+않고 그대로 올리면 호출 저장까지 함께 취소된다. get_call_benefits와 change_benefits만
+다르다. 승객 앱이 API로 바로 부르므로 스스로 연결을 연다.
 """
 
 from uuid import UUID, uuid4
@@ -71,6 +71,33 @@ async def prepare_payment(
     return {"method_id": method_id, **chosen}
 
 
+async def get_call_benefits(member_id: str, call_id: str) -> dict:
+    """이 호출에 내가 잡아 둔 혜택과 바꿀 수 있는 한도.
+
+    포인트 한도에는 지금 잡아 둔 포인트도 넣는다. 바꿀 때 먼저 풀기 때문이다.
+    """
+    async with db.connection() as conn:
+        call = await fetch_one(
+            conn,
+            "select c.status, c.payment_type, c.mode, m.participant_id from calls c"
+            " join party_members m using (party_id) where call_id = %s and member_id ="
+            " %s and invite_status = 'ACCEPTED'",
+            (call_id, member_id),
+        )
+        if not call:  # 남의 호출이 있는지도 알리지 않는다
+            raise ApiError(404, "CALL_NOT_FOUND", "호출을 찾을 수 없습니다.")
+        reserved = await benefits.list_call_benefits(conn, call.participant_id)
+        balance = await benefits.get_point_balance(conn, member_id)
+    point = sum(amount for kind, _, amount in reserved if kind == "POINT")
+    return {
+        "coupon_id": next((c for kind, c, _ in reserved if kind == "COUPON"), None),
+        "point_amount": point,
+        "usable_point_limit": min(balance + point, POINT_LIMIT),
+        "is_applicable": _can_use(call),
+        "is_changeable": call.status in ACTIVE_CALLS,
+    }
+
+
 async def change_benefits(
     member_id: str, call_id: str, body: CallBenefitsIn, key: UUID, request_hash: str
 ) -> dict:
@@ -109,7 +136,7 @@ async def change_benefits(
             conn,
             member_id=member_id,
             participant_id=mine.participant_id,
-            can_use=call.payment_type == "CARD" and call.mode == "EXTERNAL_POOL",
+            can_use=_can_use(call),
             coupon_id=body.coupon_id,
             point_amount=body.point_amount,
         )
@@ -167,6 +194,11 @@ async def release_benefits(conn: AsyncConnection, participant_id: str) -> None:
     여러 번 불러도 한 번만 돌려준다. 정산이 끝나 분담금으로 옮긴 혜택은 건드리지 않는다.
     """
     await benefits.release_call_benefits(conn, [participant_id])
+
+
+def _can_use(call) -> bool:
+    """앱으로 결제하는 같이 타기인지."""
+    return call.payment_type == "CARD" and call.mode == "EXTERNAL_POOL"
 
 
 def _not_applicable(message: str) -> ApiError:

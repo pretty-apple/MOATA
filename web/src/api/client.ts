@@ -10,8 +10,11 @@ export class ApiError extends Error {
   }
 }
 
-export const hasToken = () => sessionStorage.getItem(KEY) !== null
+export const getToken = () => sessionStorage.getItem(KEY)
+export const hasToken = () => getToken() !== null
 export const clearToken = () => sessionStorage.removeItem(KEY)
+
+const CALLS = /^\/(calls\b|trips\/[^/]+\/events\b)/
 
 export async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown, idempotencyKey?: string): Promise<T> {
   const token = sessionStorage.getItem(KEY)
@@ -27,7 +30,10 @@ export async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string
     throw new ApiError(0, '인터넷 연결을 확인하고 다시 시도해 주세요.')
   }
   const envelope = await response.json().catch(() => null)
-  if (response.status === 401 && token && token === sessionStorage.getItem(KEY)) window.dispatchEvent(new Event('moata-expired'))
+  if (token && token === sessionStorage.getItem(KEY)) {
+    if (response.status === 401) window.dispatchEvent(new Event('moata-expired'))
+    if (response.status === 403 && CALLS.test(path)) window.dispatchEvent(new Event('moata-calls-denied'))
+  }
   if (!response.ok || !envelope) throw new ApiError(response.status, envelope?.message ?? '잠시 후 다시 시도해 주세요.')
   return envelope.data
 }

@@ -348,11 +348,13 @@ async def complete_handoff(conn: AsyncConnection, dispatch_event_id: str) -> Non
 
 
 async def read_call(conn: AsyncConnection, call_id: str, member_id: str) -> Any | None:
-    """is_representative가 None이면 이 호출의 일행이 아니다."""
+    """is_representative가 None이면 이 호출의 일행이 아니다. 대표가 여럿으로 어긋나 있으면 아무도 is_sole_representative가 아니다."""
     return await _one(
         conn, f"select c.call_id, c.party_id, c.status, c.mode, c.state_version, c.requested_at, {WAIT_LIMIT_AT} as wait_limit_at,"
               " k.taxi_type, k.headcount, k.gender_rule, k.max_size, k.walk_limit, k.wait_limit, k.detour_limit, clock_timestamp() as now,"
               " m.role = 'REPRESENTATIVE' as is_representative,"
+              " m.role = 'REPRESENTATIVE' and (select count(*) from party_members r where r.party_id = c.party_id"
+              "   and r.role = 'REPRESENTATIVE' and r.invite_status = 'ACCEPTED') = 1 as is_sole_representative,"
               " (select bool_and(x.mixed_consent_at is not null) from party_members x where x.party_id = c.party_id and x.invite_status = 'ACCEPTED')"
               " as is_mixed_agreed"
               " from calls c left join call_conditions k using (call_id)"

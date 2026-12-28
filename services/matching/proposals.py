@@ -353,7 +353,7 @@ async def _can_use_call(conn: AsyncConnection, member_id: str, call_id: str, is_
     """일행이면 읽고, 대표면 조건을 바꿀 수 있다. 쓰임은 _can_use_proposal과 같다."""
     async with conn.transaction():
         call = await repository.read_call(conn, call_id, member_id)
-    return call is not None and (call.is_representative is True if is_writing else call.is_representative is not None)
+    return call is not None and (call.is_sole_representative is True if is_writing else call.is_representative is not None)
 
 
 async def respond(member_id: str, proposal_id: str, decision: str, version: int, key: UUID, request_hash: str) -> dict:
@@ -483,7 +483,7 @@ async def _own_call(conn: AsyncConnection, call_id: str, member_id: str) -> Any:
 
 async def _represented_call(conn: AsyncConnection, call_id: str, member_id: str) -> Any:
     call = await _own_call(conn, call_id, member_id)
-    if not call.is_representative:
+    if not call.is_sole_representative:
         raise _not_representative()
     return call
 

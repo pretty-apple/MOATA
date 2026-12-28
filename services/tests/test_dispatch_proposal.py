@@ -593,6 +593,35 @@ def test_edit_without_the_right_waits_for_no_one(w, who, call, error):  # noqa: 
     assert e.value.error == error and w.count("idempotency_keys") == 0 and w.sql("select * from calls order by call_id") == before
 
 
+TWO_REPS = "update party_members set role = 'REPRESENTATIVE', invite_channel = null, invite_expires_at = null where participant_id = 'P1'"
+
+
+@pytest.mark.parametrize("who, while_waiting", [("P1", False), ("P2", False), ("P2", True)], ids=["새 대표", "원래 대표", "기다리는 사이"])
+def test_no_one_edits_while_two_are_representatives(w, who, while_waiting):  # noqa: F811
+    """대표가 여럿으로 어긋나 있으면 누구의 말로도 바꾸지 않는다."""
+    register(w)
+
+    def seen():
+        return [w.sql(f"select t::text from {table} t order by 1") for table in ("calls", "call_conditions", "dispatch_jobs", "outbox", "idempotency_keys")]
+    waiting = "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
+    if not while_waiting:
+        w.sql(TWO_REPS)
+    before = seen()
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(w.dsn) as other:
+        other.execute("select pg_advisory_xact_lock(2, 1)")
+        done = pool.submit(asyncio.run, proposals.edit_preferences(w.member(who), "C-1042", 0, {"walk_limit_minutes": 7}, uuid.uuid4(), "hash"))
+        if while_waiting:
+            until = time.monotonic() + 10
+            while not w.one(waiting):
+                assert time.monotonic() < until, "잠금을 기다리지 않음"
+                time.sleep(0.005)
+            w.sql(TWO_REPS)
+            other.commit()
+        with pytest.raises(ApiError) as e:
+            done.result(timeout=10)
+    assert e.value.error == "NOT_REPRESENTATIVE" and seen() == before
+
+
 def test_former_representative_gets_the_first_result_with_the_same_key(w):  # noqa: F811
     register(w)
     key = uuid.uuid4()

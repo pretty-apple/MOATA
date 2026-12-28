@@ -81,10 +81,14 @@ def test_ride_that_does_not_pay_off_is_not_offered(changes):
     assert pooled(**changes) is None
 
 
-def test_each_party_keeps_its_own_discount():
-    parties = [party("A", 8000, 1152), party("B", 14000, 2016, min_discount_percent=30)]
+def test_parties_under_different_fares_do_not_ride_together():
+    parties = [party("A", 8000, 1152), party("B", 14000, 2016)]
     legs = [Leg(8000, 1152, ("A0", "B0")), Leg(7000, 1008, ("B0",))]
-    assert quote_pool(parties, "MEDIUM", legs, NIGHT, parties[0].rule.pool.levels[0]) is None
+    raised = FareRule.model_validate({**RULE, "meters": {**RULE["meters"], "MEDIUM": {**RULE["meters"]["MEDIUM"], "base_krw": 5800}}})
+    level = parties[0].rule.pool.levels[0]
+    assert quote_pool(parties, "MEDIUM", legs, NIGHT, level)
+    for changed in ([parties[0]._replace(rule=raised), parties[1]], [parties[0], parties[1]._replace(rule=raised)]):
+        assert quote_pool(changed, "MEDIUM", legs, NIGHT, level) is None
 
 
 def test_agreed_cap_never_rises():
@@ -183,6 +187,19 @@ def test_service_pays_what_the_agreed_cap_leaves(priced):
     priced.sql("update calls set agreed_cap = 9000 where call_id = 'C-1042'")
     quote = ask(priced)[1]
     assert (quote["estimated_income_krw"], quote["subsidy_krw"]) == (20200, 856)
+
+
+@needs_db
+@pytest.mark.parametrize("cancel_fee_krw, is_offered", [(2000, True), (3000, False)])
+def test_other_policy_is_offered_only_with_the_same_fares(priced, cancel_fee_krw, is_offered):
+    priced.sql("insert into fare_policies (policy_id, policy_name, version, region, valid_from, eligibility, fare_rule)"
+               " values ('FARE-13', '서울 기본', 13, '서울', now(), '{}', %s)", Jsonb({**RULE, "cancel_fee_krw": cancel_fee_krw}))
+
+    async def go(c):
+        basis = (await service.request_quote(c, priced.j["request"]["job_id"], "K7", None))["data"]["basis"]
+        basis["parties"]["C-1043"]["policy_id"] = "FARE-13"
+        return await quotes.make_quote(c, basis)
+    assert bool(run(priced, go)) == is_offered
 
 
 @needs_db

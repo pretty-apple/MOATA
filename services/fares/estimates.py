@@ -114,8 +114,10 @@ def quote_alone(party: Party, taxi_type: str, at: datetime) -> dict:
 
 def quote_pool(parties: list[Party], taxi_type: str, legs: list[Leg], at: datetime, level: Level) -> dict | None:
     rule = parties[0].rule
+    if any(p.rule != rule for p in parties):
+        return None
     pool, meter = rule.pool, rule.meters[taxi_type]
-    solos = [sum(leg_fares(p.rule.meters[taxi_type], p.solo_legs, at)) for p in parties]
+    solos = [sum(leg_fares(meter, p.solo_legs, at)) for p in parties]
     seconds = [sum(leg.seconds for leg in p.solo_legs) for p in parties]
     fares = leg_fares(meter, legs, at)
     metered, whole = sum(fares), sum(solos)
@@ -131,7 +133,7 @@ def quote_pool(parties: list[Party], taxi_type: str, legs: list[Leg], at: dateti
         fee = min(fee, pool.fee_cap_krw * whole // max(solos))
     income = metered + fee
     paid = allocate(income, solos)
-    limits = [solo * (100 - p.rule.pool.min_discount_percent) // 100 for p, solo in zip(parties, solos)]
+    limits = [solo * (100 - pool.min_discount_percent) // 100 for solo in solos]
     if income < least or any(pay > limit for pay, limit in zip(paid, limits)):
         return None
     return {"leg_fares_krw": fares, "estimated_income_krw": income, "metered_krw": metered, "pool_fee_krw": fee, "driver_percent": level.driver_percent,

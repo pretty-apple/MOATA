@@ -35,6 +35,7 @@ services/
 │  ├─ router.py           ✅ 신청·확정 주소
 │  ├─ schemas.py          ✅ RideRequest
 │  └─ service.py          ✅ 신청·확정 처리, SQL
+├─ reservations/          ✅ 일반·모범 당일 예약, 변경, 취소. 칸 점유를 적는 reservations 표와 다르다
 ├─ matching/              조 편성
 │  ├─ rules.py            ✅ 편성 규칙
 │  └─ service.py          ✅ 임시 확보, 조 제안

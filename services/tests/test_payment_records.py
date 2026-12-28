@@ -81,6 +81,24 @@ def issue(api, trip, who, status=201, error=None, headers=None, code="FIRST_POOL
 # --- 일행 주문 ---
 
 
+def test_reserved_ride_adds_the_booking_fee(api, work):  # noqa: F811
+    """예약한 운행은 예약료 2,000원이 분담금에 들어가고, 상한에는 걸리지 않는다."""
+    trip = make_trip(api.conn, [{"가": 1}], (9000,), (8000,))
+    api.sql(
+        "update calls set mode = 'SOLO', scheduled_at = now() where call_id in (select"
+        " call_id from trip_parties where trip_id = %s)",
+        trip.id,
+    )
+    work()
+    assert api.sql(
+        "select amount, effective_amount, booking_fee, final_fare, base_fare,"
+        " (basis->>'before_cap')::int, (select sum(base_amount + remainder_won)::int"
+        " from segment_shares where share_id = s.share_id) from order_shares s join"
+        " orders using (order_id) where ride_id = %s",
+        trip.people["가"].ride,
+    ) == [(10000, 10000, 2000, 10000, 11000, 11000, 9000)]
+
+
 @pytest.mark.parametrize(
     "parties, mode, name",
     [

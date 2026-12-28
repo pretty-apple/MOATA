@@ -18,6 +18,7 @@ import {
     type Breakdown,
     type Card,
     getBreakdown,
+    getPayment,
     getPaymentReceipt,
     getTripReceipt,
     listAdjustments,
@@ -27,6 +28,7 @@ import {
     type PaymentReceipt,
     type TripReceipt,
 } from '../../../features/pay/api';
+import { nameCard } from '../../../features/pay/cards';
 import {
     buildSegmentRows,
     buildShareRows,
@@ -36,6 +38,13 @@ import {
     type Row,
     won,
 } from '../../../features/pay/fare';
+import {
+    canChangeCard,
+    canReport,
+    describeState,
+    listLatest,
+    TASK_NAME,
+} from '../../../features/pay/tasks';
 import { usePayment } from '../../../features/pay/usePayment';
 
 type Loaded = {
@@ -70,8 +79,17 @@ const TITLE = {
     VOIDED: '청구가 취소됐어요',
 };
 
-async function read(tripId: string): Promise<Loaded> {
+/** 확인 중인 결제가 있으면 결제사에 다시 물은 뒤의 영수증을 준다. */
+async function readReceipt(tripId: string): Promise<TripReceipt> {
     const receipt = await getTripReceipt(tripId);
+    const last = receipt.payments.at(-1);
+    if (last?.status !== 'CHECKING') return receipt;
+    const { status } = await getPayment(last.payment_id);
+    return status === 'CHECKING' ? receipt : getTripReceipt(tripId);
+}
+
+async function read(tripId: string): Promise<Loaded> {
+    const receipt = await readReceipt(tripId);
     const approved = findApproved(receipt.payments);
     const [breakdown, party, cards, paid, ...adjusted] = await Promise.all([
         getBreakdown(receipt.share_id),
@@ -163,6 +181,9 @@ export default function TripFare() {
     const approved = findApproved(receipt.payments);
     const mine = receipt.segments.filter((s) => s.my_krw !== null);
     const canPay = state === 'UNPAID' || state === 'RETRY';
+    const isPaid = state === 'PAID' && !!approved;
+    const canChange = isPaid && canChangeCard(receipt, approved);
+    const canCorrect = isPaid && canReport(receipt, approved);
     const ride: Row[] = paid
         ? [
               ['운행 번호', paid.trip_no],
@@ -272,6 +293,17 @@ export default function TripFare() {
                     ],
                 ]}
             />
+            <Button
+                kind="soft"
+                title="우리 일행 요금 보기"
+                disabled={paying.busy}
+                onPress={() =>
+                    router.push({
+                        pathname: '/me/orders/[orderId]',
+                        params: { orderId: receipt.order_id },
+                    })
+                }
+            />
             <Text accessibilityRole="header" style={styles.heading}>
                 내 분담금
             </Text>
@@ -319,10 +351,55 @@ export default function TripFare() {
                     </Text>
                     <Rows
                         items={adjustments.map((one) => [
-                            `${ADJUSTED[one.kind] ?? '정정'} ${at(one.occurred_at)}`,
-                            `${won(one.amount_krw)} · ${one.status === 'SUCCEEDED' ? '완료' : one.status === 'FAILED' ? '실패' : '처리 중'}`,
+                            `${ADJUSTED[one.kind] ?? '정정'} · ${one.status === 'SUCCEEDED' ? '완료' : one.status === 'FAILED' ? '실패' : '처리 중'}\n${at(one.occurred_at)}`,
+                            won(one.amount_krw),
                         ])}
                     />
+                </>
+            ) : null}
+            {receipt.tasks.length || canChange || canCorrect ? (
+                <>
+                    <Text accessibilityRole="header" style={styles.heading}>
+                        결제 변경·확인
+                    </Text>
+                    {listLatest(receipt.tasks).map((task) => (
+                        <Button
+                            key={task.task_id}
+                            kind="soft"
+                            title={`${TASK_NAME[task.kind]} · ${describeState(task)}`}
+                            onPress={() =>
+                                router.push({
+                                    pathname: '/me/payment-tasks/[taskId]',
+                                    params: { taskId: task.task_id },
+                                })
+                            }
+                        />
+                    ))}
+                    {approved && canChange ? (
+                        <Button
+                            kind="soft"
+                            title="다른 카드로 바꾸기"
+                            onPress={() =>
+                                router.push({
+                                    pathname: '/me/payments/[paymentId]/card',
+                                    params: { paymentId: approved.payment_id },
+                                })
+                            }
+                        />
+                    ) : null}
+                    {approved && canCorrect ? (
+                        <Button
+                            kind="plain"
+                            title="현장에서도 결제했어요"
+                            onPress={() =>
+                                router.push({
+                                    pathname:
+                                        '/me/payments/[paymentId]/correction',
+                                    params: { paymentId: approved.payment_id },
+                                })
+                            }
+                        />
+                    ) : null}
                 </>
             ) : null}
             {canPay && receipt.payable_krw > 0 ? (
@@ -333,7 +410,7 @@ export default function TripFare() {
                     {cards.map((card) => (
                         <Check
                             key={card.method_id}
-                            label={`${card.card_company} ${card.last_four}`}
+                            label={nameCard(card)}
                             checked={chosen === card.method_id}
                             disabled={paying.busy}
                             onChange={() => setChosen(card.method_id)}

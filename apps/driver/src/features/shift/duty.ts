@@ -4,6 +4,7 @@ import { createSequence, isStateEvent, type StreamEvent } from '@moata/shared/sr
 import { createSynced } from '@moata/shared/src/synced.ts';
 
 import type { Vehicle } from '../application/documents.ts';
+import type { Place } from '../location/start.ts';
 
 export type DutyStatus = 'OFFLINE' | 'ONLINE' | 'ASSIGNED' | 'ON_TRIP';
 export type Me = {
@@ -72,11 +73,18 @@ export function createDuty(request: Api['request']) {
   });
   const { get, load, settled } = store;
 
-  async function startShift() {
+  function checkReady() {
     const { me } = get();
     const reason = me ? blockReason(me) : '기사 정보를 불러온 뒤에 시작할 수 있어요.';
     if (reason) throw new ApiError(0, 'NOT_READY', reason);
-    const failure = await request('POST', '/driver/shifts').then(() => null, (e: unknown) => e);
+  }
+
+  async function startShift(measure: () => Promise<Place>) {
+    checkReady();
+    const body = await measure();
+    if (!store.isOpen() || get().me?.shift) return; // 위치를 재는 동안 로그아웃했거나 근무가 생겼다
+    checkReady();
+    const failure = await request('POST', '/driver/shifts', { body }).then(() => null, (e: unknown) => e);
     await load();
     await settled();
     if (failure && !get().me?.shift) throw failure;
@@ -84,9 +92,10 @@ export function createDuty(request: Api['request']) {
 
   return {
     ...store,
-    start: async () => {
+    /** 근무를 연다. `measure`는 지금 위치를 재고, 재지 못하면 이유를 담아 실패해야 한다. */
+    start: async (measure: () => Promise<Place>) => {
       if (get().me?.shift) return;
-      await (starting ??= startShift().finally(() => (starting = null)));
+      await (starting ??= startShift(measure).finally(() => (starting = null)));
     },
     onEvent(event: StreamEvent) {
       const shiftId = get().me?.shift?.shift_id;

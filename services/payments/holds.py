@@ -9,6 +9,10 @@ from payments.locks import fetch_one, lock_payment, lock_share
 from payments.schemas import HoldDecisionIn
 from payments.service import insert_refund, mark_share_paid
 
+IS_INTERRUPTED = (
+    "exists (select 1 from trip_passengers r join trip_stops d on d.stop_id ="
+    " r.dropoff_stop_id where r.ride_id = s.ride_id and d.status = 'INTERRUPTED')"
+)
 NON_BOARDING_CASE = (
     "(select l.case_id from case_links l join cases using (case_id) where l.ride_id ="
     " s.ride_id and kind = 'REPORT' and category = 'NO_SHOW' order by case_no limit 1)"
@@ -28,17 +32,19 @@ async def decide_hold(
             raise ApiError(409, "SHARE_ALREADY_VOIDED", "이미 청구를 취소했습니다.")
         found = await fetch_one(
             conn,
-            f"select coalesce(hold_case_id, {NON_BOARDING_CASE}) as case_id, c.mode"
-            " from order_shares s join orders using (order_id) join trip_parties tp"
-            " using (trip_party_id) join calls c on c.call_id = tp.call_id where"
+            f"select coalesce(hold_case_id, {NON_BOARDING_CASE}) as case_id, c.mode,"
+            f" {IS_INTERRUPTED} as is_interrupted from order_shares s join orders"
+            " using (order_id) join trip_parties tp using (trip_party_id) join calls c on c.call_id = tp.call_id where"
             " share_id = %s",
             (share_id,),
         )
-        if not share.billing_hold and not (is_void and found.case_id):
+        can_void = found.case_id or found.is_interrupted
+        if not share.billing_hold and not (is_void and can_void):
             raise ApiError(
                 409,
                 "BILLING_NOT_HELD",
-                "청구를 보류했거나 미탑승 신고가 있는 분담금만 처리할 수 있습니다.",
+                "청구를 보류했거나, 미탑승 신고가 있거나, 운행이 중단된 분담금만 처리할"
+                " 수 있습니다.",
             )
         if not is_void and found.mode == "EXTERNAL_POOL" and not pg.FAKE:
             raise ApiError(

@@ -3,6 +3,8 @@ import { test } from 'node:test';
 
 import type { Attempt, Breakdown } from './api.ts';
 import {
+    buildPartyRows,
+    buildPartySegmentRows,
     buildSegmentRows,
     buildShareRows,
     findApproved,
@@ -18,8 +20,11 @@ const plain: Breakdown = {
     point_discount_krw: 0,
     payable_amount_krw: 9000,
 };
-const attempt = (status: Attempt['status'], payment_id = 'p') =>
-    ({ status, payment_id }) as Attempt;
+const attempt = (
+    status: Attempt['status'],
+    payment_id = 'p',
+    refundable_krw = 0,
+) => ({ status, payment_id, refundable_krw }) as Attempt;
 
 test('줄을 모두 더하면 낼 금액과 같다', () => {
     const rows = buildShareRows({
@@ -77,4 +82,37 @@ test('카드를 바꾸면 새 승인을 보여 준다', () => {
         '새',
     );
     assert.equal(findApproved([]), undefined);
+});
+
+test('옛 결제를 취소하지 못해 새 승인을 되돌렸으면 옛 결제를 보여 준다', () => {
+    const payments = [
+        attempt('APPROVED', '옛', 6000),
+        attempt('APPROVED', '되돌린 새 결제', 0),
+    ];
+    assert.equal(findApproved(payments)?.payment_id, '옛');
+});
+
+test('일행 요금은 상한을 넘은 만큼 빼고 보여 준다', () => {
+    const breakdown = {
+        segments: [
+            {
+                sequence: 1,
+                meter_fare_krw: 9000,
+                rider_count: 3,
+                party_amount_krw: 6000,
+            },
+        ],
+        subtotal_krw: 6000,
+        booking_fee_krw: 0,
+        cap_adjustment_krw: 1000,
+        final_fare_krw: 5000,
+    };
+    assert.deepEqual(buildPartyRows(breakdown), [
+        ['우리 일행의 구간 합계', '6,000원'],
+        ['상한을 넘어 모아타가 낸 금액', '-1,000원'],
+        ['우리 일행이 낼 금액', '5,000원'],
+    ]);
+    assert.deepEqual(buildPartySegmentRows(breakdown.segments), [
+        ['1구간', '9,000원 · 3명 → 우리 일행 6,000원'],
+    ]);
 });

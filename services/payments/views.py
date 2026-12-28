@@ -453,7 +453,10 @@ def format_receipt(r: dict) -> str:
 
 
 async def get_trip_receipt(member_id: str, trip_id: str) -> dict:
-    """내 분담금, 구간별 내역, 혜택, 결제 시도(P13, P13-1, P14, P15)."""
+    """내 분담금, 구간별 내역, 혜택, 결제 시도(P13, P13-1, P14, P15).
+
+    tasks는 내가 요청한 카드 변경과 이중 결제 신고다. 앱이 여기서 결과 화면으로 간다.
+    """
     async with db.connection() as conn:
         rows = await fetch_all(
             conn,
@@ -498,6 +501,13 @@ async def get_trip_receipt(member_id: str, trip_id: str) -> dict:
         mine["payments"] = await fetch_all(
             conn,
             f"{PAYMENT} where p.share_id = %s order by p.attempt_no",
+            mine["share_id"],
+        )
+        mine["tasks"] = await fetch_all(
+            conn,
+            "select t.task_id, t.kind, t.status, t.queued_at as requested_at from"
+            " payment_tasks t join payments p using (payment_id) where p.share_id = %s"
+            " and t.requested_by_type = 'CUSTOMER' order by t.queued_at, t.task_id",
             mine["share_id"],
         )
     mine["total_fare_krw"] = sum(s["fare_krw"] for s in mine["segments"])

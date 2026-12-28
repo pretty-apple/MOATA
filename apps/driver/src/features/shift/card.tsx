@@ -1,8 +1,8 @@
-import { ApiError, Button, Failure, Note, Rows, useTask } from '@moata/shared';
+import { Button, Failure, Note, Rows, useTask } from '@moata/shared';
 import { ActivityIndicator } from 'react-native';
 
 import { vehicleRows } from '../application/labels';
-import { locationProblem } from '../location/permission';
+import { findStartPlace } from '../location/permission';
 import { blockReason, type DutyStatus } from './duty';
 import { useDuty } from './provider';
 
@@ -13,12 +13,7 @@ export function DutyCard() {
   const { me, current, error } = state;
   const starting = useTask();
 
-  const start = () =>
-    starting.run(async () => {
-      const problem = await locationProblem(true);
-      if (problem) throw new ApiError(0, 'NO_LOCATION', problem);
-      await duty.start();
-    });
+  const start = () => starting.run(() => duty.start(findStartPlace));
 
   if (!me || !current)
     return error ? (

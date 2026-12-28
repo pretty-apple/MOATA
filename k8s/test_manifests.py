@@ -126,7 +126,7 @@ def test_secret_env(objs):
         c = pods(objs)[name]["containers"][0]
         refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", []) if "valueFrom" in e}
         assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}) | (
-            {"SEOUL_API_KEY": "nmm-app"} if name == "worker-predict" else {}), name  # 이 워커에는 필요한 키 하나만 준다
+            {"worker-predict": {"SEOUL_API_KEY": "nmm-app"}, "worker-outbox": {"FCM_SERVICE_ACCOUNT": "nmm-app"}}.get(name, {})), name  # 이 워커에는 필요한 키 하나만 준다
         assert c["envFrom"] == env_from, name
 
 

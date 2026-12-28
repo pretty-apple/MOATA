@@ -223,6 +223,18 @@ def eta_of(need: dict, driver: dict, supply: dict, now: datetime) -> datetime:
     return now if tier == 1 else at
 
 
+def confirm_by_of(need: dict, driver: dict, supply: dict, now: datetime) -> datetime:
+    """rank_drivers를 통과한 기사를 늦어도 이때까지 확정해야 승차 시각에 닿는다. 딱 그 시각까지는 된다.
+
+    지점에 있거나 이미 오는 중인 차는 확정이 늦어져도 도착이 늦어지지 않는다.
+    """
+    _, (tier, _) = _arrival(need, driver, supply, now)
+    if tier != 3:
+        return need["pickup_at"]
+    row = supply["etas"][driver["shift_id"], need["zone_id"]]
+    return row["computed_at"] + (need["pickup_at"] - row["eta"])
+
+
 def check_driver(need: dict, driver: dict, now: datetime) -> str | None:
     if driver["approval_status"] != "APPROVED" or driver["driver_status"] != "ACTIVE" or (need["is_pool"] and not driver["is_pool_dispatch_enabled"]):
         return "DRIVER_INELIGIBLE"

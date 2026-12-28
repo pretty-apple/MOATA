@@ -7,6 +7,8 @@ import { blockReason, createDuty, watchOf, type Current, type Me } from './duty.
 const CAR = { vehicle_id: 'V1', plate_number: '서울 32바 4821', model: '쏘나타', color: '은색', taxi_type: 'MEDIUM' as const, capacity: 4 };
 const SHIFT = { shift_id: 'S1', vehicle_id: 'V1', duty_status: 'ONLINE' as const, online_at: '2026-12-24T12:00:00Z' };
 const ME: Me = { driver_id: 'D1', name: '김도현', account_status: 'ACTIVE', approval_status: 'APPROVED', is_pool_dispatch_enabled: true, vehicle: CAR, shift: null };
+const PLACE = { lat: 37.5154, lng: 127.0731, accuracy_meters: 8 };
+const measure = async () => PLACE;
 const lost = () => new ApiError(0, 'NETWORK', '인터넷 연결을 확인해 주세요.');
 const event = (type: string, state_version: number, scope_id = 'S1') => ({ event_id: `${type}/${state_version}`, type, occurred_at: '2026-12-24T13:04:30Z', scope: 'SHIFT', scope_id, state_version, data: {} });
 
@@ -46,10 +48,10 @@ test('자격과 차량이 있어야 시작할 수 있고, 아니면 이유를 �
 
 test('기사 정보를 모르거나 자격이 없으면 근무를 만들지 않는다', async () => {
   const { server, duty } = setup({ isOnline: false });
-  await assert.rejects(duty.start(), ApiError);
+  await assert.rejects(duty.start(measure), ApiError);
   server.me.approval_status = 'PENDING';
   await duty.load();
-  await assert.rejects(duty.start(), /심사/);
+  await assert.rejects(duty.start(measure), /심사/);
   assert.equal(server.sent.length, 0);
 });
 
@@ -57,11 +59,51 @@ test('연달아 눌러도 근무 요청은 한 번이고, 영업 중이면 보�
   const { server, duty } = setup({ isOnline: false });
   await duty.load();
   server.onPost = async () => server.goOnline();
-  await Promise.all([duty.start(), duty.start()]);
-  await duty.start();
-  assert.deepEqual(server.sent, [{ path: '/driver/shifts', options: undefined }]);
+  await Promise.all([duty.start(measure), duty.start(measure)]);
+  await duty.start(measure);
+  assert.deepEqual(server.sent, [{ path: '/driver/shifts', options: { body: PLACE } }]);
   assert.equal(duty.get().me?.shift?.shift_id, 'S1');
   assert.equal(duty.get().current?.duty_status, 'ONLINE');
+});
+
+test('위치를 재지 못하면 근무를 만들지 않고 이유를 알리며, 다시 누르면 새로 잰다', async () => {
+  const { server, duty } = setup({ isOnline: false });
+  await duty.load();
+  await assert.rejects(duty.start(async () => { throw new ApiError(0, 'NO_LOCATION', '위치를 찾지 못했어요.'); }), /위치를 찾지/);
+  assert.equal(server.sent.length, 0);
+  server.onPost = async () => server.goOnline();
+  await duty.start(measure);
+  assert.deepEqual(server.sent, [{ path: '/driver/shifts', options: { body: PLACE } }]);
+});
+
+test('자격이 없거나 이미 영업 중이면 위치를 재지 않는다', async () => {
+  let count = 0;
+  const counted = async () => (count++, PLACE);
+  const { server, duty } = setup({ isOnline: false });
+  server.me.vehicle = null;
+  await duty.load();
+  await assert.rejects(duty.start(counted), /차량/);
+  const { duty: on } = setup();
+  await on.load();
+  await on.start(counted);
+  assert.equal(count, 0);
+});
+
+test('위치를 재는 동안 로그아웃하거나 자격을 잃거나 근무가 생기면 보내지 않는다', async () => {
+  type Change = (server: ReturnType<typeof setup>['server'], duty: ReturnType<typeof setup>['duty']) => unknown;
+  const changes: [Change, RegExp | null][] = [
+    [(_, duty) => duty.close(), null],
+    [(server, duty) => ((server.me.account_status = 'SUSPENDED'), duty.load()), /정지/],
+    [(server, duty) => (server.goOnline(), duty.load()), null],
+  ];
+  for (const [change, reason] of changes) {
+    const { server, duty } = setup({ isOnline: false });
+    await duty.load();
+    const starting = duty.start(async () => (await change(server, duty), PLACE));
+    if (reason) await assert.rejects(starting, reason);
+    else await starting;
+    assert.equal(server.sent.length, 0);
+  }
 });
 
 test('시작 응답을 잃으면 다시 보내지 않고 내 근무부터 확인한다', async () => {
@@ -71,7 +113,7 @@ test('시작 응답을 잃으면 다시 보내지 않고 내 근무부터 확인
     server.goOnline();
     throw lost();
   };
-  await duty.start();
+  await duty.start(measure);
   assert.equal(duty.get().me?.shift?.shift_id, 'S1');
   assert.equal(server.sent.length, 1);
 });
@@ -82,9 +124,9 @@ test('시작 응답을 잃었고 근무도 없으면 실패를 알리고, 다시
   server.onPost = async () => {
     throw lost();
   };
-  await assert.rejects(duty.start(), /인터넷/);
+  await assert.rejects(duty.start(measure), /인터넷/);
   server.onPost = async () => server.goOnline();
-  await duty.start();
+  await duty.start(measure);
   assert.equal(server.sent.length, 2);
   assert.equal(duty.get().me?.shift?.shift_id, 'S1');
 });
@@ -96,7 +138,7 @@ test('서버가 거절하면 이유를 그대로 알리고 바뀐 자격을 다�
     server.me.account_status = 'SUSPENDED';
     throw new ApiError(403, 'DRIVER_SUSPENDED', '이용이 정지된 계정입니다.');
   };
-  await assert.rejects(duty.start(), /정지된 계정/);
+  await assert.rejects(duty.start(measure), /정지된 계정/);
   assert.equal(duty.get().me?.account_status, 'SUSPENDED');
   assert.equal(duty.get().me?.shift, null);
 });
@@ -108,7 +150,7 @@ test('로그아웃한 뒤에 온 시작 결과는 버린다', async () => {
     server.goOnline();
     duty.close();
   };
-  await duty.start();
+  await duty.start(measure);
   assert.equal(duty.get().me?.shift, null);
 });
 
@@ -119,7 +161,7 @@ test('앱을 다시 열면 배정·운행 중인 근무도 그대로 복원한�
     server.current.duty_status = status;
     await duty.load();
     assert.equal(duty.get().current?.duty_status, status);
-    await duty.start();
+    await duty.start(measure);
     assert.equal(server.sent.length, 0);
   }
 });

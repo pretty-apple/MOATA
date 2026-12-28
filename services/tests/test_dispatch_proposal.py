@@ -566,6 +566,43 @@ def test_saving_the_same_conditions_changes_nothing(w):  # noqa: F811
     assert ask_quote(w, w.quote())["outcome"] == "APPLIED"
 
 
+@pytest.mark.parametrize("is_answered", [False, True], ids=["답을 기다림", "답을 받음"])
+def test_changing_one_call_frees_the_rest_of_the_waiting_job(w, is_answered):  # noqa: F811
+    """답이 와도 쓸 수 없는 작업이다. 함께 맡긴 호출은 작업 마감을 기다리지 않고 바로 다시 찾는다."""
+    (select_j17 if is_answered else register)(w)
+    before = w.sql("select version, state_version, wait_limit_at from calls where call_id = 'C-1043'")
+    asyncio.run(proposals.edit_preferences(w.member("P2"), "C-1042", 0, {"walk_limit_minutes": 7}, uuid.uuid4(), "hash"))
+    assert run(w, lambda c: search.waiting_calls(c)) == (["C-1042"] if is_answered else ["C-1042", "C-1043"])
+    assert w.sql("select version, state_version, wait_limit_at from calls where call_id = 'C-1043'") == before and len(w.events("matching.updated")) == 1
+    if not is_answered:
+        assert record(w)["error"] == "STALE_JOB"
+
+
+def test_changing_a_call_leaves_other_jobs_alone(w):  # noqa: F811
+    other = w.another("-two", bay="B-4")
+    register(w)
+    register(other)
+    asyncio.run(proposals.edit_preferences(w.member("P2"), "C-1042", 0, {"walk_limit_minutes": 7}, uuid.uuid4(), "hash"))
+    assert run(w, lambda c: search.waiting_calls(c)) == ["C-1042", "C-1043"]
+    assert record(other)["outcome"] == "APPLIED"
+
+
+@pytest.mark.parametrize("change", ["snapshot - 'shown'", "jsonb_set(snapshot, '{shown}', 'null')"], ids=["없음", "null"])
+@pytest.mark.parametrize("path", ["조회", "응답"])
+def test_hold_without_the_shown_route_is_released_once(w, change, path):  # noqa: F811
+    """보여 준 경로를 남기지 않던 때의 점유. 오류를 내지 않고 닫는다."""
+    to_proposed(w)
+    w.sql(f"update dispatch_context set snapshot = {change}")
+    if path == "조회":
+        assert asyncio.run(proposals.read_proposal(w.member("P2"), w.pid()))["status"] == "CLOSED"
+    else:
+        with pytest.raises(ApiError) as e:
+            reply(w, "P2")
+        assert e.value.error == "PROPOSAL_CLOSED"
+    assert state(w) == ("CLOSED", "RECHECK_FAILED") and detail(w) == ["HOLD_LOST"] and close(w) == 0
+    assert_released(w)
+
+
 def test_same_conditions_still_need_the_latest_version(w):  # noqa: F811
     """같은 값이어도 옛 번호는 거절한다. 같은 키로 다시 보내면 그 뒤에 번호가 올라도 처음 결과를 준다."""
     select_j17(w)

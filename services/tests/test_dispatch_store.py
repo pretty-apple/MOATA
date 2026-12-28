@@ -7,6 +7,7 @@ import copy
 import os
 import threading
 import time
+from datetime import datetime
 
 import psycopg
 import pytest
@@ -16,6 +17,7 @@ from psycopg.types.json import Jsonb
 from dispatch import expiry, search, service
 from dispatch import repository as repo
 from dispatch.basis import JobBasis
+from dispatch.matching_port import to_candidate
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 BOTH = {"C-1042": "REQUESTED", "C-1043": "REQUESTED"}
@@ -129,6 +131,13 @@ class Undo(Exception):
     pass
 
 
+def shown(w):
+    """두 대표에게 보일 경로. 매칭의 후보를 JSON으로 바꾼 것이다."""
+    request = w.j["request"]
+    requested = {c["call_id"]: datetime.fromisoformat(c["requested_at"]) for c in request["calls"]}
+    return to_candidate(request, w.j["result"]["candidates"][0], requested).model_dump(mode="json")
+
+
 async def propose(c, w):
     """매칭이 넣는 제안 한 줄과 일행 두 줄."""
     candidate, request = w.j["result"]["candidates"][0], w.j["request"]
@@ -136,7 +145,7 @@ async def propose(c, w):
     detours = {x["participant_id"]: x["detour_seconds"] for x in plan["passenger_times"]}
     pid = (await repo.row(c, "insert into proposals (pickup_at, expires_at, status, route_plan, entrance)"
                              " values (%s, clock_timestamp() + interval '45 seconds', 'REP_PENDING', %s, '동문') returning proposal_id",
-                          plan["pickup_at"], Jsonb(plan)))["proposal_id"]
+                          plan["pickup_at"], Jsonb(shown(w))))["proposal_id"]
     for call, party in zip(request["calls"], request["party_snapshots"], strict=True):
         fare = fares[call["call_id"]]
         await c.execute("insert into offer_parties (proposal_id, call_id, rep_id, solo_est, pooled_est, cap, detour, wait)"
@@ -146,7 +155,7 @@ async def propose(c, w):
     return pid
 
 
-def hold(w, supply=None, quote=None, step=False, is_asked=True, spoil=None, is_undone=False):
+def hold(w, supply=None, quote=None, step=False, is_asked=True, spoil=None, is_undone=False, route=shown):
     """APPLIED가 아니면 제안까지 되돌린다. spoil은 제안을 넣은 뒤 확보 전에 망가뜨릴 SQL이다."""
     quote = quote or w.quote()
     if is_asked:
@@ -159,7 +168,8 @@ def hold(w, supply=None, quote=None, step=False, is_asked=True, spoil=None, is_u
                 pid = await propose(c, w)
                 if spoil:
                     await c.execute(spoil, {"pid": pid})
-                done = await service.hold(c, pid, w.j["request"]["job_id"], w.j["selection"]["selected"][0]["candidate_id"], quote, supply or w.supply())
+                done = await service.hold(c, pid, w.j["request"]["job_id"], w.j["selection"]["selected"][0]["candidate_id"], quote,
+                                          supply or w.supply(), route(w))
                 if done["outcome"] != "APPLIED" or is_undone:
                     raise Undo
         except Undo:
@@ -257,6 +267,15 @@ def test_undoing_the_proposal_undoes_the_hold(w):
     assert_untouched(w)
 
 
+def test_route_is_written_after_the_hold(w):
+    """실제 매칭은 경로를 비운 제안으로 확보한 뒤 같은 경로를 적는다. 적고 나면 그대로로 본다."""
+    select_j17(w)
+    assert hold(w, spoil="update proposals set route_plan = '{}' where proposal_id = %(pid)s")["outcome"] == "APPLIED"
+    pid = w.pid()
+    w.sql("update proposals set route_plan = %s where proposal_id = %s", Jsonb(shown(w)), pid)
+    assert run(w, lambda c: service.is_held(c, pid)) is True
+
+
 @pytest.mark.parametrize("spoil", [
     "update offer_parties set solo_est = solo_est + 1 where proposal_id = %(pid)s", "update offer_parties set rep_id = 'P1' where proposal_id = %(pid)s and call_id = 'C-1042'",
     "update offer_parties set detour = detour + 600 where proposal_id = %(pid)s", "update offer_parties set wait = wait + 600 where proposal_id = %(pid)s",
@@ -268,6 +287,20 @@ def test_offer_that_differs_is_not_held(w, spoil):
     select_j17(w)
     assert hold(w, spoil=spoil)["error"] == "OFFER_MISMATCH"
     assert_untouched(w)
+
+
+@pytest.mark.parametrize("route", [lambda w: None, lambda w: {}, lambda w: w.j["result"]["candidates"][0]["route_plan"],
+                                   lambda w: {**shown(w), "candidate_id": "K-other"}, lambda w: {**shown(w), "pickup_at": w.z("13:16:00")},
+                                   lambda w: {**shown(w), "duration_seconds": shown(w)["duration_seconds"] + 1}],
+                         ids=["없음", "빈 값", "계약 형식", "다른 후보", "다른 시각", "제안과 다름"])
+def test_hold_needs_the_route_that_will_be_shown(w, route):
+    """확보에 성공했으면 바로 다시 확인해도 그대로다. 그렇지 않을 경로는 쓰기 전에 거절한다."""
+    select_j17(w)
+    assert hold(w, route=route)["error"] == "OFFER_MISMATCH"
+    assert_untouched(w)
+    assert hold(w)["outcome"] == "APPLIED"
+    pid = w.pid()
+    assert run(w, lambda c: service.is_held(c, pid)) is True
 
 
 @pytest.mark.parametrize("change, error", [

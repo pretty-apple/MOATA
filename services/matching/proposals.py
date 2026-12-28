@@ -18,7 +18,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
-from dispatch.repository import lock
+from dispatch.repository import find_job_calls, leave_job, lock
 from dispatch.rules import is_receipt
 from matching import repository
 from matching.engine import Candidate, Request, common_points, ineligible_reason, mismatch
@@ -531,7 +531,8 @@ async def edit_preferences(member_id: str, call_id: str, version: int, changes: 
 
 async def _edit_preferences(conn: AsyncConnection, member_id: str, call_id: str, version: int, changes: dict) -> dict:
     await lock(conn)
-    await repository.lock_calls(conn, [call_id])
+    together = await find_job_calls(conn, call_id)
+    await repository.lock_calls(conn, {call_id, *together})
     call = await _own_call(conn, call_id, member_id)
     if not call.is_representative:
         raise _not_representative()
@@ -562,7 +563,10 @@ async def _edit_preferences(conn: AsyncConnection, member_id: str, call_id: str,
         raise ApiError(409, "WAIT_LIMIT_ELAPSED", "이미 기다린 시간보다 길게 정해 주세요.")
 
     is_changed = wait_limit_at != call.wait_limit_at or any(value != getattr(call, column) for column, value in chosen.items())
-    state_version = await repository.save_preferences(conn, call, chosen, wait_limit_at) if is_changed else call.state_version
+    state_version = call.state_version
+    if is_changed:
+        await leave_job(conn, [i for i in together if i != call_id])
+        state_version = await repository.save_preferences(conn, call, chosen, wait_limit_at)
     result = {"call_id": call_id, "requested_at": utc_z(call.requested_at), "wait_limit_at": wait_limit_at and utc_z(wait_limit_at),
               "preferences": {"taxi_type": call.taxi_type, "gender_rule": chosen["gender_rule"], "max_size": chosen["max_size"],
                               **{name: chosen[column] for column, name in MINUTES.items()}}}

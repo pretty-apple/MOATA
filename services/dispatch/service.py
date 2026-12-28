@@ -19,6 +19,7 @@ from dispatch import expiry, rules
 from dispatch import repository as repo
 from dispatch.basis import JobBasis, canonical
 from dispatch.selection import DROP_RESULT, PREPARE_PROPOSAL, evaluate_selection
+from matching.engine import Candidate
 
 CONFLICTS = {"dispatch_member_holds_pkey": "MEMBER_BUSY", "reservations_no_overlap": "RESELECT_RESOURCE"}
 
@@ -215,11 +216,11 @@ async def record_quote(conn: AsyncConnection, quote_request_id: str, quote: dict
 
 
 async def hold(conn: AsyncConnection, proposal_id: str, job_id: str, candidate_id: str, quote: dict | None, supply: dict,
-               shown: dict | None = None) -> dict:
+               shown: dict | None) -> dict:
     """매칭이 만든 동승 제안에 호출·사람·칸을 묶는다. 특정 기사는 잡지 않는다. quote는 record_quote로 남긴 것이어야 한다.
 
     부르는 쪽이 같은 트랜잭션에서 repo.lock을 먼저 얻고 제안과 두 일행의 행을 넣은 뒤 부른다. APPLIED가 아니면 그 트랜잭션을 되돌려야 한다.
-    shown은 두 대표에게 보일 경로다. 그대로 남겨 두고 응답을 받을 때마다 제안에 적힌 것과 대조한다. 제안의 마감과 알림은 부르는 쪽이 쓴다. 같은 작업과 후보로 이미 확보했으면 REPLAY로 먼저 만든 제안을 준다.
+    shown은 두 대표에게 보일 경로(매칭의 Candidate를 JSON으로 바꾼 것)다. 그대로 남겨 두고 응답을 받을 때마다 제안에 적힌 것과 대조한다. 제안의 마감과 알림은 부르는 쪽이 쓴다. 같은 작업과 후보로 이미 확보했으면 REPLAY로 먼저 만든 제안을 준다.
     """
     quote, (supply, shown) = _copy_quote(quote), deepcopy((supply, shown))
     return await _try_hold(conn, job_id, candidate_id, lambda job: find_selected(job, candidate_id), quote, supply, True, proposal_id, shown)
@@ -263,6 +264,17 @@ async def _hold(conn, job_id, candidate_id, pick, quote, supply) -> dict:
             return reply
         await expiry.settle(conn)
     return await _try_hold(conn, job_id, candidate_id, pick, quote, supply, True)
+
+
+def _is_shown_right(shown: dict | None, candidate: dict) -> bool:
+    """대표에게 보일 경로가 읽을 수 있는 형식이고 고른 후보의 것인지. 아니면 확보해도 다음 확인에서 바뀐 것으로 보고 닫게 된다."""
+    try:
+        c = Candidate.model_validate(shown)
+    except ValueError:
+        return False
+    return (c.candidate_id, c.route_plan_id, c.route_plan_version, c.pickup_point_id, c.headcount, c.pickup_at) == (
+        *(candidate[k] for k in ("candidate_id", "route_plan_id", "route_plan_version", "pickup_point_id", "seat_count")),
+        datetime.fromisoformat(candidate["route_plan"]["pickup_at"]))
 
 
 def _is_same_offer(p: dict | None, offers: dict[str, tuple], pickup_at: datetime, now: datetime) -> bool:
@@ -312,6 +324,11 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
             return rejected(error)
 
         pickup_at, seats = datetime.fromisoformat(candidate["route_plan"]["pickup_at"]), candidate["seat_count"]
+        if proposal_id and not _is_shown_right(shown, candidate):
+            return rejected("OFFER_MISMATCH")
+        # 매칭은 확보한 뒤에 경로를 적으므로 아직 비어 있을 수 있다. 이미 적혀 있으면 그것과도 같아야 한다
+        if proposal_id and offered and offered["route_plan"] and not repo.is_same_route(offered["route_plan"], shown):
+            return rejected("OFFER_MISMATCH")
         if proposal_id and not _is_same_offer(offered, rules.offers_of(calls, quote, candidate["route_plan"], pickup_at), pickup_at, now):
             return rejected("OFFER_MISMATCH")
         if not place or not place["policy"] or place["policy"]["pickup_point_id"] != candidate["pickup_point_id"]:

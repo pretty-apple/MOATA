@@ -139,6 +139,18 @@ def has_consent(p: dict) -> bool:
     return p["rep_by"] is None or all(is_agreed(i, o) for i, o in p["offers"].items())
 
 
+async def find_job_calls(conn: AsyncConnection, call_id: str) -> list[str]:
+    """이 호출과 함께 아직 매칭의 답을 기다리는 호출들. 이 호출의 조건이 바뀌면 답이 와도 쓸 수 없다. lock을 얻고 부른다."""
+    return [c["call_id"] for c in await rows(
+        conn, "select call_id from calls where status = 'REQUESTED' and dispatch_job_id = (select job_id from dispatch_jobs"
+        " join calls c on c.dispatch_job_id = job_id where c.call_id = %s and result_body is null) order by call_id", call_id)]
+
+
+async def leave_job(conn: AsyncConnection, call_ids: list[str]) -> None:
+    """쓸 수 없게 된 작업에서 빼내 마감을 기다리지 않고 다시 찾게 한다. 조건과 화면에 보이는 상태는 그대로다. 잠근 호출만 준다."""
+    await conn.execute("update calls set dispatch_job_id = null, dispatch_generation = dispatch_generation + 1 where call_id = any(%s)", (call_ids,))
+
+
 async def load_place(conn: AsyncConnection, zone_id: str, bay_id: str) -> dict | None:
     # 통제를 넣는 쪽은 부모 구역을 잠그므로 여기서 잠그면 확정과 통제 중 하나가 먼저 끝난다
     zone = await row(conn, "select zone_id, name, status, st_y(location::geometry) as lat, st_x(location::geometry) as lng, location::text as location"
@@ -215,15 +227,19 @@ async def is_member_lost(conn: AsyncConnection, p: dict) -> bool:
     return {(h["member_id"], h["call_id"], h["proposal_id"]) for h in held} != mine
 
 
+def is_same_route(plan: dict, shown: dict | None) -> bool:
+    """제안에 적힌 경로가 shown과 같은지. 제안에는 화면에 쓸 값이 더 있어 shown에 있는 것만 본다. 읽을 수 없으면 다르다고 본다."""
+    try:
+        return bool(shown) and Candidate.model_validate({k: plan[k] for k in shown}) == Candidate.model_validate(shown)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def is_shown_changed(p: dict) -> bool:
     """대표에게 보여 준 경로가 확보한 후보의 것과 다른지. 동승 제안은 매칭의 형식이라 같은 형식으로 읽어 정차·시각·인원·대기·우회를 모두 비교한다."""
     if p["rep_by"] is None:
         return p["shown_plan"] != p["route_plan"]
-    saved = p["snapshot"].get("shown")
-    try:
-        return not saved or Candidate.model_validate({k: p["shown_plan"][k] for k in saved}) != Candidate.model_validate(saved)
-    except (KeyError, TypeError, ValueError):
-        return True
+    return not is_same_route(p["shown_plan"], p["snapshot"].get("shown"))
 
 
 def is_offer_changed(p: dict, now: datetime) -> bool:

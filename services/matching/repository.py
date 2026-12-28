@@ -74,7 +74,7 @@ IS_LOST = f"""
                                               where {SAVED}->'participants' ? (t->>'participant_id'))
                or not coalesce(x.snapshot->'quote'->'parties' @> jsonb_build_array(jsonb_build_object('call_id', o.call_id,
                     'solo_estimate_krw', o.solo_est, 'pooled_estimate_krw', o.pooled_est, 'offered_cap_krw', o.cap)), false)))
-    or not coalesce(p.route_plan @> ((x.snapshot->'shown') - 'pickup_at'), false)
+    or not coalesce(p.route_plan @> case when jsonb_typeof(x.snapshot->'shown') = 'object' then (x.snapshot->'shown') - 'pickup_at' end, false)
     or p.pickup_at is distinct from (x.snapshot->'route_plan'->>'pickup_at')::timestamptz
     or r.bay_id is distinct from x.snapshot->>'bay_id' or r.seat_count::text is distinct from x.snapshot->>'seat_count'
     or r.start_at is distinct from p.pickup_at or r.end_at is distinct from p.pickup_at + make_interval(secs => (x.snapshot->>'stop_seconds')::int)

@@ -15,6 +15,7 @@ MAX_SNAP_METERS = 300
 MAX_HEADING_SNAP_METERS = 50
 SERVICE_ENTRY_PENALTY_SECONDS = 60
 UTURN_PENALTY_SECONDS = 60
+CHECK_EVERY = 1024
 
 
 @dataclass(frozen=True)
@@ -76,16 +77,29 @@ def find_paths_to(graph: Graph, origins: Sequence[tuple[LatLng, int | None]],
                 break
         else:
             groups.append((ends, {number: starts}))
-    for ends, waiting in groups:
+
+    def search(ends, waiting):
         for entry_penalty in None, SERVICE_ENTRY_PENALTY_SECONDS:
-            if not waiting:
-                break
-            for number, states in _search_back(graph, waiting, ends, entry_penalty,
-                                               deadline, traffic):
-                start = waiting.pop(number)[states[0]]
-                yield number, _make_path(graph, states, start, ends, traffic)
-        for number in waiting:
-            yield number, None
+            if waiting:
+                yield from _search_back(graph, waiting, ends, entry_penalty, deadline, traffic)
+
+    # 덜 나아간 묶음부터 번갈아 찾는다. 한 묶음의 먼 기사가 다른 묶음의 가까운 기사를 막지 않는다
+    searches = [(0.0, i, search(*group), *group) for i, group in enumerate(groups)]
+    while searches:
+        _, i, found, ends, waiting = searches[0]
+        step = next(found, None)
+        if step is None:
+            heapq.heappop(searches)
+            for number in waiting:
+                yield number, None
+            continue
+        cost, number, states = step
+        heapq.heapreplace(searches, (cost, i, found, ends, waiting))
+        if states:
+            start = waiting.pop(number)[states[0]]
+            path = _make_path(graph, states, start, ends, traffic)
+            _check_deadline(deadline)
+            yield number, path
 
 
 def _check_deadline(deadline: float | None) -> None:
@@ -248,7 +262,7 @@ def _search(graph: Graph, starts: dict[int, float], ends: dict[int, float],
 
     pops = 0
     while queue:
-        if pops % 1024 == 0:
+        if pops % CHECK_EVERY == 0:
             _check_deadline(deadline)
         pops += 1
         _, kind, state, is_start, cost = heapq.heappop(queue)
@@ -271,8 +285,11 @@ def _search(graph: Graph, starts: dict[int, float], ends: dict[int, float],
 
 def _search_back(graph: Graph, starts_of: dict[int, dict[int, float]], ends: dict[int, float],
                  entry_penalty: float | None, deadline: float | None,
-                 traffic: Traffic | None) -> Iterator[tuple[int, list[int]]]:
-    """_search와 같은 규칙으로 도착지에서 거꾸로 넓혀 가며, 가까운 출발지부터 길을 준다"""
+                 traffic: Traffic | None) -> Iterator[tuple[float, int, list[int]]]:
+    """_search와 같은 규칙으로 도착지에서 거꾸로 넓혀 가며, 가까운 출발지부터 길을 준다.
+
+    (나아간 시간, 출발지 순서, 길). 중간중간 길 없이 나아간 시간만 준다
+    """
     areas, uturns, turn_states = graph.edges.areas, graph.uturns, graph.turn_states
     first_prev, prev_states = graph.prev_states.first, graph.prev_states.values
     road_seconds = traffic.seconds if traffic else graph.edges.seconds
@@ -302,8 +319,9 @@ def _search_back(graph: Graph, starts_of: dict[int, dict[int, float]], ends: dic
 
     pops = 0
     while queue and left:
-        if pops % 1024 == 0:
+        if pops % CHECK_EVERY == 0:
             _check_deadline(deadline)
+            yield queue[0][0], -1, []
         pops += 1
         cost, kind, state, start, after = heapq.heappop(queue)
         if kind == START:
@@ -313,7 +331,7 @@ def _search_back(graph: Graph, starts_of: dict[int, dict[int, float]], ends: dic
                 while after != END:
                     route.append(after)
                     after = onward[after]
-                yield state, route
+                yield cost, state, route
             continue
         if done[state]:
             continue

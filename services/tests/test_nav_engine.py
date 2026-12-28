@@ -736,3 +736,29 @@ def test_previous_states_are_the_next_states_reversed(build):
                   state, graph.next_edges[state] if state < count else ())}
     assert onward == {(before, state) for state in range(states)
                       for before in graph.prev_states[state]}
+
+
+def test_far_driver_does_not_hold_back_a_near_one_on_another_road(build, monkeypatch):
+    # 태울 곳은 한 방향 진입로 위라서, 진입로에 있는 기사와 큰길에 있는 기사의 도착 도로가 다르다
+    graph = build({"w": (-4000, 0), "o": (0, 0), "e": (500, 0), "s": (0, -300)},
+                  {1: ("woe", {}), 2: ("so", {"oneway": "yes"})})
+    monkeypatch.setattr(engine, "CHECK_EVERY", 1)
+    origins, pickup = [(at(-3900, 0), None), (at(0, -200), None)], at(0, -30)
+    far, near = [engine._snap_both(graph, origin, engine._snap_end(graph, pickup, None), None, None)[1]
+                 for origin, _ in origins]
+    assert far != near
+    assert [number for number, _ in find_paths_to(graph, origins, pickup)] == [1, 0]
+
+
+def test_searching_back_drops_a_path_finished_too_late(build, monkeypatch):
+    graph = build(BLOCK, block())
+    now, make = [0.0], engine._make_path
+
+    def slow(*args):
+        now[0] = 2.0
+        return make(*args)
+
+    monkeypatch.setattr(engine.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(engine, "_make_path", slow)
+    with pytest.raises(TimeoutError):
+        next(find_paths_to(graph, [(at(400, 0), None)], at(500, 0), deadline=1.0))

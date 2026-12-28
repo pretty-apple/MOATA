@@ -1,17 +1,18 @@
-import { usePushToken } from '@moata/shared';
+import { usePushTap, usePushToken } from '@moata/shared';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 
 import { api, useSession } from '../features/auth/api';
 import { SignupProvider } from '../features/auth/signup';
-import { pendingPath } from '../features/entry/entry';
+import { pathOf, pendingPath } from '../features/entry/entry';
 
 export default function Layout() {
   const router = useRouter();
   const { ready, tokens } = useSession();
   const loggedIn = !!tokens;
   usePushToken('customer', api, loggedIn);
+  usePushTap(ready, (target) => router.push(pathOf(target) ?? '/me/notifications'));
   useEffect(() => {
     const path = pendingPath();
     if (loggedIn && path) router.replace(path);

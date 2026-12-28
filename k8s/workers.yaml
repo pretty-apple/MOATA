@@ -121,6 +121,12 @@ spec:
             secretKeyRef:
               name: nmm-db
               key: DB_PASSWORD
+        - name: FCM_SERVICE_ACCOUNT
+          valueFrom:
+            secretKeyRef:
+              name: nmm-app
+              key: FCM_SERVICE_ACCOUNT
+              optional: true
         resources:
           requests:
             cpu: 100m

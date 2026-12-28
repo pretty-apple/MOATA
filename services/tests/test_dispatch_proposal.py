@@ -1,6 +1,6 @@
 """매칭과 배차를 실제로 이어서 확인한다: 선택 → 제안과 확보 → 대표 응답 → 인계 작업 저장. 실제 Postgres가 있어야 돈다 (DATABASE_URL).
 
-기사 요청은 아직 없다(#106). 여기서는 인계 작업이 한 건 남고 기사 요청이 없는 것까지 본다.
+여기서는 인계 작업이 한 건 남는 것까지 본다. 그 뒤의 기사 요청은 test_dispatch_requests.py에 있다.
 """
 import asyncio
 import os
@@ -519,16 +519,6 @@ def test_canceled_call_closes_before_the_hand_over(w, is_agreed):  # noqa: F811
     assert state(w) == ("CLOSED", "CALL_CANCELED") and w.statuses() == {"C-1042": "CANCELED", "C-1043": "REQUESTED"}
     assert handoffs(w) == ([(1, False)] if is_agreed else []) and w.count("dispatch_exclusions") == 0
     assert_released(w)
-
-
-def test_hand_over_waits_until_driver_requests_exist(w):  # noqa: F811
-    """기사 요청을 구현하기 전에는 작업을 끝낸 것으로 표시하지 않는다."""
-    to_agreed(w)
-    before = w.events()
-    with pytest.raises(NotImplementedError):
-        hand_over(w)
-    assert handoffs(w) == [(1, True)] and state(w) == ("DRIVER_PENDING", None) and w.count("driver_requests") == 0 and w.events() == before
-    assert w.count("reservations", "status = 'HELD'") == 1
 
 
 def test_only_matching_settles_before_the_hand_over(w):  # noqa: F811

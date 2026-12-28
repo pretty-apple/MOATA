@@ -30,7 +30,7 @@ Check = Callable[[], Awaitable[bool]]  # 요청한 사람이 지금 이 일을 �
 REP_SECONDS, TOTAL_SECONDS = 45, 90 # P08: 칸을 잡은 때부터 대표 응답, 대표와 기사 응답을 합친 시간
 MINUTES = {"walk_limit": "walk_limit_minutes", "wait_limit": "wait_limit_minutes", "detour_limit": "detour_limit_minutes"}
 # proposals.close_reason에 그대로 저장하는 이유. 앞의 둘만 그 짝을 다시 제안하지 않는다(repository.excluded_pairs)
-REP_REJECTED, REP_TIMEOUT, CALL_CANCELED = "REP_REJECTED", "REP_TIMEOUT", "CALL_CANCELED"
+REP_REJECTED, REP_TIMEOUT, CALL_CANCELED, NO_DRIVER = "REP_REJECTED", "REP_TIMEOUT", "CALL_CANCELED", "NO_DRIVER"
 # 나머지 상세 사유는 close_reason에 RECHECK_FAILED로 저장하고, 상세 사유는 dispatch_events.reason에만 남긴다
 RECHECK_FAILED = "RECHECK_FAILED"
 DEADLINE_PASSED, OFFER_INVALID, HOLD_LOST = "DEADLINE_PASSED", "OFFER_INVALID", "HOLD_LOST"
@@ -38,6 +38,18 @@ DEADLINE_PASSED, OFFER_INVALID, HOLD_LOST = "DEADLINE_PASSED", "OFFER_INVALID", 
 
 class StaleCandidate(Exception):
     """계산한 뒤 사정이 바뀌어 이 후보로는 제안할 수 없다. 다시 계산한다."""
+
+
+class HandoffDeferred(Exception):
+    """기사를 고를 자료가 아직 없다. 제안과 할 일을 그대로 두고 다음에 다시 넘긴다."""
+
+
+class HandoffClosed(Exception):
+    """기사를 요청할 수 없다고 확인됐다. 매칭이 이 이유로 제안을 닫는다."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -69,8 +81,8 @@ class Dispatch(Protocol):
     async def release(self, conn: AsyncConnection, proposal_id: str, reason: str) -> None:
         """점유를 푼다. 이미 풀렸으면 아무것도 하지 않는다."""
 
-    async def request_driver(self, conn: AsyncConnection, proposal_id: str, version: int) -> None:
-        """첫 기사 요청 회차를 저장한다."""
+    async def request_driver(self, conn: AsyncConnection, proposal_id: str, version: int, *, supply: Any) -> None:
+        """첫 기사 요청 회차를 저장한다. 지금 정할 수 없으면 HandoffDeferred, 요청할 수 없으면 HandoffClosed를 낸다."""
 
 
 _dispatch: Dispatch | None = None
@@ -221,7 +233,7 @@ def _end_reason(locked: Locked) -> str | None:
 async def _close(conn: AsyncConnection, locked: Locked, reason: str) -> None:
     """제안을 끝내고 칸을 푼다. 짝 제외는 닫은 이유로 정해지므로 셋이 한 트랜잭션에 남는다. reason은 상세 사유다."""
     proposal, ids = locked.proposal, [o.call_id for o in locked.offers]
-    close_reason = reason if reason in (REP_REJECTED, REP_TIMEOUT, CALL_CANCELED) else RECHECK_FAILED
+    close_reason = reason if reason in (REP_REJECTED, REP_TIMEOUT, CALL_CANCELED, NO_DRIVER) else RECHECK_FAILED
     await repository.set_status(conn, proposal.proposal_id, "CLOSED", close_reason=close_reason)
     await _port().release(conn, proposal.proposal_id, reason)
     await repository.record(conn, proposal.proposal_id, min(ids), repository.HOLD_RELEASE, "SYSTEM", proposal.version, reason, is_done=True)
@@ -256,13 +268,14 @@ async def close_expired(conn: AsyncConnection, proposal_id: str | None = None, c
     return sum([await _close_ended(conn, ended, is_allowed) for ended in found])
 
 
-async def consume_next(conn: AsyncConnection, proposal_id: str | None = None) -> str | None:
+async def consume_next(conn: AsyncConnection, proposal_id: str | None = None, *, supply: Any = None) -> str | None:
     """전원이 동의한 제안 하나를 B의 request_driver에 넘기고 proposal_id를 준다. 넘길 것이 없으면 None.
 
     일마다 트랜잭션이 하나다. 도중에 죽으면 기사 요청과 처리 표시가 함께 되돌아가 다음 소비자가 다시 받는다.
     그 사이 취소되거나 마감이 지난 제안은 넘기지 않고 닫는다. 다른 SQL을 쓰기 전의 연결을 준다.
     한 건에서 오류가 나면 그 건만 되돌려 다음 호출 때 다시 시도하게 두고 뒤의 일로 넘어간다. 한 번 부르는 동안 같은 일을 두 번 하지 않는다.
     끝까지 하나도 넘기지 못했으면 처음 난 오류를 낸다. proposal_id를 주면 오류를 바로 낸다.
+    supply는 부르기 전에 조회한 차량 도착 시각이고 B에 그대로 넘긴다. 자료가 모자라 미룬 일은 오류가 아니다. 새 supply로 다시 부르면 이어 간다.
     """
     seen: list[str] = []
     failure: Exception | None = None
@@ -277,8 +290,10 @@ async def consume_next(conn: AsyncConnection, proposal_id: str | None = None) ->
         seen.append(str(job.dispatch_event_id))
         try:
             async with conn.transaction():
-                if await _hand_over(conn, job):
+                if await _hand_over(conn, job, supply):
                     return job.proposal_id
+        except HandoffDeferred as reason:
+            logger.info("기사 찾기를 미룬다: %s %s", job.dispatch_event_id, reason)
         except Exception as error:
             if proposal_id:
                 raise
@@ -286,7 +301,7 @@ async def consume_next(conn: AsyncConnection, proposal_id: str | None = None) ->
             failure = failure or error
 
 
-async def _hand_over(conn: AsyncConnection, job: Any) -> bool:
+async def _hand_over(conn: AsyncConnection, job: Any, supply: Any) -> bool:
     locked = await _lock(conn, job.proposal_id, skip_locked=True)
     if not locked or not await repository.lock_handoff(conn, job.dispatch_event_id):
         return False
@@ -300,10 +315,14 @@ async def _hand_over(conn: AsyncConnection, job: Any) -> bool:
             reason = DEADLINE_PASSED
         elif _is_too_late_to_walk(locked.proposal, now):
             reason = HOLD_LOST
+    if is_current and not reason:
+        try:
+            async with conn.transaction():  # 요청할 수 없으면 B가 쓰던 것만 되돌리고 닫는다
+                await _port().request_driver(conn, job.proposal_id, job.version, supply=supply)
+        except HandoffClosed as closed:
+            reason = closed.reason
     if reason:
         await _close(conn, locked, reason)
-    elif is_current:
-        await _port().request_driver(conn, job.proposal_id, job.version)
     await repository.complete_handoff(conn, job.dispatch_event_id)
     return is_current and not reason
 

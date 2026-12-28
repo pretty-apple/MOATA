@@ -119,11 +119,6 @@ async def _read_canceled(conn: AsyncConnection, call: dict) -> dict:
 
 async def _drop_proposal(conn: AsyncConnection, proposal_id: str, now: datetime) -> None:
     """기사를 찾는 중이면 잡아 둔 칸과 기사 요청을 푼다."""
-    await conn.execute(
-        "update driver_requests set closed_at = %s, close_reason = 'CALL_CANCELED'"
-        " where proposal_id = %s and closed_at is null and decision is null",
-        (now, proposal_id),
-    )
     proposal = await repo.load_proposal(conn, proposal_id)
     if not proposal or not await repo.close_proposal(
         conn, proposal, "CALL_CANCELED", now

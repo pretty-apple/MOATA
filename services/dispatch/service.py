@@ -1,6 +1,6 @@
-"""배차 명령: 매칭 작업 등록 → 견적 → 임시 확보와 해제.
+"""배차 명령: 매칭 작업 등록 → 견적 → 임시 확보와 해제 → 기사 요청과 거절.
 
-명령마다 트랜잭션 하나를 쓰고 결과를 {outcome, data, error}로 돌려준다. hold, is_held, release는 매칭의 트랜잭션 안에서 돈다.
+명령마다 트랜잭션 하나를 쓰고 결과를 {outcome, data, error}로 돌려준다. hold, is_held, release, request_first는 매칭의 트랜잭션 안에서 돈다.
 
 부르는 쪽이 넘긴 자료는 첫 await 전에 한 번 복사해 그것만 쓴다. 기다리는 동안 원본이 바뀌어도 검사한 것과 저장하는 것이 같다.
 """
@@ -14,11 +14,12 @@ from psycopg import AsyncConnection
 from psycopg.errors import ExclusionViolation, UniqueViolation
 from psycopg.types.json import Jsonb
 
-from core.http import utc_z
+from core.http import ApiError, utc_z
 from dispatch import expiry, rules
 from dispatch import repository as repo
 from dispatch.basis import JobBasis, canonical
 from dispatch.selection import DROP_RESULT, PREPARE_PROPOSAL, evaluate_selection
+from dispatch.supply import read_supply
 from matching.engine import Candidate
 
 CONFLICTS = {"dispatch_member_holds_pkey": "MEMBER_BUSY", "reservations_no_overlap": "RESELECT_RESOURCE"}
@@ -220,7 +221,7 @@ async def hold(conn: AsyncConnection, proposal_id: str, job_id: str, candidate_i
     """매칭이 만든 동승 제안에 호출·사람·칸을 묶는다. 특정 기사는 잡지 않는다. quote는 record_quote로 남긴 것이어야 한다.
 
     부르는 쪽이 같은 트랜잭션에서 repo.lock을 먼저 얻고 제안과 두 일행의 행을 넣은 뒤 부른다. APPLIED가 아니면 그 트랜잭션을 되돌려야 한다.
-    shown은 두 대표에게 보일 경로(매칭의 Candidate를 JSON으로 바꾼 것)다. 그대로 남겨 두고 응답을 받을 때마다 제안에 적힌 것과 대조한다. 제안의 마감과 알림은 부르는 쪽이 쓴다. 같은 작업과 후보로 이미 확보했으면 REPLAY로 먼저 만든 제안을 준다.
+    shown은 두 대표에게 보일 경로(매칭의 Candidate를 JSON으로 바꾼 것)다. 그대로 남겨 두고 동의와 기사 요청 때마다 제안에 적힌 것과 대조한다. 제안의 마감과 알림은 부르는 쪽이 쓴다. 같은 작업과 후보로 이미 확보했으면 REPLAY로 먼저 만든 제안을 준다.
     """
     quote, (supply, shown) = _copy_quote(quote), deepcopy((supply, shown))
     return await _try_hold(conn, job_id, candidate_id, lambda job: find_selected(job, candidate_id), quote, supply, True, proposal_id, shown)
@@ -244,17 +245,26 @@ async def _member_busy(conn: AsyncConnection, calls: dict) -> dict:
 async def _check_cars(conn: AsyncConnection, need: dict, supply: dict, now: datetime) -> dict | None:
     """이미 확보한 조까지 모두 다른 차를 탈 수 있으면 None. 만료 제안만 정리하면 탈 수 있을 때는 결론을 미룬다."""
     needs, drivers = await repo.load_needs(conn, now), await repo.load_drivers(conn)
-    edges, is_unknown = repo.find_edges([need, *needs], drivers, supply, now)
+    edges, unknown = repo.find_edges([need, *needs], drivers, supply, now)
     if rules.can_cover(edges):
         return None
-    if is_unknown:
+    if any(unknown.values()):
         return result("DEFERRED", error="ETA_UNKNOWN")
-    if due := await expiry.find_due(conn):
-        freed = [{**d, "asked_by": None} if d["asked_by"] in due else d for d in drivers]
-        edges, is_unknown = repo.find_edges([need, *(n for n in needs if n["proposal_id"] not in due)], freed, supply, now)
-        if is_unknown or rules.can_cover(edges):
+    if cars := await _load_cars_after_cleanup(conn, now):
+        needs, drivers = cars
+        edges, unknown = repo.find_edges([need, *needs], drivers, supply, now)
+        if any(unknown.values()) or rules.can_cover(edges):
             return result("DEFERRED", error="CLEANUP_PENDING")
     return rejected("RESELECT_RESOURCE")
+
+
+async def _load_cars_after_cleanup(conn: AsyncConnection, now: datetime, except_id: str | None = None) -> tuple[list[dict], list[dict]] | None:
+    """기한이 지난 제안과 기사 요청을 정리하고 나면 차가 필요할 다른 조와, 그때의 기사. 정리할 것이 없으면 None."""
+    due, late = await expiry.find_due(conn), await expiry.find_late_requests(conn)
+    if not due | late:
+        return None
+    needs = [n for n in await repo.load_needs(conn, now, except_id, late) if n["proposal_id"] not in due]
+    return needs, [{**d, "asked_by": None} if d["asked_by"] in due | late else d for d in await repo.load_drivers(conn)]
 
 
 async def _hold(conn, job_id, candidate_id, pick, quote, supply) -> dict:
@@ -300,7 +310,7 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
         candidate, bay_id = picked
         calls = await repo.load_calls(conn, [c["call_id"] for c in candidate["calls"]])
         offered = await repo.load_offers(conn, proposal_id) if proposal_id else None
-        await repo.lock_drivers(conn)  # 특정 차를 잡지는 않지만, 바뀌는 중인 기사를 있는 것으로 세지 않는다
+        await repo.lock_drivers(conn, [], True)  # 특정 차를 잡지는 않지만, 바뀌는 중인 기사를 있는 것으로 세지 않는다
         place, now = await repo.load_place(conn, candidate["zone_id"], bay_id), await repo.clock(conn)
         error = await _check_calls(conn, job, candidate, calls, now)
         if error and error != "MEMBER_BUSY":
@@ -461,12 +471,251 @@ async def release(conn: AsyncConnection, proposal_id: str, reason: str) -> dict[
 
 
 async def is_held(conn: AsyncConnection, proposal_id: str) -> bool:
-    """확보한 회원·칸·조건이 지금도 그대로이고 기한 안인지. 매칭이 닫을 제안이라 앞당겨진 한도에 맞춰 마감도 줄인다. 다른 것은 풀지 않는다."""
+    """확보한 회원·칸·조건이 지금도 그대로이고 기한 안인지. 매칭이 닫을 제안이면 앞당겨진 한도에 맞춰 마감도 줄인다. 다른 것은 풀지 않는다."""
     await repo.lock(conn)
-    p, now = await repo.load_proposal(conn, proposal_id), await repo.clock(conn)
+    p, now = await repo.load_current(conn, proposal_id)
     if not p or p["status"] not in repo.ACTIVE:
         return False
+    if not repo.is_ours(p):
+        await repo.shorten(conn, p, now)
+    return await _find_broken(conn, p, now) is None
+
+
+# --- 3단계 기사 요청
+
+def _closed(p: dict) -> dict:
+    """이미 끝났거나 방금 닫은 제안. 종료 사유를 오류 이름에 맞춘다."""
+    reason = p["close_reason"]
+    return rejected(reason if reason == "RECHECK_FAILED" else "PROPOSAL_CLOSED", {"proposal_status": p["status"], "close_reason": reason})
+
+
+def _replay(receipt: dict, is_same: bool) -> dict:
+    if not is_same:
+        return rejected("DECISION_CONFLICT")
+    return result("REPLAY", {**(receipt["data"] or {}), "duplicate": True}, receipt["error"])
+
+
+async def _find_broken(conn: AsyncConnection, p: dict, now: datetime, cost_version: str | None = None) -> str | None:
+    """전체 확보가 끝났거나 확보한 조건이 깨졌으면 그 이유."""
+    if now >= p["expires_at"]:
+        return "HOLD_EXPIRED"
+    if repo.is_torn(p):
+        return "HANDOFF_LOST"
+    if p["status"] == "DRIVER_PENDING" and not repo.has_consent(p):
+        return "CONSENT_MISSING"
+    return await repo.find_change(conn, p, now, cost_version)
+
+
+def asked(p: dict, attempt: dict) -> dict:
+    saved = p["snapshot"]
+    return {"proposal_id": p["proposal_id"], "version": p["version"], "attempt_no": attempt["attempt_no"], "proposal_status": p["status"],
+            "requested_at": utc_z(attempt["requested_at"]), "respond_by": utc_z(attempt["expires_at"]), "quote_id": p["quote_id"],
+            "estimated_income_krw": saved["quote"]["estimated_income_krw"], "passenger_count": saved["seat_count"],
+            "pickup": {"zone_id": p["zone_id"], "pickup_point_id": saved["pickup_point_id"], "bay_id": saved["bay_id"], "pickup_at": utc_z(p["pickup_at"])}}
+
+
+async def request_first(conn: AsyncConnection, proposal_id: str, version: int, supply: dict) -> dict:
+    """두 대표가 동의한 제안의 첫 기사 요청. 매칭이 인계 완료를 남기는 트랜잭션 안에서 돈다. 제안을 닫지 않고, 거절이면 매칭이 닫는다."""
+    supply = read_supply(supply)
+    async with conn.transaction():
+        await repo.lock(conn)
+        p, now = await repo.load_current(conn, proposal_id, is_asking=True)
+        if not p or (p["version"], p["status"]) != (version, "DRIVER_PENDING"):
+            raise repo.DispatchLost(proposal_id)
+        if p["attempts"]:
+            current = repo.open_attempt_of(p)
+            if not current or [a["attempt_no"] for a in p["attempts"]] != [1]:  # 인계가 끝나지 않았는데 이미 다음 차례다. 새로 묻지 않고 닫는다
+                return rejected("RECHECK_FAILED", {"detail": "HANDOFF_LOST"})
+            return result("REPLAY", asked(p, current))
+        await repo.shorten(conn, p, now)
+        if detail := await _find_broken(conn, p, now, supply["route_cost_version"]):
+            return rejected("RECHECK_FAILED", {"detail": detail})
+        return await _ask(conn, p, supply, now)
+
+
+async def open_attempt(conn: AsyncConnection, proposal_id: str, version: int, last_no: int, supply: dict) -> dict:
+    """다음 기사 한 명에게 요청한다. last_no는 부르는 쪽이 본 마지막 차례다. 워커 둘이 같이 불러도 한 건만 열린다.
+
+    동승 제안의 첫 요청은 여기서 열지 않는다. 매칭의 인계(request_first)로만 시작한다.
+    """
+    supply = read_supply(supply)
+    async with conn.transaction():
+        await repo.lock(conn)
+        p, now = await repo.load_current(conn, proposal_id, is_asking=True)
+        if not p:
+            return rejected("PROPOSAL_NOT_FOUND")
+        if p["version"] != version:
+            return rejected("STALE_VERSION")
+        if p["status"] != "DRIVER_PENDING":
+            return rejected("PROPOSAL_CLOSED", {"proposal_status": p["status"], "close_reason": p["close_reason"]})
+        if not repo.is_ours(p):
+            return rejected("NOT_HANDED_OVER")
+        if repo.is_torn(p):
+            await repo.close_proposal(conn, p, "RECHECK_FAILED", now, "HANDOFF_LOST")
+            return _closed(p)
+        current = repo.open_attempt_of(p)
+        if last_no != len(p["attempts"]):  # 그사이 다른 워커가 차례를 넘겼다. 들고 온 자료도 옛것이라 읽기만 한다
+            return result("REPLAY", current and asked(p, current))
+        await repo.shorten(conn, p, now)
+        if detail := await _find_broken(conn, p, now, supply["route_cost_version"]):
+            await repo.close_proposal(conn, p, "RECHECK_FAILED", now, detail)
+            return _closed(p)
+        if current and now < current["expires_at"]:
+            return result("REPLAY", asked(p, current))
+        if current:
+            await repo.close_attempt(conn, p, current, "TIMEOUT", now)
+            await repo.note(conn, p, "DRIVER_TIMEOUT", "SYSTEM", now)
+        reply = await _ask(conn, p, supply, now)
+        if reply["outcome"] == "REJECTED":
+            await repo.close_proposal(conn, p, reply["error"], await repo.clock(conn), (reply["data"] or {}).get("detail"))
+            return _closed(p)
+        return reply
+
+
+async def _ask(conn: AsyncConnection, p: dict, supply: dict, now: datetime) -> dict:
+    """조건을 다시 확인한 제안의 다음 차례를 연다. 거절은 제안을 닫을 사유(NO_DRIVER, RECHECK_FAILED)이고 닫는 일은 부르는 쪽이 한다."""
+    pid, version, attempt_no = p["proposal_id"], p["version"], len(p["attempts"]) + 1
+    if attempt_no > rules.MAX_ATTEMPTS:
+        return rejected("NO_DRIVER")
+    if supply["route_cost_version"] is None:
+        return result("DEFERRED", error="ROUTE_COST_UNKNOWN")
+    drivers = await repo.load_drivers(conn)
+    driver, error = _pick_driver(p, await repo.load_needs(conn, now, pid), drivers, supply, now)
+    if error == "NO_DRIVER":
+        cars = await _load_cars_after_cleanup(conn, now, pid)
+        is_final = not cars or _pick_driver(p, *cars, supply, now)[1] == "NO_DRIVER"
+        return rejected("NO_DRIVER") if is_final else result("DEFERRED", error="CLEANUP_PENDING")
+    if error:
+        return result("DEFERRED", error=error)
+    try:
+        async with conn.transaction():
+            attempt = await _save_attempt(conn, p, attempt_no, driver, supply)
+    except Late as e:  # 고른 뒤 저장하는 사이 이 차를 쓸 수 없게 됐다. 다음 주기에 새 자료로 다시 고른다
+        return result("DEFERRED", error=str(e))
+    if not attempt:
+        now = await repo.clock(conn)
+        if now < p["expires_at"] and now <= repo.leave_by_of(p):
+            raise repo.DispatchLost(pid)
+        return rejected("RECHECK_FAILED", {"detail": "HOLD_EXPIRED" if now >= p["expires_at"] else "PICKUP_UNREACHABLE"})
+    now = attempt["requested_at"]
+    p["attempts"].append(attempt)
+    await repo.note(conn, p, "DRIVER_REQUESTED", "SYSTEM", now)
+    for call_id in p["offers"]:
+        await repo.emit(conn, "dispatch.searching", "CALL", call_id,
+                        {"proposal_id": pid, "version": version, "attempt_no": attempt_no, "call_status": "PROVISIONAL"}, pid, version, attempt_no)
+    await repo.emit(conn, "dispatch.requested", "SHIFT", attempt["shift_id"], request_view(p, attempt), pid, version, attempt_no)
+    return result("APPLIED", asked(p, attempt))
+
+
+async def _save_attempt(conn: AsyncConnection, p: dict, attempt_no: int, driver: dict, supply: dict) -> dict | None:
+    """요청 시각과 응답 마감을 저장하는 순간의 시각 하나로 정한다. 그때 이미 늦었으면 아무것도 넣지 않는다."""
+    attempt = await repo.row(
+        conn, "with t as materialized (select clock_timestamp() as at)"
+        " insert into driver_requests (proposal_id, attempt_no, shift_id, driver_id, vehicle_id, requested_at, expires_at)"
+        " select %s, %s, %s, %s, %s, t.at, least(t.at + %s, %s) from proposals, t where proposal_id = %s and version = %s and status = 'DRIVER_PENDING'"
+        " and t.at < %s and t.at <= %s returning *",
+        p["proposal_id"], attempt_no, driver["shift_id"], driver["driver_id"], driver["vehicle_id"], rules.DRIVER_REPLY, p["expires_at"],
+        p["proposal_id"], p["version"], p["expires_at"], repo.leave_by_of(p))
+    if attempt:
+        found, reasons = rules.rank_drivers(repo.need_of(p), [driver], supply, set(), attempt["requested_at"])
+        if not found:
+            raise Late(reasons[driver["shift_id"]])
+    return attempt
+
+
+def request_view(p: dict, attempt: dict) -> dict:
+    """D06에 보이는 내용. 하차지는 구역까지만 순서대로 준다."""
+    people = {x["participant_id"]: x for c in p["calls"].values() for x in c["people"]}
+    return {"proposal_id": p["proposal_id"], "version": p["version"], "attempt_no": attempt["attempt_no"], "respond_by": utc_z(attempt["expires_at"]),
+            "pickup": repo.pickup_of(p["place"]), "pickup_at": utc_z(p["pickup_at"]), "entrance_name": p["entrance"],
+            "passenger_count": p["snapshot"]["seat_count"], "dropoff_areas": [repo.area_of(people[s["alight"][0]]["dropoff_address"]) for s in p["route_plan"]["stops"]],
+            "estimated_income_krw": p["snapshot"]["quote"]["estimated_income_krw"]}
+
+
+def _pick_driver(p: dict, needs: list[dict], drivers: list[dict], supply: dict, now: datetime) -> tuple[dict | None, str | None]:
+    """needs는 차가 필요한 다른 조다."""
+    ranked, reasons = rules.rank_drivers(repo.need_of(p), drivers, supply, {a["driver_id"] for a in p["attempts"]}, now)
+    others, unknown = repo.find_edges(needs, drivers, supply, now)
+    for driver in ranked:
+        if rules.can_spare(others, unknown, driver["shift_id"]):  # 건너뛴 차는 차례로 세지 않는다
+            return driver, None
+    if "ETA_UNKNOWN" in reasons.values() or ranked and any(unknown.values()):
+        return None, "ETA_UNKNOWN"
+    return None, "DRIVER_RESERVED" if ranked else "NO_DRIVER"
+
+
+# --- 4단계 기사 응답
+
+async def decline_driver(conn: AsyncConnection, driver_id: str, proposal_id: str, version: int, attempt_no: int, reason: str | None = None) -> dict:
+    """요청받은 기사의 거절. 이 차례만 닫고 확보는 그대로 둔다. 다음 차례는 open_attempt가 연다. 기사의 HTTP 응답과 수락은 #91에서 잇는다."""
+    async with conn.transaction():
+        await repo.lock(conn)
+        p, now = await repo.load_current(conn, proposal_id)
+        attempt, done = await _check_reply(conn, p, driver_id, version, attempt_no, "DECLINED", now)
+        if done:
+            return done
+        try:
+            reply = await _decline(conn, p, attempt, now, reason)
+        except Late:
+            if not (late := await _close_if_late(conn, p, attempt, await repo.clock(conn))):
+                raise repo.DispatchLost(proposal_id) from None
+            return late
+        await conn.execute("update driver_requests set reply_receipt = %s where proposal_id = %s and attempt_no = %s",
+                           (Jsonb({"data": reply["data"], "error": reply["error"]}), proposal_id, attempt_no))
+        return reply
+
+
+async def _check_reply(conn, p, driver_id, version, attempt_no, decision, now) -> tuple[dict | None, dict | None]:
+    """잠근 제안에 이 기사가 이 차례의 답을 새로 남겨도 되는지. (답할 차례, None)이거나, 더 할 일이 없으면 (차례, 돌려줄 결과)다."""
+    if not p:
+        raise ApiError(404, "PROPOSAL_NOT_FOUND", "배정 제안을 찾을 수 없습니다.")
+    attempt = next((a for a in p["attempts"] if a["attempt_no"] == attempt_no), None)
+    if driver_id not in {a["driver_id"] for a in p["attempts"]} or (attempt and attempt["driver_id"] != driver_id):
+        raise ApiError(403, "NOT_REQUESTED_DRIVER", "이 배정 요청을 받은 기사만 응답할 수 있습니다.")
+    if version != p["version"]:
+        return attempt, rejected("STALE_VERSION")
+    if not attempt:
+        return None, rejected("STALE_ATTEMPT")
+    if attempt["decision"]:
+        return attempt, _replay(attempt["reply_receipt"], attempt["decision"] == decision)
+    if attempt["closed_at"]:
+        return attempt, rejected("ATTEMPT_EXPIRED") if attempt["close_reason"] == "TIMEOUT" else _closed(p)
+    if now < attempt["requested_at"]:  # 이 차례를 묻기 전의 답이다. 아무것도 바꾸지 않는다
+        return attempt, rejected("STALE_ATTEMPT")
+    if not repo.is_ours(p):  # 인계가 끝난 것으로 남지 않았다. 매칭이 다시 넘기면 이어 간다
+        raise repo.DispatchLost(p["proposal_id"])
+    if repo.is_torn(p):  # 거절도 받지 않는다. 이어 갈 다음 차례를 정할 수 없다
+        await repo.close_proposal(conn, p, "RECHECK_FAILED", now, "HANDOFF_LOST")
+        return attempt, _closed(p)
     await repo.shorten(conn, p, now)
-    if now >= p["expires_at"] or p["status"] == "DRIVER_PENDING" and not repo.has_consent(p):
-        return False
-    return await repo.find_change(conn, p, now) is None
+    return attempt, await _close_if_late(conn, p, attempt, now)
+
+
+async def _close_if_late(conn, p, attempt, now) -> dict | None:
+    """전체 확보나 이 차례가 끝났으면 닫는다. 같은 시각이면 전체 확보 만료가 이긴다."""
+    if now >= p["expires_at"]:
+        await repo.close_proposal(conn, p, "RECHECK_FAILED", now, "HOLD_EXPIRED")
+        return _closed(p)
+    if now < attempt["expires_at"]:
+        return None
+    await repo.close_attempt(conn, p, attempt, "TIMEOUT", now)
+    await repo.note(conn, p, "DRIVER_TIMEOUT", "SYSTEM", now)
+    return rejected("ATTEMPT_EXPIRED")
+
+
+async def _answer(conn, p, attempt, now, decision, reason=None) -> None:
+    if await repo.change(conn, "update driver_requests set decision = %s, decline_reason = %s, replied_at = %s, closed_at = %s, close_reason = %s"
+                               " where proposal_id = %s and attempt_no = %s and decision is null and closed_at is null and expires_at > clock_timestamp()"
+                               " and exists (select 1 from proposals p where p.proposal_id = driver_requests.proposal_id and p.version = %s"
+                               " and p.status = 'DRIVER_PENDING' and p.expires_at > clock_timestamp())",
+                         decision, reason, now, now, decision, p["proposal_id"], attempt["attempt_no"], p["version"]) != 1:
+        raise Late
+    attempt |= {"decision": decision, "closed_at": now}
+    await repo.note(conn, p, f"DRIVER_{decision}", "DRIVER", now, reason)
+
+
+async def _decline(conn, p, attempt, now, reason) -> dict:
+    await _answer(conn, p, attempt, now, "DECLINED", reason)
+    await repo.tell_request_closed(conn, p, attempt, "DECLINED")
+    return result("APPLIED", {"attempt_no": attempt["attempt_no"], "attempt_status": "DECLINED", "proposal_status": p["status"],
+                              "retry_pending": attempt["attempt_no"] < rules.MAX_ATTEMPTS})

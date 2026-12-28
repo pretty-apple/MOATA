@@ -318,8 +318,9 @@ def test_cancel_before_a_driver_is_free(api, me):
     cancel(api, person(api, "customer"), booked, 0, 404, "RESERVATION_NOT_FOUND")
 
 
-def test_cancel_while_a_driver_is_asked(api, me):
-    """잡아 둔 칸과 기사 요청을 풀어 다른 호출이 쓰게 한다."""
+@pytest.mark.parametrize("is_open", [True, False], ids=["응답 대기", "시간 초과"])
+def test_cancel_while_a_driver_is_asked(api, me, monkeypatch, is_open):
+    """잡아 둔 칸과 기사 요청을 풀어 다른 호출이 쓰게 한다. 열려 있던 요청만 기사에게 한 번 알린다."""
     booked, driver = book(api, me), make_shift(api)
     call, now = booked["call_id"], datetime.now(timezone.utc)
     until = now + timedelta(minutes=5)
@@ -402,14 +403,54 @@ def test_cancel_while_a_driver_is_asked(api, me):
         proposal,
         call,
     )
-    assert cancel(api, me, booked, 0)["fee_krw"] == 0
+    if not is_open:
+        api.sql(
+            "update driver_requests set closed_at = %s, close_reason = 'TIMEOUT' where"
+            " proposal_id = %s",
+            now,
+            proposal,
+        )
+
+    def told():
+        return api.sql(
+            "select state_version, array(select payload->>'reason' from outbox where"
+            " entity_kind = 'SHIFT' and entity_key = shift_id and event_type ="
+            " 'dispatch.request_closed') from shifts where shift_id = %s",
+            driver.shift,
+        )[0]
+
+    async def crash(*args):
+        raise RuntimeError
+
+    before = told()
+    with monkeypatch.context() as patch:
+        patch.setattr("reservations.cancellation.release_benefits", crash)
+        cancel(api, me, booked, 0, 500, "INTERNAL_SERVER_ERROR")
+    assert told() == before and get_call(api, booked, "status") == ("PROVISIONAL",)
+    assert api.sql(
+        "select closed_at is null from driver_requests where proposal_id = %s", proposal
+    ) == [(is_open,)]
+
+    done = cancel(api, me, booked, 0)
+    assert done["fee_krw"] == 0
+    after = (before[0] + is_open, ["CALL_CANCELED"] * is_open)
+    assert before[1] == [] and told() == after
+    assert cancel(api, me, booked, 0) == done and told() == after
     assert get_call(api, booked, "status, active_proposal_id") == ("CANCELED", None)
     assert api.sql(
         "select p.status, p.close_reason, r.status, d.close_reason, d.closed_at is not"
         " null from proposals p join reservations r using (proposal_id) join"
         " driver_requests d using (proposal_id) where proposal_id = %s",
         proposal,
-    ) == [("CLOSED", "CALL_CANCELED", "RELEASED", "CALL_CANCELED", True)]
+    ) == [
+        (
+            "CLOSED",
+            "CALL_CANCELED",
+            "RELEASED",
+            "CALL_CANCELED" if is_open else "TIMEOUT",
+            True,
+        )
+    ]
     assert not api.sql(
         "select 1 from dispatch_member_holds where proposal_id = %s", proposal
     )

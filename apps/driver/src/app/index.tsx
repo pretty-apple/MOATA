@@ -9,6 +9,7 @@ import { api, useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
 import { HandsFree } from '../features/boarding/hands-free';
 import { VoiceChoice } from '../features/boarding/voice-choice';
+import { OfferCard } from '../features/offer/card';
 import { DutyCard } from '../features/shift/card';
 import { useDuty } from '../features/shift/provider';
 
@@ -56,6 +57,7 @@ function Account() {
       footer={account}>
       {failure}
       {state?.vehicle || me?.vehicle || me?.shift ? <DutyCard /> : null}
+      <OfferCard />
       {state?.vehicle ? <><HandsFree /><VoiceChoice /></> : null}
       {state?.application ? <ApplicationStatus {...state} onRefresh={load} /> : error ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
     </Screen>

@@ -1,0 +1,200 @@
+import { ApiError, type Api } from '@moata/shared/src/api.ts';
+import type { Watch } from '@moata/shared/src/deadline.ts';
+import { koreaTime } from '@moata/shared/src/format.ts';
+import { respond } from '@moata/shared/src/respond.ts';
+import { createSequence, isStateEvent, type StreamEvent } from '@moata/shared/src/sequence.ts';
+import { createKeys, messageOf } from '@moata/shared/src/synced.ts';
+
+import type { Current as DutyCurrent, Duty, Me } from '../shift/duty.ts';
+
+type Pickup = { pickup_zone_id: string; name: string; bay_id: string; lat: number; lng: number };
+export type Request = {
+  proposal_id: string;
+  version: number;
+  attempt_no: number;
+  respond_by: string;
+  pickup: Pickup;
+  pickup_at: string;
+  entrance_name: string | null;
+  passenger_count: number;
+  dropoff_areas: (string | null)[];
+  estimated_income_krw: number | null;
+  can_respond?: boolean; // 이 값과 통제 여부는 서버가 줄 때만 있다
+  is_pickup_blocked?: boolean;
+};
+export type Trip = {
+  trip_id: string;
+  proposal_id: string;
+  trip_status: string;
+  pickup: Pickup;
+  pickup_at: string;
+  boarding_deadline_at: string | null;
+  entrance_name: string | null;
+  is_pickup_blocked?: boolean;
+  parties: { call_id: string; call_status: string; passengers: { participant_id: string; status: string }[] }[];
+  stops: { sequence: number; kind: 'PICKUP' | 'DROPOFF'; name: string; eta: string | null; arrived_at: string | null; participant_ids: string[] }[];
+};
+/** 끝난 운행의 이력. 취소됐으면 승차 지점과 정차가 비어 온다. */
+export type PastTrip = { trip_id: string; status: string; cancel_reason: string | null; canceled_at: string | null };
+/** 근무가 조회한 현재 배차. 요청과 운행의 내용은 여기서만 읽는다. */
+export type Current = Omit<DutyCurrent, 'pending_request' | 'trip'> & { pending_request: Request | null; trip: Trip | null };
+export type Decision = 'ACCEPTED' | 'REJECTED';
+type OfferState = { notice: string; reply: { decision: Decision; isUnsure: boolean } | null };
+type Links = { duty: Duty; request: Api['request']; now: () => number | null; newKey: () => string; wait: () => Promise<void> };
+export type Offer = ReturnType<typeof createOffer>;
+
+type Attempt = Pick<Request, 'proposal_id' | 'version' | 'attempt_no'>;
+const isSame = (a: Attempt | null | undefined, b: Attempt) => a?.proposal_id === b.proposal_id && a.version === b.version && a.attempt_no === b.attempt_no;
+
+const isCount = (value: unknown) => Number.isInteger(value) && (value as number) > 0;
+const isAttempt = ({ proposal_id, version, attempt_no }: Partial<Attempt>) => typeof proposal_id === 'string' && proposal_id !== '' && isCount(version) && isCount(attempt_no);
+
+/** 화면에 띄우고 답할 수 있게 온전히 온 요청. 빠진 것이 있으면 null이고, 다시 조회해 온전해지기를 기다린다. */
+export function requestOf(current: Current | null): Request | null {
+  const request = current?.pending_request;
+  return request && isAttempt(request) && !Number.isNaN(Date.parse(request.respond_by)) && request.pickup && Array.isArray(request.dropoff_areas) ? request : null;
+}
+
+export const isRiding = ({ duty_status, trip }: Current) => duty_status === 'ON_TRIP' || trip?.trip_status === 'IN_PROGRESS';
+
+/** 승차 확인을 열 수 있는 일행. 배정이 취소됐거나 일행이 빠졌거나 이미 출발했으면 null이다. */
+export const partyOf = (current: Current, tripId: string, callId: string) =>
+  (current.trip?.trip_id === tripId && !isRiding(current) && current.trip.parties.find((party) => party.call_id === callId)) || null;
+
+export const currentOf = (duty: Duty) => duty.get().current as Current | null;
+
+/** 15초짜리 요청의 닫힘이나 승차 지점의 막힘·해제를 놓쳐도 응답할 시간이 남게 근무보다 자주 확인한다. */
+export const watchOf = (current: Current | null): Watch => ({ every: current?.pending_request ? 3000 : null, deadline: requestOf(current)?.respond_by ?? null });
+
+const TOO_LATE = '응답 시간이 지났어요.';
+const CLOSED: Record<string, string> = {
+  TIMEOUT: TOO_LATE, DECLINED: '', CALL_CANCELED: '승객이 호출을 취소했어요.', RECHECK_FAILED: '배차 조건이 바뀌어 요청이 끝났어요.', SHIFT_ENDED: '영업을 마쳐 요청이 끝났어요.',
+};
+/** 이 회차가 끝났다는 서버의 답. 여기 없는 거부는 아직 열려 있을 수 있다. */
+const ENDED = ['PROPOSAL_CLOSED', 'PROPOSAL_ALREADY_CLOSED', 'PROPOSAL_EXPIRED', 'PROPOSAL_NOT_FOUND', 'PROPOSAL_VERSION_CONFLICT', 'STALE_VERSION', 'STALE_ATTEMPT', 'ATTEMPT_EXPIRED', 'RECHECK_FAILED', 'DECISION_CONFLICT', 'NOT_REQUESTED_DRIVER'];
+const CANCELED: Record<string, string> = { DRIVER_CANCELED: '기사님이 취소했어요.', ALL_PARTIES_CANCELED: '승객이 모두 취소했어요.', VEHICLE_BREAKDOWN: '차량 고장으로 취소됐어요.' };
+
+export const canReply = ({ me, current, reply }: { me: Me | null; current: Current | null } & Pick<OfferState, 'reply'>, now: number | null) => {
+  const request = requestOf(current);
+  return !reply && now !== null && !!me?.shift && current?.duty_status === 'ONLINE' && !current.trip && !!request
+    && request.can_respond !== false && !request.is_pickup_blocked && now < Date.parse(request.respond_by);
+};
+
+/** 기사 응답의 본문. 거절 값과 본문의 제안 ID는 서버 명세가 확정되면 여기만 맞춘다. */
+const bodyOf = ({ proposal_id, version, attempt_no }: Request, decision: Decision, reason?: string) =>
+  ({ proposal_id, version, attempt_no, decision, ...(decision === 'REJECTED' ? { decline_reason: reason } : {}) });
+
+/** 지금 받은 배정 요청에 대한 응답과 그 결과. 요청과 운행은 근무의 조회 결과를 쓰고, 이벤트는 다시 조회할 계기로만 쓴다. */
+export function createOffer({ duty, request, now, newKey, wait }: Links) {
+  const sequence = createSequence();
+  const keyFor = createKeys(newKey);
+  const listeners = new Set<() => void>();
+  let state: OfferState = { notice: '', reply: null };
+  let before = currentOf(duty);
+  let ended: Attempt | null = null; // 마지막으로 답이 저장됐거나 닫힌 회차. 늦은 조회에 아직 열려 있어도 다시 띄우지 않는다
+
+  const get = () => state;
+  const set = (patch: Partial<OfferState>) => {
+    if (!duty.isOpen()) return;
+    state = { ...state, ...patch };
+    listeners.forEach((notify) => notify());
+  };
+  const view = () => ({ me: duty.get().me, current: currentOf(duty), reply: state.reply });
+  const shiftOf = () => duty.get().me?.shift?.shift_id;
+
+  function close(attempt: Attempt, notice: string) {
+    const current = currentOf(duty);
+    if (!current || !isSame(current.pending_request, attempt)) return;
+    duty.set({ current: { ...current, pending_request: null } });
+    set({ notice });
+  }
+
+  /** 없어진 운행이 취소된 것이면 이력에서 이유와 시각만 알린다. 근무 상태는 근무 조회로만 정한다. */
+  async function explain(tripId: string) {
+    const past = await request<PastTrip>('GET', `/driver/trips/${encodeURIComponent(tripId)}`).catch(() => null);
+    const current = currentOf(duty);
+    if (past?.trip_id !== tripId || past.status !== 'CANCELED' || current?.trip || current?.pending_request) return;
+    const at = past.canceled_at ? `${koreaTime(past.canceled_at)}에 ` : '';
+    set({ notice: [`${at}배정이 취소됐어요.`, CANCELED[past.cancel_reason ?? '']].filter(Boolean).join(' ') });
+  }
+
+  duty.subscribe(() => {
+    const [last, current] = [before, currentOf(duty)];
+    if (current && ended && isSame(current.pending_request, ended)) return duty.set({ current: { ...current, pending_request: null } });
+    before = current;
+    if (!current || last === current) return;
+    const { pending_request: asked, trip } = current;
+    if (trip ? trip.trip_id !== last?.trip?.trip_id : asked && !isSame(last?.pending_request, asked)) set({ notice: '' });
+    else if (last?.pending_request && !asked && !trip && !state.reply && !state.notice && (now() ?? 0) >= Date.parse(last.pending_request.respond_by)) set({ notice: TOO_LATE });
+    if (last?.trip && !trip) void explain(last.trip.trip_id);
+  });
+
+  return {
+    get,
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => void listeners.delete(notify);
+    },
+    async reply(decision: Decision, reason?: string) {
+      const asked = currentOf(duty)?.pending_request;
+      if (!asked || !canReply(view(), now())) return;
+      const { proposal_id } = asked;
+      const shiftId = shiftOf();
+      const path = `/driver/dispatch-proposals/${encodeURIComponent(proposal_id)}/responses`;
+      const body = bodyOf(asked, decision, reason);
+      const canSend = () => duty.isOpen() && shiftOf() === shiftId && isSame(currentOf(duty)?.pending_request, asked) && canReply({ ...view(), reply: null }, now());
+      const isStillOpen = () => isSame(currentOf(duty)?.pending_request, asked) && (now() ?? 0) < Date.parse(asked.respond_by); // 막혀 있어도 풀리면 다시 답할 수 있다
+      set({ reply: { decision, isUnsure: false }, notice: '' });
+      try {
+        const saved = await respond({
+          send: () => request<{ trip_id?: string | null }>('POST', path, { body, idempotencyKey: keyFor(path, body), canResend: canSend }),
+          isOpen: async () => {
+            if (!duty.isOpen()) return false;
+            await duty.sync();
+            return canSend();
+          },
+          onUnsure: () => set({ reply: { decision, isUnsure: true } }),
+          wait,
+        });
+        if (saved) ended = asked; // 저장을 확인하지 못했으면 아직 열려 있을 수 있다
+        close(asked, '');
+        await duty.load();
+        await duty.settled();
+        const trip = currentOf(duty)?.trip;
+        const isMine = trip?.proposal_id === proposal_id && (!saved?.trip_id || trip.trip_id === saved.trip_id);
+        if (decision === 'ACCEPTED' && !duty.get().error && !state.notice && !isMine && !isStillOpen())
+          set({ notice: trip ? '수락한 배정이 바뀌었어요. 지금 보이는 운행을 확인해 주세요.' : '배정이 확정되지 않았어요. 다음 요청을 기다려 주세요.' });
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 400) return set({ notice: messageOf(e) });
+        const code = e instanceof ApiError ? e.code : '';
+        if (ENDED.includes(code)) {
+          ended = asked;
+          close(asked, '');
+        }
+        await duty.load();
+        if (code !== 'NOT_RESENT' || !isStillOpen()) set({ notice: messageOf(e) });
+      } finally {
+        set({ reply: null });
+      }
+    },
+    /** 근무도 같은 이벤트로 다시 조회한다. 여기서는 끝난 요청과 취소된 운행을 조회 전에 치우기만 한다. */
+    onEvent(event: StreamEvent) {
+      const shiftId = shiftOf();
+      const current = currentOf(duty);
+      if (!shiftId || !isStateEvent(event) || event.scope !== 'SHIFT' || event.scope_id !== shiftId || !current) return;
+      if (event.type === 'dispatch.request_closed' && !isAttempt(event.data)) return; // 어느 회차인지 모르면 근무의 조회에 맡긴다
+      if (current.state_version !== null) sequence.read('SHIFT', shiftId, current.state_version);
+      if (!sequence.isNew(event)) return;
+      if (event.type === 'dispatch.request_closed') {
+        const { proposal_id, version, attempt_no } = event.data;
+        ended = { proposal_id, version, attempt_no };
+        close(ended, CLOSED[event.data.reason] ?? '요청이 끝났어요.');
+      }
+      if (event.type === 'dispatch.canceled' && current.trip && current.trip.trip_id === event.data.trip_id) {
+        duty.set({ current: null }); // 이어서 영업 중인지는 다시 조회해야 안다
+        set({ notice: '배정이 취소됐어요.' });
+        void explain(event.data.trip_id);
+      }
+    },
+  };
+}

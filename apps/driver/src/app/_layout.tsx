@@ -7,6 +7,7 @@ import { Platform } from 'react-native';
 
 import { api, useSession } from '../features/auth/api';
 import { VoiceRequest } from '../features/boarding/voice-request';
+import { OfferWatch } from '../features/offer/watch';
 import { DutyProvider } from '../features/shift/provider';
 
 const GREEN = { primary: '#007d70', tint: '#e5f7f1', field: '#f3f6fa', fieldLine: '#f3f6fa' };
@@ -26,6 +27,7 @@ export default function Layout() {
     <Theme.Provider value={GREEN}>
       <StatusBar style="dark" />
       <DutyProvider session={session} isLoggedIn={!!tokens}>
+        <OfferWatch />
         <Stack screenOptions={{ headerShown: false, title: '모아타 기사' }}>
           <Stack.Screen name="index" />
           <Stack.Protected guard={!!tokens}>
@@ -33,6 +35,7 @@ export default function Layout() {
             <Stack.Screen name="calls/[callId]" />
             <Stack.Screen name="congestion" />
             <Stack.Screen name="found-items" />
+            <Stack.Screen name="offer/[id]" />
             <Stack.Screen name="history/index" />
             <Stack.Screen name="history/[tripId]" />
             <Stack.Screen name="support/index" />

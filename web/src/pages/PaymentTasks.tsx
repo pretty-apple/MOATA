@@ -3,7 +3,7 @@ import { useSearch } from '../api/useSearch.ts'
 import { Choice, Filter, List } from '../components.tsx'
 import { label, time, won } from '../labels.ts'
 
-type Task = {
+export type Task = {
   task_id: string; payment_id: string; kind: string; amount_krw: number | null; status: string; requested_by_type: string
   operator_id: string | null; queued_at: string; completed_at: string | null; fail_reason: string | null
 }
@@ -60,7 +60,7 @@ function TaskList() {
         query={query}
         columns={{
           접수: (t) => time(t.queued_at),
-          '작업 ID': (t) => t.task_id,
+          '작업 ID': (t) => <a href={`#tasks/${t.task_id}`}>{t.task_id}</a>,
           '결제 ID': compare,
           종류: (t) => label(t.kind),
           금액: (t) => won(t.amount_krw),

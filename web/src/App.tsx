@@ -5,6 +5,7 @@ import { ApplicationDetail, ApplicationList } from './pages/Applications.tsx'
 import { AuditLog, AuditLogs } from './pages/Audit.tsx'
 import { DriverDetail, Drivers } from './pages/Drivers.tsx'
 import Login from './pages/Login.tsx'
+import PaymentTask from './pages/PaymentTask.tsx'
 import PaymentTasks from './pages/PaymentTasks.tsx'
 import { Order, Orders } from './pages/Orders.tsx'
 import Policy from './pages/Policy.tsx'
@@ -24,6 +25,7 @@ const MENUS: Menu[] = [
   { hash: 'zones', name: '운영 현황', permission: 'TRIP_READ', view: () => <Zones /> },
   { hash: 'orders', name: '주문·결제', permission: 'PAYMENT_READ', view: (id, operator) => (id ? <Order id={id} operator={operator} /> : <Orders />) },
   { hash: 'payments', name: '환불 관리', permission: 'PAYMENT_READ', view: () => <PaymentTasks /> },
+  { hash: 'tasks', name: '환불·재확인 결과', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <PaymentTask id={id} /> },
   { hash: 'refund', name: '환불 요청', permission: 'PAYMENT_READ', view: (id, operator) => <Refund id={id} operator={operator} /> },
   { hash: 'policies', name: '운영 정책', permission: 'PAYMENT_READ', view: (id) => <Policy id={id} /> },
   { hash: 'audit', name: '작업 이력', permission: 'AUDIT_READ', view: (id) => (id ? <AuditLog id={id} /> : <AuditLogs />) },

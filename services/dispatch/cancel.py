@@ -10,6 +10,7 @@ from datetime import datetime
 from uuid import UUID
 
 from psycopg import AsyncConnection
+from psycopg.rows import dict_row
 from pydantic import ValidationError
 
 from boarding.current import call_not_found
@@ -175,6 +176,35 @@ async def end_absent_trip(conn: AsyncConnection, trip_id: str) -> bool:
         return False
     await _end_trip(conn, trip, calls, "ALL_NO_SHOW", "DRIVER", await repo.clock(conn))
     return True
+
+
+ABSENT = """
+    select t.trip_id, min(y.call_id) as call_id
+      from trips t join trip_parties y using (trip_id) join calls c using (call_id) left join trip_passengers x using (trip_party_id)
+     where t.status = 'ASSIGNED' and y.left_at is null and (%(trip)s::text is null or t.trip_id = %(trip)s)
+     group by t.trip_id having bool_and(c.status = 'NO_SHOW' and x.status is not distinct from 'NO_SHOW') order by t.trip_id"""
+
+
+async def find_absent_trips(conn: AsyncConnection) -> list[dict]:
+    """모두 미탑승인데 끝나지 않고 남은 운행. 운행을 끝내지 않던 이전 서버가 마지막 미탑승을 저장하면 생긴다."""
+    async with conn.transaction():
+        return await _absent(conn)
+
+
+async def settle_absent_trip(conn: AsyncConnection, found: dict) -> bool:
+    """남은 운행 하나를 끝낸다. 잠근 뒤 다시 확인하므로 그사이 끝났거나 바뀌었으면 아무것도 하지 않고 False다."""
+    async with conn.transaction():
+        await repo.lock(conn)
+        trip, _ = await lock_trip(conn, found["call_id"])
+        if not trip or trip["trip_id"] != found["trip_id"] or not await _absent(conn, trip["trip_id"]):
+            return False
+        await repo.lock_drivers(conn, [trip["shift_id"]])
+        return await end_absent_trip(conn, trip["trip_id"])
+
+
+async def _absent(conn: AsyncConnection, trip_id: str | None = None) -> list[dict]:
+    async with conn.cursor(row_factory=dict_row) as cur:
+        return await (await cur.execute(ABSENT, {"trip": trip_id})).fetchall()
 
 
 async def _end_trip(conn: AsyncConnection, trip: dict, calls: dict[str, str], reason: str, actor: str, now: datetime) -> None:

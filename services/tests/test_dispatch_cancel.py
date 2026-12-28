@@ -609,6 +609,117 @@ def test_everyone_absent_ends_the_trip_once(server):
            json={"trip_id": x.id, "participant_ids": [p.participant for p in b.people], "is_contact_attempted": True})
 
 
+def test_driver_who_lost_the_last_answer_can_read_how_the_trip_ended(server):
+    """마지막 미탑승의 응답을 못 받고 다시 보내면 409다. 탑승 조회는 막히지만 운행 조회로 끝난 이유를 안다."""
+    x = make_trip(server, [2])
+    call = x.calls[0]
+    arrive(server, x)
+    absent(server, x, call, call.people)
+    server("POST", f"/driver/calls/{call.id}/no-show", x.driver.token, 409, "PASSENGER_ALREADY_PROCESSED",
+           json={"trip_id": x.id, "participant_ids": [p.participant for p in call.people], "is_contact_attempted": True})
+    server("GET", f"/driver/calls/{call.id}/boarding", x.driver.token, 403, "NOT_ASSIGNED_DRIVER")
+    seen = server("GET", f"/driver/trips/{x.id}", x.driver.token)
+    assert (seen["trip_id"], seen["status"], seen["cancel_reason"], seen["stops"], seen["passenger_count"]) == (x.id, "CANCELED", "ALL_NO_SHOW", [], 0)
+    server("GET", f"/driver/trips/{x.id}", make_shift(server).token, 403, "NOT_ASSIGNED_DRIVER")
+
+
+# --- 이전 서버가 끝내지 않고 남긴 전원 미탑승 운행
+
+def left_open(api, monkeypatch, *parties):
+    """마지막 미탑승을 저장하고도 운행을 끝내지 않던 이전 서버가 남긴 모습."""
+    async def nothing(*_):
+        return False
+    x = approved(api, make_trip(api, *parties))
+    book_points(api, x)
+    arrive(api, x)
+    with monkeypatch.context() as m:
+        m.setattr(cancel, "end_absent_trip", nothing)
+        for call in x.calls:
+            absent(api, x, call, call.people)
+    assert ended(api, x) == ("ASSIGNED", None, "OCCUPIED", "ASSIGNED") and points_returned(api, x) == [0] * len(x.calls)
+    return x
+
+
+def on_db(*steps):
+    """단계마다 새 연결로 동시에 실행한다."""
+    from core.db import db
+
+    async def one(step):
+        async with await psycopg.AsyncConnection.connect(db.conninfo) as conn:
+            return await step(conn)
+
+    async def main():
+        return await asyncio.gather(*[one(s) for s in steps])
+    return asyncio.run(main())
+
+
+def found(x):
+    trips, = on_db(cancel.find_absent_trips)
+    return next((t for t in trips if t["trip_id"] == x.id), None)
+
+
+def test_trip_left_open_by_the_old_server_is_ended_once(server, monkeypatch):
+    x = left_open(server, monkeypatch, [2, 2], [3])
+    trip = found(x)
+    assert sorted(on_db(*[lambda c: cancel.settle_absent_trip(c, trip)] * 2)) == [False, True]
+    assert ended(server, x) == ("CANCELED", "ALL_NO_SHOW", "RELEASED", "ONLINE") and points_returned(server, x) == [2, 1]
+    assert [e[0] for e in events(server, x.id)] == ["trip.canceled"]
+    assert server.sql("select count(*) from trip_events where trip_id = %s and event_type = 'CANCELED'", x.id) == [(1,)]
+    after = snapshot(server, x)
+    assert found(x) is None and on_db(lambda c: cancel.settle_absent_trip(c, trip)) == [False] and snapshot(server, x) == after
+
+
+def test_recovery_tool_only_shows_until_it_is_told_to_apply(server, monkeypatch, capsys):
+    from core.db import db
+    from tools import end_absent_trips
+    monkeypatch.setenv("DATABASE_URL", db.conninfo)
+    x = left_open(server, monkeypatch, [2])
+    before = snapshot(server, x)
+    assert asyncio.run(end_absent_trips.main(False)) == 0 and x.id in capsys.readouterr().out and snapshot(server, x) == before
+    assert asyncio.run(end_absent_trips.main(True)) == 0 and ended(server, x)[0] == "CANCELED"
+    capsys.readouterr()
+    assert asyncio.run(end_absent_trips.main(True)) == 0 and x.id not in capsys.readouterr().out
+
+
+def test_failed_recovery_changes_nothing_and_can_be_run_again(server, monkeypatch):
+    x = left_open(server, monkeypatch, [2])
+    trip, before = found(x), snapshot(server, x)
+
+    async def broken(*_):
+        raise RuntimeError
+    with monkeypatch.context() as m:
+        m.setattr(repo, "return_benefits", broken)
+        with pytest.raises(RuntimeError):
+            on_db(lambda c: cancel.settle_absent_trip(c, trip))
+    assert snapshot(server, x) == before and points_returned(server, x) == [0] and events(server, x.id) == []
+    assert on_db(lambda c: cancel.settle_absent_trip(c, trip)) == [True] and points_returned(server, x) == [1]
+
+
+PARTY = "(select trip_party_id from trip_parties where call_id = %s)"
+
+
+@pytest.mark.parametrize("change", [
+    None,
+    f"update trip_passengers set status = 'BOARDED' where trip_party_id = {PARTY}",
+    "update calls set status = 'CONFIRMED' where call_id = %s",
+    "update trip_parties set left_at = now() where trip_id = (select trip_id from trip_parties where call_id = %s)",
+    f"update trip_passengers set trip_party_id = (select o.trip_party_id from trip_parties o join trip_parties y using (trip_id)"  # noqa: ISC004
+    f" where y.trip_party_id = trip_passengers.trip_party_id and o.call_id <> y.call_id) where trip_party_id = {PARTY}",
+], ids=["한 일행만 미탑승", "탄 승객", "남은 호출", "일행 없음", "승객 없음"])
+def test_other_trips_are_not_recovered(server, monkeypatch, change):
+    if change:
+        x = left_open(server, monkeypatch, [2], [3])
+        trip = found(x)
+        server.sql(change, x.calls[1].id)
+    else:
+        x = make_trip(server, [2], [3])
+        arrive(server, x)
+        absent(server, x, x.calls[0], x.calls[0].people)
+        trip = {"trip_id": x.id, "call_id": x.calls[0].id}
+    before = snapshot(server, x)
+    assert found(x) is None and on_db(lambda c: cancel.settle_absent_trip(c, trip)) == [False] and snapshot(server, x) == before
+
+
 @pytest.mark.parametrize("is_absent", [True, False], ids=["전원 미탑승", "전원 취소"])
 def test_starting_an_ended_trip_changes_nothing(server, is_absent):
     """모두 타지 않아 끝난 운행만 예전처럼 탑승한 승객이 없다고 답한다."""

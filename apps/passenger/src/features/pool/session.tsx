@@ -1,14 +1,14 @@
 import { useTask } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { Redirect, useFocusEffect } from 'expo-router';
-import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 
 import { api, useSession } from '../auth/api';
-import { createPoolApi, type LimitChanges, type Limits } from './api';
+import { createPoolApi, type LimitChanges } from './api';
 import {
-  changedFields, createLive, createNotify, createOnce, createPendingKey, createVersions, isDenied, isRefused, isUnsure, sessionKey, type Deadline, type Failed,
-  type Live, type Turn,
+  NO_DRAFT, createLive, createMatchingEditor, createNotify, createOnce, createPendingKey, createPreferenceEditor, createVersions, isBehind, isDenied, isRefused,
+  isUnsure, readLatestMatching, sessionKey, type Deadline, type Live, type Turn,
 } from './state';
 
 export const pool = createPoolApi(api);
@@ -21,6 +21,10 @@ const currentSession = () => {
 // 매칭 화면과 제안 화면이 본 번호를 함께 기억한다
 const versions = createVersions();
 export const acceptFor = (callId: string) => versions(currentSession(), callId);
+const topOf = (callId: string) => versions.top(currentSession(), callId);
+
+// 밀려난 조회나 다른 화면이 더 높은 번호를 보면 바로 다시 그린다
+export const useTop = (callId: string): number => useSyncExternalStore(versions.subscribe, () => topOf(callId));
 
 // 화면이 다시 만들어져도 같은 마감을 또 알리지 않게 화면 밖에서 기억한다
 const isDue = createOnce();
@@ -98,16 +102,47 @@ export function useRecheck(onChange: () => void, { isActive, isLoading, load }: 
   return { notify, refresh };
 }
 
-// 새로 조회한 저장값과 같아진 편집값은 버린다. 조회가 거절되면 모두 버린다
-export function useDraft(saved: Limits | null, failure: Failed | null) {
-  const [draft, setDraft] = useState<LimitChanges>({});
-  useEffect(() => {
-    if (saved) setDraft((old) => changedFields(saved, old));
-  }, [saved]);
-  useEffect(() => {
-    if (failure?.isFinal) setDraft({});
-  }, [failure]);
-  return [draft, setDraft] as const;
+// 기본 동승 조건 화면만 쓴다. 로그인이 바뀌면 PoolSession이 화면을 새로 만들어 편집값과 결과를 모르는 저장도 함께 버린다
+export function usePreferences() {
+  const [edits, setEdits] = useState<LimitChanges>({});
+  const [editor] = useState(() => createPreferenceEditor(pool, randomUUID, setEdits, edits));
+  const live = useLive(editor.read);
+  const { busy: isSaving, error, run } = useTask();
+  const screen = { ...live, edits, isSaving };
+  return {
+    ...screen, error,
+    edit: (next: LimitChanges) => editor.edit(screen, next),
+    // 보내지 않을 낡은 누름이 앞의 오류 안내를 지우지 않게 먼저 거른다
+    save: () => {
+      if (editor.canSave(screen)) void run(() => editor.save(screen));
+    },
+  };
+}
+
+// 매칭 화면만 쓴다. 로그인이나 호출이 바뀌면 CallSession이 화면을 새로 만들어 편집값과 결과를 모르는 저장도 함께 버린다
+export function useMatching(callId: string, onChange: () => void) {
+  const top = useTop(callId);
+  const [draft, setDraft] = useState(NO_DRAFT);
+  const [editor] = useState(() =>
+    createMatchingEditor({
+      read: (turn) => readLatestMatching(() => pool.readMatching(callId), acceptFor(callId), turn),
+      change: (version, changes, key) => pool.changeMatching(callId, version, changes, key),
+      top: () => topOf(callId),
+    }, callId, randomUUID, setDraft, draft),
+  );
+  const live = useLive(editor.read);
+  const { notify, refresh } = useRecheck(onChange, live);
+  const { busy: isSaving, error, run } = useTask();
+  const screen = { ...live, isReady: live.isReady && live.current() === live.seen, draft, isSaving, notify };
+  return {
+    ...screen, error, refresh,
+    isOutdated: !!live.seen && isBehind(live.seen.value, top),
+    edit: (next: LimitChanges) => editor.edit(screen, next),
+    // 보내지 않을 낡은 누름이 앞의 오류 안내를 지우지 않게 먼저 거른다
+    save: () => {
+      if (editor.canSave(screen)) void run(() => editor.save(screen));
+    },
+  };
 }
 
 // 떠난 화면에서 지난 마감은 쓰지 않고 남겨 두었다가 돌아왔을 때 알린다
@@ -119,25 +154,21 @@ export function useReloadAt(deadline: Deadline | null, now: number, callId: stri
   }, [deadline?.key, deadline?.at, now]);
 }
 
-// 성공하든 실패하든 다시 조회한 뒤에야 버튼이 풀린다. 권한이 거절되면 조회를 기다리지 않고 onDenied로 화면부터 비운다. 편집값을 보내는 화면은 draft를 넘겨, 편집값이 달라지면 앞의 키를 버린다
+// 성공하든 실패하든 다시 조회한 뒤에야 버튼이 풀린다. 권한이 거절되면 조회를 기다리지 않고 onDenied로 화면부터 비운다
 // notify는 조회를 기다리지 않는다. 조회가 늦거나 실패해도 쓴 결과는 알려야 한다
-export function useWrite(reload: () => Promise<void>, onDenied: () => void, draft?: LimitChanges, notify?: () => void) {
+export function useWrite(reload: () => Promise<void>, onDenied: () => void, notify: () => void) {
   const { busy, error, run } = useTask();
   const [keys] = useState(() => createPendingKey(randomUUID));
-  useEffect(() => {
-    if (draft) keys.follow(draft);
-  }, [draft]);
-  const write = (request: unknown, send: (key: string) => Promise<unknown>, onDone?: () => void) =>
+  const write = (request: unknown, send: (key: string) => Promise<unknown>) =>
     run(async () => {
       try {
         await send(keys.keyFor(request));
         keys.settle();
-        onDone?.();
-        notify?.();
+        notify();
       } catch (e) {
         if (isRefused(e)) keys.settle();
         if (isDenied(e)) onDenied();
-        if (isUnsure(e)) notify?.();
+        if (isUnsure(e)) notify();
         throw e;
       } finally {
         await reload();

@@ -1,24 +1,28 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createPoolApi, type Dispatch, type LimitChanges, type LimitName, type Limits, type Matching, type Proposal } from './api.ts';
+import { createPoolApi, type Dispatch, type LimitChanges, type LimitName, type Limits, type Matching, type Preferences, type Proposal } from './api.ts';
 import {
-  canEditMatching, canRespond, changedFields, checkAnswer, chooseLimit, createLatest, createLive, createNotify, createOnce, createPendingKey, createVersions, dropoffText,
-  failureOf, isAgreed, isAssigned, isDenied, isMatchingOver, isOngoing, isRefused, isSameProposal, isSupported, isUnsure, isWaitOpen, matchingChanges,
-  matchingDeadline, matchingStatusOf, minutesText, phaseOf, proposalDeadline, readBoth, readConfirmed, readLatestMatching, routeId, savingText, secondsLeft, secondsSince,
-  sessionKey, type Confirmed, type Live, type Seen,
+  LIMITS, NO_DRAFT, OPTIONS, canEditMatching, canRespond, changedFields, checkAnswer, chooseLimit, createLatest, createLive, createMatchingEditor, createNotify,
+  createOnce, createPendingKey, createPreferenceEditor, createVersions, dropoffText, failureOf, isAgreed, isAssigned, isBehind, isDenied, isMatchingOver, isOngoing,
+  isRefused, isSameProposal, isSupported, isUnsure, isWaitOpen, latestConfirmed, limitText, matchingChanges, matchingDeadline, matchingStatusOf, minutesText, phaseOf,
+  proposalDeadline, radioKey, radioRefocus, radioTab, readBoth, readConfirmed, readLatestMatching, routeId, savingText, secondsLeft, secondsSince, sessionKey,
+  type Confirmed, type Live, type MatchingDraft, type Seen,
 } from './state.ts';
 
 const NOW = Date.parse('2026-12-28T10:00:00Z');
 const LATER = '2026-12-28T10:00:30Z';
 const ENTRY = { callId: 'call_1', proposalId: 'prop_1' };
 const failed = (status: number) => Object.assign(new Error('안내'), { status, code: 'X' });
+const tokenOf = (sid: string, exp: number) => ['h', Buffer.from(JSON.stringify({ sub: '회원', sid, exp })).toString('base64url'), 's'].join('.');
 
+const preferences = (): Preferences => ({
+  taxi_type: 'MEDIUM', gender_rule: 'SAME_GENDER', max_size: 3, walk_limit_minutes: 8, wait_limit_minutes: 15, detour_limit_minutes: 10,
+});
 const matching = (change: Partial<Matching> = {}): Matching => ({
   call_id: 'call_1', call_status: 'REQUESTED', matching_status: 'SEARCHING', elapsed_seconds: 300, wait_limit_at: '2026-12-28T10:10:00Z', remaining_seconds: 600,
   is_representative: true, state_version: 0, proposal: null,
-  preferences: { taxi_type: 'MEDIUM', gender_rule: 'SAME_GENDER', max_size: 3, walk_limit_minutes: 8, wait_limit_minutes: 15, detour_limit_minutes: 10 },
-  ...change,
+  preferences: preferences(), ...change,
 });
 const proposal = (change: Partial<Proposal> = {}): Proposal => ({
   proposal_id: 'prop_1', call_id: 'call_1', version: 1, status: 'REP_PENDING', expires_at: LATER, pickup_at: '2026-12-28T10:05:00Z', entrance: '동문',
@@ -136,6 +140,739 @@ test('편집값을 건드리지 않은 재시도는 같은 키로, 취소하거�
   }
 });
 
+type Read = number | Partial<Preferences>;
+
+// 서버는 보낸 필드만 고치고, 처음 커밋한 키와 본문이 다시 오면 고치지 않고 첫 응답을 다시 준다. 편집기는 화면과 똑같이 조회에 잇는다
+function preferenceScreen() {
+  const server = {
+    saved: preferences(),
+    sent: [] as string[][],
+    replies: [] as Preferences[], // 화면까지 온 저장 응답
+    writes: [] as (number | 'lost')[], // 숫자는 커밋하지 않은 실패, lost는 커밋한 뒤 답만 잃은 것
+    reads: [] as (Read | Promise<Read>)[], // 숫자는 실패, 값은 조회 직전에 다른 기기가 저장한 것, Promise는 늦는 조회
+  };
+  const committed = new Map<string, { bytes: string; reply: Preferences }>();
+  const request = async (method: string, _path: string, options?: { body: object; idempotencyKey: string }) => {
+    if (method === 'GET') {
+      const next = (await server.reads.shift()) ?? {};
+      if (typeof next === 'number') throw failed(next);
+      Object.assign(server.saved, next);
+      return { ...server.saved };
+    }
+    const { body, idempotencyKey: key } = options!;
+    assert.equal(typeof body, 'object', '본문은 api가 한 번만 직렬화한다');
+    const bytes = JSON.stringify(body);
+    server.sent.push([key, bytes]);
+    const next = server.writes.shift();
+    if (typeof next === 'number') throw failed(next);
+    if (!committed.has(key)) {
+      Object.assign(server.saved, body);
+      committed.set(key, { bytes, reply: { ...server.saved } });
+    }
+    const first = committed.get(key)!;
+    if (first.bytes !== bytes) throw failed(409);
+    if (next === 'lost') throw failed(0);
+    server.replies.push(first.reply);
+    return { ...first.reply };
+  };
+
+  let n = 0;
+  const view: Live<Preferences> & { edits: LimitChanges; isSaving: boolean; error: string } = { seen: null, failure: null, busy: false, edits: {}, isSaving: false, error: '' };
+  const login = { token: tokenOf('ses_1', 1) };
+  const session = sessionKey(login.token);
+  const editor = createPreferenceEditor(createPoolApi({ request } as never), () => `k${++n}`, (edits) => void (view.edits = edits), view.edits);
+  const live = createLive<Preferences>(() => sessionKey(login.token) === session, (change) => void Object.assign(view, change));
+  const load = () => live.load(editor.read);
+  // 지금 그린 화면의 콜백. 보관해 두었다 부르면 낡은 화면에서 온 것이 된다
+  const draw = () => {
+    const screen = {
+      seen: view.seen, edits: view.edits, isSaving: view.isSaving, isReady: !!view.seen && !view.busy && !view.failure,
+      current: live.current, load, drop: live.drop,
+    };
+    return {
+      isReady: screen.isReady,
+      pick: (name: LimitName, value: number) => editor.edit(screen, chooseLimit(screen.seen!.value, screen.edits, name, value)),
+      canSave: () => editor.canSave(screen),
+      // usePreferences처럼 canSave를 지난 저장만 useTask의 잠금과 오류를 바꾼다. 막힌 저장도 편집기에 넘겨 스스로 거르는지 본다
+      save: async () => {
+        if (!editor.canSave(screen)) return editor.save(screen);
+        Object.assign(view, { isSaving: true, error: '' });
+        try {
+          await editor.save(screen);
+        } catch (e) {
+          view.error = (e as Error).message;
+          throw e;
+        } finally {
+          view.isSaving = false;
+        }
+      },
+    };
+  };
+  const pick = (name: LimitName, value: number) => draw().pick(name, value);
+  const save = () => draw().save();
+  return { server, view, login, live, draw, load, pick, save, trySave: () => save().catch(() => {}) };
+}
+
+async function openScreen() {
+  const screen = preferenceScreen();
+  await screen.load();
+  return screen;
+}
+
+test('답을 잃은 저장이 일부만 조회와 같아도, 고치지 않은 재시도는 다른 기기의 값을 덮지 않는다', async () => {
+  for (const kept of LIMITS) {
+    for (const lost of LIMITS.filter((name) => name !== kept)) {
+      const { server, view, pick, trySave } = await openScreen();
+      const [mine, other] = [kept, lost].map((name) => OPTIONS[name].find((value) => value !== server.saved[name])!);
+      const elsewhere = OPTIONS[lost].find((value) => value !== other)!;
+      pick(lost, other);
+      pick(kept, mine);
+      server.writes = ['lost'];
+      server.reads = [{ [lost]: elsewhere }];
+      await trySave();
+      assert.deepEqual(view.edits, { [lost]: other });
+      await trySave();
+      assert.equal(server.sent.length, 2);
+      assert.deepEqual(server.sent[1], server.sent[0], `${kept} ${lost}`);
+      assert.deepEqual([server.saved[kept], server.saved[lost]], [mine, elsewhere]);
+      assert.deepEqual([view.edits, view.seen?.value], [{}, server.saved]);
+    }
+  }
+});
+
+test('조회와 같아진 편집값은 이어진 조회에서 되살아나지 않고, 남은 것이 없으면 다시 보내지 않는다', async () => {
+  const { server, view, load, pick, save, trySave } = await openScreen();
+  pick('walk_limit_minutes', 5);
+  pick('max_size', 2);
+  server.writes = ['lost'];
+  server.reads = [{ max_size: 3 }, { walk_limit_minutes: 3 }, { max_size: 2 }, { max_size: 3 }];
+  await trySave();
+  assert.deepEqual(view.edits, { max_size: 2 });
+  await load();
+  assert.deepEqual(view.edits, { max_size: 2 });
+  await load();
+  assert.deepEqual(view.edits, {});
+  await load();
+  await save();
+  assert.deepEqual(view.edits, {});
+  assert.equal(server.sent.length, 1);
+
+  pick('max_size', 2);
+  await save();
+  assert.deepEqual(server.sent[1], ['k2', '{"max_size":2}'], '다시 고른 것은 새 저장이다');
+});
+
+test('결과를 모르는 저장은 같은 값을 다시 눌러도, 조회에 실패해도 처음 키와 본문으로 다시 보낸다', async () => {
+  for (const status of [0, 408, 429, 500, 503]) {
+    const { server, view, load, pick, trySave } = await openScreen();
+    pick('max_size', 2);
+    pick('walk_limit_minutes', 5);
+    server.writes = [status, status];
+    server.reads = [503];
+    await trySave();
+    assert.deepEqual(view.edits, { walk_limit_minutes: 5, max_size: 2 });
+    await load();
+    pick('walk_limit_minutes', 5);
+    await trySave();
+    await trySave();
+    assert.deepEqual(server.sent, Array(3).fill(['k1', '{"walk_limit_minutes":5,"max_size":2}']), String(status));
+    assert.deepEqual([server.saved.walk_limit_minutes, server.saved.max_size, view.edits], [5, 2, {}]);
+  }
+});
+
+test('편집값을 바꾸거나 취소했다 다시 고르거나 서버가 거절하면 새 키와 지금 편집값으로 보낸다', async () => {
+  const cases: [number, [LimitName, number][], string][] = [
+    [503, [['walk_limit_minutes', 7]], '{"walk_limit_minutes":7}'],
+    [503, [['walk_limit_minutes', 8], ['walk_limit_minutes', 5]], '{"walk_limit_minutes":5}'],
+    [503, [['max_size', 2]], '{"walk_limit_minutes":5,"max_size":2}'],
+    [400, [], '{"walk_limit_minutes":5}'],
+    [409, [], '{"walk_limit_minutes":5}'],
+  ];
+  for (const [status, picks, body] of cases) {
+    const { server, pick, save, trySave } = await openScreen();
+    pick('walk_limit_minutes', 5);
+    server.writes = [status];
+    await trySave();
+    for (const [name, value] of picks) pick(name, value);
+    await save();
+    assert.deepEqual(server.sent, [['k1', '{"walk_limit_minutes":5}'], ['k2', body]], `${status} ${body}`);
+  }
+});
+
+test('저장에 성공하면 편집값과 키를 비우고 조회한 값만 보여 준다', async () => {
+  const { server, view, pick, save } = await openScreen();
+  pick('walk_limit_minutes', 5);
+  server.reads = [{ walk_limit_minutes: 3 }];
+  await save();
+  assert.deepEqual([view.edits, view.seen?.value.walk_limit_minutes], [{}, 3]);
+  pick('walk_limit_minutes', 5);
+  await save();
+  assert.deepEqual(server.sent.map(([key]) => key), ['k1', 'k2']);
+});
+
+test('저장이나 조회의 권한이 거절되면 화면과 편집값을 비운다', async () => {
+  for (const status of [401, 403, 404]) {
+    const { server, view, load, pick, save } = await openScreen();
+    pick('walk_limit_minutes', 5);
+    server.writes = [status];
+    server.reads = [503];
+    await assert.rejects(save(), { status });
+    assert.deepEqual([view.seen, view.edits], [null, {}], `저장 ${status}`);
+    await load();
+    pick('walk_limit_minutes', 5);
+    server.reads = [status];
+    await load();
+    assert.deepEqual([view.seen, view.edits], [null, {}], `조회 ${status}`);
+    await load();
+    pick('walk_limit_minutes', 5);
+    await save();
+    assert.deepEqual(server.sent.map(([key]) => key), ['k1', 'k2']);
+  }
+});
+
+test('겹친 저장, 낡은 편집, 조회 중이거나 실패한 화면, 지원하지 않는 조건은 보내지 않는다', async () => {
+  const twice = await openScreen();
+  twice.pick('walk_limit_minutes', 5);
+  const first = twice.save();
+  const second = twice.save();
+  twice.pick('max_size', 2);
+  await Promise.all([first, second]);
+  assert.deepEqual([twice.server.sent, twice.view.edits], [[['k1', '{"walk_limit_minutes":5}']], {}]);
+
+  const { server, view, draw, load, pick, save } = await openScreen();
+  await save();
+  const old = draw();
+  pick('walk_limit_minutes', 5);
+  old.pick('max_size', 2);
+  assert.deepEqual(view.edits, { walk_limit_minutes: 5 }, '앞서 그린 화면에서 온 편집이다');
+  const loading = load();
+  await save();
+  await loading;
+  server.reads = [503];
+  await load();
+  await save();
+  server.reads = [{ taxi_type: 'LARGE' }];
+  await load();
+  await save();
+  assert.deepEqual(server.sent, []);
+});
+
+test('편집값이 바뀌기 전에 그린 저장 버튼은 보내지 않는다. 취소했다 다시 골라 값이 같아져도 낡은 화면이다', async () => {
+  const cases: [[LimitName, number][], LimitChanges][] = [
+    [[['max_size', 2]], { walk_limit_minutes: 5, max_size: 2 }],
+    [[['walk_limit_minutes', 8], ['walk_limit_minutes', 5]], { walk_limit_minutes: 5 }],
+  ];
+  for (const [picks, edits] of cases) {
+    const { server, view, draw, pick, save } = await openScreen();
+    pick('walk_limit_minutes', 5);
+    const old = draw();
+    assert.equal(old.canSave(), true);
+    for (const [name, value] of picks) pick(name, value);
+    assert.equal(old.canSave(), false);
+    await old.save();
+    old.pick('wait_limit_minutes', 5);
+    assert.deepEqual([server.sent, view.edits], [[], edits]);
+    await save();
+    assert.deepEqual(server.sent, [['k1', JSON.stringify(edits)]], '지금 화면의 저장은 그대로 된다');
+  }
+});
+
+test('다시 조회하기 전에 그린 화면은 값이 같아도 저장하거나 고치지 못하고, 결과를 모르는 저장의 키와 본문도 남긴다', async () => {
+  const { server, view, draw, load, pick, save } = await openScreen();
+  pick('walk_limit_minutes', 5);
+  const old = draw();
+  server.writes = [503];
+  await assert.rejects(old.save(), { status: 503 });
+  assert.deepEqual(view.edits, { walk_limit_minutes: 5 });
+  await old.save();
+  old.pick('max_size', 2);
+  assert.deepEqual([server.sent.length, view.edits], [1, { walk_limit_minutes: 5 }]);
+
+  const beforeLoad = draw();
+  await load();
+  assert.equal(beforeLoad.canSave(), false);
+  await beforeLoad.save();
+  beforeLoad.pick('max_size', 2);
+  assert.deepEqual([server.sent.length, view.edits], [1, { walk_limit_minutes: 5 }]);
+  await save();
+  assert.deepEqual(server.sent, Array(2).fill(['k1', '{"walk_limit_minutes":5}']));
+});
+
+test('조회 중이거나 조회에 실패한 동안에는 앞서 그린 화면도 지금 화면도 편집값과 키를 바꾸지 못한다', async () => {
+  const { server, view, draw, load, pick, save, trySave } = await openScreen();
+  pick('walk_limit_minutes', 5);
+  server.writes = [503];
+  await trySave();
+  const old = draw();
+  const tryAll = async () => {
+    for (const screen of [old, draw()]) {
+      assert.equal(screen.canSave(), false);
+      screen.pick('walk_limit_minutes', 8);
+      screen.pick('max_size', 2);
+      await screen.save();
+    }
+    assert.deepEqual([server.sent.length, view.edits], [1, { walk_limit_minutes: 5 }]);
+  };
+  server.reads = [503];
+  const loading = load();
+  for (const screen of [old, draw()]) screen.pick('max_size', 2);
+  assert.deepEqual(view.edits, { walk_limit_minutes: 5 });
+  assert.equal(draw().canSave(), false);
+  await loading;
+  await tryAll();
+  await load();
+  await save();
+  assert.deepEqual(server.sent, Array(2).fill(['k1', '{"walk_limit_minutes":5}']));
+});
+
+test('저장 중에 그린 화면은 조회가 끝나 있어도, 저장이 풀린 뒤 편집값과 키와 오류를 바꾸거나 보내지 못한다', async () => {
+  for (const late of [{}, 403, 503]) {
+    const { server, view, draw, load, pick, save } = await openScreen();
+    pick('walk_limit_minutes', 5);
+    let finish!: (read: Read) => void;
+    server.writes = ['lost'];
+    server.reads = [new Promise<Read>((done) => (finish = done)), { walk_limit_minutes: 3 }];
+    const before = draw();
+    const saving = assert.rejects(before.save(), { status: 0 });
+    before.pick('max_size', 2);
+    await before.save();
+    await new Promise((done) => setTimeout(done, 5));
+    assert.equal(server.reads.length, 1, '저장 뒤의 조회가 먼저 시작돼 늦고 있다');
+    await load();
+    const held = draw();
+    assert.deepEqual([view.isSaving, held.isReady, view.seen?.value.walk_limit_minutes], [true, true, 3]);
+
+    finish(late);
+    await saving;
+    const now = () => [server.sent, view.edits, view.isSaving, view.error, view.failure];
+    const kept = [[['k1', '{"walk_limit_minutes":5}']], { walk_limit_minutes: 5 }, false, '안내', null];
+    assert.deepEqual(now(), kept);
+    assert.equal(held.canSave(), false, JSON.stringify(late));
+    held.pick('max_size', 2);
+    held.pick('walk_limit_minutes', 3);
+    await held.save();
+    assert.deepEqual(now(), kept, JSON.stringify(late));
+
+    await save();
+    assert.deepEqual(server.sent[1], server.sent[0], '지금 화면의 재시도는 처음 키와 본문 그대로다');
+    assert.deepEqual(server.replies, [{ ...preferences(), walk_limit_minutes: 5 }], '서버는 첫 응답을 다시 준다');
+    assert.deepEqual([view.seen?.value, view.edits, view.error], [{ ...preferences(), walk_limit_minutes: 3 }, {}, ''], '화면은 최신 조회를 쓴다');
+    pick('max_size', 2);
+    await save();
+    assert.deepEqual(server.sent[2], ['k2', '{"max_size":2}']);
+  }
+});
+
+test('로그인이 바뀌었거나 지원하지 않는 조건이면 지금 그린 화면에서도 고치거나 저장하지 못한다', async () => {
+  for (const change of ['login', 'taxi']) {
+    const { server, view, login, draw, load, pick } = await openScreen();
+    pick('walk_limit_minutes', 5);
+    if (change === 'login') login.token = tokenOf('ses_2', 1);
+    else {
+      server.reads = [{ taxi_type: 'LARGE' }];
+      await load();
+    }
+    const screen = draw();
+    assert.equal(screen.canSave(), false, change);
+    screen.pick('max_size', 2);
+    await screen.save();
+    assert.deepEqual([server.sent, view.edits], [[], { walk_limit_minutes: 5 }], change);
+  }
+});
+
+test('편집기는 화면이 처음 그린 편집값에서 시작해 첫 편집을 막지 않는다', async () => {
+  const { view, live, pick } = preferenceScreen();
+  const first = view.edits;
+  await live.load(async () => preferences());
+  assert.equal(view.edits, first, '편집기를 거치지 않은 조회라 처음 편집값 그대로다');
+  pick('walk_limit_minutes', 5);
+  assert.deepEqual(view.edits, { walk_limit_minutes: 5 });
+});
+
+test('토큰만 갱신되면 같은 저장을 잇고, 다시 로그인하면 앞의 저장을 보내지 않는다', async () => {
+  const { server, view, login, load, pick, save, trySave } = await openScreen();
+  pick('walk_limit_minutes', 5);
+  server.writes = [503, 503];
+  await trySave();
+  login.token = tokenOf('ses_1', 2);
+  await trySave();
+  assert.deepEqual(server.sent.map(([key]) => key), ['k1', 'k1']);
+  login.token = tokenOf('ses_2', 1);
+  await load();
+  await save();
+  assert.equal(server.sent.length, 2);
+  assert.deepEqual(view.edits, { walk_limit_minutes: 5 }, '앞 세션의 화면은 PoolSession이 통째로 버린다');
+});
+
+type MatchingRead = number | Partial<Matching>;
+
+// 서버는 키와 본문이 처음과 같으면 첫 결과를 다시 주고, 아니면 순번이 다를 때 409로 거절한다. 편집기는 매칭 화면과 똑같이 조회에 잇는다
+async function openMatching(state_version = 1) {
+  const server = {
+    now: matching({ state_version }),
+    sent: [] as string[][],
+    writes: [] as (number | 'lost')[], // 숫자는 커밋하지 않은 실패, lost는 커밋한 뒤 답만 잃은 것
+    reads: [] as (MatchingRead | Promise<MatchingRead>)[], // 숫자는 실패, 값은 조회 직전에 바뀐 서버 상태, Promise는 늦는 조회
+  };
+  const committed = new Map<string, string>();
+  const request = async (method: string, path: string, options?: { body: { version: number }; idempotencyKey: string }) => {
+    if (method === 'GET') {
+      const next = (await server.reads.shift()) ?? {};
+      if (typeof next === 'number') throw failed(next);
+      Object.assign(server.now, next);
+      return structuredClone(server.now);
+    }
+    assert.equal(path, '/customer/calls/call_1/preferences');
+    const { body, idempotencyKey: key } = options!;
+    const bytes = JSON.stringify(body);
+    server.sent.push([key, bytes]);
+    const next = server.writes.shift();
+    if (typeof next === 'number') throw failed(next);
+    if (!committed.has(key)) {
+      const { version, ...changes } = body;
+      if (version !== server.now.state_version) throw failed(409);
+      server.now.preferences = { ...server.now.preferences, ...changes };
+      server.now.state_version++;
+      committed.set(key, bytes);
+    }
+    if (committed.get(key) !== bytes) throw failed(409);
+    if (next === 'lost') throw failed(0);
+    return {};
+  };
+
+  let n = 0;
+  const pool = createPoolApi({ request } as never);
+  const view: Live<Matching> & { draft: MatchingDraft; isSaving: boolean; error: string; notices: number } = {
+    seen: null, failure: null, busy: false, draft: NO_DRAFT, isSaving: false, error: '', notices: 0,
+  };
+  const screenIs = { focused: true, token: tokenOf('ses_1', 1) };
+  const versions = createVersions();
+  const isActive = () => screenIs.focused && sessionKey(screenIs.token) === 'ses_1';
+  const editor = createMatchingEditor({
+    read: (turn) => readLatestMatching(() => pool.readMatching('call_1'), versions('ses_1', 'call_1'), turn),
+    change: (version, changes, key) => pool.changeMatching('call_1', version, changes, key),
+    top: () => versions.top('ses_1', 'call_1'),
+  }, 'call_1', () => `k${++n}`, (draft) => void (view.draft = draft), view.draft);
+  const live = createLive<Matching>(isActive, (change) => void Object.assign(view, change));
+  const notify = createNotify(isActive, () => void view.notices++);
+  const load = () => live.load(editor.read);
+  // 지금 그린 화면의 콜백. 보관해 두었다 부르면 낡은 화면에서 온 것이 된다
+  const draw = () => {
+    const screen = {
+      seen: view.seen, draft: view.draft, isSaving: view.isSaving, isReady: !!view.seen && !view.busy && !view.failure && live.current() === view.seen,
+      current: live.current, load, drop: live.drop, notify,
+    };
+    return {
+      isReady: screen.isReady,
+      pick: (name: LimitName, value: number) => editor.edit(screen, chooseLimit(screen.seen!.value.preferences, screen.draft.changes, name, value)),
+      canSave: () => editor.canSave(screen),
+      save: async () => {
+        if (!editor.canSave(screen)) return editor.save(screen);
+        Object.assign(view, { isSaving: true, error: '' });
+        try {
+          await editor.save(screen);
+        } catch (e) {
+          view.error = (e as Error).message;
+          throw e;
+        } finally {
+          view.isSaving = false;
+        }
+      },
+    };
+  };
+  const pick = (name: LimitName, value: number) => draw().pick(name, value);
+  const save = () => draw().save();
+  await load();
+  return { server, view, screenIs, versions, draw, load, pick, save, trySave: () => save().catch(() => {}) };
+}
+
+test('답을 잃은 호출 조건 저장 뒤 다른 기기가 바꿨으면, 일부가 같아도 편집을 모두 버리고 새로 고르기 전에는 보내지 않는다', async () => {
+  for (const kept of LIMITS) {
+    for (const lost of LIMITS.filter((name) => name !== kept)) {
+      const { server, view, load, pick, save, trySave } = await openMatching(1);
+      const saved = preferences();
+      const pickable = (name: LimitName) => OPTIONS[name].filter((value) => value !== saved[name] && (name !== 'wait_limit_minutes' || value > 5));
+      const [mine, other] = [pickable(kept)[0], pickable(lost)[0]];
+      pick(kept, mine);
+      pick(lost, other);
+      server.writes = ['lost'];
+      server.reads = [{ state_version: 3, preferences: { ...saved, [kept]: mine } }];
+      await trySave();
+      const name = `${kept} ${lost}`;
+      assert.deepEqual([view.draft.changes, view.draft.isDropped], [{}, true], name);
+      assert.deepEqual(view.seen?.value.preferences, { ...saved, [kept]: mine }, '최신 조회값을 보여 준다');
+      await save();
+      await load();
+      await save();
+      assert.deepEqual([server.sent.length, view.draft.isDropped], [1, true], name);
+
+      pick(lost, other);
+      assert.equal(view.draft.isDropped, false);
+      await save();
+      assert.deepEqual(server.sent[1], ['k2', JSON.stringify({ version: 3, [lost]: other })], name);
+    }
+  }
+});
+
+test('답을 잃은 호출 조건 저장이 모두 반영됐으면 다시 고르라고 하지 않고, 보내기 전의 편집도 순번이 바뀌면 버린다', async () => {
+  const done = await openMatching();
+  done.pick('walk_limit_minutes', 5);
+  done.server.writes = ['lost'];
+  await done.trySave();
+  assert.deepEqual([done.view.draft.changes, done.view.draft.isDropped, done.view.seen?.value.preferences.walk_limit_minutes], [{}, false, 5]);
+  await done.save();
+  assert.equal(done.server.sent.length, 1);
+
+  const unsent = await openMatching(4);
+  unsent.pick('walk_limit_minutes', 5);
+  unsent.server.reads = [{ state_version: 6 }];
+  await unsent.load();
+  assert.deepEqual([unsent.view.draft.changes, unsent.view.draft.isDropped], [{}, true]);
+  await unsent.save();
+  assert.deepEqual(unsent.server.sent, []);
+});
+
+test('순번과 편집이 그대로인 호출 조건 재시도는 처음 키와 본문 그대로 보낸다. 순번 0도 보낸다', async () => {
+  for (const status of [0, 408, 429, 500, 503]) {
+    const { server, view, load, pick, save, trySave } = await openMatching(0);
+    pick('max_size', 2);
+    pick('walk_limit_minutes', 5);
+    server.writes = [status];
+    server.reads = [503];
+    await trySave();
+    await save();
+    assert.deepEqual([server.sent.length, view.notices], [1, 1], '조회에 실패한 동안에는 다시 보내지 않는다');
+    await load();
+    pick('walk_limit_minutes', 5);
+    await save();
+    assert.deepEqual(server.sent, Array(2).fill(['k1', '{"version":0,"walk_limit_minutes":5,"max_size":2}']), String(status));
+    assert.deepEqual([view.draft.changes, view.draft.isDropped, view.notices, view.seen?.value.state_version], [{}, false, 2, 1]);
+  }
+});
+
+test('순번이 같아도 조회한 조건이 달라져 보낼 내용이 바뀌면, 고치지 않은 채로 새 요청을 보내지 않는다', async () => {
+  const { server, view, pick, save, trySave } = await openMatching();
+  pick('walk_limit_minutes', 5);
+  pick('max_size', 2);
+  server.writes = [503];
+  server.reads = [{ preferences: { ...preferences(), walk_limit_minutes: 5 } }];
+  await trySave();
+  await save();
+  assert.deepEqual([server.sent.length, view.draft.changes, view.draft.isDropped], [1, {}, true]);
+});
+
+test('호출 조건을 고치거나 취소했다 다시 고르거나 서버가 거절하면 새 키로 보낸다', async () => {
+  const cases: [number, [LimitName, number][], string][] = [
+    [503, [['walk_limit_minutes', 7]], '{"version":1,"walk_limit_minutes":7}'],
+    [503, [['walk_limit_minutes', 8], ['walk_limit_minutes', 5]], '{"version":1,"walk_limit_minutes":5}'],
+    [503, [['max_size', 2]], '{"version":1,"walk_limit_minutes":5,"max_size":2}'],
+    [400, [], '{"version":1,"walk_limit_minutes":5}'],
+    [409, [], '{"version":1,"walk_limit_minutes":5}'],
+  ];
+  for (const [status, picks, body] of cases) {
+    const { server, pick, save, trySave } = await openMatching();
+    pick('walk_limit_minutes', 5);
+    server.writes = [status];
+    await trySave();
+    for (const [name, value] of picks) pick(name, value);
+    await save();
+    assert.deepEqual(server.sent, [['k1', '{"version":1,"walk_limit_minutes":5}'], ['k2', body]], `${status} ${body}`);
+  }
+});
+
+test('순번이 달라 409로 거절된 뒤에는 다시 조회할 때까지 막고, 조회하면 편집을 버린다', async () => {
+  const { server, view, load, pick, save } = await openMatching();
+  pick('walk_limit_minutes', 5);
+  server.now.state_version = 3;
+  server.reads = [503];
+  await assert.rejects(save(), { status: 409 });
+  const draft = view.draft;
+  pick('max_size', 2);
+  await save();
+  assert.deepEqual([server.sent.length, view.notices], [1, 1]);
+  assert.equal(view.draft, draft);
+  await load();
+  await save();
+  assert.deepEqual([server.sent.length, view.draft.changes, view.draft.isDropped], [1, {}, true]);
+});
+
+test('편집을 취소하고 새 순번을 조회해 같은 값을 다시 골라도, 앞서 그린 화면의 편집과 저장은 아무것도 바꾸지 않는다', async () => {
+  const { server, view, draw, load, pick, save } = await openMatching(4);
+  const olds = [draw()];
+  pick('walk_limit_minutes', 5);
+  olds.push(draw());
+  assert.equal(olds[1].canSave(), true);
+  pick('walk_limit_minutes', 8);
+  olds.push(draw());
+  server.reads = [{ state_version: 6 }];
+  await load();
+  assert.equal(view.draft.isDropped, false, '취소한 편집은 버린 것이 아니다');
+  olds.push(draw());
+  pick('walk_limit_minutes', 5);
+  view.error = '앞의 오류';
+  const { draft } = view;
+  for (const old of olds) {
+    assert.equal(old.canSave(), false);
+    old.pick('max_size', 2);
+    old.pick('walk_limit_minutes', 7);
+    await old.save();
+    assert.equal(view.draft, draft);
+    assert.deepEqual([server.sent, view.error, view.notices], [[], '앞의 오류', 0]);
+  }
+  await save();
+  assert.deepEqual(server.sent, [['k1', '{"version":6,"walk_limit_minutes":5}']], '막힌 저장은 키도 만들지 않는다');
+});
+
+test('다른 화면이 더 높은 순번을 보면 다시 조회할 때까지 호출 조건을 고치거나 보내지 않는다', async () => {
+  const { server, view, versions, draw, load, pick, save } = await openMatching(4);
+  pick('walk_limit_minutes', 5);
+  const { draft } = view;
+  versions('ses_2', 'call_1')({ call_id: 'call_1', state_version: 9 });
+  assert.equal(draw().canSave(), true, '다른 로그인의 순번은 막지 않는다');
+  versions('ses_1', 'call_1')({ call_id: 'call_1', state_version: 5 });
+  assert.equal(isBehind(view.seen!.value, versions.top('ses_1', 'call_1')), true);
+  pick('max_size', 2);
+  await save();
+  assert.deepEqual([server.sent, view.draft === draft], [[], true]);
+  server.reads = [{ state_version: 5 }];
+  await load();
+  assert.equal(isBehind(view.seen!.value, versions.top('ses_1', 'call_1')), false);
+  assert.deepEqual([view.draft.changes, view.draft.isDropped], [{}, true]);
+});
+
+test('호출 조건 저장은 연타해도 한 번이고, 저장 중에 그린 화면은 저장이 풀린 뒤에도 쓰지 못한다', async () => {
+  const twice = await openMatching();
+  twice.pick('walk_limit_minutes', 5);
+  await Promise.all([twice.save(), twice.save()]);
+  assert.deepEqual([twice.server.sent.length, twice.view.notices], [1, 1]);
+
+  const { server, view, draw, load, pick, trySave, save } = await openMatching();
+  pick('walk_limit_minutes', 5);
+  let finish!: (read: MatchingRead) => void;
+  server.writes = [503];
+  server.reads = [new Promise<MatchingRead>((done) => (finish = done))];
+  const saving = trySave();
+  await new Promise((done) => setTimeout(done, 5));
+  assert.equal(server.reads.length, 0, '저장 뒤의 조회가 먼저 시작돼 늦고 있다');
+  await load();
+  const held = draw();
+  assert.deepEqual([view.isSaving, held.isReady], [true, true]);
+  finish({});
+  await saving;
+  const { draft } = view;
+  assert.equal(held.canSave(), false);
+  held.pick('max_size', 2);
+  await held.save();
+  assert.equal(view.draft, draft);
+  assert.deepEqual([server.sent.length, view.error, view.notices], [1, '안내', 1]);
+  await save();
+  assert.deepEqual(server.sent[1], server.sent[0]);
+});
+
+test('떠난 화면, 바뀐 로그인, 대표가 아니거나 찾는 중이 아닌 호출에서는 조건을 고치거나 보내지 못한다', async () => {
+  for (const change of ['focus', 'login'] as const) {
+    const { server, view, screenIs, draw, pick } = await openMatching();
+    pick('walk_limit_minutes', 5);
+    const { draft } = view;
+    const old = draw();
+    if (change === 'focus') screenIs.focused = false;
+    else screenIs.token = tokenOf('ses_2', 1);
+    for (const screen of [old, draw()]) {
+      screen.pick('max_size', 2);
+      await screen.save();
+      assert.deepEqual([screen.canSave(), server.sent, view.draft === draft, view.notices], [false, [], true, 0], change);
+    }
+  }
+  for (const change of [{ is_representative: false }, { matching_status: 'PROPOSED' }, { call_status: 'CANCELED' }, { remaining_seconds: 0 }]) {
+    const { server, view, load, pick, save } = await openMatching();
+    server.reads = [change];
+    await load();
+    pick('walk_limit_minutes', 5);
+    await save();
+    assert.deepEqual([server.sent, view.draft.changes], [[], {}], JSON.stringify(change));
+  }
+});
+
+test('그린 뒤에 시간이 지나 닫힌 대기 시간이나 마감은 누를 때 다시 본다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const { server, view, draw, pick } = await openMatching();
+  t.mock.timers.setTime(NOW + 299_000);
+  pick('wait_limit_minutes', 10);
+  const waiting = draw();
+  assert.equal(waiting.canSave(), true);
+  t.mock.timers.setTime(NOW + 300_000);
+  assert.equal(waiting.canSave(), false);
+  pick('wait_limit_minutes', 15);
+  pick('wait_limit_minutes', 10);
+  assert.deepEqual(view.draft.changes, {}, '취소한 뒤에는 이미 지난 10분을 다시 고르지 못한다');
+
+  pick('walk_limit_minutes', 5);
+  const screen = draw();
+  assert.equal(screen.canSave(), true);
+  t.mock.timers.setTime(NOW + 600_000);
+  const { draft } = view;
+  screen.pick('max_size', 2);
+  await screen.save();
+  assert.deepEqual([server.sent, view.draft === draft], [[], true]);
+});
+
+test('호출 조건 저장의 권한이 거절되면 화면과 편집을 비우고 알리며, 형식 오류는 알리지 않는다', async () => {
+  for (const status of [401, 403, 404]) {
+    const { server, view, pick, save } = await openMatching();
+    pick('walk_limit_minutes', 5);
+    server.writes = [status];
+    server.reads = [503];
+    await assert.rejects(save(), { status });
+    assert.deepEqual([view.seen, view.draft.changes, view.draft.isDropped, view.notices], [null, {}, false, 1], String(status));
+  }
+  const { server, view, pick, trySave, load } = await openMatching();
+  pick('walk_limit_minutes', 5);
+  server.writes = [400];
+  await trySave();
+  assert.deepEqual([view.draft.changes, view.notices], [{ walk_limit_minutes: 5 }, 0]);
+  server.reads = [403];
+  await load();
+  assert.deepEqual([view.seen, view.draft.changes, view.draft.isDropped], [null, {}, false]);
+});
+
+test('라디오는 Space로 고르고 화살표로 꺼지지 않은 선택지를 돌며, 처리한 키만 스크롤을 막는다', () => {
+  const press = (key: string, value: number, off: number[] = [], more = {}) => {
+    let prevented = 0;
+    const next = radioKey({ key, preventDefault: () => void prevented++, ...more }, [3, 5, 7], (one) => off.includes(one), value);
+    return [next, prevented];
+  };
+  assert.deepEqual(press(' ', 5), [5, 1]);
+  assert.deepEqual([press('ArrowRight', 3), press('ArrowDown', 7)], [[5, 1], [3, 1]]);
+  assert.deepEqual([press('ArrowLeft', 7), press('ArrowUp', 3)], [[5, 1], [7, 1]]);
+  assert.deepEqual([press('ArrowRight', 3, [5]), press('ArrowRight', 7, [3]), press('ArrowUp', 5, [3])], [[7, 1], [5, 1], [7, 1]]);
+  assert.deepEqual([press('ArrowDown', 5, [5]), press('ArrowDown', 5, [3, 7])], [[7, 1], [5, 1]]);
+  assert.deepEqual([press(' ', 5, [5]), press('ArrowDown', 5, [3, 5, 7])], [[null, 1], [null, 1]]);
+  assert.deepEqual([press(' ', 5, [], { repeat: true }), press('ArrowDown', 5, [], { repeat: true })], [[null, 1], [null, 1]]);
+  for (const key of ['Tab', 'Enter', 'a']) assert.deepEqual(press(key, 5), [null, 0], key);
+  for (const more of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }]) assert.deepEqual(press('ArrowLeft', 5, [], more), [null, 0]);
+});
+
+test('Tab은 고른 선택지로, 고를 수 없으면 꺼지지 않은 첫 선택지로만 들어간다', () => {
+  const tab = (chosen: number | null, off: number[] = []) => radioTab([3, 5, 7], (one) => off.includes(one), chosen);
+  assert.deepEqual([tab(5), tab(null), tab(4)], [5, 3, 3]);
+  assert.deepEqual([tab(5, [5]), tab(3, [3]), tab(null, [3, 5])], [3, 5, 7]);
+  assert.equal(tab(5, [3, 5, 7]), null);
+});
+
+test('묶음 안의 초점만 Tab 대상으로 옮기고, 밖에 있거나 이미 맞거나 모두 꺼졌으면 두고 본다', () => {
+  const move = (name: LimitName, focused: number | null, chosen: number, off: number[] = []) =>
+    radioRefocus(OPTIONS[name], radioTab(OPTIONS[name], (one) => off.includes(one), chosen), (one) => one === focused);
+  assert.equal(move('walk_limit_minutes', 3, 8), 8, '조회로 선택이 바뀌었다');
+  assert.equal(move('wait_limit_minutes', 5, 5, [5]), 10, '초점을 둔 선택지가 꺼졌다');
+  assert.equal(move('walk_limit_minutes', null, 8), null);
+  assert.equal(move('walk_limit_minutes', 8, 8), null);
+  assert.equal(move('wait_limit_minutes', 5, 5, OPTIONS.wait_limit_minutes), null);
+});
+
+test('저장값을 단위와 함께 보여 준다', () => {
+  assert.deepEqual([limitText('walk_limit_minutes', 5), limitText('max_size', 2), limitText('max_size', null)], ['5분', '2명', '정해지지 않음']);
+});
+
 test('서버가 거절한 것과 결과를 모르는 것을 가린다', () => {
   for (const status of [400, 401, 403, 404, 409, 410]) assert.equal(isRefused(failed(status)), true, String(status));
   for (const status of [0, 200, 408, 429, 500, 503]) assert.equal(isRefused(failed(status)), false, String(status));
@@ -151,9 +888,8 @@ test('서버가 거절한 것과 결과를 모르는 것을 가린다', () => {
 });
 
 test('토큰을 갱신해도 같은 세션이고, 다시 로그인하면 다른 세션이다', () => {
-  const token = (sid: string, exp: number) => ['h', Buffer.from(JSON.stringify({ sub: '회원', sid, exp })).toString('base64url'), 's'].join('.');
-  assert.equal(sessionKey(token('ses_1', 1)), sessionKey(token('ses_1', 2)));
-  assert.notEqual(sessionKey(token('ses_1', 1)), sessionKey(token('ses_2', 1)));
+  assert.equal(sessionKey(tokenOf('ses_1', 1)), sessionKey(tokenOf('ses_1', 2)));
+  assert.notEqual(sessionKey(tokenOf('ses_1', 1)), sessionKey(tokenOf('ses_2', 1)));
   assert.equal(sessionKey('읽을 수 없는 토큰'), '읽을 수 없는 토큰');
 });
 
@@ -596,8 +1332,11 @@ test('다시 조회하는 중이거나 조회한 뒤에는 앞서 보여 준 버
 
 const tick = () => new Promise((done) => setTimeout(done, 5));
 
+type Answers = (state_version: number) => [Partial<Proposal>, Partial<Dispatch>, object];
+const respondable: Answers = () => [{}, { call_status: 'PROVISIONAL' }, {}];
+
 // 제안 화면처럼 두 GET을 함께 조회하되, 각 GET의 답을 시험에서 따로 준다
-function proposalScreenOf(versions = createVersions(), session = 'ses_1', callId = 'call_1') {
+function proposalScreenOf(versions = createVersions(), session = 'ses_1', callId = 'call_1', answersOf = respondable) {
   const entry = { callId, proposalId: 'prop_1' };
   const accept = versions(session, callId);
   const view: Live<Confirmed> = { seen: null, failure: null, busy: false };
@@ -606,8 +1345,12 @@ function proposalScreenOf(versions = createVersions(), session = 'ses_1', callId
   const gets: Record<'proposal' | 'dispatch', Answer[]> = { proposal: [], dispatch: [] };
   const get = <T>(name: 'proposal' | 'dispatch', valueOf: (state_version: number) => T) =>
     new Promise<T>((done, fail) => void gets[name].push({ done: (state_version) => done(valueOf(state_version)), fail }));
-  const readProposal = () => get('proposal', (state_version) => proposal({ call_id: callId, state_version }));
-  const readDispatch = () => get('dispatch', (state_version) => dispatch({ call_id: callId, call_status: 'PROVISIONAL', state_version }));
+  const readProposal = () => get('proposal', (state_version) => proposal({ call_id: callId, state_version, ...answersOf(state_version)[0] }));
+  const readDispatch = () =>
+    get('dispatch', (state_version) => {
+      const [, change, summary] = answersOf(state_version);
+      return dispatch({ call_id: callId, state_version, ...change }, summary);
+    });
   const load = () => live.load((turn) => readConfirmed(() => readBoth(accept, readProposal(), readDispatch()), entry, accept, turn));
   const answerBoth = (turn: number, state_version: number) => {
     gets.proposal[turn].done(state_version);
@@ -615,10 +1358,100 @@ function proposalScreenOf(versions = createVersions(), session = 'ses_1', callId
   };
   const check = () => checkAnswer(entry, view.seen, live.current(), accept, NOW);
   const shown = () => view.seen?.value.proposal.state_version ?? null;
-  return { view, gets, accept, load, answerBoth, check, shown, isLoading: live.isLoading };
+  // 제안 화면이 실제로 그리는 값. 화면처럼 가장 높은 번호를 함께 본다
+  const drawn = () => view.seen && latestConfirmed(view.seen.value, versions.top(session, callId));
+  const phaseNow = () => {
+    const value = drawn();
+    return value && phaseOf(value, entry, NOW);
+  };
+  return { view, gets, accept, load, answerBoth, check, shown, drawn, phaseNow, isLoading: live.isLoading };
 }
 
 const PAIRS = [['proposal', 'dispatch'], ['dispatch', 'proposal']] as const;
+
+// 16까지는 배정, 17부터는 취소
+const canceledAt17: Answers = (state_version) => {
+  const done = { status: 'CONFIRMED', decision: 'ACCEPTED' as const };
+  const call = state_version < 17 ? { call_status: 'CONFIRMED', dispatch_status: 'ASSIGNED', trip: TRIP } : { call_status: 'CANCELED', dispatch_status: 'ENDED' };
+  return [{ ...done, is_response_required: false }, call, done];
+};
+
+test('배정을 보여 준 뒤 밀려난 조회의 한쪽만 더 높은 번호로 답해도, 타이머를 기다리지 않고 배정을 거두고 다시 조회하게 한다', async () => {
+  for (const [higher, pair] of PAIRS) {
+    for (const pairIs of ['늦음', '나중에 실패', '먼저 실패']) {
+      const name = `${higher} ${pairIs}`;
+      const versions = createVersions();
+      const { view, gets, load, answerBoth, drawn, phaseNow } = proposalScreenOf(versions, 'ses_1', 'call_1', canceledAt17);
+      const old = load();
+      const latest = load();
+      answerBoth(1, 16);
+      await latest;
+      if (pairIs === '먼저 실패') gets[pair][0].fail(failed(503));
+      await tick();
+      assert.equal(phaseNow(), 'assigned', name);
+
+      const redrawn: unknown[] = [];
+      const leave = versions.subscribe(() => redrawn.push(phaseNow()));
+      gets[higher][0].done(17);
+      await tick();
+      assert.deepEqual(redrawn, ['mismatch'], `${name}: 번호를 본 순간 다시 그린다`);
+      if (pairIs === '나중에 실패') gets[pair][0].fail(failed(503));
+      await tick();
+      const value = drawn()!;
+      assert.deepEqual([value.isMatched, isOngoing(value, ENTRY), proposalDeadline(value), view.failure], [false, false, null, null], name);
+      assert.deepEqual([phaseNow(), gets.proposal.length, gets.dispatch.length], ['mismatch', 2, 2], '끝났다고 짐작하지도, 스스로 다시 읽지도 않는다');
+
+      leave();
+      const again = load();
+      answerBoth(2, 17);
+      await again;
+      assert.equal(phaseNow(), 'ended', name);
+      gets[pair][0].done(16);
+      await old;
+      assert.deepEqual([phaseNow(), redrawn.length, gets.proposal.length], ['ended', 1, 3], name);
+    }
+  }
+});
+
+test('다른 화면이 본 더 높은 번호도 같은 로그인과 호출이면 보여 주던 배정과 마감을 바로 거둔다', async () => {
+  const versions = createVersions();
+  const { load, answerBoth, phaseNow } = proposalScreenOf(versions, 'ses_1', 'call_1', canceledAt17);
+  const first = load();
+  answerBoth(0, 16);
+  await first;
+  versions('ses_2', 'call_1')(matching({ state_version: 17 }));
+  versions('ses_1', 'call_2')(matching({ call_id: 'call_2', state_version: 17 }));
+  versions('ses_1', 'call_1')(matching({ state_version: 16 }));
+  assert.equal(phaseNow(), 'assigned');
+  versions('ses_1', 'call_1')(matching({ state_version: 17, call_status: 'CANCELED', matching_status: 'ENDED' }));
+  assert.equal(phaseNow(), 'mismatch');
+
+  const waiting: Confirmed = { proposal: proposal(), dispatch: dispatch(), isMatched: true };
+  assert.equal(latestConfirmed(waiting, 4), waiting, '번호가 같으면 그대로 쓴다');
+  assert.notEqual(proposalDeadline(waiting), null);
+  assert.deepEqual([proposalDeadline(latestConfirmed(waiting, 5)), phaseOf(latestConfirmed(waiting, 5), ENTRY, NOW)], [null, 'mismatch']);
+});
+
+test('가장 높은 번호는 읽기만 해서는 바뀌지 않고, 높아졌을 때만 구독한 화면에 알린다', () => {
+  const versions = createVersions();
+  const accept = versions('ses_1', 'call_1');
+  const top = () => versions.top('ses_1', 'call_1');
+  let [first, second] = [0, 0];
+  const leave = versions.subscribe(() => {
+    first++;
+    assert.equal(top(), 5, '알릴 때는 이미 새 번호다');
+  });
+  versions.subscribe(() => void second++);
+  assert.deepEqual([top(), top(), first], [0, 0, 0]);
+  accept({ call_id: 'call_1', state_version: 5 });
+  for (const state_version of [5, 4, -1, 5.5, NaN]) accept({ call_id: 'call_1', state_version });
+  accept({ call_id: 'call_2', state_version: 9 });
+  assert.deepEqual([top(), first, second], [5, 1, 1]);
+  leave();
+  accept({ call_id: 'call_1', state_version: 6 });
+  assert.deepEqual([top(), first, second], [6, 1, 2]);
+  assert.deepEqual([versions.top('ses_2', 'call_1'), versions.top('ses_1', 'call_2')], [0, 0]);
+});
 
 test('겹친 앞선 조회의 한쪽만 더 높은 번호로 답해도, 짝이 늦거나 실패한 것과 상관없이 낡은 제안에는 답하지 않는다', async () => {
   for (const [higher, pair] of PAIRS) {

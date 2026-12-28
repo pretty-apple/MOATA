@@ -1,4 +1,4 @@
-import type { Dispatch, LimitChanges, LimitName, Limits, Matching, Proposal, Stop } from './api';
+import type { Dispatch, LimitChanges, LimitName, Limits, Matching, Preferences, Proposal, Stop } from './api';
 
 export const OPTIONS: Record<LimitName, number[]> = {
   walk_limit_minutes: [3, 5, 7, 8, 10],
@@ -7,6 +7,25 @@ export const OPTIONS: Record<LimitName, number[]> = {
   max_size: [2, 3],
 };
 export const LIMITS = Object.keys(OPTIONS) as LimitName[];
+
+export const LABELS: Record<LimitName, string> = {
+  walk_limit_minutes: '승차 지점까지 걷는 시간',
+  wait_limit_minutes: '상대를 기다리는 시간',
+  detour_limit_minutes: '돌아가는 시간',
+  max_size: '함께 타는 최대 인원',
+};
+export const limitText = (name: LimitName, value: number | null) => (value === null ? '정해지지 않음' : `${value}${name === 'max_size' ? '명' : '분'}`);
+
+export const TEXT = {
+  title: '기본 동승 조건',
+  subtitle: '고른 조건을 내 계정에 저장해요.',
+  editable: { title: '중형 택시 · 같은 성별끼리', body: '지금 이용 중인 호출의 조건은 바뀌지 않아요.' },
+  locked: { title: '저장된 조건은 여기서 바꿀 수 없어요', body: '지금은 중형 택시를 같은 성별끼리 타는 조건만 바꿀 수 있어요.' },
+  save: '저장하기',
+  loading: '불러오는 중',
+  reload: '다시 불러오기',
+  failed: '잠시 후 다시 시도해 주세요.',
+};
 
 export type Entry = { callId: string; proposalId: string };
 export type Confirmed = { proposal: Proposal; dispatch: Dispatch; isMatched: boolean };
@@ -29,7 +48,7 @@ export const isDenied = (e: unknown): boolean => [401, 403, 404].includes(status
 export const isUnsure = (e: unknown): boolean => ![400, 422].includes(statusOf(e));
 
 export const failureOf = (e: unknown): Failed => ({
-  message: e instanceof Error && 'status' in e ? e.message : '잠시 후 다시 시도해 주세요.',
+  message: e instanceof Error && 'status' in e ? e.message : TEXT.failed,
   isFinal: isRefused(e),
 });
 
@@ -113,16 +132,224 @@ type Versioned = { call_id: string; state_version: number };
 export type Accept = (...seen: Versioned[]) => boolean;
 
 // 로그인과 호출마다 본 가장 높은 번호를 기억하고, 모두 그 번호일 때만 받는다. 다른 호출의 응답은 기억하지 않는다
+// top은 읽기만 하고, subscribe는 번호가 높아질 때마다 알린다. 보여 주던 화면이 타이머를 기다리지 않고 낡은 내용을 거둔다
 export function createVersions() {
   const highest = new Map<string, number>();
-  return (session: string, callId: string): Accept =>
+  const listeners = new Set<() => void>();
+  const keyOf = (session: string, callId: string) => JSON.stringify([session, callId]);
+  const acceptOf = (session: string, callId: string): Accept =>
     (...seen) => {
-      const key = JSON.stringify([session, callId]);
+      const key = keyOf(session, callId);
+      const before = highest.get(key) ?? 0;
       const mine = seen.filter((one) => one.call_id === callId && isVersion(one.state_version)).map((one) => one.state_version);
-      const top = Math.max(highest.get(key) ?? 0, ...mine);
+      const top = Math.max(before, ...mine);
       highest.set(key, top);
+      if (top > before) listeners.forEach((notify) => notify());
       return mine.length === seen.length && mine.every((version) => version === top);
     };
+  return Object.assign(acceptOf, {
+    top: (session: string, callId: string): number => highest.get(keyOf(session, callId)) ?? 0,
+    subscribe(notify: () => void): () => void {
+      listeners.add(notify);
+      return () => void listeners.delete(notify);
+    },
+  });
+}
+
+export const isBehind = (one: Pick<Versioned, 'state_version'>, top: number): boolean => one.state_version < top;
+
+// 더 높은 번호를 보았으면 맞지 않는 제안으로 본다. 번호만으로는 끝났는지 알 수 없어 다시 조회하게 한다
+export const latestConfirmed = (value: Confirmed, top: number): Confirmed =>
+  value.isMatched && isBehind(value.proposal, top) ? { ...value, isMatched: false } : value;
+
+type RadioKey = { key: string; repeat?: boolean; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; preventDefault: () => void };
+const STEPS: Record<string, number> = { ' ': 0, ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+
+// 웹의 라디오 묶음에서 누른 키로 고를 값. 누르고 있어 되풀이된 키는 스크롤만 막는다
+export function radioKey(event: RadioKey, values: number[], isOff: (value: number) => boolean, focused: number): number | null {
+  const step = STEPS[event.key];
+  if (step === undefined || event.altKey || event.ctrlKey || event.metaKey) return null;
+  event.preventDefault();
+  if (event.repeat) return null;
+  const count = values.length;
+  for (let i = 1; i <= count; i++) {
+    const next = values[(values.indexOf(focused) + step * i + count) % count];
+    if (!isOff(next)) return next;
+  }
+  return null;
+}
+
+// Tab으로 들어갈 선택지 하나. 모두 꺼져 있으면 없다
+export function radioTab(values: number[], isOff: (value: number) => boolean, chosen: number | null): number | null {
+  const open = values.filter((value) => !isOff(value));
+  return open.find((value) => value === chosen) ?? open[0] ?? null;
+}
+
+// 초점이 묶음 안에 있는데 Tab 대상이 아니면 옮길 선택지. 밖에 있거나 모두 꺼져 있으면 옮기지 않는다
+export const radioRefocus = (values: number[], tab: number | null, isFocused: (value: number) => boolean): number | null =>
+  tab !== null && !isFocused(tab) && values.some(isFocused) ? tab : null;
+
+type PreferencesApi = { readPreferences: () => Promise<Preferences>; savePreferences: (changes: LimitChanges, key: string) => Promise<unknown> };
+// seen, edits, isReady, isSaving은 콜백을 만든 화면이 그린 것이고, current는 부를 때의 조회다
+type PreferenceScreen = { seen: Seen<Preferences> | null; edits: LimitChanges; isReady: boolean; isSaving: boolean; current: () => Seen<Preferences> | null; load: () => Promise<void>; drop: () => void };
+
+// 기본 동승 조건 화면의 편집값과, 결과를 모르는 저장 한 건(키와 본문)을 따로 둔다.
+// 저장이 일부만 조회와 같아졌을 때 남은 편집값을 새 키로 보내면 그사이 다른 기기가 바꾼 값을 덮는다. 고치지 않은 재시도는 처음 키와 본문 그대로 보내, 이미 저장됐다면 서버가 첫 응답만 다시 주게 한다.
+// 처음 저장이 서버에 남지 않았다면 재시도가 첫 쓰기가 된다. 이때 다른 기기의 값을 덮는 것까지는 막지 못한다
+// edits는 화면이 처음 그린 바로 그 객체여야 한다. 편집값의 판본을 객체로 가린다
+export function createPreferenceEditor(api: PreferencesApi, newKey: () => string, show: (edits: LimitChanges) => void, edits: LimitChanges) {
+  let unconfirmed: { key: string; body: LimitChanges } | null = null;
+  let saving = false;
+
+  const isSame = (other: LimitChanges) => LIMITS.every((name) => edits[name] === other[name]);
+  const set = (next: LimitChanges) => {
+    edits = { ...next };
+    if (!Object.keys(edits).length) unconfirmed = null;
+    show(edits);
+  };
+  // 값이 같아도 그사이 다시 조회했거나 고쳤으면 낡은 화면이다. 조회 중이거나 실패했거나 떠난 화면이면 current가 null이다.
+  // 잠긴 채 그린 화면의 콜백은 저장이 끝나 잠금이 풀린 뒤에 불러도 쓰지 않는다
+  const canEdit = (screen: PreferenceScreen) => {
+    const now = screen.current();
+    return screen.isReady && !screen.isSaving && !saving && !!now && now === screen.seen && edits === screen.edits && isSupported(now.value);
+  };
+  const canSave = (screen: PreferenceScreen) => canEdit(screen) && Object.keys(edits).length > 0;
+
+  return {
+    // 조회는 같아진 편집값만 뺀다. 거절되면 모두 버린다
+    async read({ isCurrent }: Pick<Turn, 'isCurrent'>): Promise<Preferences> {
+      try {
+        const saved = await api.readPreferences();
+        if (isCurrent()) set(changedFields(saved, edits));
+        return saved;
+      } catch (e) {
+        if (isCurrent() && isRefused(e)) set({});
+        throw e;
+      }
+    },
+    canSave,
+    edit(screen: PreferenceScreen, next: LimitChanges): void {
+      if (!canEdit(screen) || isSame(next)) return;
+      unconfirmed = null;
+      set(next);
+    },
+    async save(screen: PreferenceScreen): Promise<void> {
+      if (!canSave(screen)) return;
+      const { load, drop } = screen;
+      const { key, body } = (unconfirmed ??= { key: newKey(), body: edits });
+      saving = true;
+      try {
+        await api.savePreferences(body, key);
+        set({});
+      } catch (e) {
+        if (isRefused(e)) unconfirmed = null;
+        if (isDenied(e)) {
+          drop();
+          set({});
+        }
+        throw e;
+      } finally {
+        await load();
+        saving = false;
+      }
+    },
+  };
+}
+
+// version은 고를 때 보고 있던 순번이다. isDropped는 그사이 상태가 바뀌어 고른 값을 지웠으니 다시 골라야 한다는 뜻이다
+export type MatchingDraft = { version: number; changes: LimitChanges; isDropped: boolean };
+export const NO_DRAFT: MatchingDraft = { version: -1, changes: {}, isDropped: false };
+
+type MatchingApi = {
+  read: (turn: Turn) => Promise<Matching>;
+  change: (version: number, changes: LimitChanges, key: string) => Promise<unknown>;
+  top: () => number;
+};
+// seen, draft, isReady, isSaving은 콜백을 만든 화면이 그린 것이고, current는 부를 때의 조회다
+type MatchingScreen = {
+  seen: Seen<Matching> | null; draft: MatchingDraft; isReady: boolean; isSaving: boolean;
+  current: () => Seen<Matching> | null; load: () => Promise<void>; drop: () => void; notify: () => void;
+};
+
+// 호출의 동승 조건 편집값과, 결과를 모르는 저장 한 건(순번, 키, 본문)을 함께 둔다.
+// 순번이나 보낼 내용이 바뀐 조회를 받으면 둘 다 버린다. 남은 편집값을 새 순번으로 보내면 다른 기기가 바꾼 값을 덮는다
+// draft는 화면이 처음 그린 바로 그 객체여야 한다. 편집값의 판본을 객체로 가린다
+export function createMatchingEditor(api: MatchingApi, callId: string, newKey: () => string, show: (draft: MatchingDraft) => void, draft: MatchingDraft) {
+  let unconfirmed: { version: number; key: string; body: LimitChanges } | null = null;
+  let saving = false;
+
+  const isSame = (changes: LimitChanges) => LIMITS.every((name) => draft.changes[name] === changes[name]);
+  const set = (next: MatchingDraft) => {
+    unconfirmed = null;
+    draft = { ...next };
+    show(draft);
+  };
+  const passedOf = (seen: Seen<Matching>) => secondsSince(seen.at, Date.now());
+  // 그린 때와 부를 때 모두 쓸 수 있는 조회여야 한다. 낡은 화면이면 null이다
+  const editable = (screen: MatchingScreen): Seen<Matching> | null => {
+    const now = screen.current();
+    const isUsable =
+      screen.isReady && !screen.isSaving && !saving && !!now && now === screen.seen && draft === screen.draft &&
+      !isBehind(now.value, api.top()) && canEditMatching(now.value, callId, passedOf(now));
+    return isUsable ? now : null;
+  };
+  const canSave = (screen: MatchingScreen): boolean => {
+    const now = editable(screen);
+    return !!now && now.value.state_version === draft.version && !!matchingChanges(now.value, callId, draft.changes, passedOf(now));
+  };
+  const follow = (m: Matching) => {
+    if (!Object.keys(draft.changes).length) return;
+    const rest = changedFields(m.preferences, draft.changes);
+    if (m.state_version === draft.version && isSame(rest)) return;
+    set({ ...NO_DRAFT, isDropped: Object.keys(rest).length > 0 });
+  };
+
+  return {
+    async read(turn: Turn): Promise<Matching> {
+      try {
+        const m = await api.read(turn);
+        if (turn.isCurrent()) follow(m);
+        return m;
+      } catch (e) {
+        if (turn.isCurrent() && isRefused(e)) set(NO_DRAFT);
+        throw e;
+      }
+    },
+    canSave,
+    edit(screen: MatchingScreen, next: LimitChanges): void {
+      const now = editable(screen);
+      if (!now) return;
+      const { preferences, elapsed_seconds, state_version } = now.value;
+      const changes = changedFields(preferences, next);
+      const wait = changes.wait_limit_minutes;
+      if (isSame(changes)) return;
+      if (wait !== undefined && wait !== draft.changes.wait_limit_minutes && !isWaitOpen(wait, elapsed_seconds + passedOf(now))) return;
+      set({ version: state_version, changes, isDropped: false });
+    },
+    // notify는 조회를 기다리지 않는다. 조회가 늦거나 실패해도 쓴 결과는 알려야 한다
+    async save(screen: MatchingScreen): Promise<void> {
+      if (!canSave(screen)) return;
+      const { load, drop, notify } = screen;
+      const { version, key, body } = (unconfirmed ??= { version: draft.version, key: newKey(), body: draft.changes });
+      saving = true;
+      try {
+        await api.change(version, body, key);
+        set(NO_DRAFT);
+        notify();
+      } catch (e) {
+        if (isRefused(e)) unconfirmed = null;
+        if (isDenied(e)) {
+          drop();
+          set(NO_DRAFT);
+        }
+        if (isUnsure(e)) notify();
+        throw e;
+      } finally {
+        await load();
+        saving = false;
+      }
+    },
+  };
 }
 
 export type Turn = { isCurrent: () => boolean; discard: () => void };

@@ -3,10 +3,10 @@ import { ActivityIndicator } from 'react-native';
 
 import type { Decision } from './api';
 import { LoadFailure } from './controls';
-import { CallSession, acceptFor, pool, useLive, useNow, useRecheck, useReloadAt, useWrite } from './session';
+import { CallSession, acceptFor, pool, useLive, useNow, useRecheck, useReloadAt, useTop, useWrite } from './session';
 import {
-  checkAnswer, dropoffText, isOngoing, minutesText, phaseOf, proposalDeadline, readBoth, readConfirmed, routeId, savingText, timeText, won, type Entry,
-  type Phase,
+  checkAnswer, dropoffText, isOngoing, latestConfirmed, minutesText, phaseOf, proposalDeadline, readBoth, readConfirmed, routeId, savingText, timeText, won,
+  type Entry, type Phase,
 } from './state';
 
 const PHASE: Record<Phase, [string, string?]> = {
@@ -52,10 +52,13 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
   }, true);
   const { seen, failure, busy, isReady, load, current, drop } = live;
   const { notify, refresh } = useRecheck(onChange, live);
-  const answering = useWrite(load, drop, undefined, notify);
-  useReloadAt(seen && proposalDeadline(seen.value), now, callId, live, notify);
+  const answering = useWrite(load, drop, notify);
+  // 화면에는 이 값만 쓴다. 답할 때는 checkAnswer가 조회한 자료 그대로인지 보므로 seen을 넘긴다
+  const top = useTop(callId);
+  const value = seen && latestConfirmed(seen.value, top);
+  useReloadAt(value && proposalDeadline(value), now, callId, live, notify);
 
-  const phase = seen ? phaseOf(seen.value, entry, now) : null;
+  const phase = value ? phaseOf(value, entry, now) : null;
 
   const answer = (decision: Decision) => {
     const check = checkAnswer(entry, seen, current(), acceptFor(callId), Date.now());
@@ -65,8 +68,8 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
     void answering.write([version, decision], (key) => pool.respond(proposalId, version, decision, key));
   };
 
-  const proposal = seen?.value.isMatched ? seen.value.proposal : null;
-  const trip = phase === 'assigned' ? seen?.value.dispatch.trip : null;
+  const proposal = value?.isMatched ? value.proposal : null;
+  const trip = phase === 'assigned' ? value?.dispatch.trip : null;
 
   return (
     <Screen
@@ -83,8 +86,9 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
       }>
       <LoadFailure failure={failure} busy={busy} onRetry={refresh} />
       {phase ? <Note title={PHASE[phase][0]}>{PHASE[phase][1]}</Note> : busy ? <ActivityIndicator accessibilityLabel="불러오는 중" /> : null}
-      {phase === 'mismatch' ? <Button kind="soft" title="다시 불러오기" busy={busy} onPress={refresh} /> : null}
-      {seen && isOngoing(seen.value, entry) ? <Button kind="soft" title="새로고침" busy={busy} onPress={refresh} /> : null}
+      {value && (phase === 'mismatch' || isOngoing(value, entry)) ? (
+        <Button kind="soft" title={phase === 'mismatch' ? '다시 불러오기' : '새로고침'} busy={busy} onPress={refresh} />
+      ) : null}
       {trip ? (
         <Rows
           items={[

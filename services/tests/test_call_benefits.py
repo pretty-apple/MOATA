@@ -168,3 +168,51 @@ def test_point_amount_is_required(api, member):
     api("POST", path, token, 400, "INVALID_REQUEST", headers=key(), json={})
     api("POST", path, token, 400, "INVALID_REQUEST", json={"point_amount": 0})
     api("POST", path, None, 401, "UNAUTHORIZED", headers=key(), json={})
+
+
+def read(api, member, call, status=200, error=None):
+    return api(
+        "GET", f"/customer/calls/{call}/benefits", log_in(api, member), status, error
+    )
+
+
+def test_reading_shows_what_this_call_holds(api, member):
+    coupon = give(api, member, point=1500, coupon=2000)
+    call, other = place_call(api, member), place_call(api, member)
+    empty = {
+        "coupon_id": None,
+        "point_amount": 0,
+        "usable_point_limit": 1000,
+        "is_applicable": True,
+        "is_changeable": True,
+    }
+    assert read(api, member, call) == empty
+    choose(api, member, call, coupon, 800)
+    # 잔액은 700이지만 잡아 둔 800을 먼저 풀므로 1000까지 고를 수 있다
+    chosen = {**empty, "coupon_id": coupon, "point_amount": 800}
+    assert read(api, member, call) == chosen
+    assert read(api, member, other) == {**empty, "usable_point_limit": 700}
+    choose(api, member, call, coupon, 1000)
+    assert read(api, member, call) == {**chosen, "point_amount": 1000}
+    choose(api, member, call)
+    assert read(api, member, call) == empty
+
+
+@pytest.mark.parametrize(
+    "call, applicable, changeable",
+    [
+        ({"mode": "PARTY_ONLY"}, False, True),
+        ({"payment": "ON_SITE"}, False, True),
+        ({"status": "COMPLETED"}, True, False),
+        ({"status": "CANCELED"}, True, False),
+    ],
+)
+def test_reading_tells_whether_it_can_change(api, member, call, applicable, changeable):
+    found = read(api, member, place_call(api, member, **call))
+    assert (found["is_applicable"], found["is_changeable"]) == (applicable, changeable)
+
+
+def test_reading_hides_other_calls(api, member):
+    call = place_call(api, member)
+    read(api, add_member(api), call, 404, "CALL_NOT_FOUND")
+    read(api, member, "call_none", 404, "CALL_NOT_FOUND")

@@ -4,6 +4,7 @@ import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
 import { api, useSession } from '../../../features/auth/api';
+import { BenefitsLink } from '../../../features/benefits/BenefitsLink';
 import { AiCall } from '../../../features/pickup/ai-call';
 import { createAssignment, watchOf, type Assigned } from '../../../features/pickup/assignment';
 import { DriverMessages } from '../../../features/pickup/driver-messages';
@@ -120,6 +121,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
           {guide.vehicle_location || isBlocked ? null : <Note title="차량 위치는 아직 볼 수 없어요">승차 지점에서 차량 번호를 확인해 주세요.</Note>}
           <AiCall key={ride} callId={encodeURIComponent(callId)} ride={ride} />
           <ShareLocation callId={encodeURIComponent(callId)} />
+          <BenefitsLink callId={callId} />
         </>
       ) : isHeld ? null : error ? (
         <Rows

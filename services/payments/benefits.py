@@ -254,6 +254,19 @@ async def reserve_benefits(
         )
 
 
+async def list_call_benefits(
+    conn: AsyncConnection, participant_id: str
+) -> list[tuple]:
+    """호출에 잡아 둔 채 아직 풀지 않은 혜택을 (종류, 쿠폰, 금액)으로."""
+    cur = await conn.execute(
+        "select kind, coupon_id, -amount from benefit_entries b where participant_id ="
+        " %s and share_id is null and action = 'RESERVE' and not exists (select 1 from"
+        " benefit_entries where prior_entry_id = b.entry_id)",
+        (participant_id,),
+    )
+    return await cur.fetchall()
+
+
 async def release_call_benefits(
     conn: AsyncConnection, participant_ids: list[str]
 ) -> list[tuple]:

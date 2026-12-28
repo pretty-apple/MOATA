@@ -97,6 +97,15 @@ async def list_benefit_history(
     )
 
 
+@router.get("/customer/calls/{call_id}/benefits")
+async def get_call_benefits(request: Request, user: Customer, call_id: PathId):
+    return ok(
+        request,
+        await calls.get_call_benefits(user, call_id),
+        "호출 혜택 조회를 완료했습니다.",
+    )
+
+
 @router.post("/customer/calls/{call_id}/benefits")
 async def change_call_benefits(
     request: Request,

@@ -29,12 +29,15 @@ export default function Layout() {
           <Stack.Screen name="me/notifications" />
           <Stack.Screen name="me/notification-settings" />
           <Stack.Screen name="me/pay" />
+          <Stack.Screen name="me/benefits/index" />
+          <Stack.Screen name="me/benefits/history" />
           <Stack.Screen name="me/trips/index" />
           <Stack.Screen name="me/trips/[tripId]" />
           <Stack.Screen name="me/phone" />
           <Stack.Screen name="me/withdraw" />
           <Stack.Screen name="calls/[callId]/pickup" />
           <Stack.Screen name="calls/[callId]/matching" />
+          <Stack.Screen name="calls/[callId]/benefits" />
           <Stack.Screen name="ride-request/index" />
           <Stack.Screen name="ride-request/pickup-zone" />
           <Stack.Screen name="ride-request/conditions" />

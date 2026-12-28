@@ -2,7 +2,7 @@ import { Button, Note, Rows, koreaTime } from '@moata/shared';
 import { useRouter } from 'expo-router';
 
 import { CancelTrip } from '../shift/settings';
-import { canCancel } from '../shift/controls';
+import { beforeBoarding } from '../shift/controls';
 import { isRiding, type Current, type Trip } from './offer';
 
 export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }) {
@@ -41,8 +41,8 @@ export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }
           />
         ))
       )}
-      {trip.state_version != null && canCancel(current, trip.trip_id, trip.state_version) ?
-        <CancelTrip key={JSON.stringify([trip.trip_id, trip.state_version])} id={trip.trip_id} version={trip.state_version} /> : null}
+      {beforeBoarding(current, trip.trip_id) ?
+        <CancelTrip key={JSON.stringify([trip.trip_id, trip.state_version])} id={trip.trip_id} shownVersion={trip.state_version} /> : null}
     </>
   );
 }

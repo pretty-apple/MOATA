@@ -30,13 +30,18 @@ export function pickupParties(stops: Stop[]) {
   return [...groups].map(([call_id, passengers]) => ({ call_id, passengers }));
 }
 
-export function canCancel(current: Current | null, id: string, version: number) {
+export function beforeBoarding(current: Current | null, id: string) {
   const trip = current?.trip as { trip_id?: string; status?: string; trip_status?: string; state_version?: number;
     parties?: { passengers: { status: string }[] }[]; stops?: Stop[] } | null;
   if (!id || current?.duty_status !== 'ASSIGNED' || trip?.trip_id !== id ||
-      (trip.status ?? trip.trip_status) !== 'ASSIGNED' || !Number.isSafeInteger(version) ||
-      version < 0 || trip.state_version !== version) return false;
+      (trip.status ?? trip.trip_status) !== 'ASSIGNED') return false;
   const parties = trip.parties ?? pickupParties(trip.stops ?? []);
   return parties.length > 0 && parties.every(group => group.passengers.length > 0 &&
     group.passengers.every(p => ['WAITING', 'CHECKED_IN', 'PIN_VERIFIED', 'RECHECK'].includes(p.status)));
+}
+
+export function canCancel(current: Current | null, id: string, version: number) {
+  const trip = current?.trip as { state_version?: number } | null;
+  return beforeBoarding(current, id) && Number.isSafeInteger(version) && version >= 0 &&
+    (trip?.state_version === undefined || trip.state_version === version);
 }

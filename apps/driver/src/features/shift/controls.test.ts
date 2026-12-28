@@ -21,6 +21,7 @@ test('운행 순번과 근무 순번을 분리하고 탑승 후에는 취소 차
   assert.ok(canCancel(assigned, 'T', 12));
   assert.equal(canCancel(assigned, 'T', 6), false);
   assert.equal(canCancel(assigned, 'T2', 12), false);
+  assert.ok(canCancel({ ...assigned, trip: { ...trip, state_version: undefined } }, 'T', 12));
   rider.status = 'BOARDED';
   assert.equal(canCancel(assigned, 'T', 12), false);
 });

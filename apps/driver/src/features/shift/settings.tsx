@@ -57,16 +57,29 @@ export function ShiftSettings() {
   </>;
 }
 
-export function CancelTrip({ id, version }: { id: string; version: number }) {
+export function CancelTrip({ id, shownVersion }: { id: string; shownVersion?: number }) {
   const { duty } = useDuty();
   const request = api.inSession(api.getSession());
   const task = useTask();
   const keyFor = useIdempotencyKey();
-  const [open, setOpen] = useState(false);
+  const [version, setVersion] = useState<number>();
+  function prepare() {
+    void task.run(async () => {
+      // 근무 순번을 운행 순번으로 추측하지 않고 D8의 취소 기준을 확인한다.
+      const latest = await request<{ trip_id: string; status: string; state_version: number }>('GET', '/driver/trips/' + encodeURIComponent(id));
+      if (latest.trip_id !== id || latest.status !== 'ASSIGNED' ||
+          (shownVersion !== undefined && shownVersion !== latest.state_version) ||
+          !canCancel(duty.get().current, id, latest.state_version)) {
+        await duty.load();
+        throw new ApiError(409, 'STALE_TRIP', '배차 상태가 바뀌었어요. 다시 확인해 주세요.');
+      }
+      setVersion(latest.state_version);
+    });
+  }
   const [reason, choose] = useState<keyof typeof reasons>();
   const [text, setText] = useState('');
   function cancel() {
-    if (!reason) return;
+    if (!reason || version === undefined) return;
     void task.run(async () => {
       const body = { state_version: version, reason, ...(text.trim() ? { detail: text.trim() } : {}) };
       const path = '/driver/trips/' + encodeURIComponent(id) + '/cancellation';
@@ -82,14 +95,14 @@ export function CancelTrip({ id, version }: { id: string; version: number }) {
       }
     });
   }
-  if (!open) return <Button kind="plain" title="출발 전 배차 취소" onPress={() => setOpen(true)} />;
+  if (version === undefined) return <><Failure>{task.error}</Failure><Button kind="plain" title="출발 전 배차 취소" busy={task.busy} onPress={prepare} /></>;
   return <>
-    <Note title="취소 사유를 선택해 주세요">{reason === 'VEHICLE_BREAKDOWN' ? '차량 고장으로 취소하면 영업과 승객 호출이 종료돼요.' : '취소하면 현재 배차를 해제하고 승객의 택시를 다시 찾아요.'}</Note>
+    <Note title="취소 사유를 선택해 주세요">{reason === 'VEHICLE_BREAKDOWN' ? '차량 고장으로 취소하면 영업과 승객 호출이 종료돼요.' : '취소하면 현재 배차를 해제하고 승객의 택시를 다시 찾을 수 있어요.'}</Note>
     {(Object.keys(reasons) as (keyof typeof reasons)[]).map(r =>
       <Check key={r} label={reasons[r]} checked={r === reason} disabled={task.busy} onChange={() => choose(r)} />)}
-    <Field label="상세 사유 (선택)" value={text} onChangeText={setText} editable={!task.busy} />
+    <Field maxLength={500} label="상세 사유 (선택)" value={text} onChangeText={setText} editable={!task.busy} />
     <Failure>{task.error}</Failure>
     <Button title="배차 취소 확정" disabled={!reason} busy={task.busy} onPress={cancel} />
-    <Button kind="plain" title="배차 유지" disabled={task.busy} onPress={() => setOpen(false)} />
+    <Button kind="plain" title="배차 유지" disabled={task.busy} onPress={() => setVersion(undefined)} />
   </>;
 }

@@ -14,7 +14,7 @@ from test_dispatch_store import dsn  # noqa: F401
 
 from accounts import sessions
 from core import auth, http
-from dispatch import cancel, driver_api, recovery_api
+from dispatch import cancel, contact_api, driver_api, recovery_api
 from dispatch import router as customer_api
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
@@ -22,13 +22,14 @@ pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 
 
 @pytest.fixture
 def client(w, connect, monkeypatch):  # noqa: F811
-    for module in (auth, cancel, customer_api, driver_api, recovery_api):
+    for module in (auth, cancel, contact_api, customer_api, driver_api, recovery_api):
         monkeypatch.setattr(module, "db", SimpleNamespace(connection=connect))
     app = FastAPI()
     http.install(app)
     app.include_router(customer_api.router)
     app.include_router(driver_api.router)
     app.include_router(recovery_api.router)
+    app.include_router(contact_api.router)
     with TestClient(app, raise_server_exceptions=False) as http_client:
         yield http_client
 
@@ -130,11 +131,49 @@ def test_alternative_bays_are_read_only(client, w, connect):  # noqa: F811
     assert w.sql("select bay_id, status from reservations") == before
 
 
+def test_messages_and_arrival_between_parties(client, w, connect):  # noqa: F811
+    to_asked(w, connect)
+    ask(client, w, "P1", "GET", "/calls/C-1042/messages", 409, "ASSIGNMENT_NOT_READY")
+    reply(client, w)
+    path, key = "/calls/C-1042/messages", uuid.uuid4()
+    headers = {"Idempotency-Key": str(key)}
+    sent = ask(client, w, "P1", "POST", path, 201, json={"body": "곧 도착해요"}, headers=headers)
+    assert ask(client, w, "P1", "POST", path, 201, json={"body": "곧 도착해요"}, headers=headers) == sent
+    assert [m["message_id"] for m in ask(client, w, "P2", "GET", path)["items"]] == [sent["message_id"]]
+    assert ask(client, w, "P2", "GET", f"{path}?after={sent['message_id']}")["items"] == []
+    ask(client, w, "P3", "GET", path, 403, "NOT_CALL_MEMBER")
+
+    def arrival(person, call, body, status=201, error=None):
+        return ask(client, w, person, "POST", f"/calls/{call}/arrival-updates", status, error, json=body,
+                   headers={"Idempotency-Key": str(uuid.uuid4())})
+    later = "2099-01-01T00:00:00Z"
+    arrival("P3", "C-1043", {"type": "REPLY", "expected_arrival_at": later}, 409, "NO_ARRIVAL_QUESTION")
+    arrival("P1", "C-1042", {"type": "ASK", "expected_arrival_at": later}, 400, "INVALID_REQUEST")
+    arrival("P1", "C-1042", {"type": "ASK"})
+    assert arrival("P3", "C-1043", {"type": "REPLY", "expected_arrival_at": later})["expected_arrival_at"]
+    assert w.count("arrival_updates") == 2
+
+
 def test_closed_bay_is_shown_as_blocked(client, w, connect):  # noqa: F811
     to_asked(w, connect)
     reply(client, w)
     w.sql("update bays set status = 'CLOSED' where bay_id = (select bay_id from reservations where status <> 'RELEASED')")
     assert ask(client, w, "P1", "GET", "/calls/C-1042/pickup-alternatives")["current_bay"]["is_blocked"]
+
+
+@pytest.mark.parametrize("status", ["NO_SHOW", "ALIGHTED"])
+def test_a_rider_who_left_cannot_contact_anyone(client, w, connect, status):  # noqa: F811
+    to_asked(w, connect)
+    reply(client, w)
+    w.sql("update trip_passengers set status = %s where participant_id = (select participant_id from party_members where member_id = %s)",
+          status, w.member("P1"))
+    headers = {"Idempotency-Key": str(uuid.uuid4())}
+    ask(client, w, "P1", "GET", "/calls/C-1042/messages", 409, "CONTACT_NOT_ALLOWED")
+    ask(client, w, "P1", "POST", "/calls/C-1042/messages", 409, "CONTACT_NOT_ALLOWED", json={"body": "가요"}, headers=headers)
+    ask(client, w, "P1", "POST", "/calls/C-1042/arrival-updates", 409, "CONTACT_NOT_ALLOWED", json={"type": "ASK"}, headers=headers)
+    ask(client, w, "P1", "GET", "/calls/C-1042/pickup-alternatives", 409, "PICKUP_CHANGE_NOT_AVAILABLE")
+    assert w.count("messages") == w.count("arrival_updates") == 0
+    ask(client, w, "P2", "GET", "/calls/C-1042/messages")
 
 
 def another_zone(w, monkeypatch, valid_until="2099-01-01T00:00:00Z"):  # noqa: F811

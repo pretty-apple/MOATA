@@ -19,6 +19,7 @@ from core.redis import r
 from dispatch.admin_api import router as dispatch_admin_router
 from dispatch.driver_trip import router as driver_trip_router
 from dispatch import eta, pipeline
+from dispatch.contact_api import router as contact_api_router
 from dispatch.driver_api import router as driver_api_router
 from dispatch.recovery_api import router as recovery_api_router
 from dispatch.router import router as dispatch_router
@@ -90,6 +91,7 @@ app.include_router(trips_router)
 app.include_router(dispatch_router)
 app.include_router(driver_api_router)
 app.include_router(recovery_api_router)
+app.include_router(contact_api_router)
 app.include_router(navigation_router)
 app.include_router(nav_demo_router)
 app.mount("/admin", StaticFiles(directory="admin", html=True, check_dir=False))

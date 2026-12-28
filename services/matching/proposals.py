@@ -18,7 +18,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
-from dispatch.repository import find_job_calls, leave_job, lock
+from dispatch.repository import Canceled, find_job_calls, leave_job, lock
 from dispatch.rules import is_receipt
 from matching import repository
 from matching.engine import Candidate, Request, common_points, ineligible_reason, mismatch
@@ -78,8 +78,8 @@ class Dispatch(Protocol):
     async def is_held(self, conn: AsyncConnection, proposal_id: str) -> bool:
         """점유 줄을 잠그고 아직 살아 있는지 답한다. 앞당겨진 한도가 있으면 점유의 마감도 줄인다."""
 
-    async def release(self, conn: AsyncConnection, proposal_id: str, reason: str) -> None:
-        """점유를 푼다. 이미 풀렸으면 아무것도 하지 않는다."""
+    async def release(self, conn: AsyncConnection, proposal_id: str, reason: str, canceled: Canceled | None = None) -> None:
+        """점유를 푼다. 이미 풀렸으면 아무것도 하지 않는다. canceled는 승객이 취소한 호출이고 취소로 끝낸다."""
 
     async def request_driver(self, conn: AsyncConnection, proposal_id: str, version: int, *, supply: Any) -> None:
         """첫 기사 요청 회차를 저장한다. 지금 정할 수 없으면 HandoffDeferred, 요청할 수 없으면 HandoffClosed를 낸다."""
@@ -230,14 +230,28 @@ def _end_reason(locked: Locked) -> str | None:
     return None if locked.is_held else HOLD_LOST
 
 
-async def _close(conn: AsyncConnection, locked: Locked, reason: str) -> None:
+async def _close(conn: AsyncConnection, locked: Locked, reason: str, canceled: Canceled | None = None) -> None:
     """제안을 끝내고 칸을 푼다. 짝 제외는 닫은 이유로 정해지므로 셋이 한 트랜잭션에 남는다. reason은 상세 사유다."""
     proposal, ids = locked.proposal, [o.call_id for o in locked.offers]
     close_reason = reason if reason in (REP_REJECTED, REP_TIMEOUT, CALL_CANCELED, NO_DRIVER) else RECHECK_FAILED
     await repository.set_status(conn, proposal.proposal_id, "CLOSED", close_reason=close_reason)
-    await _port().release(conn, proposal.proposal_id, reason)
+    await _port().release(conn, proposal.proposal_id, reason, **({"canceled": canceled} if canceled else {}))
     await repository.record(conn, proposal.proposal_id, min(ids), repository.HOLD_RELEASE, "SYSTEM", proposal.version, reason, is_done=True)
     await _announce(conn, "proposal.updated", proposal.proposal_id, "CLOSED", proposal.expires_at, ids, close_reason)
+
+
+async def cancel_pending(conn: AsyncConnection, proposal_id: str, canceled: Canceled) -> bool:
+    """아직 기사에게 넘기지 않은 제안을 승객의 취소로 닫는다. 권한을 확인한 쪽의 트랜잭션 안에서 돈다. 넘긴 제안이면 False다."""
+    locked = await _lock(conn, proposal_id)
+    if not locked or locked.proposal.status not in ("REP_PENDING", "DRIVER_PENDING"):
+        return False
+    handoff = await repository.lock_unsent_handoff(conn, proposal_id, locked.proposal.version)
+    if locked.proposal.status == "DRIVER_PENDING" and not handoff:
+        return False
+    await _close(conn, locked, CALL_CANCELED, canceled)
+    if handoff:
+        await repository.complete_handoff(conn, handoff)
+    return True
 
 
 async def _close_ended(conn: AsyncConnection, proposal_id: str, is_allowed: Check | None = None) -> bool:

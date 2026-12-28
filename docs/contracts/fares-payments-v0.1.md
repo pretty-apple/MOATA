@@ -10,13 +10,13 @@
 |---|---|---|
 | 일행·승객별 분담, 요금 상한 | 금액 | **있음.** `fares/rules.py` |
 | 운행이 끝난 뒤 최종 금액 저장(정산) | 금액 | **있음.** `fares/service.py`의 `settle_trip` |
-| 운행 종료 응답에 넣을 일행별 요금 | 금액 | **있음.** `calculate_party_fares`. `trips/service.py`에는 아직 연결하지 않아 `fare_krw`가 `null`이다 |
+| 운행 종료 응답에 넣을 일행별 요금 | 금액 | **있음.** `calculate_party_fares`. `trips/service.py`의 종료 응답 `fare_krw`에 들어간다. 기록이 맞지 않으면 `null`이다 |
 | 먼저 내린 승객의 요금 | 금액 | 있지만 꺼 둠(`EARLY_EXIT_FARE`). FEE-03과 달라 팀 결정이 필요하다. 견적의 1인 예상액에 동승 호출료가 들어 있어, 켜기 전에 호출료를 두 번 받지 않게 고쳐야 한다 |
 | 예상 요금, 배차 견적 | 금액 | 있음. `dev`에 합쳐진 #116의 `fares/estimates.py`, `fares/quotes.py`. `fare_rule` 형식도 `0015_seoul_fare`에 있다 |
 | 동승 예상(`GET /customer/pool-estimates`) | 금액 | 있음. `fares/quotes.py`의 `estimate_pool` |
 | 운행 중 목적지 변경 예상액 | 금액 | 없음. 운행 담당(C)과 만들기로 한 함수다 |
 | 취소·미탑승 수수료 | 금액 | 취소 수수료 계산은 PR #116의 `cancel_fee`. 예약 취소는 `fares/reservation_fees.py`가 저장한다. 즉시 호출의 취소와 미탑승 수수료는 저장하는 코드가 없음 |
-| 환불할 금액 | 금액 | 없음. 지금은 운영자가 금액을 직접 적는다 |
+| 환불할 금액 | 금액 | **있음.** `fares/refunds.py`의 `calculate_refund`. 운영자 결제 조회의 `suggested_refund`로 보여 준다 |
 | 쿠폰·포인트를 언제 돌려줄지 | 금액 | 규칙이 결제 코드 안에 있음(아래 3번) |
 | 쿠폰·포인트 예약·사용·반환 기록 | 결제 | 있음. `payments/benefits.py` |
 | 카드, 결제 승인, 환불 실행, 재확인, 영수증 | 결제 | 있음. `payments/` |
@@ -70,8 +70,12 @@ async def calculate_refund(conn, payment_id: str) -> dict
 - 저장, 커밋, 결제사 호출을 하지 않고 계산만 한다.
 - `amount_krw`는 이미 환불했거나 처리 중인 금액을 뺀, 이번에 더 돌려줄 금액이다. 돌려줄 것이 없으면 0이고, 결제는 0이면 환불을 만들지 않는다.
 - 결제는 이 금액이 남은 금액(승인액 - 완료·처리 중 환불)을 넘지 않는지 다시 확인하고 실행한다.
+- 계산: 그 분담금에 받아 둔 돈(승인액에서 완료·처리 중 환불을 뺀 값)에서 `effective_amount`를 뺀다. 이 결제의 남은 금액을 넘지 않는다.
+- `returns_benefits`는 받아 둔 돈을 모두 돌려줄 때 `true`다. 청구를 취소한 분담금은 취소할 때 이미 혜택을 돌려줘서 `false`다.
+- 요금을 정정하면 `effective_amount`를 고친다. 그러면 차액이 환불할 금액이 된다. 끝난 운행의 구간이나 승하차 기록을 정정하는 기능은 아직 없다.
+- 미탑승이 확인되거나 운행이 중단된 책임이 사업자에게 있으면 운영자가 청구를 취소한다(`hold-decisions`의 `VOID`). 이미 결제했어도 0원으로 바꾸고 남은 금액을 모두 환불한다.
 - 이중 결제 정정은 결제 번호만으로 알 수 없어 이 함수를 쓰지 않는다. 결제 담당의 코드(`payments/corrections.py`)가 처리한다.
-- 운영자가 금액을 직접 적는 지금의 환불 API를 유지할지는 정해야 한다.
+- 운영자가 금액을 직접 적는 환불 API는 유지한다. 계산한 금액보다 많이 적으면 화면에서 경고한다.
 
 ## 3. 쿠폰·포인트 반환
 
@@ -84,7 +88,7 @@ async def calculate_refund(conn, payment_id: str) -> dict
 | 전액 환불 | 돌려준다. 기한이 지난 쿠폰은 돌려받아도 쓸 수 없다 |
 | 부분 환불 | 돌려주지 않는다 |
 | 현장에서도 내서 앱 결제를 환불(이중 결제) | 전액 환불이어도 돌려주지 않는다. 운영자가 환불할 때 그 신고의 문의 번호(`case_id`)를 적어야 이중 결제로 본다 |
-| 호출 취소, 매칭 없이 종료 | `payments/calls.py`의 `release_benefits(conn, participant_id)`가 돌려준다. 매칭 없이 끝나면 배차의 `end_call`이, 시간 예약을 취소하면 `reservations/cancellation.py`가 부른다. 지금 부른 호출의 취소에서 부르는 연결은 아직 없다 |
+| 호출 취소, 매칭 없이 종료 | `payments/calls.py`의 `release_benefits(conn, participant_id)`가 돌려준다. 배차의 `end_call`이 부르고, 전원이 타지 않아 출발 전에 끝난 운행은 `_end_trip`이, 시간 예약을 취소하면 `reservations/cancellation.py`가 부른다 |
 
 ## 4. 배차 견적
 
@@ -107,5 +111,4 @@ async def calculate_refund(conn, payment_id: str) -> dict
 ## 정할 것
 
 1. **배차 뒤 취소 수수료를 저장할 곳.** 금액 담당이 보기로 했다. 예약이나 모범택시를 배차 뒤 승객이 취소하면 2,000원이다. 정산은 끝난 운행(`COMPLETED`, `INTERRUPTED`)만 처리한다. 예약 취소는 `order_shares`의 `amount`, `effective_amount`, `cancel_fee`에 같은 금액을 넣는 방법으로 먼저 만들었다. 이 방법으로 정할지 금액 담당이 확인한다.
-2. **운영자가 환불 금액을 직접 적는 방식을 유지할지.**
-3. **중단된 운행의 책임 기준과 보류를 푸는 사람.** 지금은 끝까지 타고 있던 승객을 모두 보류한다.
+2. **중단된 운행의 책임 기준과 보류를 푸는 사람.** 지금은 끝까지 타고 있던 승객을 모두 보류한다.

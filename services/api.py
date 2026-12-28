@@ -5,14 +5,18 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
+from accounts.pool_preferences import router as pool_preferences_router
 from accounts.router import router as accounts_router
 from backoffice.router import router as backoffice_router
 from boarding.router import router as boarding_router
+from boarding.safety_router import router as safety_router
 from calls.router import router as calls_router
+from party.groups import router as groups_router
 from core import http, metrics
 from core.db import db
 from core.redis import r
 from dispatch.driver_trip import router as driver_trip_router
+from dispatch.router import router as dispatch_router
 from drivers.router import router as drivers_router
 from fares.estimate_router import router as fare_estimate_router
 from matching.router import router as matching_router
@@ -48,12 +52,15 @@ http.install(app)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
 app.include_router(rides_router)
 app.include_router(accounts_router)
+app.include_router(pool_preferences_router)
 app.include_router(driver_trip_router)
 app.include_router(saved_places_router)
 app.include_router(drivers_router)
 app.include_router(backoffice_router)
 app.include_router(notifications_router)
+app.include_router(groups_router)
 app.include_router(boarding_router)
+app.include_router(safety_router)
 app.include_router(places_router)
 app.include_router(calls_router)
 app.include_router(reservations_router)
@@ -66,6 +73,7 @@ app.include_router(prediction_router)
 app.include_router(matching_router)
 app.include_router(fare_estimate_router)
 app.include_router(trips_router)
+app.include_router(dispatch_router)
 app.include_router(navigation_router)
 app.include_router(nav_demo_router)
 app.mount("/admin", StaticFiles(directory="admin", html=True, check_dir=False))

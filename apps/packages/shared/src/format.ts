@@ -32,3 +32,5 @@ export function passwordHint(password: string, ...personal: string[]): string {
   const weak = COMMON.includes(lowered) || new Set(lowered).size === 1 || personal.some((one) => one && (lowered.includes(one) || digits(lowered).includes(one)));
   return weak ? '쉽게 알아낼 수 있어요. 다른 비밀번호를 써 주세요.' : '';
 }
+
+export const koreaTime = (at: string) => new Date(Date.parse(at) + 9 * 3600_000).toISOString().slice(11, 16);

@@ -8,9 +8,9 @@ from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSock
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
-from boarding import contacts, guide, passengers, shares
+from boarding import contacts, guide, passengers, riders, shares
 from boarding.current import invalid
-from boarding.schemas import AnswerIn, BoardingIn, ContactIn, GuideQuery, LiveIn, LocationIn, MessageIn, NoShowIn, SafeNumberIn
+from boarding.schemas import AnswerIn, BoardingIn, CheckInIn, ContactIn, GuideQuery, LiveIn, LocationIn, MessageIn, NoShowIn, SafeNumberIn
 from core.auth import Customer, Driver, check_session, read_token
 from core.http import ApiError, ok, text
 from core.idempotency import IdempotencyKey, fingerprint
@@ -32,6 +32,26 @@ async def read_contact(request: Request, user: Customer, request_id: str):
 @router.get("/customer/calls/{call_id}/pickup-guide")
 async def read_guide(request: Request, user: Customer, call_id: str, query: Annotated[GuideQuery, Query()]):
     return ok(request, await guide.read_guide(user, call_id, query), "승차 안내 조회를 완료했습니다.")
+
+
+@router.get("/customer/calls/{call_id}/boarding")
+async def read_my_boarding(request: Request, user: Customer, call_id: str):
+    return ok(request, await riders.read_boarding(user, call_id), "탑승 상태 조회를 완료했습니다.")
+
+
+@router.get("/customer/calls/{call_id}/boarding-info")
+async def read_boarding_info(request: Request, user: Customer, call_id: str):
+    return ok(request, await riders.read_info(user, call_id), "동승 정보 조회를 완료했습니다.")
+
+
+@router.post("/customer/calls/{call_id}/check-ins")
+async def check_in(request: Request, user: Customer, call_id: str, body: CheckInIn):
+    return ok(request, await riders.check_in(user, call_id, body), "승차장 도착 체크인을 완료했습니다.")
+
+
+@router.get("/customer/calls/{call_id}/check-ins")
+async def read_check_ins(request: Request, user: Customer, call_id: str):
+    return ok(request, await riders.read_check_ins(user, call_id), "승차장 도착 현황 조회를 완료했습니다.")
 
 
 @router.get("/driver/calls/{call_id}/boarding")

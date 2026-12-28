@@ -1,8 +1,9 @@
 """전원이 동의한 제안을 기사 한 명씩 차례로 묻는 흐름: 인계 → 첫 요청 → 거절·시간 초과 → 다음 기사. 실제 Postgres가 있어야 돈다 (DATABASE_URL).
 
-수락과 운행 생성은 아직 없다(#91). 여기서는 요청 회차와 확보가 어긋나지 않는지까지 본다.
+여기서는 요청 회차와 확보가 어긋나지 않는지까지 본다. 수락과 운행 생성은 test_dispatch_confirm.py에 있다.
 """
 import os
+import uuid
 
 import pytest
 from test_dispatch_proposal import (  # noqa: F401
@@ -51,12 +52,17 @@ def ask(w, last_no, supply=None, step=False):  # noqa: F811
     return go if step else run(w, go)
 
 
-def decline(w, vehicle, no=1, version=1, step=False):  # noqa: F811
-    pid = w.pid()
+def answer(w, vehicle, no=1, decision="ACCEPTED", version=1, key=None, step=False, supply=None, started=None):  # noqa: F811
+    pid, key = w.pid(), key or uuid.uuid4()
+    body = {"version": version, "attempt_no": no, "decision": decision, "decline_reason": None if decision == "ACCEPTED" else "UNAVAILABLE"}
 
     def go(c):
-        return service.decline_driver(c, f"D-{vehicle}", pid, version, no, "UNAVAILABLE")
+        return service.reply_driver(c, f"D-{vehicle}", pid, body, key, str(body), supply or w.supply(), started)
     return go if step else run(w, go)
+
+
+def decline(w, vehicle, no=1, version=1, step=False):  # noqa: F811
+    return answer(w, vehicle, no, "REJECTED", version, step=step)
 
 
 def agree(w):  # noqa: F811

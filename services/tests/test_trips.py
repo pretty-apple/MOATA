@@ -613,7 +613,7 @@ def test_completion(api):
     status, at = api.sql("select status, ended_at from trips where trip_id = %s", x.id)[0]
     assert status == "COMPLETED" and api.sql("select duty_status, offline_at from shifts where shift_id = %s", x.driver.shift) == [("ONLINE", None)]
     assert data == {"trip_id": x.id, "status": "COMPLETED", "duty_status": "ONLINE", "ended_at": utc(at), "total_fare_krw": 13000, "state_version": seen + 1,
-                    "parties": sorted(({"call_id": k.id, "passenger_count": len(k.people), "fare_krw": None} for k in x.calls), key=lambda p: p["call_id"])}
+                    "parties": sorted(({"call_id": k.id, "passenger_count": len(k.people), "fare_krw": fare} for k, fare in zip(x.calls, (5834, 3583, 3583))), key=lambda p: p["call_id"])}
     assert ended(api, x) == [("TRIP", None, {
         "trip_id": x.id, "status": "COMPLETED", "ended_at": utc(at), "meter_total_krw": 13000, "interruption_reason": None, "interrupted_participant_ids": [],
         "segments": [{"sequence": 1, "meter_fare_krw": 9000, "rider_count": 4, "participant_ids": sorted(p.participant for p in x.people)},
@@ -678,7 +678,7 @@ def test_completion_skips_a_party_that_did_not_ride(api):
     board(api, x, x.calls[1])
     start(api, x)
     alight(api, x, x.calls[1].people, 3, 12000)
-    assert complete(api, x, 12000)["parties"] == [{"call_id": x.calls[1].id, "passenger_count": 1, "fare_krw": None}]
+    assert complete(api, x, 12000)["parties"] == [{"call_id": x.calls[1].id, "passenger_count": 1, "fare_krw": 12000}]
     assert api.sql("select status from calls where call_id = %s", x.calls[0].id) == [("NO_SHOW",)]
 
 

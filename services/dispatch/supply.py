@@ -2,7 +2,7 @@
 
 source = (estimate, 비용 버전). estimate(pickup, candidates, depart_at)는 후보마다 {vehicle_id, status, eta}를 한 건씩 준다.
 답이 없거나 겹치거나 깨진 차만 모르는 것으로 두고, 나머지 차는 계속 쓴다.
-shortcut: 연결 전에는 None이고, 그동안 기사 요청은 미뤄진다. 도착 시각을 지어내지 않는다.
+shortcut: 연결 전에는 None이고, 그동안 기사 요청과 확정은 미뤄진다. 도착 시각을 지어내지 않는다.
 """
 import logging
 from collections.abc import Collection

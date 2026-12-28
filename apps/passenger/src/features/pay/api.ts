@@ -19,8 +19,12 @@ export type Card = {
     method_id: string;
     card_company: string;
     last_four: string;
-    is_locked: boolean;
+    label: string | null;
+    is_default: boolean;
+    is_locked: boolean; // 잠긴 카드는 고치거나 지울 수 없다
+    locked_reason: 'IN_USE' | 'UNPAID' | null;
 };
+export type CardEdit = { label?: string | null; is_default?: true };
 export type Trip = {
     call_id: string;
     trip_id: string | null; // 배차되기 전에 취소한 호출에는 없다
@@ -47,11 +51,34 @@ export type Payment = {
     fail_reason: string | null;
 };
 
-export type Attempt = Payment & {
+export type PaymentResult = Payment & {
     payment_id: string;
     method_label: string | null;
     approved_at: string | null;
+};
+export type Attempt = PaymentResult & {
+    previous_payment_id: string | null; // 카드를 바꾼 결제면 바꾸기 전 결제
     refunded_krw: number;
+    refundable_krw: number;
+};
+export type TaskStatus =
+    | 'QUEUED'
+    | 'PROCESSING'
+    | 'CHECKING'
+    | 'SUCCEEDED'
+    | 'FAILED';
+export type RequestedTask = {
+    task_id: string;
+    kind: 'CARD_CHANGE' | 'DUPLICATE_CORRECTION';
+    status: TaskStatus;
+};
+export type PaymentTask = Omit<RequestedTask, 'kind'> & {
+    kind: RequestedTask['kind'] | 'REFUND' | 'RECHECK';
+    payment_id: string;
+    amount_krw: number | null;
+    requested_at: string;
+    completed_at: string | null;
+    fail_reason: string | null;
 };
 export type TripReceipt = {
     share_id: string;
@@ -75,6 +102,7 @@ export type TripReceipt = {
         my_krw: number | null; // 내가 타지 않은 구간은 null
     }[];
     payments: Attempt[];
+    tasks: RequestedTask[];
 };
 export type Breakdown = {
     mode: Share['mode'];
@@ -93,6 +121,28 @@ export type PaymentReceipt = {
     alighted_at: string | null;
     plate_number: string;
     driver_name: string;
+    paid_amount_krw: number;
+    method_label: string | null;
+    approved_at: string;
+};
+export type PartyOrder = {
+    order_id: string;
+    agreed_cap_krw: number | null;
+    final_fare_krw: number;
+    status: 'ESTIMATED' | 'FINALIZED' | 'BILLED' | 'VOIDED';
+    billed_at: string | null;
+};
+export type PartyBreakdown = {
+    segments: {
+        sequence: number;
+        meter_fare_krw: number;
+        rider_count: number;
+        party_amount_krw: number;
+    }[];
+    subtotal_krw: number;
+    booking_fee_krw: number;
+    cap_adjustment_krw: number;
+    final_fare_krw: number;
 };
 export type PartyShare = {
     participant_id: string;
@@ -114,6 +164,7 @@ export type TripPage = {
 };
 
 type CardCreateRequest = { billing_auth_key: string };
+type OnSiteReport = { on_site_paid_at: string; on_site_amount_krw: number };
 type PaymentCreateRequest = {
     method_id: string | null;
     confirmed_amount_krw: number;
@@ -164,6 +215,62 @@ export function getPaymentReceipt(paymentId: string): Promise<PaymentReceipt> {
     );
 }
 
+/** 확인 중인 결제면 서버가 결제사에 다시 물어 결과를 갱신한 뒤 답한다. */
+export function getPayment(paymentId: string): Promise<PaymentResult> {
+    return api.request<PaymentResult>(
+        'GET',
+        `/customer/payments/${encodeURIComponent(paymentId)}`,
+    );
+}
+
+/** 접수만 한다. 새 카드로 승인받은 뒤에 이전 결제가 취소된다. */
+export function changeCard(
+    paymentId: string,
+    newMethodId: string,
+    idempotencyKey: string,
+): Promise<PaymentTask> {
+    return api.request<PaymentTask>(
+        'POST',
+        `/customer/payments/${encodeURIComponent(paymentId)}/card-changes`,
+        { body: { new_method_id: newMethodId }, idempotencyKey },
+    );
+}
+
+/** 현장에서도 냈다는 신고. 이미 신고한 결제면 앞의 신고가 온다. */
+export function reportOnSitePayment(
+    paymentId: string,
+    body: OnSiteReport,
+    idempotencyKey: string,
+): Promise<PaymentTask> {
+    return api.request<PaymentTask>(
+        'POST',
+        `/customer/payments/${encodeURIComponent(paymentId)}/corrections`,
+        { body, idempotencyKey },
+    );
+}
+
+export function getPaymentTask(taskId: string): Promise<PaymentTask> {
+    return api.request<PaymentTask>(
+        'GET',
+        `/customer/payment-tasks/${encodeURIComponent(taskId)}`,
+    );
+}
+
+export function getPartyOrder(orderId: string): Promise<PartyOrder> {
+    return api.request<PartyOrder>(
+        'GET',
+        `/customer/orders/${encodeURIComponent(orderId)}`,
+    );
+}
+
+/** 구간별 우리 일행의 몫. 다른 일행의 금액은 오지 않는다. */
+export function getPartyBreakdown(orderId: string): Promise<PartyBreakdown> {
+    return api.request<PartyBreakdown>(
+        'GET',
+        `/customer/orders/${encodeURIComponent(orderId)}/fare-breakdown`,
+    );
+}
+
 export async function listPartyShares(orderId: string): Promise<PartyShare[]> {
     return (
         await api.request<{ items: PartyShare[] }>(
@@ -196,6 +303,16 @@ export async function createCard(body: CardCreateRequest): Promise<void> {
     await api.request('POST', '/customer/payment-methods', {
         body,
         idempotencyKey: randomUUID(),
+    });
+}
+
+/** 보낸 항목만 바뀐다. */
+export async function updateCard(
+    methodId: string,
+    changes: CardEdit,
+): Promise<void> {
+    await api.request('PATCH', `/customer/payment-methods/${methodId}`, {
+        body: changes,
     });
 }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { type Question, type Ways, ask } from './asking.ts';
+import { type Question, type Ways, ask, tell } from './asking.ts';
 
 const question: Question = {
   request_id: 'a', call_id: 'c', purpose: 'ASK_TO_WAIT', message: '조금만 기다려 주실 수 있나요?', turn: 1,
@@ -62,6 +62,22 @@ test('듣기에 실패하면 한 번만 다시 묻고 두 번째 물음에서는
     assert.equal(await ask({ ...question, turn }, true, ways), 'failed');
     assert.equal(log.length, times);
   }
+});
+
+test('전달 결과를 읽다가 끊기면 조용해진 뒤 다시 읽는다', async () => {
+  const { ways, log } = phone({ isSpeaking: each(false, false, true, false) });
+  const speak = each<'cut' | 'done'>('cut', 'done');
+  await tell(ways, async () => (log.push('말함'), speak()));
+  assert.deepEqual(log, ['말함', '말함']);
+});
+
+test('전달 결과는 소리를 못 내면 한 번만, 때가 지나면 읽지 않는다', async () => {
+  const broken = phone();
+  await tell(broken.ways, async () => (broken.log.push('말함'), 'broken'));
+  assert.deepEqual(broken.log, ['말함']);
+  const late = phone({ isSpeaking: async () => true });
+  await tell(late.ways, async () => (late.log.push('말함'), 'done'));
+  assert.deepEqual(late.log, []);
 });
 
 test('소리를 못 내면 멈추고, 질문이 사라지면 듣지 않는다', async () => {

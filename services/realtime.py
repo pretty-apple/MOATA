@@ -22,6 +22,7 @@ AUTH_SECONDS = 5
 RETRY_SECONDS = 1
 DELIVER_RETRY_SECONDS = 0.5
 SEND_SECONDS = 5
+CLOSE_SECONDS = 1
 READERS = {
     "CALL": ("customer", "select member_id from calls join party_members using (party_id)"
                          " where call_id = %s and invite_status = 'ACCEPTED' and member_id is not null"),
@@ -39,13 +40,18 @@ relay_task: asyncio.Task | None = None
 subscribed = False
 
 
+async def _close(ws: WebSocket, code: int):
+    clients.discard(ws)
+    streams.pop(ws, None)
+    try:
+        async with asyncio.timeout(CLOSE_SECONDS):
+            await ws.close(code=code)
+    except Exception:
+        pass
+
+
 async def close_session(session_id: str):
-    for ws in [ws for ws, sid in streams.items() if sid == session_id]:
-        streams.pop(ws, None)
-        try:
-            await ws.close(code=4401)
-        except Exception:
-            pass
+    await asyncio.gather(*[_close(ws, 4401) for ws, sid in list(streams.items()) if sid == session_id])
 
 
 async def _send(ws: WebSocket, text: str):
@@ -54,12 +60,7 @@ async def _send(ws: WebSocket, text: str):
             await ws.send_text(text)
         metrics.ws_events_sent.inc()
     except Exception:
-        streams.pop(ws, None)
-        try:
-            async with asyncio.timeout(1):
-                await ws.close(code=1012)
-        except Exception:
-            pass
+        await _close(ws, 1012)
 
 
 async def deliver(text: str):
@@ -92,12 +93,7 @@ async def relay():
         except Exception:
             log.exception("Redis 구독이 끊겨 다시 연결함")
         subscribed = False
-        for ws in list(streams):
-            streams.pop(ws, None)
-            try:
-                await ws.close(code=1012)
-            except Exception:
-                pass
+        await asyncio.gather(*[_close(ws, 1012) for ws in list(streams)])
         await asyncio.sleep(RETRY_SECONDS)
 
 
@@ -115,12 +111,7 @@ async def _relay():
             if msg["channel"] == STREAM_EVENTS:
                 await deliver_with_retry(msg["data"])
                 continue
-            for ws in list(clients):
-                try:
-                    await ws.send_text(msg["data"])
-                    metrics.ws_events_sent.inc()
-                except Exception:
-                    clients.discard(ws)
+            await asyncio.gather(*[_send(ws, msg["data"]) for ws in list(clients)])
 
 
 @asynccontextmanager
@@ -131,11 +122,7 @@ async def lifespan(app):
     yield
     relay_task.cancel()
     # 파드가 내려갈 때 앱이 다른 파드로 다시 붙게 알린다 (1012 = 서비스 재시작)
-    for ws in [*clients, *streams]:
-        try:
-            await ws.close(code=1012)
-        except Exception:
-            pass
+    await asyncio.gather(*[_close(ws, 1012) for ws in [*clients, *streams]])
     await db.close()
 
 
@@ -177,6 +164,8 @@ async def stream(ws: WebSocket, app_name: str):
         return await ws.close(code=4408)
     except (ApiError, KeyError, TypeError, ValueError):
         return await ws.close(code=4401)
+    if not subscribed:
+        return await _close(ws, 1012)
     streams[ws] = claims["sid"]
     try:
         await check_session(app_name, claims["sub"], claims["sid"])

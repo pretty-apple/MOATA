@@ -20,10 +20,12 @@ const LABELS: Record<string, string> = {
   REQUESTED: '접수', REVIEWING: '검토 중', REFUNDED: '환불 완료', APPROVAL: '승인', CANCEL: '승인 취소',
   INITIAL: '첫 결제', RETRY: '재결제', REPLACEMENT: '카드 변경',
   SOLO: '혼자', PARTY_ONLY: '우리 일행만', EXTERNAL_POOL: '다른 팀과 함께', SAME_GENDER: '동성만', ANY: '상관없음',
+  DRIVER_REVIEW: '기사·차량 심사', CASE_READ: '문의 조회', CASE_WRITE: '문의 처리', PAYMENT_READ: '환불·재확인 조회', AUDIT_READ: '작업 이력 조회',
+  PERMISSION_DENIED: '권한 없음', INVALID_CREDENTIALS: '계정 또는 비밀번호가 다름', OPERATOR_INACTIVE: '사용할 수 없는 계정', TOO_MANY_ATTEMPTS: '로그인 시도가 많음',
   OPERATOR: '운영자', APPLICATION: '심사 신청', CASE: '문의', API: '요청 주소',
 }
 
-export const label = (code: string | null) => (code === null ? '-' : (LABELS[code] ?? code))
+export const label = (code: string | null) => (code === null ? '-' : (Object.hasOwn(LABELS, code) ? LABELS[code] : code))
 export const time = (at: string | null) => (at ? new Date(at).toLocaleString('ko-KR') : '-')
 export const won = (amount: number | null) => (amount === null ? '-' : `${amount.toLocaleString('ko-KR')}원`)
 /** 결제의 PENDING은 심사 전이 아니라 결제사에 요청하는 중이다. */

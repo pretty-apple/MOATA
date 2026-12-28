@@ -62,7 +62,7 @@ export function AuditLog({ id }: { id: string }) {
             '운영자 ID': data.operator_id,
             대상: label(data.target_type),
             '대상 ID': data.target_id,
-            사유: data.reason,
+            사유: label(data.reason),
             '바꾸기 전': values(data.before),
             '바꾼 뒤': values(data.after),
           }} />

@@ -23,8 +23,10 @@ async def read_guide(member_id: str, call_id: str, here: GuideQuery) -> dict:
             " (select p.storage_ref from documents p join applications a using (application_id) where p.driver_id = d.driver_id"
             " and p.kind = 'DRIVER_PHOTO' and a.status = 'APPROVED' order by a.reviewed_at desc limit 1)"
             " from trips t join reservations r on r.proposal_id = t.final_proposal_id join bays b using (bay_id) join zones z using (zone_id)"
-            " join shifts s using (shift_id) join vehicles v using (vehicle_id) join drivers d on d.driver_id = s.driver_id where t.trip_id = %s",
-            (here.lng, here.lat, trip.trip_id))).fetchone()
+            " join shifts s using (shift_id) join vehicles v using (vehicle_id) join drivers d on d.driver_id = s.driver_id where t.trip_id = %s"
+            " and not exists (select 1 from trip_passengers join party_members using (participant_id)"
+            " where trip_party_id = %s and member_id = %s and status in ('ALIGHTED', 'NO_SHOW'))",
+            (here.lng, here.lat, trip.trip_id, trip.trip_party_id, member_id))).fetchone()
     if not row or trip.call_status == "NO_SHOW":
         raise ApiError(409, "ASSIGNMENT_NOT_READY", "아직 배차가 확정되지 않았습니다.")
     return {"pickup": {"pickup_zone_id": row[0], "name": row[1], "bay_id": row[2], "bay_name": f"{row[3]}번 칸", "lat": row[4], "lng": row[5]},

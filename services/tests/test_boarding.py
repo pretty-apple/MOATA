@@ -407,7 +407,7 @@ def test_driver_message_and_location_note_hide_contacts(api, ride, body):
     x = ride()
     api("POST", f"/driver/calls/{x.call.id}/messages", x.driver.token, 400, "INVALID_REQUEST", json={"body": body}, headers=key())
     api("POST", f"/customer/calls/{x.call.id}/location-shares", x.people[0].token, 400, "INVALID_REQUEST",
-        json={"location": {"lat": 37.5, "lng": 127.0}, "note": body}, headers=key())
+        json={"lat": 37.5, "lng": 127.0, "note": body})
 
 
 @pytest.mark.parametrize("body", ["3번 출구 앞 12:30 도착", "차량 12가 3456 앞이에요", "2026-12-25 18:30에 봬요"])
@@ -444,3 +444,16 @@ def test_guide_closes_after_whole_party_no_show(api, ride):
     x = ride()
     absent(api, x, x.people)
     api("GET", f"/customer/calls/{x.call.id}/pickup-guide", x.people[0].token, 409, "ASSIGNMENT_NOT_READY")
+
+
+def test_guide_closes_for_the_absent_and_the_alighted(api, ride):
+    x = ride()
+    a, b = x.people
+    path = f"/customer/calls/{x.call.id}/pickup-guide"
+    absent(api, x, [b])
+    api("GET", path, b.token, 409, "ASSIGNMENT_NOT_READY")
+    board(api, x, [a])
+    api("GET", path, b.token, 409, "ASSIGNMENT_NOT_READY")
+    assert api("GET", path, a.token)["driver"]["name"] == "김도현"
+    api.sql("update trip_passengers set status = 'ALIGHTED', alighted_at = now() where ride_id = %s", a.ride)
+    api("GET", path, a.token, 409, "ASSIGNMENT_NOT_READY")

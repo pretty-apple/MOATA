@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ApiError, clearToken, hasToken, request, type Operator } from './api/client.ts'
 import Account from './pages/Account.tsx'
 import { ApplicationDetail, ApplicationList } from './pages/Applications.tsx'
@@ -41,6 +41,11 @@ export default function App() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const hash = useSyncExternalStore(subscribe, () => window.location.hash)
+  const main = useRef<HTMLElement>(null)
+  const [name, id] = hash.slice(1).split('/')
+  const menus = MENUS.filter((m) => !m.permission || operator?.permissions.includes(m.permission))
+  const menu = menus.find((m) => m.hash === name && (id || !m.hidden)) ?? menus.find((m) => m.hash === 'account')!
+  const title = operator ? `${menu.name} - 모아타 관리자` : '모아타 관리자'
 
   const leave = useCallback((message: string) => {
     clearToken()
@@ -82,6 +87,14 @@ export default function App() {
     return () => window.removeEventListener('moata-expired', expired)
   }, [leave])
 
+  useEffect(() => {
+    document.title = title
+  }, [title])
+
+  useEffect(() => {
+    main.current?.focus({ preventScroll: true })
+  }, [hash])
+
   async function logOut() {
     setError('')
     try {
@@ -105,10 +118,6 @@ export default function App() {
     )
   if (!operator) return <Login key={notice} notice={notice} onLogin={(next) => { setNotice(''); setOperator(next) }} />
 
-  const [name, id] = hash.slice(1).split('/')
-  const menus = MENUS.filter((m) => !m.permission || operator.permissions.includes(m.permission))
-  const menu = menus.find((m) => m.hash === name && (id || !m.hidden)) ?? menus.find((m) => m.hash === 'account')!
-
   return (
     <div className="console">
       <aside>
@@ -122,7 +131,7 @@ export default function App() {
           <button className="soft" onClick={() => void logOut()}>로그아웃</button>
         </div>
       </aside>
-      <main>
+      <main ref={main} tabIndex={-1}>
         {error && <p role="alert" className="error">{error}</p>}
         <div key={`${menu.hash}/${id}`}>{menu.view(id, operator)}</div>
       </main>

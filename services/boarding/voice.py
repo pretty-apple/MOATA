@@ -142,8 +142,13 @@ async def summarize(heard: str, purpose: str, message: str, follow_up: str | Non
 
 
 def _failed(e: Exception) -> Unavailable:
-    log.warning("AI 음성 처리 실패: %s", type(e).__name__)
+    log.warning("AI 음성 처리 실패: %s", _kind(e))
     return Unavailable()
+
+
+def _kind(e: BaseException) -> str:
+    inner = e.exceptions if isinstance(e, BaseExceptionGroup) else [e.__cause__] if e.__cause__ else []
+    return type(e).__name__ + (f"({', '.join(map(_kind, inner))})" if inner else "")
 
 
 def _letters(said: str) -> str:
@@ -202,9 +207,13 @@ async def _hear(pieces: AsyncIterator[bytes] | Ear, sample_rate: int) -> str:
             transport=transport, region=REGION, aws_access_key_id=keys.access_key, aws_secret_access_key=keys.secret_key, aws_session_token=keys.token)
         stream = await client.start_stream_transcription(language_code="ko-KR", media_sample_rate_hertz=sample_rate, media_encoding="pcm")
 
+        all_sent = False
+
         async def send():
+            nonlocal all_sent
             async for piece in pieces:
                 await stream.input_stream.send(AudioStreamAudioEvent(value=AudioEvent(audio_chunk=piece)))
+            all_sent = True
             await stream.input_stream.close()
 
         async def receive():
@@ -219,6 +228,8 @@ async def _hear(pieces: AsyncIterator[bytes] | Ear, sample_rate: int) -> str:
                     if not found.is_partial and found.alternatives:
                         said.append(found.alternatives[0].transcript)
                         sure += [word.confidence for word in found.alternatives[0].items or [] if word.confidence is not None]
+            if not all_sent:
+                raise EOFError
             return " ".join(said).strip() if not sure or sum(sure) / len(sure) >= SURE else ""
 
         async with asyncio.TaskGroup() as tasks:

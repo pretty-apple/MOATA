@@ -73,15 +73,17 @@ async def _process(conn: AsyncConnection, trip: Any, call_id: str, ids: set[str]
     call_status = trip.call_status
     if status == "BOARDED" or all(p["status"] == "NO_SHOW" for p in passengers):
         call_status = status
-    version = (await (await conn.execute(
-        "update calls set status = %s, version = version + 1 where call_id = %s returning version", (call_status, call_id))).fetchone())[0]
+    call_version = (await (await conn.execute(
+        "update calls set status = %s, state_version = state_version + 1 where call_id = %s returning state_version", (call_status, call_id))).fetchone())[0]
+    shift_version = (await (await conn.execute(
+        "update shifts set state_version = state_version + 1 where shift_id = %s returning state_version", (trip.shift_id,))).fetchone())[0]
     if call_status != trip.call_status:
         await conn.execute("insert into call_events (call_id, before_status, after_status, actor) values (%s, %s, %s, 'DRIVER')",
                            (call_id, trip.call_status, call_status))
     data = {"call_id": call_id, "call_status": call_status, "passengers": passengers}
-    await add_event(conn, "boarding.updated", "CALL", call_id, data, version)
-    await add_event(conn, "boarding.updated", "SHIFT", trip.shift_id, data)
-    return {**data, "state_version": version}
+    await add_event(conn, "boarding.updated", "CALL", call_id, data, call_version)
+    await add_event(conn, "boarding.updated", "SHIFT", trip.shift_id, data, shift_version)
+    return {**data, "state_version": call_version}
 
 
 async def board(driver_id: str, call_id: str, body: BoardingIn) -> dict:

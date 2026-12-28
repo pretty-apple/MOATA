@@ -122,17 +122,20 @@ def test_pin_is_four_digits_and_depends_on_secret(monkeypatch):
 def test_boards_one_by_one(api, ride):
     x = ride()
     a, b = x.people
+    api.sql("update calls set state_version = 5 where call_id = %s", x.call.id)
+    api.sql("update shifts set state_version = 8 where shift_id = %s", x.driver.shift)
     data = board(api, x, [a])
-    assert (data["call_id"], data["call_status"], data["is_pin_checked"], data["state_version"]) == (x.call.id, "BOARDED", True, 2)
+    assert (data["call_id"], data["call_status"], data["is_pin_checked"], data["state_version"]) == (x.call.id, "BOARDED", True, 6)
     assert [(p["participant_id"], p["status"]) for p in data["passengers"]] == [(a.participant, "BOARDED"), (b.participant, "WAITING")]
     assert data["passengers"][0]["boarded_at"].endswith("Z") and data["passengers"][1]["boarded_at"] is None
     board(api, x, [a, b], 409, "PASSENGER_ALREADY_PROCESSED")
     data = board(api, x, [b], pin=None)
-    assert [p["status"] for p in data["passengers"]] == ["BOARDED", "BOARDED"] and data["state_version"] == 3
+    assert [p["status"] for p in data["passengers"]] == ["BOARDED", "BOARDED"] and data["state_version"] == 7
     assert api.sql("select before_status, after_status, actor from call_events where call_id = %s", x.call.id) == [("CONFIRMED", "BOARDED", "DRIVER")]
     sent = events(api, x.call.id, x.driver.shift)
-    assert [(e[0], e[1], e[2]) for e in sent] == [("boarding.updated", "CALL", 2), ("boarding.updated", "SHIFT", None),
-                                                  ("boarding.updated", "CALL", 3), ("boarding.updated", "SHIFT", None)]
+    assert [(e[0], e[1], e[2]) for e in sent] == [("boarding.updated", "CALL", 6), ("boarding.updated", "SHIFT", 9),
+                                                  ("boarding.updated", "CALL", 7), ("boarding.updated", "SHIFT", 10)]
+    assert api.sql("select version from calls where call_id = %s", x.call.id) == [(1,)]
     assert sent[0][3]["call_id"] == x.call.id and sent[0][3]["passengers"][0]["status"] == "BOARDED"
 
 
@@ -197,7 +200,9 @@ def test_no_show(api, ride):
     board(api, x, [a])
     data = absent(api, x, [b])
     assert data == {"call_id": x.call.id, "call_status": "BOARDED", "passengers": [{"participant_id": b.participant, "status": "NO_SHOW"}],
-                    "is_representative_change_required": False, "state_version": 3}
+                    "is_representative_change_required": False, "state_version": 2}
+    assert [(e[1], e[2]) for e in events(api, x.call.id, x.driver.shift)] == [("CALL", 1), ("SHIFT", 1), ("CALL", 2), ("SHIFT", 2)]
+    assert api.sql("select version from calls where call_id = %s", x.call.id) == [(1,)]
     absent(api, x, [b], 409, "PASSENGER_ALREADY_PROCESSED")
     board(api, x, [b], 409, "PASSENGER_ALREADY_PROCESSED")
     assert api.sql("select event_type, reason, actor from trip_events where trip_id = %s order by occurred_at", x.trip.id) == [
@@ -223,7 +228,7 @@ def test_same_passenger_at_the_same_time(api, ride):
                                json={"trip_id": x.trip.id, "pin": x.pin, "participant_ids": [x.people[0].participant]}).status_code
     with ThreadPoolExecutor(4) as pool:
         assert sorted(pool.map(go, range(4))) == [200, 409, 409, 409]
-    assert api.sql("select version from calls where call_id = %s", x.call.id) == [(2,)]
+    assert api.sql("select state_version from calls where call_id = %s", x.call.id) == [(1,)]
 
 
 def test_canceled_call_is_not_boarded(api, ride):

@@ -3,7 +3,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
-import { api } from '../../../features/auth/api';
+import { api, useSession } from '../../../features/auth/api';
 import { BenefitsLink } from '../../../features/benefits/BenefitsLink';
 import { AiCall } from '../../../features/pickup/ai-call';
 import { DriverMessages } from '../../../features/pickup/driver-messages';
@@ -23,7 +23,8 @@ const TAXI = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
 
 export default function Pickup() {
   const { callId } = useLocalSearchParams<{ callId: string }>();
-  return <PickupGuide key={callId} callId={encodeURIComponent(callId)} />;
+  const { session } = useSession();
+  return <PickupGuide key={`${session}/${callId}`} callId={encodeURIComponent(callId)} />;
 }
 
 function PickupGuide({ callId }: { callId: string }) {

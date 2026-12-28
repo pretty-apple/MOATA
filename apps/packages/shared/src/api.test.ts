@@ -117,3 +117,134 @@ test('파일은 JSON으로 바꾸지 않고 형식도 직접 적지 않는다', 
   assert.equal(state.sent[0].init.body, body);
   assert.equal((state.sent[0].init.headers as Record<string, string>)['Content-Type'], undefined);
 });
+
+test('응답에 적힌 서버 시각으로 시계를 맞춘다', async () => {
+  const api = createApi({
+    app: 'customer', baseUrl: '', store: { read: async () => null, write: async () => {} },
+    fetch: async () => new Response(JSON.stringify({ timestamp: '2026-12-24T13:04:00Z', message: '', data: null, error: 'X' }), { status: 409 }),
+  });
+  assert.equal(api.clock.now(), null);
+  await assert.rejects(api.request('GET', '/x', { auth: false }), ApiError);
+  const ahead = api.clock.now()! - Date.parse('2026-12-24T13:04:00Z');
+  assert.ok(ahead >= 1000 && ahead < 2000);
+});
+
+test('로그인마다 세션 번호가 바뀌고, 토큰 갱신에는 그대로다', async () => {
+  const { api } = setup(async () => json(200, tokens(2)));
+  await api.load();
+  const first = api.getSession();
+  await api.request('GET', '/x');
+  assert.deepEqual(api.getTokens(), tokens(2));
+  assert.equal(api.getSession(), first);
+  await api.setTokens(tokens(3));
+  assert.notEqual(api.getSession(), first);
+});
+
+test('세션에 묶인 요청은 계정이 바뀌면 늦은 성공도 버리고, 새 계정의 토큰으로 보내지 않는다', async () => {
+  const { api, state } = setup(async () => json(200, tokens(2)));
+  await api.setTokens(tokens(2));
+  const request = api.inSession(api.getSession());
+  assert.equal(await request('GET', '/x'), 'ok');
+  const slow = request('GET', '/slow');
+  await api.setTokens(tokens(9));
+  state.release();
+  const isGone = (e: ApiError) => e.code === 'SESSION_CHANGED' && e.status === 401;
+  await assert.rejects(slow, isGone);
+  const { length } = state.sent;
+  await assert.rejects(request('POST', '/x'), isGone);
+  assert.equal(state.sent.length, length);
+});
+
+test('토큰을 갱신하는 사이에 유효하지 않게 된 명령은 다시 보내지 않는다', async () => {
+  for (const [isValid, count] of [[true, 2], [false, 1]] as const) {
+    let isRefreshed = false;
+    const { api, state } = setup(async () => {
+      isRefreshed = true;
+      return json(200, tokens(2));
+    });
+    await api.load();
+    const sent = api.request('POST', '/x', { idempotencyKey: 'k', canResend: () => isRefreshed && isValid });
+    if (isValid) assert.equal(await sent, 'ok');
+    else await assert.rejects(sent, (e: ApiError) => e.code === 'NOT_RESENT' && e.status === 409);
+    assert.equal(state.sent.filter((s) => s.url.endsWith('/x')).length, count);
+    assert.deepEqual(api.getTokens(), tokens(2));
+  }
+});
+
+/** 요청마다 멈춰 두고 원하는 순서로 답하는 서버. */
+function manual(read: () => Promise<Tokens | null> = async () => tokens(1), app: 'customer' | 'driver' = 'customer') {
+  const waiting: { path: string; body: any; auth?: string; answer: (response: Response) => void }[] = [];
+  const api = createApi({
+    app, baseUrl: '', store: { read, write: async () => {} },
+    fetch: (url, init) => new Promise((answer) => waiting.push({ path: String(url).replace('/api/v1', ''), body: init!.body && JSON.parse(String(init!.body)), auth: new Headers(init!.headers).get('Authorization') ?? undefined, answer })),
+  });
+  const next = async (path: string, auth?: string) => {
+    for (let i = 0; i < 20; i++) {
+      const at = waiting.findIndex((w) => w.path === path && (!auth || w.auth === `Bearer ${auth}`));
+      if (at >= 0) return waiting.splice(at, 1)[0];
+      await new Promise((done) => setImmediate(done));
+    }
+    throw new Error(`오지 않은 요청: ${path}`);
+  };
+  return { api, next, waiting };
+}
+
+test('답을 기다리는 사이에 계정이 바뀌면 일반 요청의 늦은 성공도 버리고 시계도 맞추지 않는다', async () => {
+  for (const to of [tokens(2), null]) {
+    const { api, next } = manual();
+    await api.load();
+    const late = api.request('GET', '/calls/A');
+    const asked = await next('/calls/A');
+    await api.setTokens(to);
+    asked.answer(new Response(JSON.stringify({ data: 'A의 제안', error: null, timestamp: '2026-12-24T13:04:41Z' })));
+    await assert.rejects(late, (e: ApiError) => e.code === 'SESSION_CHANGED');
+    assert.equal(api.clock.now(), null);
+  }
+});
+
+test('이전 계정의 갱신이 끝나지 않아도 새 계정은 자기 토큰을 한 번 갱신한다', async () => {
+  for (const app of ['customer', 'driver'] as const)
+    for (const isBFirst of [true, false])
+      for (const status of [200, 403, 503]) {
+        const { api, next, waiting } = manual(undefined, app);
+        const path = `/${app}/auth/tokens`;
+        await api.load();
+        const a = api.request('GET', '/x').catch((e) => e);
+        (await next('/x')).answer(json(401, null, 'UNAUTHORIZED'));
+        const refreshA = await next(path);
+        await api.setTokens(tokens(5));
+        const b = [api.request('GET', '/x'), api.request('GET', '/y')];
+        for (const at of ['/x', '/y']) (await next(at, 'a5')).answer(json(401, null, 'UNAUTHORIZED'));
+        const refreshB = await next(path);
+        assert.equal(refreshB.body.refresh_token, 'r5');
+        const endA = () => refreshA.answer(status === 200 ? json(200, tokens(2)) : json(status, null, 'X'));
+        if (!isBFirst) {
+          endA();
+          await a;
+          const c = api.request('GET', '/z');
+          (await next('/z', 'a5')).answer(json(401, null, 'UNAUTHORIZED'));
+          b.push(c);
+          await new Promise((done) => setImmediate(done));
+          assert.equal(waiting.length, 0, 'A가 끝나도 B의 진행 중인 갱신을 함께 기다린다');
+        }
+        refreshB.answer(json(200, tokens(6)));
+        for (const at of ['/x', '/y', ...(isBFirst ? [] : ['/z'])]) (await next(at, 'a6')).answer(json(200, 'ok'));
+        assert.deepEqual([...new Set(await Promise.all(b))], ['ok']);
+        if (isBFirst) endA();
+        assert.ok((await a) instanceof ApiError);
+        assert.deepEqual(api.getTokens(), tokens(6));
+        assert.equal(waiting.length, 0);
+      }
+});
+
+test('저장된 로그인을 읽는 사이에 로그인하거나 로그아웃하면 옛 값으로 덮지 않는다', async () => {
+  for (const to of [tokens(2), null]) {
+    let release = (_: Tokens | null) => {};
+    const { api } = manual(() => new Promise((done) => (release = done)));
+    const loading = api.load();
+    await api.setTokens(to);
+    release(tokens(1));
+    await loading;
+    assert.deepEqual(api.getTokens(), to);
+  }
+});

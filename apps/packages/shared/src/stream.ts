@@ -1,70 +1,52 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import type { Api } from './api';
+import type { StreamEvent } from './sequence';
 import { STREAM_URL } from './session';
+import { openSocket } from './socket';
 
-const RETRY_MS = 3000;
-const PING_MS = 30_000;
 const REFRESH = { customer: '/customer/auth/me', driver: '/driver/cases?size=1' };
 
 type App = 'customer' | 'driver';
 type Listener = (event: StreamEvent) => void;
-export type StreamEvent = { type: string; scope_id?: string; data: any };
 
-const streams = new Map<App, { listeners: Set<Listener>; close: () => void }>();
+const streams = new Map<string, { listeners: Set<Listener>; send: (message: object) => boolean; close: () => void }>();
 
-function open(app: App, api: Api) {
+function open(app: App, api: Api, session: number) {
   const listeners = new Set<Listener>();
-  let stopped = false;
-  let socket: WebSocket | undefined;
-  let retry: ReturnType<typeof setTimeout>;
-  let ping: ReturnType<typeof setInterval>;
-
-  const connect = async () => {
-    await api.request('GET', REFRESH[app]).catch(() => {});
-    const token = api.getTokens()?.access_token;
-    if (stopped || !token) return;
-    const opened = new WebSocket(`${STREAM_URL}/api/v1/${app}/stream`);
-    socket = opened;
-    opened.onopen = () => {
-      opened.send(JSON.stringify({ type: 'auth', data: { access_token: token } }));
-      ping = setInterval(() => opened.send('ping'), PING_MS);
-    };
-    opened.onmessage = ({ data }) => {
-      const event = JSON.parse(data);
-      listeners.forEach((listen) => listen(event));
-    };
-    opened.onclose = () => {
-      clearInterval(ping);
-      if (!stopped) retry = setTimeout(connect, RETRY_MS * (1 + Math.random()));
-    };
-  };
-  void connect();
-  const close = () => {
-    stopped = true;
-    clearTimeout(retry);
-    clearInterval(ping);
-    socket?.close();
-  };
-  return { listeners, close };
+  const request = api.inSession(session);
+  const socket = openSocket({
+    refresh: () => request('GET', REFRESH[app]),
+    getToken: () => (api.getSession() === session ? api.getTokens()?.access_token : undefined),
+    create: () => new WebSocket(`${STREAM_URL}/api/v1/${app}/stream`),
+    onEvent: (event) => {
+      if (api.getSession() === session) listeners.forEach((listen) => listen(event));
+    },
+  });
+  return { listeners, ...socket };
 }
 
+/** 로그인 하나에 연결 하나를 함께 쓴다. 계정이 바뀌면 이전 연결을 닫고 새로 연다. */
 export function useStream(app: App, api: Api, onEvent: Listener) {
+  const session = useSyncExternalStore(api.subscribe, api.getSession, api.getSession);
+  const key = `${app}/${session}`;
   const latest = useRef(onEvent);
   useEffect(() => {
     latest.current = onEvent;
   });
 
   useEffect(() => {
-    const stream = streams.get(app) ?? open(app, api);
+    const stream = streams.get(key) ?? open(app, api, session);
     const listen: Listener = (event) => latest.current(event);
-    streams.set(app, stream);
+    streams.set(key, stream);
     stream.listeners.add(listen);
     return () => {
       stream.listeners.delete(listen);
       if (stream.listeners.size) return;
-      streams.delete(app);
+      streams.delete(key);
       stream.close();
     };
-  }, [app, api]);
+  }, [app, api, session]);
+
+  return useCallback((message: object) => (api.getSession() === session && streams.get(key)?.send(message)) || false, [api, session, key]);
 }

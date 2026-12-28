@@ -381,6 +381,12 @@ async def create_card_change(
             old.status != "APPROVED"
             or not old.refundable
             or old.refundable != share.effective_amount
+            or await fetch_one(
+                conn,
+                "select 1 from payments where previous_payment_id = %s and status <>"
+                " 'FAILED'",
+                (payment_id,),
+            )
         ):
             raise ApiError(
                 409, "CARD_CHANGE_NOT_ALLOWED", "카드를 바꿀 수 없는 결제입니다."
@@ -849,20 +855,36 @@ async def _finish_task(
         )
         if ref and task.kind == "REFUND":
             await _restore_benefits(conn, task)
+        elif not ref and task.kind == "CARD_CHANGE":
+            await _undo_card_change(conn, task)
+
+
+async def _undo_card_change(conn: AsyncConnection, task: Any) -> None:
+    await conn.execute(
+        "with undo as (insert into payment_tasks (payment_id, kind, amount,"
+        " requested_by_type, reason, request_key) select payment_id,"
+        " 'DUPLICATE_CORRECTION', amount, 'SYSTEM', '옛 카드 취소 실패로 새 카드 승인"
+        " 취소', 'card-change-undo:' || %(task)s from payments where idempotency_key ="
+        " 'card-change:' || %(task)s and status = 'APPROVED' returning *) insert into"
+        " refunds (payment_id, task_id, amount, reason, refund_key) select payment_id,"
+        " task_id, amount, reason, request_key from undo",
+        {"task": task.task_id},
+    )
 
 
 async def _restore_benefits(conn: AsyncConnection, task: Any) -> None:
-    """결제한 돈을 모두 돌려줬으면 그때 쓴 쿠폰과 포인트도 돌려준다.
+    """분담금에 남은 청구액이 없으면 그때 쓴 쿠폰과 포인트도 돌려준다.
 
     이중 결제로 확인된 환불은 뺀다. 현장에서 낸 운임이 남아 있어 혜택은 쓴 것이 맞다.
     """
     refunded = await fetch_one(
         conn,
-        "select p.share_id from payments p where payment_id = %s and p.amount = (select"
-        " sum(amount) from refunds where payment_id = p.payment_id and status ="
-        " 'REFUNDED') and not exists (select 1 from payment_tasks t join payment_tasks"
-        " r using (payment_id, case_id) where r.payment_id = p.payment_id and r.kind ="
-        f" 'REFUND' and {REPORTED})",
+        "select s.share_id from payments s cross join"
+        f" {views.build_money_sql('p.share_id = s.share_id')} w where s.payment_id = %s"
+        " and w.approved = w.refunded and not exists (select 1 from payment_tasks t"
+        " join payment_tasks r using (payment_id, case_id) join payments o using"
+        " (payment_id) where o.share_id = s.share_id and r.kind = 'REFUND' and"
+        f" r.status = 'SUCCEEDED' and {REPORTED})",
         (task.payment_id,),
     )
     if refunded:

@@ -70,6 +70,8 @@ PENDING ─승인─▶ APPROVED
 | 호출할 때 잡은 혜택을 정산과 결제에서 두 번 뺌 | 정산이 예약을 풀고 분담금에 다시 잡음 | `test_reserved_benefits_are_taken_off_once` |
 | 1원이 사라짐 | `divmod`, 합계 확인 | `test_no_won_is_lost` |
 | 카드 교체 중 결제가 사라짐 | 새 승인 뒤 옛 승인 취소 | `test_card_change_cancels_the_old_one_after_the_new` |
+| 옛 카드 취소가 거절돼 두 카드 모두 청구 | 새 승인을 취소하고 옛 결제를 남김. 그 결제는 카드를 다시 바꿀 수 없음 | `test_card_change_is_undone_when_the_old_one_stays` |
+| 한 운행의 오류가 다른 정산과 환불을 막음 | 운행마다 따로 저장하고 다음 운행으로 넘어감 | `test_one_bad_trip_does_not_stop_the_rest` |
 
 잠그는 순서는 항상 `order_shares` → `payments`다. 순서가 다르면 두 요청이 서로를 기다리다 멈춘다(교착).
 
@@ -210,7 +212,7 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 | 현장 결제(`ON_SITE`)는 정산할 때 낸 것으로 본다. 중단돼 보류한 사람은 빼고 | C |
 | 중단된 운행에서 누구 책임인지 정하는 기준과, 보류를 푸는 사람 | 팀 |
 | 전원 미탑승 일행은 주문을 만들지 않는다. 취소·미탑승 수수료(`cancel_fee`, `booking_fee`)는 규칙이 없어 0이다 | 팀 |
-| 결제한 돈을 모두 환불하면 쓴 쿠폰·포인트를 돌려준다. 일부 환불, 카드 변경, 이중 결제 정정은 돌려주지 않는다 | 팀 |
+| 분담금에 남은 청구액이 없게 환불하면 쓴 쿠폰·포인트를 돌려준다. 일부 환불, 카드 변경, 이중 결제 정정은 돌려주지 않는다 | 팀 |
 | 호출할 때 잡은 혜택이 분담금보다 크면 쿠폰, 포인트 순서로 분담금까지만 쓴다. 남은 포인트는 돌려주고, 쿠폰의 남은 금액은 없어진다 | 팀 |
 | 호출할 때 잡은 혜택으로 다 냈으면 정산할 때 바로 `PAID`다. 청구 보류면 `UNPAID`로 둔다 | 팀 |
 | 같이 타기로 불렀지만 다른 일행과 타지 않았으면 같이 타기 쿠폰만 돌려주고 포인트는 그대로 쓴다 | 팀 |

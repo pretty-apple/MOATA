@@ -396,6 +396,26 @@ def test_full_refund_gives_benefits_back(api, ride, work, admin):  # noqa: F811
     ]
 
 
+def test_refund_after_a_failed_report_gives_benefits_back(api, ride, work, admin):  # noqa: F811
+    trip = ride()
+    give(api, trip.people["민지"].member, point=1000)
+    payment = pay(api, trip, "민지", "fake-cancel-decline", point_krw=1000)["payment_id"]
+    task = report(api, trip, "민지", payment)
+    refund(api, admin, payment, 5000, case_id=task["case_id"])
+    work()
+    api.sql("update cases set status = 'RESOLVED' where case_id = %s", task["case_id"])
+    work()
+    assert get_task(api, trip, "민지", task["task_id"])["status"] == "FAILED"
+    api.sql(
+        "update payments set pg_ref = 'fake-ok_' || payment_id where payment_id = %s",
+        payment,
+    )
+    refund(api, admin, payment, 5000)
+    work()
+    mine = api("GET", "/customer/me/benefits", trip.token["민지"])
+    assert mine["point_balance"] == 1000
+
+
 def test_card_change_does_not_give_benefits_back(api, ride, work):  # noqa: F811
     trip = ride()
     give(api, trip.people["민지"].member, point=1000)

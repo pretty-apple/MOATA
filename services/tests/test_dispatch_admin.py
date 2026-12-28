@@ -123,3 +123,13 @@ def test_every_read_is_audited(w):
     run(w, admin.call_events, "C-1042")
     assert w.sql("select action, target_key from audit_logs order by created_at, audit_id") and w.count("audit_logs") == 4
     assert w.count("outbox") == 0
+
+
+def test_shapes_the_operator_screen_reads(w):  # noqa: F811
+    item = run(w, admin.list_calls)["items"][1]
+    assert {"passenger_count", "active_proposal_id", "trip_id"} <= set(item)
+    proposal, = run(w, admin.call_detail, "C-1042")["proposals"]
+    assert proposal["proposal_id"] == w.proposal and proposal["representative_decision"] is None
+    assert [(a["attempt_no"], a["vehicle_id"] is not None) for a in proposal["driver_requests"]] == [(1, True)]
+    events = run(w, admin.dispatch_events, "C-1042")["items"]
+    assert all(e["version"] == 1 and e["created_at"] == e["occurred_at"] for e in events)

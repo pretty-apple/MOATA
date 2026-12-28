@@ -13,7 +13,8 @@ import httpx
 import pytest
 
 from navigation import service, traffic
-from navigation.traffic import LinkSpeed, make_traffic, read_items, read_matches
+from navigation.traffic import (
+    LinkSpeed, make_traffic, read_items, read_matches, with_congestion)
 from test_nav_engine import at, build  # noqa: F401
 from test_navigation import NoDatabase, route
 
@@ -451,3 +452,21 @@ def test_reads_what_the_matching_tool_writes(build, tmp_path):  # noqa: F811
     write_files(graph, Matched({0: (("L", 0.0, .5),)}, 0, 0), osm, "v", [],
                 str(tmp_path / "traffic_links"))
     assert read_matches(graph, osm) == {0: (("L", 0, .5),)}
+
+
+def test_congestion_is_a_new_snapshot(build):  # noqa: F811
+    named = {"highway": "primary", "oneway": "yes", "name": "올림픽로"}
+    graph = build({**ROAD, "c": (720, 0)}, {1: ("ab", named), 2: ("bc", ONE_WAY[1][1])})
+    base = make_traffic(graph, {0: (("a", 0, .5), ("b", .5, 1)), 1: (("a", 0, 1),)},
+                        speeds(a=36, b=18))
+    before = base.seconds, dict(base.pieces)
+    made = with_congestion(graph, base, "올림픽로", 3.6)
+    assert made.seconds == pytest.approx((360, base.seconds[1]), abs=1)
+    assert made.between(0, 0, .5) == pytest.approx(180, abs=1)
+    assert (made.id != base.id, made.observed_at) == (True, base.observed_at)
+    assert (base.seconds, dict(base.pieces)) == before
+    fast = with_congestion(graph, None, "올림픽로", 144)
+    assert fast.seconds == pytest.approx((9, graph.edges[1].seconds), abs=.1)
+    assert fast.top_speed == pytest.approx(40)
+    with pytest.raises(ValueError):
+        with_congestion(graph, base, "없는길", 5)

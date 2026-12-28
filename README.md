@@ -105,7 +105,8 @@ docker compose run --rm --build api pytest -q tests/test_nav_engine.py tests/tes
 docker compose run --rm -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_check 200   # OSRM과 비교. 아래 "OSRM"을 먼저 켠다
 ```
 
-- `NAV_DEMO=1`일 때만 시연용 주소 `/api/v1/driver/nav-demo/trip`, `/route`가 열린다. 기사 로그인이 필요하고, 배포 환경에서는 켜지 않는다.
+- `NAV_DEMO=1`일 때만 시연용 주소 `/api/v1/driver/nav-demo/trip`, `/route`, `/traffic`이 열린다. 기사 로그인이 필요하고, 배포 환경에서는 켜지 않는다.
+- `PUT /api/v1/driver/nav-demo/traffic`에 `{"road_name": "올림픽로", "kmh": 5}`를 보내면 그 기사의 시연 경로에서만 그 도로가 막힌다. 도로 이름은 지도와 똑같이 적는다. 한 번에 한 도로이고, 다시 보내면 바뀐다. `DELETE`로 끄거나 30분 뒤 저절로 꺼진다. 다른 기사와 배차 도착 시간은 바뀌지 않는다.
 - 길찾기는 OSRM 없이 동작한다. OSRM은 결과를 비교할 때만 쓴다. 비교가 끝나면 `docker compose --profile osrm stop osrm`으로 끈다.
 - 기사 앱에서 보는 방법은 [apps/README.md](apps/README.md)의 "길 안내 시연"에 있다.
 

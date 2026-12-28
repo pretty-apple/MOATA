@@ -58,9 +58,17 @@ def _in_region(point: Coordinate) -> bool:
     return SOUTH <= point.lat <= NORTH and WEST <= point.lng <= EAST
 
 
-async def calculate_route(req: RouteIn) -> RouteOut:
+async def congested(road_name: str, kmh: float) -> traffic.Traffic:
+    def make() -> traffic.Traffic:
+        graph = _graph()
+        return traffic.with_congestion(graph, _traffic_for(graph), road_name, kmh)
+
+    return await asyncio.to_thread(make)
+
+
+async def calculate_route(req: RouteIn, now: traffic.Traffic | None = None) -> RouteOut:
     try:
-        return await asyncio.to_thread(_calculate_route, req)
+        return await asyncio.to_thread(_calculate_route, req, now)
     except TimeoutError:
         return RouteOut(status="TIMEOUT")
     except Exception:
@@ -68,9 +76,9 @@ async def calculate_route(req: RouteIn) -> RouteOut:
         return RouteOut(status="ERROR")
 
 
-def _calculate_route(req: RouteIn) -> RouteOut:
+def _calculate_route(req: RouteIn, now: traffic.Traffic | None) -> RouteOut:
     graph = _graph()
-    now = _traffic_for(graph)
+    now = now or _traffic_for(graph)
     deadline = time.monotonic() + TIME_LIMIT_SECONDS
     stops = [req.origin, *req.waypoints, req.destination]
     if not all(map(_in_region, stops)):

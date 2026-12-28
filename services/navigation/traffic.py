@@ -8,7 +8,7 @@ import math
 import os
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
@@ -149,6 +149,23 @@ def make_traffic(graph: Graph, matches: Matches,
             top_speed = max(top_speed, edge.meters / seconds[edge.id])
     return Traffic(uuid4().hex, graph.version, tuple(seconds), MappingProxyType(pieces),
                    top_speed, observed_at)
+
+
+def with_congestion(graph: Graph, base: Traffic | None, road_name: str,
+                    kmh: float) -> Traffic:
+    jammed = {edge.id: edge.meters * 3.6 / kmh for edge in graph.edges
+              if road_name and edge.name == road_name}
+    if not jammed:
+        raise ValueError("그 이름의 도로가 없음")
+    base = base or Traffic("", graph.version, tuple(edge.seconds for edge in graph.edges),
+                           MappingProxyType({}), graph.top_speed, _now())
+    seconds = list(base.seconds)
+    for edge_id, value in jammed.items():
+        seconds[edge_id] = value
+    return replace(base, id=uuid4().hex, seconds=tuple(seconds),
+                   pieces=MappingProxyType({edge_id: parts for edge_id, parts
+                                            in base.pieces.items() if edge_id not in jammed}),
+                   top_speed=max(base.top_speed, kmh / 3.6))
 
 
 def _slowness_around(graph: Graph, slowness: Mapping[int, float]):

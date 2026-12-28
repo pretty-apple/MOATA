@@ -423,7 +423,9 @@ def server(monkeypatch):
     return TestClient(api.app)
 
 
-DEMO = [("GET", "/api/v1/driver/nav-demo/trip"), ("POST", "/api/v1/driver/nav-demo/route")]
+DEMO = [("GET", "/api/v1/driver/nav-demo/trip"), ("POST", "/api/v1/driver/nav-demo/route"),
+        ("PUT", "/api/v1/driver/nav-demo/traffic"),
+        ("DELETE", "/api/v1/driver/nav-demo/traffic")]
 
 
 @pytest.mark.parametrize("value", [None, "", "0", "true"])
@@ -521,3 +523,67 @@ def test_one_snapshot_for_the_whole_answer(use_map, monkeypatch):
     results = etas(at(500, 0), *[(at(-10 * i, 0), None) for i in range(30)])
     assert {r.status for r in results} == {"OK"}
     assert len(used) == 33 and all(t is slow for t in used)
+
+
+@pytest.fixture
+def jammed(api, use_map, monkeypatch):
+    from navigation import demo
+    graph = use_map(BLOCK, block(name="올림픽로"))
+    monkeypatch.setenv("NAV_DEMO", "1")
+    monkeypatch.setattr(demo, "_jams", {})
+    clock = [1000.0]
+    monkeypatch.setattr(demo, "_clock", lambda: clock[0])
+    body = {"depart_at": DEPART, "origin": point("start", at(-100, 0)),
+            "destination": point("end", at(500, 0))}
+
+    class Demo:
+        def drive(self, token):
+            return api("POST", "/driver/nav-demo/route", token, json=body)
+
+        def jam(self, token, road_name="올림픽로", kmh=2, **expected):
+            return api("PUT", "/driver/nav-demo/traffic", token, **expected,
+                       json={"road_name": road_name, "kmh": kmh})
+
+    demo_ = Demo()
+    demo_.graph, demo_.clock = graph, clock
+    demo_.me, demo_.other = person(api, "driver").token, person(api, "driver").token
+    return demo_
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_congestion_only_for_the_driver_who_asked(api, jammed, monkeypatch, live):
+    base = jam(jammed.graph, 30) if live else None
+    monkeypatch.setattr(service.traffic, "_current", base)
+    trip = at(-100, 0), at(500, 0)
+
+    def everyone_else():
+        return jammed.drive(jammed.other), route(*trip), etas(trip[1], (trip[0], None))
+
+    mine, others = jammed.drive(jammed.me), everyone_else()
+    assert mine["distance_meters"] == 600
+    jammed.jam(jammed.me)
+    assert jammed.drive(jammed.me)["distance_meters"] == 1400
+    assert jammed.drive(jammed.me)["traffic_at"]
+    assert everyone_else() == others
+    assert service.traffic.current() is base
+    api("DELETE", "/driver/nav-demo/traffic", jammed.me)
+    assert jammed.drive(jammed.me) == mine
+    api("DELETE", "/driver/nav-demo/traffic", jammed.me)
+
+
+def test_congestion_ends_after_30_minutes(jammed):
+    fixed = jammed.drive(jammed.me)
+    jammed.jam(jammed.me)
+    jammed.clock[0] += 30 * 60 - 1
+    assert jammed.drive(jammed.me) != fixed
+    jammed.clock[0] += 1
+    assert jammed.drive(jammed.me) == fixed
+
+
+@pytest.mark.parametrize("bad", [
+    {"road_name": "없는길"}, {"road_name": ""}, {"kmh": 0}, {"kmh": -5}, {"kmh": 151},
+    {"kmh": "NaN"}, {"kmh": "Infinity"}, {"kmh": None}])
+def test_rejects_bad_congestion(jammed, bad):
+    fixed = jammed.drive(jammed.me)
+    jammed.jam(jammed.me, **bad, status=400, error="INVALID_REQUEST")
+    assert jammed.drive(jammed.me) == fixed

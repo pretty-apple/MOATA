@@ -1,8 +1,9 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
-from threading import Event
+from threading import Event, Thread
 from time import sleep
 
 import pytest
@@ -898,6 +899,42 @@ def test_polly_speaks_each_sentence_once(aws, monkeypatch):
     assert [(asked["VoiceId"], asked["Text"]) for asked in polly.asked] == [
         ("Seoyeon", '<speak><prosody rate="108%">&lt;차&gt; &amp; 저</prosody></speak>'),
         ("Hyunduk", '<speak><prosody rate="112%">&lt;차&gt; &amp; 저</prosody></speak>')]
+
+
+def test_polly_tries_again_when_the_connection_is_cut(aws, monkeypatch):
+    from boarding import voice
+    asked = []
+
+    class Cut(BaseHTTPRequestHandler):
+        def do_POST(self):
+            asked.append(self.rfile.read(int(self.headers["Content-Length"])))
+            if len(asked) == 1:
+                self.close_connection = True
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", "3")
+            self.end_headers()
+            self.wfile.write(b"mp3")
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Cut) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        for name, value in {"AWS_ENDPOINT_URL_POLLY": f"http://127.0.0.1:{server.server_port}", "AWS_ACCESS_KEY_ID": "test",
+                            "AWS_SECRET_ACCESS_KEY": "test"}.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.delenv("AWS_PROFILE", raising=False)
+        for made in (voice._session, voice._polly, voice.speak):
+            made.cache_clear()
+        try:
+            assert voice.speak("안녕하세요", "WOMAN") == b"mp3"
+        finally:
+            for made in (voice._session, voice._polly, voice.speak):
+                made.cache_clear()
+            server.shutdown()
+    assert len(asked) == 2
 
 
 @pytest.mark.parametrize("broken", ["fake", "aws"])

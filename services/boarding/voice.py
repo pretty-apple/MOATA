@@ -173,7 +173,7 @@ def _bedrock():
 @cache
 def _polly():
     from botocore.config import Config
-    return _session().client("polly", config=Config(connect_timeout=2, read_timeout=6, retries={"total_max_attempts": 1}))
+    return _session().client("polly", config=Config(connect_timeout=2, read_timeout=6, retries={"mode": "standard", "total_max_attempts": 2}))
 
 
 @lru_cache(maxsize=64)

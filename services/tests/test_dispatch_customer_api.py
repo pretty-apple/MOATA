@@ -7,13 +7,14 @@ import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 from test_dispatch_driver_api import reply  # noqa: F401
 from test_dispatch_pipeline import connect, to_asked, w  # noqa: F401
 from test_dispatch_store import dsn  # noqa: F401
 
 from accounts import sessions
 from core import auth, http
-from dispatch import cancel, driver_api
+from dispatch import cancel, driver_api, recovery_api
 from dispatch import router as customer_api
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
@@ -21,12 +22,13 @@ pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 
 
 @pytest.fixture
 def client(w, connect, monkeypatch):  # noqa: F811
-    for module in (auth, cancel, customer_api, driver_api):
+    for module in (auth, cancel, customer_api, driver_api, recovery_api):
         monkeypatch.setattr(module, "db", SimpleNamespace(connection=connect))
     app = FastAPI()
     http.install(app)
     app.include_router(customer_api.router)
     app.include_router(driver_api.router)
+    app.include_router(recovery_api.router)
     with TestClient(app, raise_server_exceptions=False) as http_client:
         yield http_client
 
@@ -71,3 +73,120 @@ def test_estimate_matches_what_cancel_accepts(client, w, connect):  # noqa: F811
     ask(client, w, "P2", "GET", "/calls/C-1042/cancellation-estimate", 409, "CALL_NOT_CANCELABLE")
 
 
+def post(client, w, person, path, body, status=200, error=None, key=None):  # noqa: F811
+    return ask(client, w, person, "POST", path, status, error, json=body, headers={"Idempotency-Key": str(key or uuid.uuid4())})
+
+
+def left_alone(client, w, connect):  # noqa: F811
+    """두 일행이 확정된 뒤 C-1042 일행이 취소한다."""
+    to_asked(w, connect)
+    trip = reply(client, w)["trip_id"]
+    path = "/calls/C-1043/recovery-options"
+    assert ask(client, w, "P3", "GET", path)["options"] == []
+    post(client, w, "P2", "/calls/C-1042/cancellations", {"reason": "CHANGE_OF_PLAN", "trip_id": trip, "confirmed_fee_krw": ask(
+        client, w, "P2", "GET", "/calls/C-1042/cancellation-estimate")["fee_krw"]})
+    return ask(client, w, "P3", "GET", path)
+
+
+def decision(shown, choice):
+    base = {"state_version": shown["state_version"], "decision": choice}
+    if choice != "DEPART_WITH_REMAINING":  # 확인값은 출발 선택에서만 보낸다
+        return base
+    return {**base, "confirmed_headcount": shown["remaining_passenger_count"], "confirmed_cap_krw": shown["party_fare_cap_krw"]}
+
+
+def test_remaining_party_chooses_once(client, w, connect):  # noqa: F811
+    shown = left_alone(client, w, connect)
+    assert shown["options"] == ["DEPART_WITH_REMAINING", "FREE_CANCEL"]
+    assert shown["situation"] == "OTHER_PARTY_CANCELED" and shown["party_fare_estimate_krw"] is None
+    path = "/calls/C-1043/recovery-decisions"
+    post(client, w, "P3", path, decision(shown, "REMATCH"), 409, "RECOVERY_OPTION_UNAVAILABLE")
+    key = uuid.uuid4()
+    done = post(client, w, "P3", path, decision(shown, "DEPART_WITH_REMAINING"), key=key)
+    assert post(client, w, "P3", path, decision(shown, "DEPART_WITH_REMAINING"), key=key) == done
+    after = ask(client, w, "P3", "GET", "/calls/C-1043/recovery-options")
+    assert after["options"] == [] and after["state_version"] > shown["state_version"]
+    post(client, w, "P3", path, decision(after, "FREE_CANCEL"), 409, "RECOVERY_OPTION_UNAVAILABLE")
+    assert w.count("trip_events", "event_type = 'DEPART_WITH_REMAINING'") == 1 and w.count("trips", "status = 'ASSIGNED'") == 1
+
+
+def test_remaining_party_cancels_for_free(client, w, connect):  # noqa: F811
+    shown = left_alone(client, w, connect)
+    path, key = "/calls/C-1043/recovery-decisions", uuid.uuid4()
+    done = post(client, w, "P3", path, decision(shown, "FREE_CANCEL"), key=key)
+    assert post(client, w, "P3", path, decision(shown, "FREE_CANCEL"), key=key) == done
+    assert w.one("select status from calls where call_id = 'C-1043'") == "CANCELED" and w.count("trips", "status = 'ASSIGNED'") == 0
+
+
+def test_alternative_bays_are_read_only(client, w, connect):  # noqa: F811
+    to_asked(w, connect)
+    ask(client, w, "P1", "GET", "/calls/C-1042/pickup-alternatives", 409, "ASSIGNMENT_NOT_READY")
+    reply(client, w)
+    before = w.sql("select bay_id, status from reservations")
+    found = ask(client, w, "P1", "GET", "/calls/C-1042/pickup-alternatives")
+    assert not found["current_bay"]["is_blocked"]
+    assert found["current_bay"]["bay_id"] not in [b["bay_id"] for b in found["same_zone_bays"]]
+    assert found["alternatives"] == [] and found["current"]["name"] and not found["current"]["is_closed"]
+    assert w.sql("select bay_id, status from reservations") == before
+
+
+def test_closed_bay_is_shown_as_blocked(client, w, connect):  # noqa: F811
+    to_asked(w, connect)
+    reply(client, w)
+    w.sql("update bays set status = 'CLOSED' where bay_id = (select bay_id from reservations where status <> 'RELEASED')")
+    assert ask(client, w, "P1", "GET", "/calls/C-1042/pickup-alternatives")["current_bay"]["is_blocked"]
+
+
+def another_zone(w, monkeypatch, valid_until="2099-01-01T00:00:00Z"):  # noqa: F811
+    """원 작업에 다른 승차장(POINT-02) 후보와 견적을 합성해 넣는다."""
+    monkeypatch.setenv("DISPATCH_ROUTE_COST_VERSION", w.j["request"]["route_cost_version"])
+    request, result = w.sql("select request_body, result_body from dispatch_jobs")[0]
+    chosen = w.one("select candidate_id from dispatch_context")
+    original = next(c for c in result["candidates"] if c["candidate_id"] == chosen)
+    other = {**original, "candidate_id": "ALT", "pickup_point_id": "POINT-02"}
+    result["candidates"].append(other)
+    for asked in request["calls"]:
+        asked["pickup_candidates"] = [p for p in asked["pickup_candidates"] if p["pickup_point_id"] != "POINT-02"] + [
+            {**asked["pickup_candidates"][0], "pickup_point_id": "POINT-02", "walk_seconds": 240}]
+    w.sql("update dispatch_jobs set request_body = %s, result_body = %s", Jsonb(request), Jsonb(result))
+    basis, quote = w.sql("select basis, quote_body from dispatch_quotes where candidate_id = %s and quote_body is not null", chosen)[0]
+    basis = {**basis, "candidate": other}
+    quote = {**quote, "quote_id": "q_alt", "candidate_id": "ALT", "valid_until": valid_until}
+    w.sql("insert into dispatch_quotes (quote_request_id, job_id, candidate_id, basis, requested_at, quote_id, quote_body, received_at)"
+          " select 'qr_alt', job_id, 'ALT', %s, now(), 'q_alt', %s, now() from dispatch_context", Jsonb(basis), Jsonb(quote))
+
+
+def alternatives(client, w, person="P1", call="C-1042", status=200, error=None):  # noqa: F811
+    return ask(client, w, person, "GET", f"/calls/{call}/pickup-alternatives", status, error)
+
+
+def test_other_zone_is_compared_without_changing_anything(client, w, connect, monkeypatch):  # noqa: F811
+    to_asked(w, connect)
+    reply(client, w)
+    assert alternatives(client, w)["other_zones"] == []
+    another_zone(w, monkeypatch)
+    before = w.sql("select bay_id, status from reservations"), w.count("dispatch_quotes"), w.count("outbox")
+    found = alternatives(client, w)
+    assert [z["walk_seconds"] for z in found["other_zones"]] == [240] and found["other_zones"][0]["needs_consent"]
+    assert "C-1043" not in str(found)
+    assert (w.sql("select bay_id, status from reservations"), w.count("dispatch_quotes"), w.count("outbox")) == before
+    alternatives(client, w, "P3", "C-1042", 404, "CALL_NOT_FOUND")
+
+
+@pytest.mark.parametrize("broken", ["quote", "cost"])
+def test_other_zone_without_valid_evidence_is_hidden(client, w, connect, monkeypatch, broken):  # noqa: F811
+    to_asked(w, connect)
+    reply(client, w)
+    another_zone(w, monkeypatch, "2000-01-01T00:00:00Z" if broken == "quote" else "2099-01-01T00:00:00Z")
+    if broken == "cost":
+        monkeypatch.setenv("DISPATCH_ROUTE_COST_VERSION", "other")
+    found = alternatives(client, w)
+    assert found["other_zones"] == [] and found["other_zones_reason"] in ("NO_VALID_ALTERNATIVE", "ROUTE_COST_OUTDATED")
+
+
+def test_free_cancel_takes_no_confirmation_values(client, w, connect):  # noqa: F811
+    shown = left_alone(client, w, connect)
+    path = "/calls/C-1043/recovery-decisions"
+    post(client, w, "P3", path, {**decision(shown, "DEPART_WITH_REMAINING"), "decision": "FREE_CANCEL"}, 400, "INVALID_REQUEST")
+    done = post(client, w, "P3", path, decision(shown, "FREE_CANCEL"))
+    assert (done["decision"], done["call_status"]) == ("FREE_CANCEL", "CANCELED")

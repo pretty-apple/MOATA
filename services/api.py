@@ -17,6 +17,7 @@ from matching.router import router as matching_router
 from navigation import service as navigation
 from navigation import traffic
 from navigation.demo import router as nav_demo_router
+from navigation.router import router as navigation_router
 from notifications.router import router as notifications_router
 from rides.router import router as rides_router
 from support.router import router as support_router
@@ -45,6 +46,7 @@ app.include_router(calls_router)
 app.include_router(support_router)
 app.include_router(matching_router)
 app.include_router(trips_router)
+app.include_router(navigation_router)
 app.include_router(nav_demo_router)
 app.mount("/admin", StaticFiles(directory="admin", html=True, check_dir=False))
 

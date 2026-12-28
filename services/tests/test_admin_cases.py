@@ -1,0 +1,439 @@
+"""운영자 문의 처리. 라우터가 아직 api.py에 없어서 따로 만든 앱과 연결 풀로 시험한다."""
+import os
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from itertools import count
+
+import psycopg
+import pytest
+from conftest import SECRET, Api
+
+pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
+
+ITEM = {"case_id", "case_no", "kind", "category", "summary", "reporter_type", "reporter_id", "assignee_id", "priority", "status", "version", "created_at"}
+EVENT = {"entry_id", "type", "operator_id", "note", "previous_entry_id", "occurred_at"}
+numbers = count(1)
+
+
+@pytest.fixture(scope="module")
+def desk(url):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from psycopg_pool import AsyncConnectionPool
+
+    from core import auth, http, permissions
+    from support import admin_cases
+    pool = AsyncConnectionPool(url, min_size=2, max_size=10, open=False)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        await pool.open()
+        yield
+        await pool.close()
+    app = FastAPI(lifespan=lifespan)
+    http.install(app)
+    app.include_router(admin_cases.router)
+    with pytest.MonkeyPatch.context() as patch, psycopg.connect(url, autocommit=True) as conn:
+        patch.setenv("JWT_SECRET", SECRET)
+        for module in (auth, permissions, admin_cases):
+            patch.setattr(module, "db", pool)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield Api(client, conn)
+
+
+def key():
+    return {"Idempotency-Key": str(uuid.uuid4())}
+
+
+def operator(desk, role="CUSTOMER_SUPPORT", seconds=3600):
+    from core.auth import create_token
+    op, = desk.sql("insert into operators (auth_subject, password_hash, display_name, role) values (%s, 'x', '이하늘', %s) returning operator_id",
+                   f"desk-{next(numbers)}", role)[0]
+    session, = desk.sql("insert into admin_sessions (operator_id, role, expires_at) values (%s, %s, clock_timestamp() + make_interval(secs => %s))"
+                        " returning admin_session_id", op, role, seconds)[0]
+    return {"id": op, "session": session, "token": create_token("admin", op, session, timedelta(hours=1))[0]}
+
+
+def member(desk):
+    return desk.sql("insert into members (phone, name, gender, birth_date) values (%s, '김윤서', 'FEMALE', '2001-03-15') returning member_id, member_no",
+                    f"0106666{next(numbers):04d}")[0]
+
+
+def driver(desk):
+    return desk.sql("insert into drivers (phone, password_hash, name) values (%s, 'x', '김도현') returning driver_id, driver_no",
+                    f"0105555{next(numbers):04d}")[0]
+
+
+def case_body(reporter_id, **kw):
+    return {"reporter_type": "CUSTOMER", "reporter_id": reporter_id, "kind": "INQUIRY", "category": "FARE", "original": "요금이 이상해요.", **kw}
+
+
+def receive(desk, op, expected=201, error=None, headers=None, **kw):
+    body = kw if "reporter_id" in kw else {"reporter_id": member(desk)[0], **kw}
+    return desk("POST", "/admin/cases", op["token"], expected, error, json=case_body(**body), headers=headers or key())
+
+
+def get(desk, op, path="", expected=200, error=None, **params):
+    return desk("GET", f"/admin/cases{path}", op["token"], expected, error, params=params)
+
+
+def post(desk, op, case, action, status=200, error=None, headers=None, **body):
+    return desk("POST", f"/admin/cases/{case['case_id']}/{action}", op["token"], status, error, json=body, headers=headers or {})
+
+
+def assign(desk, op, case, to, version=1, status=200, error=None, headers=None, reason="담당 배정"):
+    return post(desk, op, case, "assignments", status, error, headers, assignee_id=to["id"], reason=reason, version=version)
+
+
+def started(desk, op, **kw):
+    case = receive(desk, op, **kw)
+    return {**case, **assign(desk, op, case, op)}
+
+
+def events(desk, op, case):
+    return get(desk, op, f"/{case['case_id']}/events")["items"]
+
+
+def audits(desk, case):
+    return desk.sql("select action, operator_id, before, after from audit_logs where target_type = 'CASE' and target_key = %s"
+                    " and action_group = 'CHANGE' and result = 'SUCCEEDED' order by created_at", case["case_id"])
+
+
+def while_locked(desk, url, lock, values, send, meanwhile):
+    """다른 연결이 줄을 잡은 동안 요청을 기다리게 하고, 그 사이에 meanwhile을 한 뒤 놓아 준다."""
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(url) as other:
+        other.execute(lock, values)
+        running = pool.submit(send)
+        for _ in range(200):
+            if desk.sql("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"):
+                break
+            time.sleep(0.02)
+        else:
+            raise AssertionError("요청이 잠금을 기다리지 않았어요")
+        meanwhile()
+        other.rollback()
+        return running.result(timeout=20)
+
+
+def test_receive(desk):
+    op, (reporter, _), h = operator(desk), member(desk), key()
+    case = receive(desk, op, headers=h, reporter_id=reporter, original="  요금이 이상해요. " + "가" * 200, priority="HIGH")
+    assert set(case) == ITEM
+    assert (case["status"], case["version"], case["assignee_id"], case["priority"]) == ("RECEIVED", 1, None, "HIGH")
+    assert (case["reporter_type"], case["reporter_id"]) == ("CUSTOMER", reporter)
+    assert case["case_no"].startswith("Q-") and case["summary"].startswith("요금이") and len(case["summary"]) == 100
+    same = {"reporter_id": reporter, "original": "  요금이 이상해요. " + "가" * 200, "priority": "HIGH"}
+    assert receive(desk, op, headers=h, **same) == case
+    receive(desk, op, 409, "IDEMPOTENCY_KEY_REUSED", headers=h, **{**same, "priority": "URGENT"})
+    assert desk.sql("select count(*) from cases where member_id = %s", reporter) == [(1,)]
+    [(action, who, before, after)] = audits(desk, case)
+    assert (action, who, before) == ("CASE_RECEIVE", op["id"], None)
+    assert after == {"kind": "INQUIRY", "category": "FARE", "priority": "HIGH", "status": "RECEIVED", "version": 1}
+    mine = driver(desk)[0]
+    assert receive(desk, op, reporter_type="DRIVER", reporter_id=mine, call_id=None)["reporter_id"] == mine
+    plain = receive(desk, op, call_id=None, trip_id=None, order_id=None, reported_plate_number=None)
+    assert get(desk, op, f"/{plain['case_id']}")["reported_plate_number"] is None
+
+
+def test_receive_errors(desk):
+    op, (reporter, _) = operator(desk), member(desk)
+    for bad in ({"original": "  "}, {"original": "가\x00"}, {"original": "가" * 2001}, {"kind": "REPORT"}, {"category": "DRIVING"}, {"priority": "LOW"},
+                {"call_id": "call_1"}, {"trip_id": "trip_1"}, {"order_id": "ord_1"}, {"status": "RESOLVED"}, {"reporter_type": "OPERATOR"},
+                {"reported_plate_number": "12가3456"}, {"reported_plate_number": ""}):
+        receive(desk, op, 400, "INVALID_REQUEST", **{"reporter_id": reporter, **bad})
+    for name in ("reporter_type", "reporter_id", "kind", "category", "original"):
+        body = {k: v for k, v in case_body(reporter).items() if k != name}
+        desk("POST", "/admin/cases", op["token"], 400, "INVALID_REQUEST", json=body, headers=key())
+    desk("POST", "/admin/cases", op["token"], 400, "INVALID_REQUEST", json=case_body(reporter))
+    h = key()
+    receive(desk, op, 404, "REPORTER_NOT_FOUND", headers=h, reporter_id=driver(desk)[0])
+    receive(desk, op, headers=h, reporter_id=reporter)
+    assert desk.sql("select count(*) from cases where member_id = %s", reporter) == [(1,)]
+
+
+def test_failure_rolls_everything_back(desk, monkeypatch):
+    from support import admin_cases
+    op, (reporter, _), h = operator(desk), member(desk), key()
+    case, real = started(desk, op), admin_cases.audit
+
+    async def broken(*args, **kw):
+        raise RuntimeError("감사 저장 실패")
+    monkeypatch.setattr(admin_cases, "audit", broken)
+    receive(desk, op, 500, "INTERNAL_SERVER_ERROR", headers=h, reporter_id=reporter)
+    post(desk, op, case, "resolution", 500, "INTERNAL_SERVER_ERROR", evidence="영수증", result="환불 안내", version=2)
+    post(desk, op, case, "notes", 500, "INTERNAL_SERVER_ERROR", note="메모")
+    monkeypatch.setattr(admin_cases, "audit", real)
+    assert desk.sql("select count(*) from cases where member_id = %s", reporter) == [(0,)]
+    assert desk.sql("select count(*) from idempotency_keys where key = %s", uuid.UUID(h["Idempotency-Key"])) == [(0,)]
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN"]
+    assert desk.sql("select status, version from cases where case_id = %s", case["case_id"]) == [("IN_PROGRESS", 2)]
+    receive(desk, op, headers=h, reporter_id=reporter)
+
+
+def test_list(desk):
+    op, other, (reporter, no) = operator(desk), operator(desk), member(desk)
+    normal, urgent, high = (receive(desk, op, reporter_id=reporter, priority=p) for p in ("NORMAL", "URGENT", "HIGH"))
+    later = receive(desk, op, reporter_id=reporter, category="CALL")
+
+    def ids(**params):
+        found = get(desk, op, keyword=reporter, **params)
+        assert found["total_count"] == len(found["items"])
+        return [i["case_id"] for i in found["items"]]
+    a, b, c, d = (x["case_id"] for x in (normal, urgent, high, later))
+    assert ids() == ids(box="UNASSIGNED") == ids(box="ALL") == [b, c, a, d]
+    assert ids(box="MINE") == ids(box="RESOLVED") == []
+    assign(desk, op, urgent, op)
+    assign(desk, op, high, other)
+    assert (ids(box="MINE"), ids(box="UNASSIGNED"), ids()) == ([b], [a, d], [b, c, a, d])
+    post(desk, op, urgent, "resolution", evidence="영수증", result="안내", version=2)
+    assert (ids(box="MINE"), ids(box="RESOLVED"), ids(), ids(box="ALL")) == ([], [b], [c, a, d], [b, c, a, d])
+    assert (ids(assignee_id=other["id"]), ids(priority="HIGH"), ids(category="CALL"), ids(kind="FOUND")) == ([c], [c], [d], [])
+    desk.sql("update cases set created_at = '2026-01-02T00:00:00Z' where case_id = %s", a)
+    assert ids(to="2026-01-03T00:00:00Z", **{"from": "2026-01-02T00:00:00Z"}) == [a] and ids(to="2026-01-02T00:00:00Z") == []
+
+    def found(keyword):
+        return [i["case_id"] for i in get(desk, op, keyword=keyword, size=100)["items"]]
+    number = later["case_no"].removeprefix("Q-")
+    assert found(later["case_no"]) == found(f"q{int(number)}") == [d] and d in found(number)
+    assert found(f"S-{number}") == [] == found("%")
+    assert found(f"M-{no:04d}") == [c, a, d] and set(found(str(no))) >= {a, c, d}
+    linked, driver_no = driver(desk)
+    link, = desk.sql("insert into case_links (case_id, driver_id, relation) values (%s, %s, 'SUBJECT') returning link_id", d, linked)[0]
+    assert found(linked) == [d] and found(f"D-{driver_no}") == []
+    assert get(desk, op, f"/{d}")["links"] == [{"link_id": link, "type": "DRIVER", "target_id": linked}]
+    page = get(desk, op, keyword=reporter, size=1, page=2)
+    assert ([i["case_id"] for i in page["items"]], page["page"], page["size"], page["total_count"]) == ([a], 2, 1, 3)
+    assert set(page["items"][0]) == ITEM
+    assert get(desk, op)["size"] == 20
+    for bad in ({"size": 101}, {"page": 0}, {"box": "X"}, {"kind": "X"}, {"priority": "X"}, {"from": "2026-01-01T00:00:00"}, {"keyword": "가" * 51}, {"status": "RECEIVED"}):
+        get(desk, op, "", 400, "INVALID_REQUEST", **bad)
+
+
+def test_only_single_target_links_are_shown():
+    from support.admin_cases import LINKS, _links
+
+    def row(link_id, **targets):
+        return (link_id, *(targets.get(type) for type in LINKS))
+    assert _links([row("link_1", DRIVER="drv_1"), row("link_2", CALL="call_1", TRIP="trip_1"), row("link_3")]) \
+        == [{"link_id": "link_1", "type": "DRIVER", "target_id": "drv_1"}]
+
+
+def test_detail_hides_internal_records(desk):
+    op = operator(desk)
+    case = started(desk, op, original="  원문이에요.  ")
+    post(desk, op, case, "notes", 201, note="내부 메모예요")
+    for body, status, sent in (("보낸 답변", "SENT", "2026-12-24T13:00:00Z"), ("보내는 중", "QUEUED", None), ("못 보냄", "FAILED", None)):
+        desk.sql("insert into replies (case_id, operator_id, body, status, sent_at) values (%s, %s, %s, %s, %s)", case["case_id"], op["id"], body, status, sent)
+    seen = get(desk, op, f"/{case['case_id']}")
+    assert set(seen) == ITEM | {"original", "reported_plate_number", "links", "replies", "resolution"}
+    assert (seen["original"], seen["reported_plate_number"], seen["links"], seen["resolution"]) == ("원문이에요.", None, [], None)
+    assert [(set(r), r["body"], r["sent_at"]) for r in seen["replies"]] == [({"reply_id", "body", "sent_at"}, "보낸 답변", "2026-12-24T13:00:00Z")]
+    assert "내부 메모예요" not in str(seen)
+    assert [set(e) for e in events(desk, op, case)] == [EVENT] * 2
+    get(desk, op, "/case_none", 404, "CASE_NOT_FOUND")
+    get(desk, op, "/case_none/events", 404, "CASE_NOT_FOUND")
+    get(desk, op, "/a%00", 400, "INVALID_REQUEST")
+
+
+def test_permission(desk):
+    op, reviewer = operator(desk), operator(desk, "DRIVER_REVIEWER")
+    case = started(desk, op)
+    get(desk, reviewer, "", 403, "PERMISSION_DENIED")
+    get(desk, reviewer, f"/{case['case_id']}", 403, "PERMISSION_DENIED")
+    get(desk, reviewer, f"/{case['case_id']}/events", 403, "PERMISSION_DENIED")
+    receive(desk, reviewer, 403, "PERMISSION_DENIED")
+    for action in ("assignments", "notes", "notes/evt_1/corrections", "resolution", "reopen"):
+        post(desk, reviewer, case, action, 403, "PERMISSION_DENIED")
+        desk("POST", f"/admin/cases/{case['case_id']}/{action}", None, 401, "UNAUTHORIZED", json={})
+    desk("GET", "/admin/cases", None, 401, "UNAUTHORIZED")
+    desk.sql("update admin_sessions set revoked_at = now() where admin_session_id = %s", op["session"])
+    get(desk, op, "", 401, "UNAUTHORIZED")
+
+
+def test_assign_and_transfer(desk):
+    first, second, admin = operator(desk), operator(desk), operator(desk, "ADMIN")
+    case, h = receive(desk, admin), key()
+    done = assign(desk, admin, case, first, headers=h, reason="요금 담당")
+    assert done == {"case_id": case["case_id"], "assignee_id": first["id"], "status": "IN_PROGRESS", "version": 2}
+    assert assign(desk, admin, case, first, headers=h, reason="요금 담당") == done
+    assign(desk, admin, case, second, 1, 409, "VERSION_CONFLICT")
+    assign(desk, admin, case, second, 2, 403, "NOT_CASE_ASSIGNEE")
+    assign(desk, admin, case, admin, 2, 403, "NOT_CASE_ASSIGNEE")
+    assign(desk, first, case, first, 2, 409, "ALREADY_ASSIGNED")
+    assert assign(desk, first, case, second, 2, reason="휴가")["version"] == 3
+    assert desk.sql("select operator_id, reason from case_events where case_id = %s and type = 'ASSIGN' order by occurred_at", case["case_id"]) \
+        == [(admin["id"], "요금 담당"), (first["id"], "휴가")]
+    entries = [e["entry_id"] for e in events(desk, first, case)]
+    assert audits(desk, case)[1:] == [
+        ("CASE_ASSIGN", admin["id"], {"status": "RECEIVED", "assignee_id": None, "version": 1},
+         {"status": "IN_PROGRESS", "assignee_id": first["id"], "version": 2, "entry_id": entries[0]}),
+        ("CASE_ASSIGN", first["id"], {"status": "IN_PROGRESS", "assignee_id": first["id"], "version": 2},
+         {"status": "IN_PROGRESS", "assignee_id": second["id"], "version": 3, "entry_id": entries[1]})]
+    post(desk, second, case, "resolution", evidence="영수증", result="안내", version=3)
+    assign(desk, second, case, first, 4, 409, "INVALID_CASE_STATUS")
+
+
+def test_assignee_must_be_able_to_work(desk):
+    op, reviewer, gone = operator(desk), operator(desk, "DRIVER_REVIEWER"), operator(desk)
+    desk.sql("update operators set status = 'DISABLED' where operator_id = %s", gone["id"])
+    case = receive(desk, op)
+    for to in (reviewer, gone, {"id": "op_none"}):
+        assign(desk, op, case, to, 1, 422, "ASSIGNEE_NOT_AVAILABLE")
+    for bad in ({"reason": " "}, {"version": "1"}, {"version": 0}, {"assignee_id": ""}, {"extra": 1}):
+        post(desk, op, case, "assignments", 400, "INVALID_REQUEST", **{"assignee_id": op["id"], "reason": "담당", "version": 1, **bad})
+    assert events(desk, op, case) == []
+
+
+@pytest.mark.parametrize("change", ["status = 'DISABLED'", "role = 'DRIVER_REVIEWER'"])
+def test_take_over_only_from_unavailable_assignee(desk, change):
+    old, me, third = operator(desk), operator(desk), operator(desk)
+    case = started(desk, old)
+    assign(desk, me, case, me, 2, 403, "NOT_CASE_ASSIGNEE")
+    desk.sql(f"update operators set {change} where operator_id = %s", old["id"])
+    assign(desk, me, case, third, 2, 403, "NOT_CASE_ASSIGNEE")
+    assert assign(desk, me, case, me, 2)["assignee_id"] == me["id"]
+
+
+def test_transfer_at_once(desk):
+    op, rivals = operator(desk), [operator(desk), operator(desk)]
+    case = started(desk, op)
+
+    def send(to):
+        return desk.client.post(f"/api/v1/admin/cases/{case['case_id']}/assignments", json={"assignee_id": to["id"], "reason": "이관", "version": 2},
+                                headers={**key(), "Authorization": f"Bearer {op['token']}"}).json()["error"]
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(send, rivals), key=str) == [None, "VERSION_CONFLICT"]
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN", "ASSIGN"]
+    assert get(desk, op, f"/{case['case_id']}")["version"] == 3
+
+
+def test_same_key_at_once(desk):
+    op, (reporter, _), h = operator(desk), member(desk), key()
+
+    def send(_):
+        return desk.client.post("/api/v1/admin/cases", json=case_body(reporter), headers={**h, "Authorization": f"Bearer {op['token']}"}).json()["data"]
+    with ThreadPoolExecutor(3) as pool:
+        made = list(pool.map(send, range(3)))
+    assert made[0] and made == [made[0]] * 3
+    assert desk.sql("select count(*) from cases where member_id = %s", reporter) == [(1,)]
+
+
+def test_notes_and_corrections(desk):
+    op, next_op, h, h2 = operator(desk), operator(desk), key(), key()
+    case, other = started(desk, op), started(desk, op)
+    note = post(desk, op, case, "notes", 201, headers=h, note="  처음 메모 ")
+    assert set(note) == EVENT and (note["type"], note["note"], note["operator_id"], note["previous_entry_id"]) == ("NOTE", "처음 메모", op["id"], None)
+    assert post(desk, op, case, "notes", 201, headers=h, note="  처음 메모 ") == note
+    path = f"notes/{note['entry_id']}/corrections"
+    fixed = post(desk, op, case, path, 201, headers=h2, note="고친 메모", reason="오타")
+    assert (fixed["type"], fixed["note"], fixed["previous_entry_id"]) == ("NOTE_CORRECTION", "고친 메모", note["entry_id"])
+    assert [e for e in events(desk, op, case) if e["type"] != "ASSIGN"] == [note, fixed]
+    assert get(desk, op, f"/{case['case_id']}")["version"] == 2
+    assert [a[2:] for a in audits(desk, case)[2:]] == [(None, {"entry_id": note["entry_id"]}), ({"entry_id": note["entry_id"]}, {"entry_id": fixed["entry_id"]})]
+
+    post(desk, op, other, path, 404, "NOTE_NOT_FOUND", note="다른 문의", reason="오타")
+    for entry in (fixed["entry_id"], events(desk, op, case)[0]["entry_id"], "evt_none"):
+        post(desk, op, case, f"notes/{entry}/corrections", 404, "NOTE_NOT_FOUND", note="고침", reason="오타")
+    for bad in ({"note": " ", "reason": "오타"}, {"note": "고침", "reason": " "}, {"note": "고침"}, {"note": "고침", "reason": "오타", "version": 2}):
+        post(desk, op, case, path, 400, "INVALID_REQUEST", **bad)
+    post(desk, op, case, "notes", 400, "INVALID_REQUEST", note=" ")
+    post(desk, next_op, case, "notes", 403, "NOT_CASE_ASSIGNEE", note="남의 문의")
+
+    assign(desk, op, case, next_op, 2)
+    before = events(desk, op, case)
+    post(desk, op, case, "notes", 403, "NOT_CASE_ASSIGNEE", headers=h, note="  처음 메모 ")
+    post(desk, op, case, path, 403, "NOT_CASE_ASSIGNEE", headers=h2, note="고친 메모", reason="오타")
+    post(desk, op, case, path, 403, "NOT_CASE_ASSIGNEE", note="새 정정", reason="오타")
+    assert events(desk, op, case) == before
+    post(desk, next_op, case, path, 201, note="새 담당자의 정정", reason="보완")
+
+
+def test_resolve_and_reopen(desk):
+    op, other, h, h2 = operator(desk), operator(desk), key(), key()
+    case = started(desk, op)
+    for bad in ({}, {"evidence": "영수증"}, {"result": "안내"}, {"evidence": " ", "result": "안내"}, {"evidence": "영수증", "result": None}):
+        post(desk, op, case, "resolution", 400, "RESOLUTION_REQUIRED", version=2, **bad)
+    post(desk, op, case, "resolution", 400, "INVALID_REQUEST", evidence="영수증", result="안내")
+    first = {"evidence": "영수증", "result": "요금 안내", "version": 2}
+    post(desk, other, case, "resolution", 403, "NOT_CASE_ASSIGNEE", **first)
+    post(desk, op, case, "resolution", 409, "VERSION_CONFLICT", **{**first, "version": 1})
+    post(desk, op, case, "reopen", 409, "INVALID_CASE_STATUS", reason="재문의", version=2)
+    done = post(desk, op, case, "resolution", headers=h, **first)
+    assert {k: done[k] for k in ("case_id", "status", "version")} == {"case_id": case["case_id"], "status": "RESOLVED", "version": 3}
+    assert set(done) == {"case_id", "status", "version", "resolved_at"}
+    assert post(desk, op, case, "resolution", headers=h, **first) == done
+    post(desk, op, case, "resolution", 409, "INVALID_CASE_STATUS", **{**first, "version": 3})
+    post(desk, op, case, "notes", 409, "INVALID_CASE_STATUS", note="늦은 메모")
+    kept = {"evidence": "영수증", "result": "요금 안내", "resolved_at": done["resolved_at"]}
+    assert get(desk, op, f"/{case['case_id']}")["resolution"] == kept
+
+    post(desk, other, case, "reopen", 403, "NOT_CASE_ASSIGNEE", reason="재문의", version=3)
+    post(desk, op, case, "reopen", 409, "VERSION_CONFLICT", reason="재문의", version=2)
+    post(desk, op, case, "reopen", 400, "INVALID_REQUEST", reason=" ", version=3)
+    again = post(desk, op, case, "reopen", headers=h2, reason="재문의", version=3)
+    assert again == {"case_id": case["case_id"], "status": "IN_PROGRESS", "version": 4}
+    assert post(desk, op, case, "reopen", headers=h2, reason="재문의", version=3) == again
+    post(desk, op, case, "reopen", 409, "VERSION_CONFLICT", reason="재문의", version=3)
+    seen = get(desk, op, f"/{case['case_id']}")
+    assert (seen["status"], seen["assignee_id"], seen["resolution"]) == ("IN_PROGRESS", op["id"], kept)
+    post(desk, op, case, "resolution", evidence="통화 기록", result="다시 안내", version=4)
+    assert get(desk, op, f"/{case['case_id']}")["resolution"]["result"] == "다시 안내"
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN", "RESOLVE", "REOPEN", "RESOLVE"]
+    assert desk.sql("select evidence, result from case_events where case_id = %s and type = 'RESOLVE' order by occurred_at", case["case_id"]) \
+        == [("영수증", "요금 안내"), ("통화 기록", "다시 안내")]
+    assert [(a[0], a[2]["status"], a[3]["status"], a[3]["version"]) for a in audits(desk, case)[2:]] == [
+        ("CASE_RESOLVE", "IN_PROGRESS", "RESOLVED", 3), ("CASE_REOPEN", "RESOLVED", "IN_PROGRESS", 4), ("CASE_RESOLVE", "IN_PROGRESS", "RESOLVED", 5)]
+
+
+def test_audit_has_no_original_text(desk):
+    op = operator(desk)
+    case = started(desk, op, original="비밀원문")
+    note = post(desk, op, case, "notes", 201, note="비밀메모")
+    post(desk, op, case, f"notes/{note['entry_id']}/corrections", 201, note="비밀정정", reason="비밀사유")
+    post(desk, op, case, "resolution", evidence="비밀근거", result="비밀결과", version=2)
+    post(desk, op, case, "reopen", reason="비밀재개", version=3)
+    logs = desk.sql("select * from audit_logs where target_key = %s", case["case_id"])
+    assert len(logs) == 6 and "비밀" not in str(logs)
+
+
+@pytest.mark.parametrize("table, change, status, error", [
+    ("admin_sessions", "revoked_at = now()", 401, "UNAUTHORIZED"),
+    ("admin_sessions", "expires_at = now()", 401, "UNAUTHORIZED"),
+    ("admin_sessions", "status = 'UNAUTHENTICATED'", 401, "UNAUTHORIZED"),
+    ("operators", "status = 'DISABLED'", 401, "UNAUTHORIZED"),
+    ("operators", "role = 'DRIVER_REVIEWER'", 403, "PERMISSION_DENIED"),
+])
+@pytest.mark.parametrize("reading", [True, False])
+def test_access_lost_while_waiting_for_case(desk, url, table, change, status, error, reading):
+    op, watcher = operator(desk), operator(desk)
+    case = started(desk, op)
+
+    def send():
+        if reading:
+            return get(desk, op, f"/{case['case_id']}", status, error)
+        return post(desk, op, case, "resolution", status, error, key(), evidence="영수증", result="안내", version=2)
+    while_locked(desk, url, "select 1 from cases where case_id = %s for update", (case["case_id"],), send,
+                 lambda: desk.sql(f"update {table} set {change} where operator_id = %s", op["id"]))
+    assert [e["type"] for e in events(desk, watcher, case)] == ["ASSIGN"]
+
+
+def test_session_expires_while_waiting_for_key(desk, url):
+    op, (reporter, _), h = operator(desk, seconds=3), member(desk), key()
+    value = uuid.UUID(h["Idempotency-Key"])
+    while_locked(desk, url, "insert into idempotency_keys (user_id, key, request_hash) values (%s, %s, 'x')", (op["id"], value),
+                 lambda: receive(desk, op, 401, "UNAUTHORIZED", headers=h, reporter_id=reporter),
+                 lambda: desk.sql("select pg_sleep_until(expires_at) from admin_sessions where admin_session_id = %s", op["session"]))
+    assert desk.sql("select count(*) from cases where member_id = %s", reporter) == [(0,)]
+    assert desk.sql("select count(*) from idempotency_keys where key = %s", value) == [(0,)]
+
+
+def test_new_assignee_disabled_while_waiting(desk, url):
+    op, to = operator(desk), operator(desk)
+    case = started(desk, op)
+    while_locked(desk, url, "select 1 from cases where case_id = %s for update", (case["case_id"],),
+                 lambda: assign(desk, op, case, to, 2, 422, "ASSIGNEE_NOT_AVAILABLE"),
+                 lambda: desk.sql("update operators set status = 'DISABLED' where operator_id = %s", to["id"]))
+    assert get(desk, op, f"/{case['case_id']}")["assignee_id"] == op["id"]

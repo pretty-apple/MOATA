@@ -195,7 +195,7 @@ async def read_trip_parties(operator_id: str, trip_id: str) -> dict:
     async with db.connection() as conn:
         if not await (await conn.execute("select 1 from trips where trip_id = %s", (trip_id,))).fetchone():
             raise _trip_not_found()
-        await audit(conn, operator_id, "TRIP_READ", None, "TRIP", trip_id)
+        await audit(conn, operator_id, "TRIP_PARTIES_READ", None, "TRIP", trip_id)
         rows = await (await conn.execute(
             f"""select y.trip_party_id, y.call_id, (select member_id from party_members where participant_id = y.current_rep_id),
                 (select order_id from orders where trip_party_id = y.trip_party_id), p.participant_id, p.status, p.boarded_at, p.alighted_at

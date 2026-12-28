@@ -59,7 +59,7 @@ export function Orders() {
 
 function Recheck({ paymentId, onDone }: { paymentId: string; onDone: () => void }) {
   const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState('')
+  const [taskId, setTaskId] = useState('')
   const [error, setError] = useState('')
   const key = useRef(crypto.randomUUID())
 
@@ -67,9 +67,9 @@ function Recheck({ paymentId, onDone }: { paymentId: string; onDone: () => void 
     setBusy(true)
     setError('')
     try {
-      await request('POST', `/payments/${encodeURIComponent(paymentId)}/rechecks`, { reason: '승인 결과 다시 조회' }, key.current)
+      const task = await request<{ task_id: string }>('POST', `/payments/${encodeURIComponent(paymentId)}/rechecks`, { reason: '승인 결과 다시 조회' }, key.current)
       key.current = crypto.randomUUID()
-      setMessage('접수했습니다')
+      setTaskId(task.task_id)
       onDone()
     } catch (e) {
       setError(e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.')
@@ -80,7 +80,7 @@ function Recheck({ paymentId, onDone }: { paymentId: string; onDone: () => void 
   return (
     <>
       <button className="link" disabled={busy} onClick={() => void send()}>승인 결과 다시 조회</button>
-      {message && <span role="status"> {message}</span>}
+      {taskId && <span role="status"> 접수했습니다. <a href={`#tasks/${taskId}`}>결과 보기</a></span>}
       {error && <span role="alert" className="error"> {error}</span>}
     </>
   )

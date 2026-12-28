@@ -123,7 +123,7 @@ function Review({ paymentId, orderId, operator }: { paymentId: string; orderId: 
         <Table<Task>
           name="처리 내역" items={tasks.data.items}
           columns={{
-            접수: (t) => time(t.queued_at), 종류: (t) => label(t.kind), 금액: (t) => won(t.amount_krw), 상태: (t) => label(t.status),
+            접수: (t) => time(t.queued_at), 종류: (t) => <a href={`#tasks/${t.task_id}`}>{label(t.kind)}</a>, 금액: (t) => won(t.amount_krw), 상태: (t) => label(t.status),
             '요청한 쪽': (t) => label(t.requested_by_type), 완료: (t) => time(t.completed_at), '실패 이유': (t) => t.fail_reason ?? '-',
           }}
         />

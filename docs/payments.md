@@ -294,10 +294,10 @@ fare_krw = fares.get(call_id)             # 계산할 수 없으면 None
 | `CHARGE` | 탑승이 맞다 | 보류를 풀고 `BILLED`로 바꾼다. 현장 결제이거나 혜택으로 다 낸 금액이면 바로 `PAID`다 |
 | `VOID` | 타지 않았거나 받지 않기로 했다 | `VOIDED`, 낼 금액 0원. 이미 낸 돈은 전액 환불을 접수하고 쿠폰·포인트를 돌려준다. `amount`는 그대로 남긴다 |
 
-- `VOID`는 보류하지 않은 분담금도 된다. 단, 그 승객의 미탑승 신고(`REPORT`, `NO_SHOW`, `case_links.ride_id`)가 있어야 한다. 이미 결제한 사람의 신고가 여기에 해당한다.
+- `VOID`는 보류하지 않은 분담금도 된다. 단, 그 승객의 미탑승 신고(`REPORT`, `NO_SHOW`, `case_links.ride_id`)가 있거나, 운행이 중단된 곳에서 내린 승객이어야 한다. 이미 결제한 뒤에 신고하거나 사업자 책임으로 밝혀진 경우다.
 - 쿠폰·포인트는 `VOID`할 때 바로 돌려준다. 환불이 끝나기를 기다리지 않는다.
 - 현장 결제는 앱에서 돌려줄 돈이 없다. 기사에게 정말 냈다면 따로 확인해야 한다.
-- 환불은 다른 환불처럼 `worker-payments`가 처리한다. 결제사가 거절하면 `POST /admin/payments/{payment_id}/refunds`로 다시 요청한다.
+- 환불은 다른 환불처럼 `worker-payments`가 처리한다. 결제사가 거절하면 `POST /admin/payments/{payment_id}/refunds`로 다시 요청한다. 돌려줄 금액은 `GET /admin/orders/{order_id}/payments`의 `suggested_refund`에 나온다.
 - 문의는 닫지 않는다. 문의 완료 API로 따로 닫는다.
 - 뺀 금액을 같이 탄 사람에게 다시 나누지 않는다. 그만큼 서비스가 부담한다.
 

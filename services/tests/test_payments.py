@@ -1531,6 +1531,7 @@ def test_what_drivers_and_operators_see(api, ride, operator):  # noqa: F811
                 "status": "PAID",
                 "is_billing_held": False,
                 "non_boarding_case_id": None,
+                "is_interrupted": False,
             }
         ],
     }
@@ -1544,6 +1545,7 @@ def test_what_drivers_and_operators_see(api, ride, operator):  # noqa: F811
         "amount_krw": 6000,
         "status": "APPROVED",
         "refundable_amount_krw": 6000,
+        "suggested_refund": {"amount_krw": 0, "returns_benefits": False},
         "requested_at": tried["requested_at"],
     }
     money = api("GET", f"/admin/payments/{tried['payment_id']}/transactions", op)

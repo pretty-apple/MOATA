@@ -37,7 +37,7 @@ export function createSession(app: 'customer' | 'driver') {
   function useSession() {
     const [ready, setReady] = useState(false);
     useEffect(() => void loaded.then(() => setReady(true)), []);
-    return { ready, tokens: useSyncExternalStore(api.subscribe, api.getTokens, () => null) };
+    return { ready, tokens: useSyncExternalStore(api.subscribe, api.getTokens, () => null), session: useSyncExternalStore(api.subscribe, api.getSession, () => 0) };
   }
   return { api, useSession };
 }

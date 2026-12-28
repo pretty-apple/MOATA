@@ -253,6 +253,68 @@ def test_session_closed_while_waiting_for_a_lock(w, change):
     assert saved(w) == before
 
 
+@needs_db
+@needs_redis
+def test_stream_saves_to_the_shift_bound_at_auth(w, monkeypatch):
+    """인증 스트림에서 실제 DB·Redis까지. 근무 교체 뒤의 옛 연결과 철회된 세션은 저장하지 않는다."""
+    import redis
+    import redis.asyncio
+    from fastapi.testclient import TestClient
+
+    import realtime
+    from core import auth
+    from dispatch import shifts
+
+    class Cache:
+        async def eval(self, *args):
+            async with redis.asyncio.from_url(os.environ["REDIS_URL"], decode_responses=True) as client:
+                return await client.eval(*args)
+    monkeypatch.setenv("JWT_SECRET", "test-secret-test-secret-test-secret")
+    monkeypatch.setattr(realtime, "db", Pool(w))
+    monkeypatch.setattr(auth, "db", Pool(w))
+    monkeypatch.setattr(realtime, "r", Cache())
+    monkeypatch.setattr(realtime, "subscribed", True)
+    store = redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+    client = TestClient(realtime.app)
+    hello = {"type": "auth", "data": {"access_token": auth.create_access_token("driver", "D-V1", "SES-1")[0]}}
+
+    def send(ws, *seqs):
+        for seq in seqs:
+            ws.send_json({"type": "driver.location.report", "data": report(seq=seq)})
+        ws.close()
+        deadline = time.monotonic() + 5
+        while realtime.streams and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not realtime.streams
+
+    @contextmanager
+    def connect():
+        with client.websocket_connect("/api/v1/driver/stream") as ws:
+            ws.send_json(hello)
+            assert ws.receive_json()["type"] == "auth.ok"
+            yield ws
+
+    store.delete(presence.cache_key("S-V1"))
+    with connect() as ws:
+        send(ws, 5)
+    assert saved(w)[0] == 5 and store.hget(presence.cache_key("S-V1"), "seq") == f"{5:019d}"
+
+    with connect() as ws:
+        run(w, lambda conn: shifts.end(conn, "D-V1", "S-V1"))
+        new = run(w, lambda conn: shifts.start(conn, "D-V1"))["shift_id"]
+        w.set("13:04:03")
+        ws.send_json({"type": "driver.location.report", "data": report(seq=6, recorded_at="2026-12-24T13:04:03Z")})
+        send(ws)
+    assert w.count("dispatch_presence", "shift_id = %s", new) == 0 and saved(w)[0] == 5
+
+    with connect() as ws:
+        w.sql("update sessions set revoked_at = now()")
+        ws.send_json({"type": "driver.location.report", "data": report(seq=7, recorded_at="2026-12-24T13:04:03Z")})
+        send(ws)
+    assert w.count("dispatch_presence", "shift_id = %s", new) == 0
+    store.delete(presence.cache_key("S-V1"), presence.cache_key(new))
+
+
 class Pool:
     def __init__(self, w):
         self.w = w

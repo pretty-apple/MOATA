@@ -2,7 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { useFetch } from './api/useFetch.ts'
 import { label } from './labels.ts'
 
-type Page<T> = { items: T[]; page: number; size: number; total_count: number }
+type Page<T> = { items: T[]; page?: number; size?: number; total_count?: number }
 
 export function Failed({ message, retry }: { message: string; retry: () => void }) {
   return (
@@ -20,10 +20,10 @@ export function List<T>({ path, query = '', columns }: { path: string; query?: s
   if (error) return <Failed message={error} retry={retry} />
   const data = fresh ?? previous
   if (!data) return <p aria-busy="true">불러오고 있어요</p>
-  const last = Math.max(1, Math.ceil(data.total_count / data.size))
+  const last = data.size && data.total_count != null ? Math.max(1, Math.ceil(data.total_count / data.size)) : 1
   return (
     <div aria-busy={!fresh}>
-      <p className="sub" role="status">모두 {data.total_count.toLocaleString('ko-KR')}건</p>
+      <p className="sub" role="status">{data.total_count == null ? '조회된 항목' : '모두'} {(data.total_count ?? data.items.length).toLocaleString('ko-KR')}건</p>
       {data.items.length > 0 && (
         <div className="scroll" tabIndex={0} role="region" aria-label="목록">
           <table>

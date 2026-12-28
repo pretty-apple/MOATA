@@ -68,6 +68,7 @@ IS_LOST = f"""
                or p.status = 'DRIVER_PENDING' and ({DECISION}) is distinct from 'ACCEPTED'
                or ({DECISION}) is not null and not coalesce(({RECEIPT_OK}), false)
                or c.requested_at is distinct from ({SAVED}->>'requested_at')::timestamptz
+               or clock_timestamp() + make_interval(secs => ({SAVED}->>'walk_seconds')::int) > p.pickup_at
                or o.wait is distinct from trunc(extract(epoch from p.pickup_at - c.requested_at))
                or o.detour is distinct from (select max((t->>'detour_seconds')::numeric) from jsonb_array_elements(x.snapshot->'route_plan'->'passenger_times') t
                                               where {SAVED}->'participants' ? (t->>'participant_id'))
@@ -222,12 +223,15 @@ async def read_proposal(conn: AsyncConnection, proposal_id: str) -> Any | None:
     """close_detail은 제안을 닫을 때 dispatch_events에 남긴 상세 사유다. 배차가 확보한 동승 제안에만 rep_by(대표 마감)와 hold_until(전체 마감)이 있다.
 
     배차가 확보했는지는 rep_by로 가린다. 예약이 사라지면 hold_until은 비지만 rep_by는 남는다.
+    leave_by는 가장 오래 걷는 일행이 늦어도 출발해야 하는 시각이다. 다른 마감과 달리 딱 그 시각까지는 된다.
     """
     return await _one(
         conn, "select p.proposal_id, p.version, p.status, p.pickup_at, p.expires_at, p.entrance, p.route_plan, p.close_reason,"
               " (select e.reason from dispatch_events e where e.proposal_id = p.proposal_id and e.kind = %s"
               " order by e.created_at desc limit 1) as close_detail,"
-              " p.expires_at <= clock_timestamp() as is_expired, x.rep_by, r.expires_at as hold_until from proposals p"
+              " p.expires_at <= clock_timestamp() as is_expired, x.rep_by, r.expires_at as hold_until,"
+              " p.pickup_at - make_interval(secs => (select max((e.value->>'walk_seconds')::int) from jsonb_each(x.snapshot->'calls') e)) as leave_by"
+              " from proposals p"
               " left join dispatch_context x on x.proposal_id = p.proposal_id and x.rep_by is not null"
               " left join reservations r on r.proposal_id = x.proposal_id where p.proposal_id = %s", (HOLD_RELEASE, proposal_id))
 

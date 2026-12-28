@@ -102,7 +102,7 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 | `CALL_CANCELED` | `CALL_CANCELED` | 호출이 취소됨 | 아니요 |
 | `RECHECK_FAILED` | `DEADLINE_PASSED` | 대기, 점유, 정차가 45초보다 먼저 끝났거나 기사에게 넘기기 전에 전체 마감이 지남 | 아니요 |
 | `RECHECK_FAILED` | `OFFER_INVALID` | 대표가 바뀌는 등 취소 말고 다른 까닭으로 제안이 맞지 않음 | 아니요 |
-| `RECHECK_FAILED` | `HOLD_LOST` | 칸 점유가 사라짐 | 아니요 |
+| `RECHECK_FAILED` | `HOLD_LOST` | 칸 점유가 사라지거나 확보할 때와 달라짐, 지금 걷기 시작해도 승차 시각에 닿지 못함 | 아니요 |
 
 - `close_reason`은 DB 제약(0005)이 받는 다섯 값만 쓴다. 나머지 하나인 `NO_DRIVER`는 매칭이 쓰지 않는다.
 - 상세 사유는 `HOLD_RELEASE_REQUESTED` 줄에 있다. 상세 사유가 `REP_TIMEOUT`이나 `DEADLINE_PASSED`면 응답은 `PROPOSAL_EXPIRED`, 나머지는 `PROPOSAL_CLOSED`다.
@@ -126,6 +126,20 @@ B가 확보한 동승 제안은 이렇게 다르다. 구분은 `dispatch_context
 - 전체 마감은 `reservations.expires_at`, 대표 마감은 `dispatch_context.rep_by`다. `proposals.expires_at`에는 대표를 기다리는 동안 대표 마감이, 그 뒤에는 전체 마감이 들어 있다. `route_plan.total_expires_at`은 화면용 사본이다. 둘이 같은 시각이면 대표의 탓으로 보지 않는다.
 - 처음 응답할 때 영수증(`offer_parties.reply_receipt`)을 남긴다. 이 제안·version·대표의 것이 아니면 동의로 세지 않고 제안을 닫는다.
 - 보여 준 경로나 요금이 확보할 때 남긴 것과 다르면 응답을 받지 않고 닫는다.
+
+연결을 끊거나 이 연결이 없던 판으로 되돌리면 남은 제안을 닫을 주체가 없다. 배차의 만료 처리는 대표 마감이 있는 동승 제안을 건너뛴다. 그래서 먼저 이렇게 비운다.
+
+1. 새 제안(`matching_port.propose`)과 `consume_next`를 멈추고, 이미 돌고 있던 것도 끝났는지 확인한다. 연결은 그대로 둔다.
+2. 아래 조회가 0이 될 때까지 `close_expired`를 되풀이한다. 끝나지 않은 제안과 그 제안이 쥔 칸·회원·호출을 센다. 아직 유효한 제안은 한 번 불러서 닫히지 않는다. 대표를 기다리거나 아직 넘기지 않은 제안은 길어야 90초 안에 마감이 지난다. 이미 기사에게 넘긴 제안은 B가 끝내야 한다.
+3. **0이 아니면 연결을 끊거나 되돌리지 않는다.**
+
+```sql
+select count(*) from dispatch_context x join proposals p using (proposal_id)
+where x.rep_by is not null and (p.status in ('REP_PENDING', 'DRIVER_PENDING')
+  or exists (select 1 from reservations r where r.proposal_id = p.proposal_id and r.status = 'HELD')
+  or exists (select 1 from dispatch_member_holds h where h.proposal_id = p.proposal_id)
+  or exists (select 1 from calls c where c.active_proposal_id = p.proposal_id and c.status = 'PROVISIONAL'));
+```
 
 B의 일꾼은 다음 순서로 부른다. 요금 견적은 부르는 쪽이 준다.
 

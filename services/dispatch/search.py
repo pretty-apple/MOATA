@@ -31,12 +31,16 @@ async def waiting_groups(conn: AsyncConnection, job_id: str | None = None) -> di
             "   order by assigned_at desc, trip_no desc limit 1) t on t.cancel_reason = 'DRIVER_CANCELED'"
             " where c.status in ('REQUESTED', 'PROVISIONAL') and c.mode = 'EXTERNAL_POOL' and (c.wait_limit_at is null or c.wait_limit_at > clock_timestamp())"
             " order by c.requested_at, c.call_id", job_id)
-        excluded = {(x["call_lo"], x["call_hi"]) for x in await repo.rows(conn, "select call_lo, call_hi from dispatch_exclusions")}
-    trips: dict[str, list[str]] = {}
-    for call in found:
-        if call["trip_id"]:
-            trips.setdefault(call["trip_id"], []).append(call["call_id"])
-    pairs = [sorted(ids) for ids in trips.values() if len(ids) == 2 and tuple(sorted(ids)) not in excluded]
+        trips: dict[str, list[str]] = {}
+        for call in found:
+            if call["trip_id"]:
+                trips.setdefault(call["trip_id"], []).append(call["call_id"])
+        pairs = [sorted(ids) for ids in trips.values() if len(ids) == 2]
+        if pairs:  # 지난 제외 기록이 쌓여도 지금 대기하는 조의 것만 읽는다
+            ids = [i for pair in pairs for i in pair]
+            excluded = {(x["call_lo"], x["call_hi"]) for x in await repo.rows(
+                conn, "select call_lo, call_hi from dispatch_exclusions where call_lo = any(%s) and call_hi = any(%s)", ids, ids)}
+            pairs = [pair for pair in pairs if tuple(pair) not in excluded]
     taken, usable = {i for ids in pairs for i in ids}, [c["call_id"] for c in found if c["is_usable"]]
     return {"open": [i for i in usable if i not in taken], "kept": [ids for ids in pairs if set(ids) <= set(usable)]}
 

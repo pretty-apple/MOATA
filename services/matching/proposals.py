@@ -190,6 +190,11 @@ def _has_receipt(proposal: Any, offer: Any) -> bool:
     return is_receipt(offer.reply_receipt, proposal.proposal_id, offer.call_id, proposal.version, offer.rep_id, offer.decision)
 
 
+def _is_too_late_to_walk(proposal: Any, at: datetime) -> bool:
+    """at에 걷기 시작하면 승차 시각에 닿지 못하는 일행이 있는지. 배차가 확보한 제안만 걷는 시간을 안다."""
+    return proposal.leave_by is not None and at > proposal.leave_by
+
+
 def _end_reason(locked: Locked) -> str | None:
     """이 제안을 더 진행할 수 없는 상세 사유."""
     proposal, offers = locked.proposal, locked.offers
@@ -197,6 +202,8 @@ def _end_reason(locked: Locked) -> str | None:
         if proposal.status != "REP_PENDING":
             return DEADLINE_PASSED
         if proposal.hold_until:  # 저장할 때의 사유가 아니라 지금 마감으로 가린다. 그사이 전체 마감이 앞당겨질 수 있다
+            if _is_too_late_to_walk(proposal, min(proposal.rep_by, proposal.hold_until)):  # 답할 시간이 남았을 때 이미 닿을 수 없게 됐다. 대표의 탓이 아니다
+                return HOLD_LOST
             return REP_TIMEOUT if proposal.rep_by < proposal.hold_until else DEADLINE_PASSED
         return proposal.route_plan.get("deadline_reason", REP_TIMEOUT)
     if any(o.call_status == "CANCELED" for o in offers):
@@ -287,8 +294,12 @@ async def _hand_over(conn: AsyncConnection, job: Any) -> bool:
     is_current = job.version == locked.proposal.version and locked.proposal.status == "DRIVER_PENDING"
     reason = _end_reason(locked) if is_current else None
     # 마감을 읽은 뒤 일행과 일을 읽고 잠그는 사이에도 시간이 간다. 요청 직전의 DB 시각으로 다시 본다
-    if is_current and not reason and locked.proposal.expires_at <= await repository.db_now(conn):
-        reason = DEADLINE_PASSED
+    if is_current and not reason:
+        now = await repository.db_now(conn)
+        if locked.proposal.expires_at <= now:
+            reason = DEADLINE_PASSED
+        elif _is_too_late_to_walk(locked.proposal, now):
+            reason = HOLD_LOST
     if reason:
         await _close(conn, locked, reason)
     elif is_current:
@@ -382,8 +393,11 @@ async def _respond(conn: AsyncConnection, member_id: str, proposal_id: str, deci
     await repository.record(conn, proposal_id, mine.call_id, f"REP_{decision}", "CUSTOMER", proposal.version)
     # 두 대표가 지금 version에 직접 수락한 기록을 다시 읽어 확인한다
     offers = await repository.read_offers(conn, proposal_id)
-    if proposal.expires_at <= await repository.db_now(conn):  # 잠근 뒤에 마감이 지났으면 위에서 저장한 응답도 되돌린다
+    now = await repository.db_now(conn)
+    if proposal.expires_at <= now:  # 잠근 뒤에 마감이 지났으면 위에서 저장한 응답도 되돌린다
         raise _expired()
+    if _is_too_late_to_walk(proposal, now):
+        raise _closed()
     if decision == "DECLINED":
         await _close(conn, locked, REP_REJECTED)
         return await _first_response(conn, member_id, proposal, mine, decision)

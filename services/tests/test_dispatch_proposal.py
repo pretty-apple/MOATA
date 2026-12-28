@@ -245,6 +245,21 @@ def test_kept_pair_is_never_split_while_both_wait(w, change, open_calls):  # noq
     assert run(w, lambda c: search.waiting_calls(c)) == open_calls
 
 
+def test_excluded_pair_is_not_kept_together(w):  # noqa: F811
+    register(w)
+    cancel_by_driver(w)
+    w.sql("update calls set dispatch_job_id = null")
+    assert run(w, lambda c: search.waiting_groups(c)) == {"open": [], "kept": [["C-1042", "C-1043"]]}
+    other = w.another("-two", bay="B-4")
+    w.sql("update calls set wait_limit_at = null where call_id not in ('C-1042', 'C-1043')")
+    w.sql("insert into dispatch_exclusions (call_lo, call_hi, proposal_id) select least(c.call_id, o.call_id collate \"C\"), greatest(c.call_id, o.call_id collate \"C\"),"
+          " (select proposal_id from proposals) from calls c, calls o where c.call_id = 'C-1042' and o.call_id not in ('C-1042', 'C-1043')")
+    assert other.suffix and w.count("dispatch_exclusions") == 2  # 다른 호출과의 기록은 이 조에 영향을 주지 않는다
+    assert run(w, lambda c: search.waiting_groups(c)) == {"open": [], "kept": [["C-1042", "C-1043"]]}
+    w.sql("insert into dispatch_exclusions (call_lo, call_hi, proposal_id) select 'C-1042', 'C-1043', proposal_id from proposals")
+    assert run(w, lambda c: search.waiting_groups(c)) == {"open": ["C-1042", "C-1043"], "kept": []}
+
+
 def test_hold_that_ends_at_the_reply_deadline_is_undone(w, monkeypatch):  # noqa: F811
     """확보를 마친 때가 이미 대표 마감이면 제안을 내지 않는다. 답할 수 없던 대표의 탓이 되지도 않는다."""
     chosen, hold = prepare(w), DispatchPort.hold
@@ -337,6 +352,128 @@ def test_late_replies_and_cleanup_release_only_their_own(w):  # noqa: F811
     assert state(w) == ("CLOSED", "REP_TIMEOUT") and detail(w) == ["REP_TIMEOUT"] and w.count("dispatch_exclusions") == 1
     assert w.count("reservations", "status = 'HELD'") == 1 and state(other) == ("REP_PENDING", None)
     assert w.count("dispatch_member_holds", "proposal_id = %s", other.pid()) == w.count("dispatch_member_holds") == 3
+
+
+def leave_by(w, clock):  # noqa: F811
+    """C-1042 일행이 늦어도 이 시각에는 걷기 시작해야 승차 시각(13:15)에 닿게 한다."""
+    w.sql("update call_conditions set walk_limit = 20 where call_id = 'C-1042'")
+    w.sql("update dispatch_context set snapshot = jsonb_set(snapshot, '{calls,C-1042,walk_seconds}', to_jsonb(%s::int)) where proposal_id = %s",
+          int((w.at("13:15:00") - w.at(clock)).total_seconds()), w.pid())
+
+
+@pytest.mark.parametrize("is_agreed", [False, True], ids=["대표 대기", "인계 전"])
+def test_reading_closes_when_it_is_too_late_to_walk(w, is_agreed):  # noqa: F811
+    """늦어도 출발해야 하는 시각까지는 되고, 1초라도 지나면 조회만 해도 닫는다. 대표의 탓은 아니다."""
+    (to_agreed if is_agreed else to_proposed)(w)
+    leave_by(w, "13:04:30")
+    w.set("13:04:30")
+    assert close(w) == 0 and state(w)[1] is None
+    if not is_agreed:
+        assert reply(w, "P2")["decision"] == "ACCEPTED"
+    w.set("13:04:31")
+    assert asyncio.run(proposals.read_matching(w.member("P1"), "C-1042"))["matching_status"] == "SEARCHING"
+    assert close(w) == 0 and state(w) == ("CLOSED", "RECHECK_FAILED") and detail(w) == ["HOLD_LOST"]
+    assert w.statuses() == BOTH and w.count("dispatch_exclusions") == 0 and handoffs(w) == ([(1, False)] if is_agreed else [])
+    assert_released(w)
+
+
+def test_too_late_to_walk_after_the_hand_over_is_left_to_dispatch(w):  # noqa: F811
+    to_agreed(w)
+    leave_by(w, "13:04:30")
+    w.sql("update dispatch_events set notified_at = clock_timestamp() where kind = 'DRIVER_SEARCH_REQUESTED'")
+    w.set("13:04:31")
+    assert close(w) == 0 and state(w) == ("DRIVER_PENDING", None) and w.count("reservations", "status = 'HELD'") == 1
+
+
+def test_too_late_to_walk_before_the_reply_deadline_is_not_the_representatives_fault(w):  # noqa: F811
+    """두 시각이 모두 지난 뒤에 처음 정리해도 먼저 끝난 까닭을 적는다."""
+    to_proposed(w)
+    leave_by(w, "13:04:30")
+    w.set("13:04:47")
+    with pytest.raises(ApiError) as e:
+        reply(w, "P2")
+    assert e.value.error == "PROPOSAL_CLOSED"
+    assert state(w) == ("CLOSED", "RECHECK_FAILED") and detail(w) == ["HOLD_LOST"] and w.count("dispatch_exclusions") == 0
+    assert_released(w)
+
+
+@pytest.mark.parametrize("decision", ["ACCEPTED", "DECLINED"])
+def test_reply_that_ends_too_late_to_walk_is_undone(w, monkeypatch, decision):  # noqa: F811
+    to_proposed(w)
+    leave_by(w, "13:04:30")
+    w.set("13:04:20")
+    reply(w, "P2")
+    save = repository.save_decision
+
+    async def slow(*args):
+        saved = await save(*args)
+        w.set("13:04:31")
+        return saved
+    with monkeypatch.context() as patch:
+        patch.setattr(repository, "save_decision", slow)
+        with pytest.raises(ApiError) as e:
+            reply(w, "P3", decision)
+    assert e.value.error == "PROPOSAL_CLOSED"
+    assert state(w) == ("REP_PENDING", None) and handoffs(w) == [] and w.count("dispatch_exclusions") == 0
+    assert w.sql("select decision, reply_receipt from offer_parties where call_id = 'C-1043'") == [(None, None)]
+    assert close(w) == 1 and close(w) == 0 and detail(w) == ["HOLD_LOST"] and w.count("dispatch_exclusions") == 0
+    assert_released(w)
+
+
+def test_hand_over_that_is_too_late_to_walk_closes_instead(w, monkeypatch):  # noqa: F811
+    to_agreed(w)
+    leave_by(w, "13:04:30")
+    lock_handoff = repository.lock_handoff
+
+    async def slow(*args):
+        locked = await lock_handoff(*args)
+        w.set("13:04:31")
+        return locked
+    with monkeypatch.context() as patch:
+        patch.setattr(repository, "lock_handoff", slow)
+        assert hand_over(w) is None
+    assert state(w) == ("CLOSED", "RECHECK_FAILED") and detail(w) == ["HOLD_LOST"] and handoffs(w) == [(1, False)]
+    assert_released(w)
+
+
+def test_cleanups_at_once_release_the_unreachable_one_only(w):  # noqa: F811
+    w.driver("V2", zone="B", phase="WAITING", arrived="13:01:00")
+    other = w.another("-two", bay="B-4")
+    to_proposed(w)
+    leave_by(w, "13:04:30")
+    w.set("13:04:30")
+    to_proposed(other)
+    w.set("13:04:31")
+    pid = w.pid()
+    assert sum(run(w, *[lambda c: proposals.close_expired(c, proposal_id=pid)] * 4)) == 1
+    assert detail(w) == ["HOLD_LOST"] and w.count("dispatch_exclusions") == 0 and state(other) == ("REP_PENDING", None)
+    assert w.count("dispatch_member_holds", "proposal_id = %s", other.pid()) == w.count("dispatch_member_holds") == 3
+
+
+REMAINING = """select count(*) from dispatch_context x join proposals p using (proposal_id)
+where x.rep_by is not null and (p.status in ('REP_PENDING', 'DRIVER_PENDING')
+  or exists (select 1 from reservations r where r.proposal_id = p.proposal_id and r.status = 'HELD')
+  or exists (select 1 from dispatch_member_holds h where h.proposal_id = p.proposal_id)
+  or exists (select 1 from calls c where c.active_proposal_id = p.proposal_id and c.status = 'PROVISIONAL'))"""  # matching/README.md의 연결을 끊기 전에 보는 조회와 같다
+
+
+@pytest.mark.parametrize("is_agreed", [False, True], ids=["대표 대기", "인계 전"])
+def test_connection_is_kept_until_nothing_remains(w, is_agreed):  # noqa: F811
+    """유효한 제안은 정리를 불러도 남고, 마감이 지난 것만 닫힌다. 모두 끝나야 0이 된다."""
+    w.driver("V2", zone="B", phase="WAITING", arrived="13:01:00")
+    other = w.another("-two", bay="B-4")
+    (to_agreed if is_agreed else to_proposed)(w)
+    w.set("13:04:30")
+    to_proposed(other)
+
+    def drain():
+        return run(w, lambda c: proposals.close_expired(c)), w.one(REMAINING)
+    assert drain() == (0, 2)
+    w.set("13:05:32" if is_agreed else "13:04:47")
+    assert drain() == ((2, 0) if is_agreed else (1, 1))
+    w.set("13:05:32")
+    assert drain() == ((0, 0) if is_agreed else (1, 0)) and drain() == (0, 0)
+    assert_released(w)
 
 
 def test_earlier_limit_moves_both_deadlines(w):  # noqa: F811

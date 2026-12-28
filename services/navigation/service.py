@@ -45,6 +45,11 @@ async def prepare() -> None:
     traffic.start(graph, path)
 
 
+def _traffic_for(graph: Graph) -> traffic.Traffic | None:
+    now = traffic.current()
+    return now if now and now.graph_version == graph.version else None
+
+
 def _where(point: Coordinate) -> LatLng:
     return point.lat, point.lng
 
@@ -65,6 +70,7 @@ async def calculate_route(req: RouteIn) -> RouteOut:
 
 def _calculate_route(req: RouteIn) -> RouteOut:
     graph = _graph()
+    now = _traffic_for(graph)
     deadline = time.monotonic() + TIME_LIMIT_SECONDS
     stops = [req.origin, *req.waypoints, req.destination]
     if not all(map(_in_region, stops)):
@@ -76,7 +82,7 @@ def _calculate_route(req: RouteIn) -> RouteOut:
     maneuvers: list[Maneuver] = []
     driven = 0.0
     for start, stop in zip(stops, stops[1:]):
-        path = find_path(graph, here, _where(stop), heading, deadline)
+        path = find_path(graph, here, _where(stop), heading, deadline, traffic=now)
         if path is None:
             return RouteOut(status="NO_ROUTE")
         legs.append(Leg(from_=start.point_id, to=stop.point_id,
@@ -94,7 +100,8 @@ def _calculate_route(req: RouteIn) -> RouteOut:
         duration_seconds=sum(leg.duration_seconds for leg in legs),
         legs=legs,
         polyline=[Coordinate(lat=lat, lng=lng) for lat, lng in line],
-        maneuvers=maneuvers)
+        maneuvers=maneuvers,
+        traffic_at=utc_z(now.observed_at) if now else None)
 
 
 async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
@@ -110,6 +117,7 @@ def _estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
     except Exception:
         log.exception("도로 파일을 읽지 못함")
         return PickupEtasOut(results=results)
+    now = _traffic_for(graph)
     deadline = time.monotonic() + TIME_LIMIT_SECONDS
     pickup = _where(req.pickup)
     nearest_first = sorted(range(len(results)), key=lambda i: distance_meters(
@@ -121,7 +129,7 @@ def _estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
             continue
         try:
             path = find_path(graph, _where(candidate), pickup,
-                             candidate.heading_degrees, deadline)
+                             candidate.heading_degrees, deadline, traffic=now)
             if path is None:
                 result.status = "NO_ROUTE"
                 continue

@@ -47,6 +47,7 @@ class RouteOut(BaseModel):
     legs: list[Leg] = []
     polyline: list[Coordinate] = []
     maneuvers: list[Maneuver] = []
+    traffic_at: str | None = None
 
 
 class Pickup(Coordinate):

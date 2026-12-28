@@ -1,5 +1,6 @@
 import asyncio
 import math
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -11,7 +12,7 @@ from navigation.graph import distance_meters
 from navigation.schemas import PickupEtasIn, RouteIn
 from test_boarding import person
 from test_nav_engine import (
-    AROUND, BLOCK, CROSS, CROSS_WAYS, DIVIDED, at, block, build, divided)
+    AROUND, BLOCK, CROSS, CROSS_WAYS, DIVIDED, at, block, build, divided, timetable)
 
 DEPART = "2026-12-24T13:04:02Z"
 BUSAN = (35.1796, 129.0756)
@@ -470,3 +471,53 @@ def test_demo_route(api, use_map, monkeypatch):
     assert (out["status"], out["legs"][0]["from"]) == ("OK", "start")
     assert [(m["type"], m["modifier"], m["point_id"]) for m in out["maneuvers"]] == [
         ("turn", "left", None), ("arrive", None, "end")]
+
+
+def jam(graph, kmh):
+    return timetable(graph, {e.id: [(0, 1, kmh)] for e in graph.edges})
+
+
+def test_route_tells_when_traffic_was_seen(use_map, monkeypatch):
+    graph = use_map(BLOCK, block())
+    trip = at(-100, 0), at(500, 0)
+    fixed = route(*trip)
+    assert fixed.traffic_at is None
+    monkeypatch.setattr(service.traffic, "_current", jam(graph, 6))
+    slow = route(*trip)
+    assert (slow.status, slow.duration_seconds) == ("OK", 360)
+    assert slow.traffic_at == "2026-12-27T12:35:00Z"
+    assert set(slow.model_dump()) == {"status", "distance_meters", "duration_seconds", "legs",
+                                      "polyline", "maneuvers", "traffic_at"}
+    [eta] = etas(trip[1], (trip[0], None))
+    assert (eta.status, eta.duration_seconds) == ("OK", 360)
+    assert route(at(-100, 0), BUSAN).traffic_at is None
+
+
+def test_other_map_traffic_is_not_used(use_map, monkeypatch):
+    graph = use_map(BLOCK, block())
+    trip = at(-100, 0), at(500, 0)
+    fixed, [eta] = route(*trip), etas(trip[1], (trip[0], None))
+    monkeypatch.setattr(service.traffic, "_current",
+                        replace(jam(graph, 6), graph_version="x", seconds=()))
+    assert route(*trip) == fixed
+    assert etas(trip[1], (trip[0], None)) == [eta]
+
+
+def test_one_snapshot_for_the_whole_answer(use_map, monkeypatch):
+    graph = use_map(BLOCK, block())
+    slow, slower = jam(graph, 6), jam(graph, 3)
+    used = []
+
+    def swap(*args, traffic, **kwargs):
+        used.append(traffic)
+        service.traffic._current = slower
+        return find_path(*args, traffic=traffic, **kwargs)
+
+    monkeypatch.setattr(service.traffic, "_current", slow)
+    monkeypatch.setattr(service, "find_path", swap)
+    out = route(at(-100, 0), at(500, 0), at(200, 0), at(-200, 0))
+    assert len(out.legs) == 3 and out.traffic_at
+    service.traffic._current = slow
+    results = etas(at(500, 0), *[(at(-10 * i, 0), None) for i in range(30)])
+    assert {r.status for r in results} == {"OK"}
+    assert len(used) == 33 and all(t is slow for t in used)

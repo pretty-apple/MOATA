@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from accounts.router import router as accounts_router
 from backoffice.router import router as backoffice_router
 from boarding.router import router as boarding_router
+from calls.router import router as calls_router
 from core import http, metrics
 from core.db import db
 from core.redis import r
@@ -40,6 +41,7 @@ app.include_router(drivers_router)
 app.include_router(backoffice_router)
 app.include_router(notifications_router)
 app.include_router(boarding_router)
+app.include_router(calls_router)
 app.include_router(support_router)
 app.include_router(matching_router)
 app.include_router(trips_router)

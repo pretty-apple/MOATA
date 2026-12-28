@@ -1,12 +1,14 @@
 from datetime import datetime, timedelta
+from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from boarding.current import WAITING
+from boarding.current import WAITING, call_not_found
 from core.db import db
 from core.http import ApiError, utc_z
+from core.idempotency import once
 from dispatch import repository as repo
-from trips.schemas import ArrivalIn, StartIn
+from trips.schemas import AlightingIn, ArrivalIn, StartIn
 
 ARRIVAL_METERS, ACCURACY_METERS = 100, 50
 BOARDING_TIME = timedelta(minutes=3)
@@ -34,6 +36,10 @@ async def _lock_trip(conn: AsyncConnection, driver_id: str, trip_id: str) -> dic
     return trip
 
 
+def _wrong_meter() -> ApiError:
+    return ApiError(422, "INVALID_METER_TOTAL", "미터 금액을 확인해 주세요.")
+
+
 async def _note(conn: AsyncConnection, trip_id: str, kind: str, at: datetime, ride_id: str | None = None, reason: str | None = None) -> None:
     await conn.execute("insert into trip_events (trip_id, ride_id, event_type, reason, occurred_at, actor) values (%s, %s, %s, %s, %s, 'DRIVER')",
                        (trip_id, ride_id, kind, reason, at))
@@ -57,6 +63,27 @@ def _on_board(passengers: list[dict]) -> list[dict]:
 def _next_stop(riders: list[dict]) -> dict | None:
     stop = min((p for p in riders if p["stop_id"]), key=lambda p: p["sequence"], default=None)
     return stop and {"sequence": stop["sequence"], "name": stop["name"], "arrive_at": stop["eta"] and utc_z(stop["eta"])}
+
+
+async def _last_closed(conn: AsyncConnection, trip_id: str) -> dict | None:
+    return await repo.row(
+        conn, "select g.sequence, s.stop_id, s.sequence as stop_sequence, s.meter_total from trip_segments g join trip_stops s on s.stop_id = g.to_stop_id"
+              " where g.trip_id = %s and g.status = 'CLOSED' order by g.sequence desc limit 1", trip_id)
+
+
+async def _close_segment(conn: AsyncConnection, trip_id: str, stop_id: str, fare: int) -> None:
+    await conn.execute("update trip_segments set status = 'CLOSED', to_stop_id = %s, meter_fare = %s where trip_id = %s and status = 'OPEN'",
+                       (stop_id, fare, trip_id))
+
+
+async def _get_off(conn: AsyncConnection, trip: dict, leaving: list[dict], staying: list[dict], stop_id: str, now: datetime) -> None:
+    rides = [p["ride_id"] for p in leaving]
+    await conn.execute("update trip_passengers set status = 'ALIGHTED', alighted_at = %s, dropoff_stop_id = %s where ride_id = any(%s)", (now, stop_id, rides))
+    await conn.execute("update share_links set revoked_at = %s where ride_id = any(%s) and revoked_at is null", (now, rides))
+    for call_id in sorted({p["call_id"] for p in leaving} - {p["call_id"] for p in staying}):
+        await conn.execute("update calls set status = 'COMPLETED' where call_id = %s", (call_id,))
+        await repo.note_call(conn, call_id, trip["calls"][call_id], "COMPLETED", None, "DRIVER", now)
+        trip["calls"][call_id] = "COMPLETED"
 
 
 async def arrive(driver_id: str, trip_id: str, body: ArrivalIn) -> dict:
@@ -121,3 +148,59 @@ async def start(driver_id: str, trip_id: str, body: StartIn) -> dict:
         data |= {"duty_status": "ON_TRIP", "next_stop": _next_stop(riders)}
         await repo.emit(conn, "trip.started", "SHIFT", trip["shift_id"], data, trip_id)
         return {**data, "state_version": await _version(conn, trip)}
+
+
+async def alight(driver_id: str, call_id: str, body: AlightingIn, key: UUID, request_hash: str) -> dict:
+    async with db.connection() as conn:
+        return await once(conn, driver_id, key, request_hash, lambda: _alight(conn, driver_id, call_id, body))
+
+
+async def _alight(conn: AsyncConnection, driver_id: str, call_id: str, body: AlightingIn) -> dict:
+    trip_id, ids = body.trip_id, set(body.participant_ids)
+    if not await repo.row(conn, "select 1 from calls where call_id = %s", call_id):
+        raise call_not_found()
+    if not await repo.row(conn, "select 1 from trip_parties where trip_id = %s and call_id = %s", trip_id, call_id):
+        raise _not_assigned()
+    trip = await _lock_trip(conn, driver_id, trip_id)
+    if call_id not in trip["calls"]:
+        raise _not_assigned()
+
+    riders, last = _on_board(await _passengers(conn, trip_id)), await _last_closed(conn, trip_id)
+    upcoming = _next_stop(riders)
+    is_closed = last is not None and last["stop_sequence"] == body.stop_sequence
+    if trip["status"] != "IN_PROGRESS" or not is_closed and (not upcoming or upcoming["sequence"] != body.stop_sequence):
+        raise ApiError(409, "INVALID_STOP_SEQUENCE", "현재 정차 지점이 아닙니다.")
+    leaving = [p for p in riders if p["call_id"] == call_id and p["participant_id"] in ids]
+    if len(leaving) != len(ids):
+        raise ApiError(409, "PASSENGER_NOT_ON_BOARD", "탑승 중인 승객이 아닙니다.")
+    paid = last["meter_total"] if last else 0
+    if body.meter_total_krw < paid or is_closed and body.meter_total_krw != paid:
+        raise _wrong_meter()
+
+    now = await repo.clock(conn)
+    staying = [p for p in riders if p not in leaving]
+    if is_closed:
+        stop_id = last["stop_id"]
+        await conn.execute("update trip_segments set rider_count = %s where trip_id = %s and status = 'OPEN'", (len(staying), trip_id))
+        if not staying:
+            await conn.execute("delete from trip_segments where trip_id = %s and status = 'OPEN'", (trip_id,))
+    else:
+        stop_id = next(p["stop_id"] for p in riders if p["sequence"] == body.stop_sequence)
+        await conn.execute("update trip_stops set status = 'ARRIVED', arrived_at = %s, meter_total = %s where stop_id = %s", (now, body.meter_total_krw, stop_id))
+        await _close_segment(conn, trip_id, stop_id, body.meter_total_krw - paid)
+        if staying:
+            await conn.execute("insert into trip_segments (trip_id, from_stop_id, sequence, rider_count) values (%s, %s, %s, %s)",
+                               (trip_id, stop_id, (last["sequence"] if last else 0) + 2, len(staying)))
+    await _get_off(conn, trip, leaving, staying, stop_id, now)
+    for p in leaving:
+        is_early = p["stop_id"] != stop_id
+        await _note(conn, trip_id, "EARLY_ALIGHTED" if is_early else "ALIGHTED", now, p["ride_id"], p["stop_id"] if is_early else None)
+
+    left = [p["participant_id"] for p in leaving]
+    for target in sorted({call_id, *(p["call_id"] for p in staying)}):
+        await repo.emit(conn, "trip.stop_completed", "CALL", target, {
+            "trip_id": trip_id, "call_id": target, "call_status": trip["calls"][target], "participant_ids": left if target == call_id else []}, trip_id, left[0])
+    result = {"call_id": call_id, "call_status": trip["calls"][call_id], "next_stop": _next_stop(staying), "remaining_passenger_count": len(staying)}
+    await repo.emit(conn, "trip.stop_completed", "SHIFT", trip["shift_id"], {"trip_id": trip_id, **result, "participant_ids": left}, trip_id, left[0])
+    return {**result, "passengers": [{"participant_id": i, "status": "ALIGHTED", "alighted_at": utc_z(now)} for i in left],
+            "state_version": await _version(conn, trip)}

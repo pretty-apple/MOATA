@@ -318,3 +318,201 @@ def test_starts_at_the_same_time(api):
     assert sorted(s for s, _ in done) == [200, 409, 409, 409]
     assert len(segments(api, x)) == 1
     assert_versions_match_events(api, x)
+
+
+def alight(api, x, people, stop, meter, status=200, error=None, call=None, token=None, headers=None, **kw):
+    call = call or next(c for c in x.calls if people[0] in c.people)
+    return api("POST", f"/driver/calls/{call.id}/alighting", token or x.driver.token, status, error, headers=headers or key(),
+               json={"trip_id": x.id, "stop_sequence": stop, "participant_ids": [p.participant for p in people], "meter_total_krw": meter, **kw})
+
+
+def riding(api, *parties):
+    x = boarded(api, *parties)
+    start(api, x)
+    return x
+
+
+def fares(api, x):
+    return [(s[3], s[4], s[5]) for s in segments(api, x)]
+
+
+def ride_rows(api, x):
+    return api.sql("select p.participant_id, p.status, s.sequence, p.alighted_at is not null from trip_passengers p join trip_parties using (trip_party_id)"
+                   " join trip_stops s on s.stop_id = p.dropoff_stop_id where s.trip_id = %s order by p.participant_id", x.id)
+
+
+def early(api, x):
+    return api.sql("select ride_id, reason from trip_events where trip_id = %s and event_type = 'EARLY_ALIGHTED' order by event_no", x.id)
+
+
+def completed_stops(api, x, *ids):
+    return [e for e in events(api, *ids) if e[0] == "trip.stop_completed"]
+
+
+def test_alighting_one_by_one(api):
+    x = riding(api, [2, 3, 4])
+    a, b, c = x.people
+    call = x.calls[0]
+    data = alight(api, x, [a], 2, 18000)
+    at = api.sql("select alighted_at from trip_passengers where ride_id = %s", a.ride)[0][0]
+    eta = api.sql("select eta from trip_stops where stop_id = %s", x.stops[3])[0][0]
+    assert data == {"call_id": call.id, "call_status": "BOARDED", "passengers": [{"participant_id": a.participant, "status": "ALIGHTED", "alighted_at": utc(at)}],
+                    "next_stop": {"sequence": 3, "name": "하차 3", "arrive_at": utc(eta)}, "remaining_passenger_count": 2, "state_version": version(api, x)}
+    alight(api, x, [b], 3, 24000)
+    assert fares(api, x) == [(18000, 3, "CLOSED"), (6000, 2, "CLOSED"), (None, 1, "OPEN")]
+    data = alight(api, x, [c], 4, 25000)
+    assert (data["call_status"], data["next_stop"], data["remaining_passenger_count"]) == ("COMPLETED", None, 0)
+    assert segments(api, x) == [(1, x.stops[1], x.stops[2], 18000, 3, "CLOSED"), (2, x.stops[2], x.stops[3], 6000, 2, "CLOSED"),
+                                (3, x.stops[3], x.stops[4], 1000, 1, "CLOSED")]
+    assert api.sql("select sequence, status, meter_total from trip_stops where trip_id = %s and arrived_at is not null order by sequence", x.id) == [
+        (1, "ARRIVED", None), (2, "ARRIVED", 18000), (3, "ARRIVED", 24000), (4, "ARRIVED", 25000)]
+    assert api.sql("select before_status, after_status, actor from call_events where call_id = %s order by event_no", call.id) == [
+        ("CONFIRMED", "BOARDED", "DRIVER"), ("BOARDED", "COMPLETED", "DRIVER")]
+    assert api.sql("select status from trips where trip_id = %s", x.id) == [("IN_PROGRESS",)]
+    assert early(api, x) == []
+    assert len(completed_stops(api, x, call.id)) == len(completed_stops(api, x, x.driver.shift)) == 3
+    assert_versions_match_events(api, x)
+
+
+def test_two_parties_get_off_at_the_same_stop(api):
+    x = riding(api, [2, 2], [2, 3])
+    one, two = x.calls
+    assert alight(api, x, one.people, 2, 18000)["next_stop"]["sequence"] == 2
+    assert fares(api, x) == [(18000, 4, "CLOSED"), (None, 2, "OPEN")]
+    before = snapshot(api, x)
+    alight(api, x, two.people[:1], 2, 18100, 422, "INVALID_METER_TOTAL")
+    alight(api, x, two.people[1:], 3, 24000, 409, "INVALID_STOP_SEQUENCE")
+    assert snapshot(api, x) == before
+    assert alight(api, x, two.people[:1], 2, 18000)["next_stop"]["sequence"] == 3
+    assert fares(api, x) == [(18000, 4, "CLOSED"), (None, 1, "OPEN")]
+    alight(api, x, two.people[1:], 3, 24000)
+    assert fares(api, x) == [(18000, 4, "CLOSED"), (6000, 1, "CLOSED")]
+    assert_versions_match_events(api, x)
+
+
+def test_two_parties_at_the_same_time(api):
+    x = riding(api, [2], [2], [3])
+    done = together(api, *[(f"/driver/calls/{c.id}/alighting", x.driver.token, {
+        "trip_id": x.id, "stop_sequence": 2, "participant_ids": [c.people[0].participant], "meter_total_krw": 9000}) for c in x.calls[:2]])
+    assert [s for s, _ in done] == [200, 200]
+    assert fares(api, x) == [(9000, 3, "CLOSED"), (None, 1, "OPEN")]
+    assert_versions_match_events(api, x)
+
+
+def test_one_party_splits_at_one_stop(api):
+    x = riding(api, [2, 2], [3])
+    a, b = x.calls[0].people
+    assert alight(api, x, [b], 2, 9000)["call_status"] == "BOARDED"
+    assert alight(api, x, [a], 2, 9000)["call_status"] == "COMPLETED"
+    told = completed_stops(api, x, x.calls[0].id)
+    assert [e[3]["participant_ids"] for e in told] == [[b.participant], [a.participant]]
+    assert len(completed_stops(api, x, x.driver.shift)) == 2
+    assert fares(api, x) == [(9000, 3, "CLOSED"), (None, 1, "OPEN")]
+    assert_versions_match_events(api, x)
+
+
+def test_alighting_is_refused(api):
+    x = riding(api, [2, 3], [4])
+    a, b = x.calls[0].people
+    other = riding(api, [2])
+    before = snapshot(api, x)
+    alight(api, x, [a], 3, 18000, 409, "INVALID_STOP_SEQUENCE")
+    alight(api, x, [a], 1, 18000, 409, "INVALID_STOP_SEQUENCE")
+    alight(api, x, x.calls[1].people, 2, 18000, 409, "PASSENGER_NOT_ON_BOARD", call=x.calls[0])
+    alight(api, x, [a], 2, 18000, 403, "NOT_ASSIGNED_DRIVER", token=other.driver.token)
+    alight(api, x, [a], 2, 18000, 403, "NOT_ASSIGNED_DRIVER", trip_id=other.id)
+    alight(api, x, [a], 2, 18000, 403, "NOT_ASSIGNED_DRIVER", trip_id="trip_x")
+    alight(api, x, [a], 2, 18000, 404, "CALL_NOT_FOUND", call=SimpleNamespace(id="call_x"))
+    alight(api, x, [a], 2, -1, 400, "INVALID_REQUEST")
+    alight(api, x, [a], 2, 2**31, 400, "INVALID_REQUEST")
+    alight(api, x, [a], 2, 18000, 400, "INVALID_REQUEST", participant_ids=[])
+    alight(api, x, [a], 2, 18000, 400, "INVALID_REQUEST", headers={"X": "1"})
+    assert snapshot(api, x) == before
+    alight(api, x, [a], 2, 18000)
+    before = snapshot(api, x)
+    alight(api, x, [a], 2, 18000, 409, "PASSENGER_NOT_ON_BOARD")
+    alight(api, x, [b], 3, 17999, 422, "INVALID_METER_TOTAL")
+    assert snapshot(api, x) == before
+
+
+def test_getting_off_early(api):
+    x = riding(api, [2, 3], [4])
+    a, b = x.calls[0].people
+    data = alight(api, x, [a, b], 2, 9000)
+    assert (data["call_status"], data["next_stop"]["sequence"], data["remaining_passenger_count"]) == ("COMPLETED", 4, 1)
+    assert early(api, x) == [(b.ride, x.stops[3])]
+    assert {r[0]: r[2] for r in ride_rows(api, x)} == {a.participant: 2, b.participant: 2, x.people[2].participant: 4}
+    alight(api, x, x.calls[1].people, 3, 9500, 409, "INVALID_STOP_SEQUENCE")
+    alight(api, x, x.calls[1].people, 4, 12000)
+    assert fares(api, x) == [(9000, 3, "CLOSED"), (3000, 1, "CLOSED")]
+
+
+def test_getting_off_early_after_the_stop_is_closed(api):
+    x = riding(api, [2], [3], [4])
+    a, b, c = x.people
+    alight(api, x, [a], 2, 9000)
+    before = snapshot(api, x)
+    alight(api, x, [b], 2, 9100, 422, "INVALID_METER_TOTAL")
+    alight(api, x, [b], 1, 9000, 409, "INVALID_STOP_SEQUENCE")
+    assert snapshot(api, x) == before
+    data = alight(api, x, [b], 2, 9000)
+    assert (data["next_stop"]["sequence"], data["remaining_passenger_count"]) == (4, 1)
+    assert fares(api, x) == [(9000, 3, "CLOSED"), (None, 1, "OPEN")] and early(api, x) == [(b.ride, x.stops[3])]
+    assert alight(api, x, [c], 2, 9000)["next_stop"] is None
+    assert segments(api, x) == [(1, x.stops[1], x.stops[2], 9000, 3, "CLOSED")]
+    assert_versions_match_events(api, x)
+
+
+def test_an_older_stop_stays_closed(api):
+    x = riding(api, [2], [3], [4])
+    a, b, c = x.people
+    alight(api, x, [a], 2, 9000)
+    alight(api, x, [b], 3, 9000)
+    before = snapshot(api, x)
+    alight(api, x, [c], 2, 9000, 409, "INVALID_STOP_SEQUENCE")
+    assert snapshot(api, x) == before
+
+
+def test_stop_events_reach_only_riders_and_hide_the_others(api):
+    x = riding(api, [2], [3], [4])
+    a, b, c = x.calls
+    alight(api, x, a.people, 2, 9000)
+    alight(api, x, b.people, 3, 13000)
+    assert [e[3] for e in completed_stops(api, x, a.id)] == [
+        {"trip_id": x.id, "call_id": a.id, "call_status": "COMPLETED", "participant_ids": [a.people[0].participant]}]
+    assert [e[3] for e in completed_stops(api, x, b.id)] == [
+        {"trip_id": x.id, "call_id": b.id, "call_status": "BOARDED", "participant_ids": []},
+        {"trip_id": x.id, "call_id": b.id, "call_status": "COMPLETED", "participant_ids": [b.people[0].participant]}]
+    assert [e[3]["participant_ids"] for e in completed_stops(api, x, c.id)] == [[], []]
+    assert [(e[3]["participant_ids"], e[3]["next_stop"]["sequence"]) for e in completed_stops(api, x, x.driver.shift)] == [
+        ([a.people[0].participant], 3), ([b.people[0].participant], 4)]
+
+
+def share(api, who):
+    return add(api, "share_links", ride_id=who.ride, expires_at=datetime.now(timezone.utc) + timedelta(hours=1), scope=["VEHICLE"], link_ref=uuid.uuid4().hex)
+
+
+def test_sharing_ends_with_the_ride(api):
+    x = riding(api, [2, 3])
+    a, b = share(api, x.people[0]), share(api, x.people[1])
+    alight(api, x, x.people[:1], 2, 9000)
+    assert api.sql("select link_id from share_links where revoked_at is not null and link_id = any(%s)", [a, b]) == [(a,)]
+
+
+def test_alighting_is_repeated_safely(api):
+    x = riding(api, [2, 3])
+    a, b = x.people
+    same = key()
+    data = alight(api, x, [a], 2, 9000, headers=same)
+    before = snapshot(api, x)
+    assert alight(api, x, [a], 2, 9000, headers=same) == data
+    alight(api, x, [a], 2, 9100, 409, "IDEMPOTENCY_KEY_REUSED", headers=same)
+    assert snapshot(api, x) == before
+
+    path, body, same = f"/api/v1/driver/calls/{x.calls[0].id}/alighting", {
+        "trip_id": x.id, "stop_sequence": 3, "participant_ids": [b.participant], "meter_total_krw": 12000}, key()
+    with ThreadPoolExecutor(4) as pool:
+        done = list(pool.map(lambda _: api.client.post(path, headers={"Authorization": f"Bearer {x.driver.token}", **same}, json=body), range(4)))
+    assert [r.status_code for r in done] == [200] * 4 and all(r.json()["data"] == done[0].json()["data"] for r in done)
+    assert fares(api, x) == [(9000, 2, "CLOSED"), (3000, 1, "CLOSED")]
+    assert_versions_match_events(api, x)

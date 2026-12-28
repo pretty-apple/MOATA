@@ -1,5 +1,6 @@
 """배차 저장 단계의 규칙. 넘겨받은 시각과 값만 보고 DB·시계·네트워크를 쓰지 않는다."""
 import json
+import re
 from datetime import datetime, timedelta
 
 HOLD = timedelta(seconds=90)
@@ -23,6 +24,36 @@ def rep_until(started_at: datetime, hold: datetime) -> datetime:
 
 def driver_until(requested_at: datetime, hold: datetime) -> datetime:
     return min(requested_at + DRIVER_REPLY, hold)
+
+
+def _holds(body: object, wanted: dict) -> bool:
+    """body에 wanted의 값이 형식까지 같게 들어 있는지. 파이썬은 True == 1이라 값만 비교하면 망가진 기록이 통과한다."""
+    return isinstance(body, dict) and all(type(body.get(k)) is type(v) and body[k] == v for k, v in wanted.items())
+
+
+def _is_time(value: object) -> bool:
+    """서버가 응답에 적는 시각 표기(core.http.utc_z)이고 실제로 있는 시각인지. 조회할 때 고르는 SQL(matching.repository)도 같은 표기만 받는다."""
+    try:
+        return (isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3])(:[0-5][0-9]){2}Z", value) is not None
+                and datetime.fromisoformat(value) is not None)
+    except ValueError:
+        return False
+
+
+def is_receipt(receipt: object, proposal_id: str, call_id: str, version: int, rep_id: str, decision: str) -> bool:
+    """대표가 처음 응답할 때 남긴 영수증이 이 제안·호출·version·대표·결정의 것이고, 돌려줄 응답 본문이 온전한지.
+
+    본문의 상태는 응답한 그때의 것이다. 지금 상태와 비교하지 않고, 그 결정 직후에 나올 수 있는 조합인지만 본다.
+    """
+    if not _holds(receipt, {"version": version, "rep_id": rep_id, "decision": decision}):
+        return False
+    body = receipt.get("response")
+    if (not _holds(body, {"proposal_id": proposal_id, "call_id": call_id, "version": version, "decision": decision})
+            or body.keys() != {"proposal_id", "call_id", "version", "decision", "replied_at", "status", "is_all_accepted", "expires_at", "close_reason"}
+            or not _is_time(body["replied_at"]) or not _is_time(body["expires_at"])):
+        return False
+    after = ([("CLOSED", False, "REP_REJECTED")] if decision == "DECLINED" else [("REP_PENDING", False, None), ("DRIVER_PENDING", True, None)])
+    return any(_holds(body, dict(zip(("status", "is_all_accepted", "close_reason"), was, strict=True))) for was in after)
 
 
 def check_quote(candidate: dict, parties: dict, quote: dict | None, now: datetime) -> str | None:
@@ -79,6 +110,17 @@ def _check_quote(candidate, parties, quote, now):
 def fare_parties(calls: dict) -> dict:
     """견적을 대조할 때 쓰는 호출별 정책·동의 상한·참여자."""
     return {i: {"policy_id": c["policy_id"], "agreed_cap": c["agreed_cap"], "participants": [x["participant_id"] for x in c["people"]]} for i, c in calls.items()}
+
+
+OFFER = ("solo_est", "pooled_est", "cap", "rep_id", "detour", "wait")
+
+
+def offers_of(calls: dict, quote: dict, plan: dict, pickup_at: datetime) -> dict[str, tuple]:
+    """일행마다 대표에게 보일 값. 순서는 OFFER와 같다."""
+    detours = {x["participant_id"]: x["detour_seconds"] for x in plan["passenger_times"]}
+    return {f["call_id"]: (f["solo_estimate_krw"], f["pooled_estimate_krw"], f["offered_cap_krw"], call["rep_id"],
+                           max(detours[x["participant_id"]] for x in call["people"]), int((pickup_at - call["requested_at"]).total_seconds()))
+            for f in quote["parties"] for call in [calls[f["call_id"]]]}
 
 
 def check_group(calls: dict, seats: int) -> str | None:

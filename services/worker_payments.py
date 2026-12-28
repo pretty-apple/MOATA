@@ -16,14 +16,21 @@ told = {}  # 정산하지 못한 운행. 같은 말을 2초마다 적지 않는�
 
 async def settle_waiting() -> int:
     async with db.connection() as conn:
-        done = 0
-        for (trip_id,) in await (await conn.execute(WAITING)).fetchall():
-            try:
+        waiting = await (await conn.execute(WAITING)).fetchall()
+    done = 0
+    for (trip_id,) in waiting:
+        try:
+            async with db.connection() as conn:
                 done += await settle_trip(conn, trip_id)
-            except SettlementError as e:
-                if told.get(trip_id) != str(e):
-                    told[trip_id] = str(e)
-                    print(f"정산하지 못함, 확인 필요: {e}", flush=True)
+        except Exception as e:
+            why = (
+                str(e)
+                if isinstance(e, SettlementError)
+                else f"{trip_id}: {type(e).__name__}: {str(e).partition(chr(10))[0]}"
+            )
+            if told.get(trip_id) != why:
+                told[trip_id] = why
+                print(f"정산하지 못함, 확인 필요: {why}", flush=True)
     return done
 
 

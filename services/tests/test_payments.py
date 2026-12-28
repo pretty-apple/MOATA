@@ -1119,6 +1119,165 @@ def test_card_change_cancels_the_old_one_after_the_new(api, ride, work):
     change("fake-ok", 409, "CARD_CHANGE_NOT_ALLOWED")  # 이미 바꾼 결제다
 
 
+def undo_ride(api, ride):
+    trip = ride()
+    give(api, trip.people["민지"].member, point=1000)
+    old = pay(api, trip, "민지", "fake-cancel-decline", point_krw=1000)
+    return trip, old["payment_id"], old["share_id"]
+
+
+def ask_card_change(api, trip, payment, *result, token="fake-ok"):
+    return api(
+        "POST",
+        f"/customer/payments/{payment}/card-changes",
+        trip.token["민지"],
+        *(result or (202,)),
+        json={"new_method_id": card(api, trip, "민지", token)},
+        headers=key(),
+    )
+
+
+def get_points(api, trip):
+    return api("GET", "/customer/me/benefits", trip.token["민지"])["point_balance"]
+
+
+def get_replacement(api, share):
+    return api.sql(
+        "select payment_id from payments where share_id = %s and payment_type ="
+        " 'REPLACEMENT'",
+        share,
+    )[0][0]
+
+
+def test_card_change_is_undone_when_the_old_one_stays(api, ride, work, operator):  # noqa: F811
+    trip, old, share = undo_ride(api, ride)
+    ask_card_change(api, trip, old)
+    work(), work(), work()
+    new = get_replacement(api, share)
+    assert charges(api, share) == 5000
+    assert api.sql(
+        "select kind, status from payment_tasks where payment_id = any(%s) order by"
+        " queued_at",
+        [old, new],
+    ) == [("CARD_CHANGE", "FAILED"), ("DUPLICATE_CORRECTION", "SUCCEEDED")]
+    assert [
+        (p["status"], p["refunded_krw"]) for p in receipt(api, trip, "민지")["payments"]
+    ] == [("APPROVED", 0), ("APPROVED", 5000)]
+    assert receipt(api, trip, "민지")["status"] == "PAID"
+    assert get_points(api, trip) == 0
+    refund(api, operator("ADMIN"), new, 5000, 400, "INVALID_REQUEST", type="FULL")
+    ask_card_change(api, trip, old, 409, "CARD_CHANGE_NOT_ALLOWED")
+
+
+def test_benefits_wait_until_nothing_is_charged(api, ride, work, operator):  # noqa: F811
+    trip, old, share = undo_ride(api, ride)
+    ask_card_change(api, trip, old, token="fake-cancel-decline")
+    work(), work(), work()
+    new, op = get_replacement(api, share), operator("ADMIN")
+    assert charges(api, share) == 10000
+    api.sql(
+        "update payments set pg_ref = 'fake-ok_' || payment_id where payment_id ="
+        " any(%s)",
+        [old, new],
+    )
+    refund(api, op, new, 5000)
+    work()
+    assert (charges(api, share), get_points(api, trip)) == (5000, 0)
+    refund(api, op, old, 5000)
+    work()
+    assert (charges(api, share), get_points(api, trip)) == (0, 1000)
+
+
+def test_new_card_is_busy_until_the_change_ends(api, ride, work, operator):  # noqa: F811
+    trip, old, share = undo_ride(api, ride)
+    api.sql(
+        "update payments set pg_ref = 'fake-cancel-timeout_' || payment_id where"
+        " payment_id = %s",
+        old,
+    )
+    ask_card_change(api, trip, old)
+    work()
+    new, op = get_replacement(api, share), operator("ADMIN")
+    refund(api, op, new, 5000, 409, "PAYMENT_IN_PROGRESS")
+    ask_card_change(api, trip, new, 409, "PAYMENT_CHECKING")
+    work()
+    assert charges(api, share) == 5000
+    refund(api, op, new, 5000)
+    work()
+    assert (charges(api, share), get_points(api, trip)) == (0, 1000)
+
+
+def test_old_card_is_busy_until_the_new_one_is_canceled(api, ride, work, operator):  # noqa: F811
+    trip, old, share = undo_ride(api, ride)
+    ask_card_change(api, trip, old, token="fake-cancel-timeout")
+    work(), work()
+    op = operator("ADMIN")
+    assert charges(api, share) == 10000
+    refund(api, op, old, 5000, 409, "PAYMENT_IN_PROGRESS")
+    work()
+    assert charges(api, share) == 5000
+    api.sql(
+        "update payments set pg_ref = 'fake-ok_' || payment_id where payment_id = %s",
+        old,
+    )
+    refund(api, op, old, 5000)
+    work()
+    assert (charges(api, share), get_points(api, trip)) == (0, 1000)
+
+
+def test_late_approval_does_not_return_used_benefits(api, ride, work, monkeypatch):
+    from payments import service
+
+    trip = ride()
+    monkeypatch.setattr(service, "GRACE_SECONDS", 0)
+    lost = pay(api, trip, "민지", "fake-lost")
+    work()
+    assert receipt(api, trip, "민지")["payments"][0]["status"] == "FAILED"
+    coupon = give(api, trip.people["민지"].member, coupon=6000)
+    pay(api, trip, "민지", coupon_id=coupon)
+    api.client.portal.call(
+        service._finish_payment, lost["payment_id"], ["fake-ok_" + lost["payment_id"]]
+    )
+    work()
+    assert charges(api, lost["share_id"]) == 0
+    mine = api("GET", "/customer/me/benefits", trip.token["민지"])
+    assert mine["coupons"][0]["status"] == "USED"
+
+
+def test_one_bad_trip_does_not_stop_the_rest(api, ride, work, monkeypatch, operator):  # noqa: F811
+    import worker_payments
+
+    paid = ride()
+    payment = pay(api, paid, "민지")["payment_id"]
+    refund(api, operator("ADMIN"), payment, 6000)
+    trips = [make_trip(api.conn) for _ in range(3)]
+    settle = worker_payments.settle_trip
+
+    async def fail_one(conn, trip_id):
+        if trip_id == trips[1].id:
+            await conn.execute("set local statement_timeout = 1")
+            await conn.execute("select pg_sleep(1)")
+        return await settle(conn, trip_id)
+
+    def count_orders():
+        return [
+            api.sql(
+                "select count(*)::int from orders join trip_parties using"
+                " (trip_party_id) where trip_id = %s",
+                trip.id,
+            )[0][0]
+            for trip in trips
+        ]
+
+    monkeypatch.setattr(worker_payments, "settle_trip", fail_one)
+    work()
+    assert count_orders() == [3, 0, 3]
+    assert charges(api, receipt(api, paid, "민지")["share_id"]) == 0
+    monkeypatch.setattr(worker_payments, "settle_trip", settle)
+    work()
+    assert count_orders() == [3, 3, 3]
+
+
 def test_refunds_never_exceed_the_payment(api, ride, work, operator):  # noqa: F811
     trip, op = ride(), operator("ADMIN")
     payment = pay(api, trip, "지호")["payment_id"]

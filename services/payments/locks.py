@@ -36,8 +36,10 @@ async def lock_payment(conn: AsyncConnection, payment_id: str) -> Any:
     row = await fetch_one(
         conn,
         f"select p.*, p.amount - {REFUNDED} as refundable, p.status in ('PENDING',"
-        " 'CHECKING') or exists (select 1 from payment_tasks t where t.payment_id ="
-        f" p.payment_id and completed_at is null and not ({REPORTED})) as is_busy,"
+        " 'CHECKING') or exists (select 1 from payment_tasks t where (t.payment_id ="
+        " p.payment_id or t.task_id = split_part(p.idempotency_key, 'card-change:', 2)"
+        " or t.payment_id in (select payment_id from payments where previous_payment_id"
+        f" = p.payment_id)) and completed_at is null and not ({REPORTED})) as is_busy,"
         " exists (select 1 from payment_tasks t where t.payment_id = p.payment_id and"
         f" completed_at is null and {REPORTED}) as is_reported from payments p where"
         " payment_id = %s for update of p",

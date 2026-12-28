@@ -1,4 +1,5 @@
 """API 서버: 앱을 만들고 기능별 라우터를 연결한다."""
+import os
 import time
 from contextlib import asynccontextmanager
 
@@ -16,6 +17,7 @@ from core import http, metrics
 from core.db import db
 from core.redis import r
 from dispatch.driver_trip import router as driver_trip_router
+from dispatch import eta, pipeline
 from dispatch.router import router as dispatch_router
 from drivers.router import router as drivers_router
 from fares.estimate_router import router as fare_estimate_router
@@ -40,10 +42,13 @@ from trips.router import router as trips_router
 @asynccontextmanager
 async def lifespan(app):
     await db.open()  # 테이블은 배포 전에 마이그레이션(alembic upgrade head)이 만든다
-    await navigation.prepare()
-    yield
-    await traffic.stop()
-    await db.close()
+    try:
+        await navigation.prepare()
+        async with pipeline.process(eta.service_estimator(), os.getenv("DISPATCH_ROUTE_COST_VERSION")):
+            yield
+    finally:
+        await traffic.stop()
+        await db.close()
 
 
 app = FastAPI(title="nmm api", lifespan=lifespan)

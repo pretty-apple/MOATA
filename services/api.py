@@ -1,6 +1,7 @@
 """API 서버: 앱을 만들고 기능별 라우터를 연결한다."""
+import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
@@ -16,6 +17,7 @@ from core import http, metrics
 from core.db import db
 from core.redis import r
 from dispatch.driver_trip import router as driver_trip_router
+from dispatch import eta, pipeline
 from dispatch.router import router as dispatch_router
 from drivers.router import router as drivers_router
 from fares.estimate_router import router as fare_estimate_router
@@ -37,13 +39,23 @@ from trips.customer_router import router as customer_trips_router
 from trips.router import router as trips_router
 
 
+def dispatch_process():
+    """DISPATCH_ENABLED=1일 때만 대표 응답에 배차를 연결한다. 기사 응답과 복구 워커가 준비되기 전에는 503으로 둔다."""
+    if os.getenv("DISPATCH_ENABLED") != "1":
+        return nullcontext()
+    return pipeline.process(eta.service_estimator(), os.getenv("DISPATCH_ROUTE_COST_VERSION"))
+
+
 @asynccontextmanager
 async def lifespan(app):
     await db.open()  # 테이블은 배포 전에 마이그레이션(alembic upgrade head)이 만든다
-    await navigation.prepare()
-    yield
-    await traffic.stop()
-    await db.close()
+    try:
+        await navigation.prepare()
+        async with dispatch_process():
+            yield
+    finally:
+        await traffic.stop()
+        await db.close()
 
 
 app = FastAPI(title="nmm api", lifespan=lifespan)

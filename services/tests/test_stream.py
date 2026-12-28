@@ -1,4 +1,6 @@
 """앱별 WebSocket의 연결 순서와 종료 코드 (노션 실시간 통신 명세서 2.2, 2.3)."""
+import asyncio
+import time
 from datetime import timedelta
 
 import pytest
@@ -139,6 +141,120 @@ def test_short_database_error_keeps_the_event(monkeypatch):
     monkeypatch.setattr(realtime, "DELIVER_RETRY_SECONDS", 0, raising=False)
     asyncio.run(realtime.deliver_with_retry("event"))
     assert tries == ["event"] * 3
+
+
+@pytest.fixture
+def locations(monkeypatch):
+    """근무를 가진 기사와 저장을 대신하는 자리. (저장 요청 목록, 근무)를 준다."""
+    got, shift = [], {"id": "shf_1"}
+
+    async def open_shift(driver_id):
+        return shift["id"]
+
+    async def receive(pool, cache, data, **context):
+        if data == "fail":
+            raise TimeoutError("37.5")
+        got.append((data, context))
+    monkeypatch.setattr(realtime, "_open_shift", open_shift)
+    monkeypatch.setattr(realtime.presence, "receive", receive)
+    return got, shift
+
+
+def report(data):
+    return {"type": "driver.location.report", "data": data}
+
+
+def settle(ws):
+    """닫고 서버가 연결을 정리할 때까지 기다린다. 그 전에 보낸 메시지는 모두 처리된 뒤다."""
+    ws.close()
+    deadline = time.monotonic() + 5
+    while (realtime.streams or realtime.clients) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not realtime.streams and not realtime.clients
+
+
+def test_driver_location_is_bound_to_the_shift_at_auth(client, locations):
+    got, shift = locations
+    with client.websocket_connect("/api/v1/driver/stream") as ws:
+        ws.send_json(auth("driver"))
+        assert ws.receive_json()["type"] == "auth.ok"
+        shift["id"] = "shf_2"
+        for sent in ("ping", "[1]", '{"type": "ping"}'):
+            ws.send_text(sent)
+        ws.send_json(report("fail"))  # 저장 실패에도 연결은 유지한다
+        ws.send_json(report({"seq": 1, "shift_id": "shf_9"}))
+        settle(ws)
+    assert got == [({"seq": 1, "shift_id": "shf_9"}, {"driver_id": "id_1", "session_id": "ses_1", "shift_id": "shf_1"})]
+
+
+@pytest.mark.parametrize("app, path, shift_id", [("customer", "/api/v1/customer/stream", "shf_1"), ("driver", "/api/v1/driver/stream", None)])
+def test_no_location_without_a_driver_shift(client, locations, app, path, shift_id):
+    got, shift = locations
+    shift["id"] = shift_id
+    with client.websocket_connect(path) as ws:
+        ws.send_json(auth(app))
+        ws.receive_json()
+        ws.send_json(report({"seq": 1}))
+        settle(ws)
+    assert got == []
+
+
+@pytest.mark.parametrize("path", ["/ws"])
+def test_old_address_takes_no_location(client, locations, path):
+    with client.websocket_connect(path) as ws:
+        ws.send_json(report({"seq": 1}))
+        settle(ws)
+    assert locations[0] == []
+
+
+def test_no_location_from_a_closed_session(client, locations):
+    with client.websocket_connect("/api/v1/driver/stream") as ws:
+        ws.send_json(auth("driver", "ses_closed"))
+        assert close_code(ws) == 4401
+    assert locations[0] == []
+
+
+def test_no_event_target_before_auth_ok(client, locations, monkeypatch):
+    seen = []
+
+    async def slow(driver_id):
+        await asyncio.sleep(0.05)
+        seen.extend(getattr(ws.state, "user", None) for ws in realtime.streams)
+        return "shf_1"
+    monkeypatch.setattr(realtime, "_open_shift", slow)
+    with client.websocket_connect("/api/v1/driver/stream") as ws:
+        ws.send_json(auth("driver"))
+        assert ws.receive_json()["type"] == "auth.ok"
+        settle(ws)
+    assert seen == [None]
+
+
+def test_session_closed_during_the_shift_lookup(client, locations, monkeypatch):
+    closed = []
+
+    async def check(app, user_id, sid):
+        if closed:
+            raise ApiError(401, "UNAUTHORIZED", "")
+
+    async def lookup(driver_id):
+        closed.append(True)
+        return "shf_1"
+    monkeypatch.setattr(realtime, "check_session", check)
+    monkeypatch.setattr(realtime, "_open_shift", lookup)
+    with client.websocket_connect("/api/v1/driver/stream") as ws:
+        ws.send_json(auth("driver"))
+        assert close_code(ws) == 4401
+
+
+def test_token_expires_during_the_shift_lookup(client, locations, monkeypatch):
+    async def lookup(driver_id):
+        await asyncio.sleep(3)
+        return "shf_1"
+    monkeypatch.setattr(realtime, "_open_shift", lookup)
+    token = create_token("driver", "id_1", "ses_1", timedelta(seconds=2))[0]
+    with client.websocket_connect("/api/v1/driver/stream") as ws:
+        ws.send_json({"type": "auth", "data": {"access_token": token}})
+        assert close_code(ws) == 4401
 
 
 def test_no_auth_ok_while_redis_is_down(client, monkeypatch):

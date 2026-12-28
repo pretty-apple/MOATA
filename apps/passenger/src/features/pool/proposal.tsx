@@ -1,16 +1,15 @@
 import { Button, Failure, Note, Rows, Screen } from '@moata/shared';
-import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ActivityIndicator } from 'react-native';
 
-import type { Decision } from '../../features/pool/api';
-import { LoadFailure } from '../../features/pool/controls';
-import { PoolSession, acceptFor, pool, useLive, useNow, useReloadAt, useWrite } from '../../features/pool/session';
+import type { Decision } from './api';
+import { LoadFailure } from './controls';
+import { CallSession, acceptFor, pool, useLive, useNow, useRecheck, useReloadAt, useWrite } from './session';
 import {
   canRespond, dropoffText, isOngoing, minutesText, phaseOf, proposalDeadline, readConfirmed, routeId, savingText, timeText, won, type Entry, type Phase,
-} from '../../features/pool/state';
+} from './state';
 
 const PHASE: Record<Phase, [string, string?]> = {
-  mismatch: ['제안 내용이 바뀌었어요', '매칭 상태에서 최신 내용을 확인해 주세요.'],
+  mismatch: ['제안 내용이 바뀌었어요', '다시 불러와 최신 내용을 확인해 주세요.'],
   respond: ['함께 탈까요?', '두 일행이 모두 수락하면 기사님을 찾아요.'],
   member: ['대표가 답하기를 기다리고 있어요', '제안에는 일행의 대표만 답할 수 있어요.'],
   waiting: ['상대 일행의 답을 기다리고 있어요', '우리 일행은 수락했어요.'],
@@ -24,36 +23,36 @@ const PHASE: Record<Phase, [string, string?]> = {
   ended: ['끝난 호출이에요'],
   checking: ['배차 상태를 확인하고 있어요', '아직 배차가 확정되지 않았어요.'],
 };
-const DONE: Phase[] = ['mismatch', 'expired', 'declined', 'canceled', 'closed', 'ended'];
+const DONE: Phase[] = ['expired', 'declined', 'canceled', 'closed', 'ended'];
 
-export default function ProposalScreen() {
-  const params = useLocalSearchParams<{ proposalId?: string | string[]; callId?: string | string[] }>();
-  const router = useRouter();
-  const [callId, proposalId] = [routeId(params.callId), routeId(params.proposalId)];
+type Props = Entry & { onChange: () => void };
+
+export function ProposalScreen({ callId, proposalId, onChange }: Props) {
   return (
-    <PoolSession id={JSON.stringify([params.proposalId, params.callId])}>
-      {callId && proposalId ? (
-        <ProposalStatus entry={{ callId, proposalId }} />
+    <CallSession id={JSON.stringify([callId, proposalId])}>
+      {routeId(callId) && routeId(proposalId) ? (
+        <ProposalStatus callId={callId} proposalId={proposalId} onChange={onChange} />
       ) : (
-        <Screen title="동승 제안" onBack={() => router.replace('/')}>
-          <Note title="어느 호출의 제안인지 알 수 없어요">매칭 상태 화면에서 제안을 다시 열어 주세요.</Note>
+        <Screen title="동승 제안">
+          <Note title="어느 호출의 제안인지 알 수 없어요">호출 화면에서 다시 열어 주세요.</Note>
         </Screen>
       )}
-    </PoolSession>
+    </CallSession>
   );
 }
 
-function ProposalStatus({ entry }: { entry: Entry }) {
-  const { callId, proposalId } = entry;
-  const router = useRouter();
+function ProposalStatus({ callId, proposalId, onChange }: Props) {
+  const entry: Entry = { callId, proposalId };
   const now = useNow();
   // 조회에 실패하면 앞의 제안을 버린다. 끝난 제안인지는 알 수 없으므로 실패만 알린다
-  const { seen, failure, busy, isReady, load, current, drop } = useLive(
+  const live = useLive(
     (turn) => readConfirmed(() => Promise.all([pool.readProposal(proposalId), pool.readDispatch(callId)]), entry, acceptFor(callId), turn),
     true,
   );
-  const answering = useWrite(load, drop);
-  useReloadAt(seen && proposalDeadline(seen.value), now, load);
+  const { seen, failure, busy, isReady, load, current, drop } = live;
+  const { notify, refresh } = useRecheck(onChange, live);
+  const answering = useWrite(load, drop, undefined, notify);
+  useReloadAt(seen && proposalDeadline(seen.value), now, callId, live, notify);
 
   const phase = seen ? phaseOf(seen.value, entry, now) : null;
 
@@ -61,17 +60,16 @@ function ProposalStatus({ entry }: { entry: Entry }) {
     const fresh = current();
     if (!fresh) return;
     const { proposal, dispatch, isMatched } = fresh.value;
-    if (!isMatched || !canRespond(entry, proposal, dispatch, Date.now())) return void load();
+    if (!isMatched || !canRespond(entry, proposal, dispatch, Date.now())) return;
     void answering.write([proposal.version, decision], (key) => pool.respond(proposalId, proposal.version, decision, key));
   };
-  const toMatching = () => router.dismissTo({ pathname: '/calls/[callId]/matching', params: { callId } });
 
   const proposal = seen?.value.isMatched ? seen.value.proposal : null;
   const trip = phase === 'assigned' ? seen?.value.dispatch.trip : null;
 
   return (
     <Screen
-      title="동승 제안" onBack={() => (router.canGoBack() ? router.back() : toMatching())}
+      title="동승 제안"
       footer={
         phase === 'respond' ? (
           <>
@@ -79,13 +77,13 @@ function ProposalStatus({ entry }: { entry: Entry }) {
             <Button kind="soft" title="거절할게요" disabled={answering.busy || !isReady} onPress={() => answer('DECLINED')} />
           </>
         ) : failure || (phase && DONE.includes(phase)) ? (
-          <Button kind="soft" title="매칭 상태 보기" onPress={toMatching} />
+          <Button kind="soft" title="매칭 상태 보기" busy={busy} onPress={refresh} />
         ) : null
       }>
-      <LoadFailure failure={failure} busy={busy} onRetry={load} />
+      <LoadFailure failure={failure} busy={busy} onRetry={refresh} />
       {phase ? <Note title={PHASE[phase][0]}>{PHASE[phase][1]}</Note> : busy ? <ActivityIndicator accessibilityLabel="불러오는 중" /> : null}
-      {phase === 'mismatch' ? <Button kind="soft" title="다시 불러오기" busy={busy} onPress={load} /> : null}
-      {seen && isOngoing(seen.value, entry) ? <Button kind="soft" title="새로고침" busy={busy} onPress={load} /> : null}
+      {phase === 'mismatch' ? <Button kind="soft" title="다시 불러오기" busy={busy} onPress={refresh} /> : null}
+      {seen && isOngoing(seen.value, entry) ? <Button kind="soft" title="새로고침" busy={busy} onPress={refresh} /> : null}
       {trip ? (
         <Rows
           items={[

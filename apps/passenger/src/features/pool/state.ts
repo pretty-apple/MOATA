@@ -25,6 +25,9 @@ export function isRefused(e: unknown): boolean {
 // 볼 권한부터 사라졌을 수 있는 거절. 앞서 받은 내용도 더 보여 주지 않는다
 export const isDenied = (e: unknown): boolean => [401, 403, 404].includes(statusOf(e));
 
+// 서버의 상태가 화면과 달라졌을 수 있는 실패. 형식이 잘못된 요청은 아무것도 바꾸지 않았다
+export const isUnsure = (e: unknown): boolean => ![400, 422].includes(statusOf(e));
+
 export const failureOf = (e: unknown): Failed => ({
   message: e instanceof Error && 'status' in e ? e.message : '잠시 후 다시 시도해 주세요.',
   isFinal: isRefused(e),
@@ -130,21 +133,28 @@ export type Live<T> = { seen: Seen<T> | null; failure: Failed | null; busy: bool
 export function createLive<T>(isActive: () => boolean, show: (change: Partial<Live<T>>) => void, isDroppedOnFailure = false) {
   const inOrder = createLatest();
   let fresh: Seen<T> | null = null;
+  let loading = false;
   return {
+    isActive,
+    // 버튼이 다시 그려지기 전에 한 번 더 눌린 것을 가린다
+    isLoading: () => loading,
     load(read: (turn: Turn) => Promise<T>): Promise<void> {
       if (!isActive()) return Promise.resolve();
       return inOrder(async (isLatest) => {
         const isCurrent = () => isLatest() && isActive();
         const at = Date.now();
         fresh = null;
+        loading = true;
         show({ busy: true });
         try {
           const value = await read({ isCurrent, discard: () => void (isCurrent() && show({ seen: null })) });
           if (!isCurrent()) return;
+          loading = false;
           fresh = { value, at, receivedAt: Date.now() };
           show({ seen: fresh, failure: null, busy: false });
         } catch (e) {
           if (!isCurrent()) return;
+          loading = false;
           const failure = failureOf(e);
           show({ failure, busy: false, ...(isDroppedOnFailure || failure.isFinal ? { seen: null } : {}) });
         }
@@ -159,6 +169,11 @@ export function createLive<T>(isActive: () => boolean, show: (change: Partial<Li
     },
   };
 }
+
+// 공용 진입에 다시 확인하라고 알린다. 떠난 화면이면 알리지 않고, 받는 쪽이 실패해도 이미 끝난 쓰기에 영향을 주지 않는다
+export const createNotify = (isActive: () => boolean, onChange: () => unknown) => (): void => {
+  if (isActive()) void (async () => onChange())().catch(() => {});
+};
 
 export type Deadline = { key: string; at: number };
 
@@ -175,7 +190,8 @@ export function matchingStatusOf(m: Matching): string {
   if (m.call_status === 'COMPLETED') return 'COMPLETED';
   if (m.matching_status === 'WAIT_EXPIRED' && m.call_status !== 'CANCELED') return 'WAIT_EXPIRED';
   if (ENDED_CALLS.includes(m.call_status)) return 'ENDED';
-  return m.call_status === 'PROVISIONAL' && m.matching_status === 'MATCHED' ? 'PROVISIONAL' : m.matching_status;
+  if (m.call_status !== 'PROVISIONAL' || m.matching_status !== 'MATCHED') return m.matching_status;
+  return m.proposal?.status === 'DRIVER_PENDING' ? 'DISPATCHING' : 'PROVISIONAL';
 }
 
 export const isMatchingOver = (m: Matching): boolean => ['COMPLETED', 'WAIT_EXPIRED', 'ENDED'].includes(matchingStatusOf(m));
@@ -191,12 +207,14 @@ export function matchingDeadline({ value: m, receivedAt }: Seen<Matching>): Dead
 export const proposalDeadline = ({ proposal: p, isMatched }: Confirmed): Deadline | null =>
   isMatched && ['REP_PENDING', 'DRIVER_PENDING'].includes(p.status) ? stageDeadline(p) : null;
 
-// 단계와 마감마다 한 번만 참이다. 서버가 아직 끝나지 않았다고 답해도 되풀이하지 않는다
+// scope(로그인, 호출)와 단계, 마감마다 한 번만 참이다. 서버가 아직 끝나지 않았다고 답해도 되풀이하지 않는다
 export function createOnce() {
   const done = new Set<string>();
-  return (deadline: Deadline | null, now: number): boolean => {
-    if (!deadline || !(now >= deadline.at) || done.has(deadline.key)) return false;
-    done.add(deadline.key);
+  return (deadline: Deadline | null, now: number, ...scope: string[]): boolean => {
+    if (!deadline || !(now >= deadline.at)) return false;
+    const key = JSON.stringify([...scope, deadline.key]);
+    if (done.has(key)) return false;
+    done.add(key);
     return true;
   };
 }

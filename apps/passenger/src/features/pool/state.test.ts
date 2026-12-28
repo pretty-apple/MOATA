@@ -3,9 +3,9 @@ import { test } from 'node:test';
 
 import { createPoolApi, type Dispatch, type LimitChanges, type LimitName, type Limits, type Matching, type Proposal } from './api.ts';
 import {
-  canEditMatching, canRespond, changedFields, chooseLimit, createLatest, createLive, createOnce, createPendingKey, createVersions, dropoffText, failureOf, isAgreed,
-  isAssigned, isDenied, isMatchingOver, isOngoing, isRefused, isSameProposal, isSupported, isWaitOpen, matchingChanges, matchingDeadline, matchingStatusOf,
-  minutesText, phaseOf, proposalDeadline, readConfirmed, readLatestMatching, routeId, savingText, secondsLeft, secondsSince, sessionKey, type Live,
+  canEditMatching, canRespond, changedFields, chooseLimit, createLatest, createLive, createNotify, createOnce, createPendingKey, createVersions, dropoffText,
+  failureOf, isAgreed, isAssigned, isDenied, isMatchingOver, isOngoing, isRefused, isSameProposal, isSupported, isUnsure, isWaitOpen, matchingChanges,
+  matchingDeadline, matchingStatusOf, minutesText, phaseOf, proposalDeadline, readConfirmed, readLatestMatching, routeId, savingText, secondsLeft, secondsSince, sessionKey, type Live,
 } from './state.ts';
 
 const NOW = Date.parse('2026-12-28T10:00:00Z');
@@ -141,6 +141,9 @@ test('서버가 거절한 것과 결과를 모르는 것을 가린다', () => {
   assert.equal(isRefused(new TypeError('x')), false);
   for (const status of [401, 403, 404]) assert.equal(isDenied(failed(status)), true, String(status));
   for (const status of [0, 400, 408, 409, 429, 503]) assert.equal(isDenied(failed(status)), false, String(status));
+  for (const status of [0, 401, 403, 404, 408, 409, 410, 429, 503]) assert.equal(isUnsure(failed(status)), true, String(status));
+  for (const status of [400, 422]) assert.equal(isUnsure(failed(status)), false, String(status));
+  assert.equal(isUnsure(new TypeError('x')), true);
   assert.deepEqual(failureOf(failed(403)), { message: '안내', isFinal: true });
   assert.deepEqual(failureOf(failed(0)), { message: '안내', isFinal: false });
   assert.deepEqual(failureOf(new TypeError('x')), { message: '잠시 후 다시 시도해 주세요.', isFinal: false });
@@ -268,6 +271,18 @@ test('호출이 끝났으면 MATCHED여도 끝난 것으로 보고, 임시 확�
   }
 });
 
+test('임시 확보여도 기사 응답을 기다리면 기사를 찾는 중으로 보고 그 마감을 기다린다', () => {
+  const of = (call_status: string, matching_status: string, status: string) =>
+    matching({ call_status, matching_status, proposal: { proposal_id: 'prop_1', status, expires_at: LATER, decision: 'ACCEPTED', close_reason: null } });
+  const searching = of('PROVISIONAL', 'MATCHED', 'DRIVER_PENDING');
+  assert.deepEqual([matchingStatusOf(searching), isMatchingOver(searching), canEditMatching(searching, 'call_1', 0)], ['DISPATCHING', false, false]);
+  assert.equal(matchingDeadline({ value: searching, at: NOW, receivedAt: NOW })?.at, Date.parse(LATER) + 1000);
+  assert.equal(matchingStatusOf(of('REQUESTED', 'DISPATCHING', 'DRIVER_PENDING')), 'DISPATCHING');
+  assert.equal(matchingStatusOf(of('PROVISIONAL', 'MATCHED', 'CONFIRMED')), 'PROVISIONAL');
+  assert.equal(matchingStatusOf(of('CONFIRMED', 'MATCHED', 'DRIVER_PENDING')), 'MATCHED');
+  assert.equal(matchingStatusOf(of('COMPLETED', 'MATCHED', 'DRIVER_PENDING')), 'COMPLETED');
+});
+
 test('제안 화면은 맞는 응답의 대표 응답과 기사 찾기 마감만 기다린다', () => {
   const at = (status: string, isMatched = true) => proposalDeadline({ proposal: proposal({ status }), dispatch: dispatch(), isMatched })?.at ?? null;
   assert.deepEqual([at('REP_PENDING'), at('DRIVER_PENDING')], [Date.parse(LATER) + 1000, Date.parse(LATER) + 1000]);
@@ -288,6 +303,50 @@ test('마감 뒤 조회는 표시된 초가 다 지난 때에 단계와 마감�
   const wait = (remaining_seconds: number, receivedAt: number) => matchingDeadline({ value: matching({ remaining_seconds }), at: receivedAt, receivedAt });
   assert.deepEqual([999, 1000].map((late) => isWaitDue(wait(0, NOW), NOW + late)), [false, true]);
   assert.equal(isWaitDue(wait(0, NOW + 1000), NOW + 9000), false, '서버가 아직 찾는 중이라고 답해도 되풀이하지 않는다');
+});
+
+test('마감은 로그인과 호출마다 따로 한 번씩 알리고, 두 화면이 같은 단계를 보면 한 번만 알린다', () => {
+  const isDue = createOnce();
+  const end = Date.parse(LATER) + 1000;
+  const mine = proposalDeadline({ proposal: proposal(), dispatch: dispatch(), isMatched: true });
+  const summary = { proposal_id: 'prop_1', status: 'REP_PENDING', expires_at: LATER, decision: null, close_reason: null };
+  const same = matchingDeadline({ value: matching({ matching_status: 'PROPOSED', proposal: summary }), at: NOW, receivedAt: NOW });
+  assert.equal(isDue(mine, end - 1, 'ses_1', 'call_1'), false);
+  assert.deepEqual([isDue(mine, end, 'ses_1', 'call_1'), isDue(mine, end, 'ses_1', 'call_1'), isDue(same, end, 'ses_1', 'call_1')], [true, false, false]);
+  assert.deepEqual([isDue(mine, end, 'ses_2', 'call_1'), isDue(mine, end, 'ses_1', 'call_2')], [true, true]);
+});
+
+test('떠난 화면이면 알리지 않고, 받는 쪽이 실패해도 알린 쪽은 실패하지 않는다', async () => {
+  const screen = { isActive: true };
+  let count = 0;
+  const notifyWith = (onChange: () => unknown) =>
+    createNotify(() => screen.isActive, () => {
+      count++;
+      return onChange();
+    });
+  const broken = () => {
+    throw new Error('x');
+  };
+  for (const onChange of [() => {}, broken, async () => broken()]) assert.doesNotThrow(notifyWith(onChange));
+  assert.equal(count, 3);
+  screen.isActive = false;
+  notifyWith(() => {})();
+  assert.equal(count, 3);
+  await new Promise((done) => setTimeout(done, 5)); // 잡지 못한 거절이 있으면 여기서 테스트가 실패한다
+});
+
+test('조회가 시작되면 화면이 다시 그려지기 전부터 끝날 때까지 조회 중으로 본다', async () => {
+  const { calls, load, isLoading } = liveOf(true);
+  assert.equal(isLoading(), false);
+  const first = load();
+  assert.equal(isLoading(), true);
+  const second = load();
+  calls[0].done('앞');
+  await new Promise((done) => setTimeout(done, 5));
+  assert.equal(isLoading(), true, '밀려난 조회가 끝나도 마지막 조회를 기다린다');
+  calls[1].fail(failed(503));
+  await Promise.all([first, second]);
+  assert.equal(isLoading(), false);
 });
 
 test('두 조회의 ID, 번호, 상태, 결정, 만료가 모두 같아야 한다', () => {
@@ -379,7 +438,7 @@ function liveOf(isDroppedOnFailure: boolean) {
   const live = createLive<string>(() => screen.isActive, (change) => void Object.assign(view, change), isDroppedOnFailure);
   const load = () => live.load(() => new Promise<string>((done, fail) => void calls.push({ done, fail })));
   const now = () => [view.seen?.value ?? null, view.busy, live.current()?.value ?? null];
-  return { view, screen, calls, load, now, drop: live.drop };
+  return { view, screen, calls, load, now, drop: live.drop, isLoading: live.isLoading };
 }
 
 test('쓰기 권한이 거절되면 앞의 자료를 바로 버리고, 다시 조회에 성공해야 새 자료를 쓴다', async () => {

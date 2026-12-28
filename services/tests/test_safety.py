@@ -408,6 +408,21 @@ def test_report_holds_only_my_share(api, work):  # noqa: F811
     assert api.sql("select status from trip_passengers where ride_id = %s", a.ride) == [("ALIGHTED",)]
 
 
+def test_order_is_unbilled_only_when_every_share_is_held(api, work):  # noqa: F811
+    x = finished(api, work)
+    a, b, c = x.people
+
+    def order(who):
+        return api.sql("select o.status from orders o join order_shares using (order_id) where ride_id = %s", who.ride)[0][0]
+    assert (order(a), order(c)) == ("BILLED", "BILLED")
+    report(api, x, a)
+    assert (order(a), order(c)) == ("BILLED", "BILLED")
+    report(api, x, b)
+    assert (order(a), order(c)) == ("ESTIMATED", "BILLED")
+    report(api, x, c, call=x.calls[1])
+    assert order(c) == "ESTIMATED"
+
+
 def test_paid_share_is_not_held(api, work):  # noqa: F811
     x = finished(api, work)
     a = x.people[0]

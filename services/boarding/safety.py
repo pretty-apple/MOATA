@@ -13,6 +13,7 @@ from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.pages import case_no
 from dispatch import repository as repo
+from payments import holds
 
 SHARE_PAGE = "http://localhost:8000/admin/share.html"
 NOT_BOARDED = "타지 않았는데 운행이 시작됐어요."
@@ -104,7 +105,7 @@ async def _report(conn: AsyncConnection, member_id: str, call_id: str, descripti
             "select 1 from cases join case_links using (case_id) where member_id = %s and kind = 'REPORT' and category = 'NO_SHOW' and ride_id = %s limit 1",
             (member_id, ride.ride_id))).fetchone():
         raise ApiError(409, "REPORT_ALREADY_EXISTS", "이미 신고를 접수했습니다.")
-    share = await (await conn.execute("select share_id from order_shares where ride_id = %s for update", (ride.ride_id,))).fetchone()
+    share = await (await conn.execute("select share_id, order_id from order_shares where ride_id = %s for update", (ride.ride_id,))).fetchone()
     case_id, number, status, created_at = await (await conn.execute(
         "insert into cases (member_id, kind, category, original) values (%s, 'REPORT', 'NO_SHOW', %s) returning case_id, case_no, status, created_at",
         (member_id, description))).fetchone()
@@ -117,4 +118,6 @@ async def _report(conn: AsyncConnection, member_id: str, call_id: str, descripti
             "update order_shares set billing_hold = true, settlement_status = 'ESTIMATED', hold_case_id = %s where share_id = %s and status = 'UNPAID'"
             " and not exists (select 1 from payments where share_id = %s and status in ('PENDING', 'CHECKING', 'APPROVED'))",
             (case_id, share[0], share[0]))).rowcount == 1
+        if held:
+            await holds._update_order(conn, share[1])
     return {"case_id": case_id, "case_no": case_no("REPORT", number), "status": status, "is_billing_held": held, "received_at": utc_z(created_at)}

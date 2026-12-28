@@ -29,14 +29,21 @@ class PaymentIn(BaseModel):
 
     그사이 바뀌었으면 결제하지 않는다. 0원이면 method_id가 없어도 된다.
 
-    coupon_id와 point_krw는 명세에 없다. 명세의 "호출에 혜택 적용"을 만들기 전까지
-    결제할 때 고른다. 둘 다 보내지 않으면 잡아 둔 혜택을 그대로 쓴다.
+    coupon_id와 point_krw는 명세에 없다. 호출할 때 고르지 않은 혜택을 결제할 때 고른다.
+    둘 다 보내지 않으면 잡아 둔 혜택을 그대로 쓴다.
     """
 
     method_id: text(50) | None = None
     confirmed_amount_krw: Won
     coupon_id: text(50) | None = None
     point_krw: Annotated[Won, Field(le=POINT_LIMIT)] = 0
+
+
+class CallBenefitsIn(BaseModel):
+    """호출에 쓸 혜택. 쿠폰은 null, 포인트는 0이면 쓰지 않는다."""
+
+    coupon_id: text(50) | None = None
+    point_amount: Annotated[Won, Field(le=POINT_LIMIT)]
 
 
 class CardChangeIn(BaseModel):

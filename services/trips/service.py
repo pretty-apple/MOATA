@@ -10,6 +10,7 @@ from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
 from dispatch import repository as repo
+from saved_places.service import remember_trip
 from trips.schemas import AlightingIn, ArrivalIn, CompletionIn, InterruptionIn, StartIn
 
 ARRIVAL_METERS, ACCURACY_METERS = 100, 50
@@ -248,6 +249,7 @@ async def _complete(conn: AsyncConnection, driver_id: str, trip_id: str, body: C
     await conn.execute("update trips set status = 'COMPLETED', ended_at = %s where trip_id = %s", (now, trip_id))
     await conn.execute("update shifts set duty_status = 'ONLINE' where shift_id = %s", (trip["shift_id"],))
     await _note(conn, trip_id, "COMPLETED", now)
+    await remember_trip(conn, trip_id)
     rode = [p for p in passengers if p["status"] == "ALIGHTED"]
     data = {"trip_id": trip_id, "status": "COMPLETED", "ended_at": utc_z(now)}
     for call_id in sorted({p["call_id"] for p in rode if p["stop_id"] == last["stop_id"]}):

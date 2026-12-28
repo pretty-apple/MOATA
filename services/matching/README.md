@@ -111,14 +111,14 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 
 ## B(배차)와 나누는 일
 
-구현은 `dispatch/matching_port.py`의 `DispatchPort`다. 기사가 수락하면 `dispatch.service.reply_driver`가 운행까지 만든다. 취소(#92)와 이 함수들을 부르는 API·일꾼은 **아직 없다**. 그래서 앱과 일꾼에서 `connect_dispatch(DispatchPort())`를 부르지 않는다.
+구현은 `dispatch/matching_port.py`의 `DispatchPort`다. 기사가 수락하면 `dispatch.service.reply_driver`가 운행까지 만든다. 승객의 취소는 `dispatch/cancel.py`가 받아 넘기기 전이면 `cancel_pending`으로, 넘긴 뒤면 배차가 직접 닫는다. 기사 응답 API와 인계·만료를 되풀이하는 일꾼은 **아직 없다**. 그래서 앱과 일꾼에서 `connect_dispatch(DispatchPort())`를 부르지 않는다.
 연결하지 않으면 제안을 만들거나 응답하거나 닫을 때 503 `DISPATCH_UNAVAILABLE`이 난다. 네 함수는 받은 연결로만 저장하고 커밋하지 않는다.
 
 | 함수 | 매칭이 부르는 때 (같은 트랜잭션) |
 |---|---|
 | `hold` | 제안과 두 일행의 줄을 넣은 직후. `selected`는 `create`에 준 값 그대로다 |
 | `is_held` | 응답, 만료, 기사 요청 직전. 점유 줄을 잠그고 답한다 |
-| `release` | 거절, 만료, 취소로 제안을 닫을 때. `reason`은 상세 사유다 |
+| `release` | 거절, 만료, 취소로 제안을 닫을 때. `reason`은 상세 사유다. 승객이 취소했으면 `canceled`로 그 호출만 취소로 끝낸다 |
 | `request_driver` | 전원이 동의한 제안을 넘길 때. 첫 기사 요청 회차를 저장한다. 도착 시각을 몰라 정할 수 없으면 `HandoffDeferred`(할 일을 남기고 다음 건으로), 요청할 수 없다고 확인되면 `HandoffClosed`(매칭이 제안을 닫음)를 낸다 |
 
 B가 확보한 동승 제안은 이렇게 다르다. 구분은 `dispatch_context.rep_by`가 있는지로 한다. API와 이벤트의 이름은 같다.

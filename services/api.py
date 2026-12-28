@@ -13,6 +13,7 @@ from core import http, metrics
 from core.db import db
 from core.redis import r
 from dispatch.driver_trip import router as driver_trip_router
+from dispatch.router import router as dispatch_router
 from drivers.router import router as drivers_router
 from fares.estimate_router import router as fare_estimate_router
 from matching.router import router as matching_router
@@ -64,6 +65,7 @@ app.include_router(prediction_router)
 app.include_router(matching_router)
 app.include_router(fare_estimate_router)
 app.include_router(trips_router)
+app.include_router(dispatch_router)
 app.include_router(navigation_router)
 app.include_router(nav_demo_router)
 app.mount("/admin", StaticFiles(directory="admin", html=True, check_dir=False))

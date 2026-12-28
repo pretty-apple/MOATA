@@ -465,11 +465,11 @@ async def _save_alone(conn, p, quote) -> None:
         conn, f"insert into offer_parties (proposal_id, call_id, {', '.join(rules.OFFER)}) values (%s, %s, %s, %s, %s, %s, %s, %s) returning *", pid, call_id, *offer)}
 
 
-async def release(conn: AsyncConnection, proposal_id: str, reason: str) -> dict[str, str]:
+async def release(conn: AsyncConnection, proposal_id: str, reason: str, canceled: repo.Canceled | None = None) -> dict[str, str]:
     """매칭이 닫는 동승 제안의 칸·사람·호출을 푼다. 부르는 쪽의 트랜잭션 안에서 돈다. {풀려난 호출: 다음 상태}이고, 이미 풀렸으면 비어 있다."""
     await repo.lock(conn)
     p, now = await repo.load_proposal(conn, proposal_id), await repo.clock(conn)
-    return await repo.release(conn, p, reason, now) if p else {}
+    return await repo.release(conn, p, reason, now, canceled=canceled) if p else {}
 
 
 async def is_held(conn: AsyncConnection, proposal_id: str) -> bool:

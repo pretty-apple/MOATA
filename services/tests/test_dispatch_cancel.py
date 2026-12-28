@@ -1,0 +1,693 @@
+"""출발 전 취소. 취소한 일행만 빠지고, 아무도 남지 않으면 운행과 칸과 기사가 한 번만 풀린다. 실제 Postgres가 있어야 돈다 (DATABASE_URL)."""
+import asyncio
+import os
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+from test_boarding import events, key, make_shift
+from test_dispatch_confirm import CONFIRMED
+from test_dispatch_proposal import (  # noqa: F401
+    handoffs,
+    linked,
+    reply,
+    state,
+    to_agreed,
+    to_proposed,
+)
+from test_dispatch_requests import (
+    answer,
+    ask,
+    attempts,
+    book_benefits,
+    consume,
+    decline,
+    returned,
+    to_requested,
+)
+from test_dispatch_store import (  # noqa: F401
+    dsn,
+    hold_alone,
+    race,
+    record,
+    register,
+    run,
+    w,
+)
+from test_fare_estimates import RULE
+from test_trips import (  # noqa: F401
+    absent,
+    arrive,
+    board,
+    make_trip,
+    own_numbers,
+    snapshot,
+    start,
+    together,
+    version,
+)
+
+from core.http import ApiError, utc_z
+from dispatch import cancel, driver_trip, search
+from dispatch import repository as repo
+from dispatch.schemas import CancelIn
+from matching import proposals
+from payments import calls as payment_calls
+from payments.schemas import CallBenefitsIn
+
+pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
+
+
+@pytest.fixture(autouse=True)
+def same_db(linked, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cancel, "db", proposals.db)
+
+
+def leave(w, who="P2", call="C-1042", key=None, request_hash="hash", step=False, **body):  # noqa: F811
+    asked = CancelIn(**{"reason": "CHANGE_OF_PLAN", "confirmed_fee_krw": 0, **body})
+
+    async def go(_=None):
+        return await cancel.cancel_call(w.member(who), call, asked, key or uuid.uuid4(), request_hash)
+    return go if step else asyncio.run(go())
+
+
+def refused(w, error, **kw):  # noqa: F811
+    """거절은 아무것도 바꾸지 않는다."""
+    before = everything(w)
+    with pytest.raises(ApiError) as e:
+        leave(w, **kw)
+    assert e.value.error == error and everything(w) == before
+
+
+def test_canceling_frees_the_rest_of_the_waiting_job(w):  # noqa: F811
+    """매칭의 답을 기다리던 호출이 빠졌다. 함께 맡긴 호출은 작업 마감을 기다리지 않고 바로 다시 찾는다."""
+    register(w)
+    leave(w)
+    assert run(w, search.waiting_calls) == ["C-1043"] and record(w)["error"] == "STALE_JOB"
+
+
+def everything(w):  # noqa: F811
+    tables = ("calls", "proposals", "reservations", "driver_requests", "trips", "trip_parties", "shifts", "call_events", "trip_events",
+              "dispatch_events", "dispatch_member_holds", "outbox", "idempotency_keys")
+    return [w.sql(f"select t::text from {table} t order by 1") for table in tables]
+
+
+def to_confirmed(w):  # noqa: F811
+    to_requested(w)
+    assert answer(w, "V1")["outcome"] == "APPLIED"
+    return w.one("select trip_id from trips")
+
+
+def last_event(w, call="C-1042"):  # noqa: F811
+    return w.sql("select before_status, after_status, reason, detail, actor from call_events where call_id = %s order by event_no desc limit 1", call)[0]
+
+
+def assert_nothing_held(w):  # noqa: F811
+    assert w.count("reservations", "status <> 'RELEASED'") == w.count("dispatch_member_holds") == w.count("driver_requests", "closed_at is null") == 0
+    assert w.count("calls", "active_proposal_id is not null") == w.count("trips", "status = 'ASSIGNED'") == 0
+
+
+# --- 확정 전
+
+def test_waiting_call_is_canceled(w):  # noqa: F811
+    done = leave(w, reason="ETC", detail="다른 약속")
+    assert set(done) == {"call_id", "call_status", "fee_krw", "canceled_at", "restricted_until"}
+    assert (done["call_id"], done["call_status"], done["fee_krw"], done["restricted_until"]) == ("C-1042", "CANCELED", 0, None)
+    assert w.statuses() == {"C-1042": "CANCELED", "C-1043": "REQUESTED"}
+    assert last_event(w) == ("REQUESTED", "CANCELED", "ETC", "다른 약속", "CUSTOMER") and "다른 약속" not in str(w.events())
+    refused(w, "CALL_NOT_CANCELABLE")
+
+
+@pytest.mark.parametrize("step", ["제안", "한쪽 동의", "인계 전"])
+def test_before_the_hand_over_the_other_party_waits_again(w, step):  # noqa: F811
+    (to_agreed if step == "인계 전" else to_proposed)(w)
+    if step == "한쪽 동의":
+        reply(w, "P3")
+    leave(w, detail="비밀")
+    assert state(w) == ("CLOSED", "CALL_CANCELED") and w.statuses() == {"C-1042": "CANCELED", "C-1043": "REQUESTED"}
+    assert last_event(w)[2:] == ("CHANGE_OF_PLAN", "비밀", "CUSTOMER") and last_event(w, "C-1043")[2:] == ("CALL_CANCELED", None, "SYSTEM")
+    assert w.count("driver_requests") == w.count("dispatch_exclusions") == 0 and not any(is_left for _, is_left in handoffs(w))
+    assert consume(w) is None and "비밀" not in str(w.events())
+    assert [e[4]["close_reason"] for e in w.events("proposal.updated") if e[4]["status"] == "CLOSED"] == ["CALL_CANCELED"] * 2
+    assert_nothing_held(w)
+
+
+def test_asked_driver_is_told_and_no_one_is_asked_next(w):  # noqa: F811
+    to_requested(w)
+    leave(w)
+    assert state(w) == ("CLOSED", "CALL_CANCELED") and attempts(w) == [(1, "D-V1", None, "CALL_CANCELED")]
+    assert [e[4]["reason"] for e in w.events("dispatch.request_closed")] == ["CALL_CANCELED"]
+    assert [(e[2], e[4]["call_status"]) for e in w.events("group.closed")] == [("C-1042", "CANCELED"), ("C-1043", "REQUESTED")]
+    assert w.events("dispatch.failed") == [] and w.count("dispatch_exclusions") == 0
+    assert ask(w, 1)["error"] == "PROPOSAL_CLOSED" and answer(w, "V1")["error"] == "PROPOSAL_CLOSED"
+    assert_nothing_held(w)
+
+
+def test_between_two_drivers(w):  # noqa: F811
+    to_requested(w)
+    decline(w, "V1")
+    leave(w)
+    assert state(w) == ("CLOSED", "CALL_CANCELED") and w.statuses() == {"C-1042": "CANCELED", "C-1043": "REQUESTED"}
+    assert_nothing_held(w)
+
+
+def test_party_only_proposal(w):  # noqa: F811
+    hold_alone(w)
+    leave(w)
+    assert w.sql("select status, close_reason from proposals") == [("CLOSED", "CALL_CANCELED")]
+    assert w.statuses() == {"C-1042": "CANCELED", "C-1043": "REQUESTED"}
+    assert_nothing_held(w)
+
+
+def test_other_party_out_of_time_is_not_searched_again(w):  # noqa: F811
+    to_requested(w)
+    w.sql("update calls set wait_limit_at = %s where call_id = 'C-1043'", w.at("13:04:30"))
+    w.set("13:04:30")
+    leave(w)
+    assert w.statuses() == {"C-1042": "CANCELED", "C-1043": "UNMATCHED"} and [e[2] for e in w.events("call.unmatched")] == ["C-1043"]
+
+
+# --- 누가, 무엇을 보고
+
+def test_only_the_representative_can_cancel(w):  # noqa: F811
+    refused(w, "NOT_CALL_REPRESENTATIVE", who="P1")
+    refused(w, "CALL_NOT_FOUND", who="P3")
+    refused(w, "CALL_NOT_FOUND", call="C-none")
+
+
+@pytest.mark.parametrize("who, call, error", [("P1", "C-1042", "NOT_CALL_REPRESENTATIVE"), ("P3", "C-1042", "CALL_NOT_FOUND"), ("P2", "C-none", "CALL_NOT_FOUND")],
+                         ids=["일행원", "외부인", "없는 호출"])
+def test_cancel_without_the_right_waits_for_no_one(w, who, call, error):  # noqa: F811
+    """배차와 함께 맡긴 호출을 남이 쥐고 있어도 바로 거절한다."""
+    register(w)
+    refused_at_once(w, error, who, call)
+
+
+def refused_at_once(w, error, who, call="C-1042"):  # noqa: F811
+    before = everything(w)
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(w.dsn) as other:
+        other.execute("select pg_advisory_xact_lock(2, 1)")
+        other.execute("select 1 from calls where call_id = 'C-1043' for update")
+        done = pool.submit(leave, w, who, call)
+        with pytest.raises(ApiError) as e:
+            done.result(timeout=10)
+    assert e.value.error == error and everything(w) == before
+
+
+TWO_REPS = "update party_members set role = 'REPRESENTATIVE', invite_channel = null, invite_expires_at = null where participant_id = 'P1'"
+
+
+@pytest.mark.parametrize("who", ["P1", "P2"])
+def test_no_one_cancels_a_trip_without_a_representative(w, who):  # noqa: F811
+    """운행의 대표가 비었으면 처음 신청한 대표로 대신하지 않는다."""
+    to_confirmed(w)
+    w.sql("update trip_parties set current_rep_id = null where call_id = 'C-1042'")
+    refused_at_once(w, "NOT_CALL_REPRESENTATIVE", who)
+
+
+def test_only_the_current_representative_of_the_trip_cancels(w):  # noqa: F811
+    trip_id = to_confirmed(w)
+    w.sql("update trip_parties set current_rep_id = 'P1' where call_id = 'C-1042'")
+    refused_at_once(w, "NOT_CALL_REPRESENTATIVE", "P2")
+    assert leave(w, "P1", trip_id=trip_id)["call_status"] == "CANCELED"
+
+
+@pytest.mark.parametrize("who", ["P1", "P2"])
+def test_no_one_cancels_while_two_are_representatives(w, who):  # noqa: F811
+    register(w)
+    w.sql(TWO_REPS)
+    refused_at_once(w, "NOT_CALL_REPRESENTATIVE", who)
+
+
+def test_right_is_checked_again_after_waiting(w):  # noqa: F811
+    register(w)
+    waiting = "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(w.dsn) as other:
+        other.execute("select pg_advisory_xact_lock(2, 1)")
+        done = pool.submit(leave, w)
+        until = time.monotonic() + 10
+        while not w.one(waiting):
+            assert time.monotonic() < until, "잠금을 기다리지 않음"
+            time.sleep(0.005)
+        w.sql(TWO_REPS)
+        before = everything(w)
+        other.commit()
+        with pytest.raises(ApiError) as e:
+            done.result(timeout=20)
+    assert e.value.error == "NOT_CALL_REPRESENTATIVE" and everything(w) == before
+
+
+def test_what_the_passenger_saw_must_still_be_true(w):  # noqa: F811
+    seen = w.one("select state_version from calls where call_id = 'C-1042'")
+    refused(w, "STATE_VERSION_CONFLICT", state_version=seen + 1)
+    refused(w, "STATE_VERSION_CONFLICT", trip_id="T-old")
+    refused(w, "CANCEL_FEE_CHANGED", confirmed_fee_krw=2000)
+    assert leave(w, state_version=seen)["call_status"] == "CANCELED"
+
+
+def test_confirmed_trip_must_be_named(w):  # noqa: F811
+    trip = to_confirmed(w)
+    refused(w, "CALL_ALREADY_CONFIRMED")
+    refused(w, "CALL_ALREADY_CONFIRMED", trip_id="T-old")
+    refused(w, "CANCEL_FEE_CHANGED", trip_id=trip, confirmed_fee_krw=1)
+    assert leave(w, trip_id=trip)["call_status"] == "CANCELED"
+
+
+def test_same_key_keeps_the_first_result(w):  # noqa: F811
+    same = uuid.uuid4()
+    first = leave(w, key=same)
+    before = everything(w)
+    assert leave(w, key=same) == first and everything(w) == before
+    refused(w, "IDEMPOTENCY_KEY_REUSED", key=same, request_hash="other")
+
+
+@pytest.mark.parametrize("step", ["대기", "기사 요청 전", "기사 요청 중", "확정"])
+def test_scheduled_call_is_left_to_the_reservation(w, step):  # noqa: F811
+    """시간 예약은 상태나 번호가 맞지 않아도 먼저 시간 예약 취소로 안내한다. 권한이 없으면 예약인지도 알리지 않는다."""
+    register(w) if step == "대기" else hold_alone(w)
+    book_benefits(w, "P1", "P2")
+    w.sql("update calls set mode = 'SOLO', scheduled_at = %s where call_id = 'C-1042'", w.at("13:15:00"))
+    trip = confirm_by_hand(w) if step == "확정" else None
+    if step == "기사 요청 중":
+        assert ask(w, 0)["outcome"] == "APPLIED" and w.count("driver_requests", "closed_at is null") == 1
+    for asked in ({}, {"trip_id": "T-old", "state_version": 99}, {"trip_id": trip, "confirmed_fee_krw": 2000}):
+        refused(w, "RESERVATION_CANCELLATION_REQUIRED", **asked)
+    refused(w, "NOT_CALL_REPRESENTATIVE", who="P1")
+    refused(w, "CALL_NOT_FOUND", who="P3")
+    assert returned(w) == {"P1": 0, "P2": 0}
+
+
+@pytest.mark.parametrize("taxi_type, fee", [("DELUXE", 2000), ("MEDIUM", 0)])
+def test_fee_follows_the_policy_of_the_call(w, taxi_type, fee):  # noqa: F811
+    hold_alone(w)
+    w.sql("update calls set mode = 'SOLO' where call_id = 'C-1042'")
+    w.sql("update call_conditions set taxi_type = %s where call_id = 'C-1042'", taxi_type)
+    trip = confirm_by_hand(w)
+    if fee:  # 요금 정책을 읽을 수 없다. 금액을 지어내지도 취소하지도 않는다
+        refused(w, "CANCEL_FEE_UNAVAILABLE", trip_id=trip)
+        w.sql("update fare_policies set fare_rule = %s where policy_id = 'FARE-12'", Jsonb(RULE))
+        refused(w, "CANCEL_FEE_CHANGED", trip_id=trip)
+    assert leave(w, trip_id=trip, confirmed_fee_krw=fee)["fee_krw"] == fee
+
+
+def test_fee_is_not_guessed_without_the_taxi_type(w):  # noqa: F811
+    """0원으로도 2,000원으로도 보지 않는다."""
+    hold_alone(w)
+    w.sql("update calls set mode = 'SOLO' where call_id = 'C-1042'")
+    trip = confirm_by_hand(w)
+    w.sql("delete from call_conditions where call_id = 'C-1042'")
+    refused(w, "CANCEL_FEE_UNAVAILABLE", trip_id=trip)
+
+
+@pytest.mark.parametrize("step", ["대기", "제안", "기사 요청", "확정"])
+def test_only_the_canceled_party_gets_its_benefits_back(w, step):  # noqa: F811
+    {"대기": register, "제안": to_proposed, "기사 요청": to_requested, "확정": to_confirmed}[step](w)
+    trip = {"trip_id": w.one("select trip_id from trips")} if step == "확정" else {}
+    book_benefits(w, "P1", "P2", "P3")
+    same = uuid.uuid4()
+    first = leave(w, key=same, **trip)
+    assert first["call_status"] == "CANCELED" and returned(w) == {"P1": 2, "P2": 2, "P3": 0}
+    assert leave(w, key=same, **trip) == first and returned(w) == {"P1": 2, "P2": 2, "P3": 0}
+
+
+def test_failed_return_undoes_the_cancellation(w, monkeypatch):  # noqa: F811
+    register(w)
+    book_benefits(w, "P1", "P2")
+
+    def seen():
+        return everything(w), w.sql("select t::text from benefit_entries t order by 1")
+    before, release_benefits = seen(), repo.release_benefits
+
+    async def fail_second(conn, participant_id):
+        if participant_id == "P2":
+            raise RuntimeError("반환 실패")
+        await release_benefits(conn, participant_id)
+    with monkeypatch.context() as m:
+        m.setattr(repo, "release_benefits", fail_second)
+        with pytest.raises(RuntimeError, match="반환 실패"):
+            leave(w)
+    assert seen() == before
+    assert leave(w)["call_status"] == "CANCELED" and returned(w) == {"P1": 2, "P2": 2}
+
+
+def confirm_by_hand(w):  # noqa: F811
+    """단독 호출이 확정된 모습. 확정 과정이 아니라 취소 수수료만 본다."""
+    pid = w.one("select proposal_id from proposals")
+    trip = w.add("trips", shift_id="S-V1", final_proposal_id=pid, plate_shown="서울 1")
+    w.add("trip_parties", trip_id=trip, accepted_proposal_id=pid, call_id="C-1042", pin_ref="r", current_rep_id="P2")
+    w.sql("update proposals set status = 'CONFIRMED'")
+    w.sql("update reservations set status = 'RESERVED'")
+    w.sql("delete from dispatch_member_holds")
+    w.sql("update shifts set duty_status = 'ASSIGNED'")
+    w.sql("update calls set status = 'CONFIRMED', active_proposal_id = null where call_id = 'C-1042'")
+    return trip
+
+
+# --- 확정 뒤 출발 전
+
+def test_one_party_leaves_and_the_other_keeps_the_car(w):  # noqa: F811
+    trip = to_confirmed(w)
+    leave(w, trip_id=trip, detail="비밀")
+    assert w.statuses() == {"C-1042": "CANCELED", "C-1043": "CONFIRMED"}
+    assert w.sql("select status, ended_at, cancel_reason from trips") == [("ASSIGNED", None, None)]
+    assert w.sql("select call_id, left_at is not null from trip_parties order by call_id") == [("C-1042", True), ("C-1043", False)]
+    assert w.sql("select status from reservations") == [("RESERVED",)] and w.sql("select duty_status from shifts") == [("ASSIGNED",)]
+    told = w.events("group.party_canceled")
+    assert [(e[1], e[2]) for e in told] == [("CALL", "C-1043"), ("SHIFT", "S-V1")]
+    assert all(e[4] == {"trip_id": trip, "trip_status": "ASSIGNED", "remaining_passenger_count": 1} for e in told)
+    assert w.events("dispatch.canceled") == w.events("trip.canceled") == [] and "비밀" not in str(w.events())
+
+
+def test_last_party_ends_the_trip_once(w):  # noqa: F811
+    trip = to_confirmed(w)
+    leave(w, trip_id=trip)
+    leave(w, "P3", "C-1043", trip_id=trip)
+    assert w.sql("select status, cancel_reason, ended_at is not null from trips") == [("CANCELED", "ALL_PARTIES_CANCELED", True)]
+    assert w.sql("select status from reservations") == [("RELEASED",)] and w.sql("select duty_status from shifts") == [("ONLINE",)]
+    assert w.sql("select event_type from trip_events order by event_no") == [("ASSIGNED",), ("PARTY_CANCELED",), ("PARTY_CANCELED",), ("CANCELED",)]
+    assert [(e[1], e[2], e[4]["reason"]) for e in w.events("dispatch.canceled")] == [
+        ("CALL", "C-1043", "ALL_PARTIES_CANCELED"), ("SHIFT", "S-V1", "ALL_PARTIES_CANCELED")]
+    (_, scope, scope_id, version, data), = w.events("trip.canceled")
+    ended_at = w.one("select ended_at from trips")
+    assert (scope, scope_id, version) == ("TRIP", trip, None)
+    assert data == {"trip_id": trip, "status": "CANCELED", "ended_at": utc_z(ended_at), "reason": "ALL_PARTIES_CANCELED"} and w.events("trip.ended") == []
+    assert w.statuses() == dict.fromkeys(CONFIRMED, "CANCELED")
+    found = asyncio.run(_groups(w))
+    assert found == {"open": [], "kept": []}
+
+
+async def _groups(w):  # noqa: F811
+    async with proposals.db.connection() as conn:
+        return await search.waiting_groups(conn)
+
+
+@pytest.mark.parametrize("change", ["update drivers set status = 'SUSPENDED' where driver_id = 'D-V1'",
+                                    "update vehicles set status = 'SUSPENDED' where vehicle_id = 'V1'"], ids=["기사", "차량"])
+def test_suspended_driver_does_not_go_back_online(w, change):  # noqa: F811
+    trip = to_confirmed(w)
+    w.sql(change)
+    leave(w, trip_id=trip)
+    leave(w, "P3", "C-1043", trip_id=trip)
+    assert w.sql("select duty_status, offline_at is not null from shifts") == [("OFFLINE", True)] and w.count("trips", "status = 'CANCELED'") == 1
+
+
+@pytest.mark.parametrize("change", ["update drivers set status = 'SUSPENDED' where driver_id = 'D-V1'",
+                                    "update vehicles set status = 'SUSPENDED' where vehicle_id = 'V1'"], ids=["기사", "차량"])
+def test_suspension_in_progress_is_waited_for(w, change):  # noqa: F811
+    """마지막 취소와 정지가 겹쳤다. 정지가 저장되기를 기다렸다가 그 결과로 정한다."""
+    trip = to_confirmed(w)
+    leave(w, trip_id=trip)
+    waiting = "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
+    with ThreadPoolExecutor(1) as pool:
+        with psycopg.connect(w.dsn) as other:  # 빠져나오면서 커밋한다
+            other.execute(change)
+            last = pool.submit(leave, w, "P3", "C-1043", trip_id=trip)
+            until = time.monotonic() + 10
+            while not w.one(waiting):
+                assert time.monotonic() < until and not last.done(), "정지를 기다리지 않음"
+                time.sleep(0.005)
+        assert last.result(20)["call_status"] == "CANCELED"
+    assert w.sql("select duty_status, offline_at is not null from shifts") == [("OFFLINE", True)] and len(w.events("trip.canceled")) == 1
+
+
+def test_both_parties_cancel_at_once(w):  # noqa: F811
+    trip = to_confirmed(w)
+    done = race(w, leave(w, trip_id=trip, step=True), leave(w, "P3", "C-1043", trip_id=trip, step=True))
+    assert [d["call_status"] for d in done] == ["CANCELED"] * 2
+    assert w.sql("select status, version from trips") == [("CANCELED", 2)] and len(w.events("dispatch.canceled")) == 2
+
+
+@pytest.mark.parametrize("is_cancel_first", [True, False], ids=["취소 먼저", "수락 먼저"])
+def test_cancel_and_accept_at_once(w, is_cancel_first):  # noqa: F811
+    """확정을 모르고 보낸 취소는 새 운행을 취소하지 않는다."""
+    to_requested(w)
+    steps = [leave(w, step=True), answer(w, "V1", step=True)]
+    first, second = race(w, *(steps if is_cancel_first else steps[::-1]))
+    if is_cancel_first:
+        assert first["call_status"] == "CANCELED" and second["error"] == "PROPOSAL_CLOSED" and w.count("trips") == 0
+        assert_nothing_held(w)
+    else:
+        assert first["outcome"] == "APPLIED" and second.error == "CALL_ALREADY_CONFIRMED" and w.statuses() == CONFIRMED
+
+
+@pytest.mark.parametrize("is_cancel_first", [True, False], ids=["취소 먼저", "혜택 변경 먼저"])
+def test_cancel_and_benefit_change_at_once_return_everything(w, monkeypatch, is_cancel_first):  # noqa: F811
+    """둘 다 호출 줄을 기다린다. 어느 쪽이 먼저여도 취소한 사람에게 잡힌 혜택이 남지 않는다."""
+    book_benefits(w, "P2")
+    monkeypatch.setattr(payment_calls, "db", proposals.db)
+
+    def change():
+        body = CallBenefitsIn(coupon_id=None, point_amount=100)
+        return asyncio.run(payment_calls.change_benefits(w.member("P2"), "C-1042", body, uuid.uuid4(), "benefit"))
+    steps = [lambda: leave(w), change]
+    waiting = "select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
+    with ThreadPoolExecutor(2) as pool:
+        with psycopg.connect(w.dsn) as gate:
+            gate.execute("select 1 from calls where call_id = 'C-1042' for update")
+            jobs = []
+            for step in steps if is_cancel_first else steps[::-1]:
+                jobs.append(pool.submit(step))
+                until = time.monotonic() + 10
+                while w.one(waiting) < len(jobs):
+                    assert time.monotonic() < until, "잠금을 기다리지 않음"
+                    time.sleep(0.005)
+        canceled, changed = jobs if is_cancel_first else jobs[::-1]
+        assert canceled.result(timeout=20)["call_status"] == "CANCELED"
+        if is_cancel_first:
+            with pytest.raises(ApiError) as e:
+                changed.result(timeout=20)
+            assert e.value.error == "BENEFIT_NOT_APPLICABLE"
+        else:
+            assert changed.result(timeout=20)["point_amount"] == 100
+    assert w.one("select sum(amount) from benefit_entries where participant_id = 'P2'") == 0
+    assert w.count("benefit_entries", "action = 'RESERVE'") == w.count("benefit_entries", "action = 'RELEASE'") == (2 if is_cancel_first else 3)
+
+
+def test_driver_screen_follows_the_trip_from_confirmation_to_the_last_cancellation(w):  # noqa: F811
+    trip = to_confirmed(w)
+
+    def seen():
+        return run(w, lambda c: driver_trip._read(c, "D-V1", trip))
+    told, = [e[4] for e in w.events("dispatch.assigned") if e[1] == "SHIFT"]
+    first = seen()
+    assert (first["status"], first["passenger_count"], first["party_count"], first["boarding_deadline_at"]) == ("ASSIGNED", 3, 2, None)
+    same = ("stop_id", "sequence", "kind", "name", "lat", "lng")
+    assert [(*(s[k] for k in same), s["arrive_at"]) for s in first["stops"]] == [(*(s[k] for k in same), s["eta"]) for s in told["stops"]]
+
+    leave(w, trip_id=trip)
+    left = seen()
+    assert (left["status"], left["passenger_count"], left["party_count"]) == ("ASSIGNED", 1, 1)
+    assert [s["stop_id"] for s in left["stops"]] == [first["stops"][0]["stop_id"], first["stops"][-1]["stop_id"]]
+    assert left["state_version"] == first["state_version"] + 1 and "C-1042" not in str(left)
+
+    leave(w, "P3", "C-1043", trip_id=trip)
+    last = seen()
+    assert (last["status"], last["cancel_reason"], last["passenger_count"], last["stops"], last["pickup"]) == ("CANCELED", "ALL_PARTIES_CANCELED", 0, [], None)
+    assert last["canceled_at"] == utc_z(w.one("select ended_at from trips")) and last["entrance_name"] is last["pickup_at"] is last["estimated_income_krw"] is None
+
+
+def test_crash_while_leaving_changes_nothing(w, monkeypatch):  # noqa: F811
+    trip = to_confirmed(w)
+    before = everything(w)
+
+    async def crash(*args):
+        raise RuntimeError
+    with monkeypatch.context() as patch:
+        patch.setattr(cancel.repo, "emit", crash)
+        with pytest.raises(RuntimeError):
+            leave(w, trip_id=trip)
+    assert everything(w) == before and leave(w, trip_id=trip)["call_status"] == "CANCELED"
+
+
+# --- API와 탑승·미탑승
+
+@pytest.fixture
+def server(api, monkeypatch):
+    from core.db import db
+    monkeypatch.setattr(cancel, "db", db)
+    return api
+
+
+def post(api, x, call, status=200, error=None, token=None, headers=None, **body):
+    return api("POST", f"/customer/calls/{call.id}/cancellations", token or call.people[0].token, status, error, headers=headers or key(),
+               json={"reason": "CHANGE_OF_PLAN", "confirmed_fee_krw": 0, "trip_id": x.id, **body})
+
+
+def approved(api, x):
+    """심사를 통과한 기사로 바꾼다. 승인된 기사만 운행이 끝난 뒤 다시 영업 중이 된다."""
+    api.sql("update drivers set approval_status = 'APPROVED' where driver_id = (select driver_id from shifts where shift_id = %s)", x.driver.shift)
+    return x
+
+
+def ended(api, x):
+    return api.sql("select t.status, t.cancel_reason, r.status, s.duty_status from trips t join reservations r on r.proposal_id = t.final_proposal_id"
+                   " join shifts s using (shift_id) where trip_id = %s", x.id)[0]
+
+
+def book_points(api, x):
+    """운행에 탄 모두가 호출할 때 300포인트씩 잡아 둔 모습."""
+    for call in x.calls:
+        for p in call.people:
+            api.sql("insert into benefit_entries (member_id, participant_id, kind, action, amount, request_key)"
+                    " select member_id, participant_id, 'POINT', 'RESERVE', -300, participant_id || ':POINT:RESERVE'"
+                    " from party_members where participant_id = %s", p.participant)
+
+
+def points_returned(api, x):
+    """호출마다 {돌려준 사람 수}."""
+    return [api.sql("select count(*) from benefit_entries where action = 'RELEASE' and participant_id = any(%s)", [p.participant for p in c.people])[0][0]
+            for c in x.calls]
+
+
+def test_route_checks_the_request(server):
+    x = make_trip(server, [2], [3])
+    call = x.calls[0]
+    server("POST", f"/customer/calls/{call.id}/cancellations", None, 401, "UNAUTHORIZED", json={})
+    for wrong in ({"reason": "NO"}, {"confirmed_fee_krw": None}, {"confirmed_fee_krw": -1}, {"confirmed_fee_krw": "0"}, {"detail": 1}):
+        post(server, x, call, 400, "INVALID_REQUEST", **wrong)
+    post(server, x, call, 404, "CALL_NOT_FOUND", token=x.calls[1].people[0].token)
+    same = key()
+    first = post(server, x, call, headers=same)
+    assert (first["call_status"], first["fee_krw"], first["restricted_until"]) == ("CANCELED", 0, None)
+    assert post(server, x, call, headers=same) == first
+    post(server, x, call, 409, "IDEMPOTENCY_KEY_REUSED", headers=same, reason="ETC")
+    assert ended(server, x) == ("ASSIGNED", None, "RESERVED", "ASSIGNED")
+
+
+def test_departed_trip_cannot_be_canceled(server):
+    x = make_trip(server, [2], [3])
+    arrive(server, x)
+    for call in x.calls:
+        board(server, x, call)
+    post(server, x, x.calls[0], 409, "CALL_NOT_CANCELABLE")  # 이미 탔다
+    start(server, x)
+    post(server, x, x.calls[0], 409, "TRIP_ALREADY_STARTED")
+
+
+@pytest.mark.parametrize("is_boarded", [True, False], ids=["이미 탐", "아직 안 탐"])
+def test_cancel_and_departure_at_once(server, is_boarded):
+    """출발한 운행에서는 아무도 빠지지 않는다. 타지 않은 일행이 있으면 취소가 끝난 뒤에만 출발한다."""
+    x = make_trip(server, [2], [3])
+    arrive(server, x)
+    a, b = x.calls
+    for call in x.calls if is_boarded else [b]:
+        board(server, x, call)
+    (left, why), (went, answer_) = together(
+        server, (f"/customer/calls/{a.id}/cancellations", a.people[0].token, {"reason": "CHANGE_OF_PLAN", "confirmed_fee_krw": 0, "trip_id": x.id}),
+        (f"/driver/trips/{x.id}/start", x.driver.token, {"state_version": version(server, x)}))
+    if is_boarded:
+        assert (left, went) == (409, 200) and why["error"] in ("CALL_NOT_CANCELABLE", "TRIP_ALREADY_STARTED")
+    else:
+        assert (left, went) == (200, 409) and answer_["error"] in ("BOARDING_NOT_COMPLETED", "STATE_VERSION_CONFLICT")
+        start(server, x)
+    assert server.sql("select t.status, y.left_at is null, coalesce(y.left_at < t.started_at, true) from trips t join trip_parties y using (trip_id)"
+                      " where y.call_id = %s", a.id) == [("IN_PROGRESS", is_boarded, True)]
+    kinds = [kind for kind, in server.sql("select event_type from trip_events where trip_id = %s", x.id)]
+    assert (kinds.count("STARTED"), kinds.count("PARTY_CANCELED")) == (1, int(not is_boarded))
+
+
+def test_everyone_absent_ends_the_trip_once(server):
+    x = approved(server, make_trip(server, [2, 2], [3]))
+    book_points(server, x)
+    arrive(server, x)
+    a, b = x.calls
+    absent(server, x, a, a.people)
+    assert points_returned(server, x) == [0, 0]  # 아직 끝나지 않은 운행이다
+    absent(server, x, b, b.people)
+    assert points_returned(server, x) == [2, 1]
+    assert ended(server, x) == ("CANCELED", "ALL_NO_SHOW", "RELEASED", "ONLINE")
+    assert server.sql("select ended_at is not null from trips where trip_id = %s", x.id) == [(True,)]
+    assert server.sql("select left_at from trip_parties where trip_id = %s", x.id) == [(None,)] * 2
+    assert [e[0] for e in events(server, a.id, b.id, x.driver.shift)].count("dispatch.canceled") == 3
+    assert [e[0] for e in events(server, x.id)] == ["trip.canceled"]  # trip.ended는 정산할 운행에만 남긴다
+    server("POST", f"/driver/calls/{b.id}/no-show", x.driver.token, 409, "PASSENGER_ALREADY_PROCESSED",
+           json={"trip_id": x.id, "participant_ids": [p.participant for p in b.people], "is_contact_attempted": True})
+    server("POST", f"/driver/calls/{b.id}/no-show", make_shift(server).token, 403, "NOT_ASSIGNED_DRIVER",
+           json={"trip_id": x.id, "participant_ids": [p.participant for p in b.people], "is_contact_attempted": True})
+
+
+@pytest.mark.parametrize("is_absent", [True, False], ids=["전원 미탑승", "전원 취소"])
+def test_starting_an_ended_trip_changes_nothing(server, is_absent):
+    """모두 타지 않아 끝난 운행만 예전처럼 탑승한 승객이 없다고 답한다."""
+    x = make_trip(server, [2])
+    call = x.calls[0]
+    arrive(server, x)
+    if is_absent:
+        absent(server, x, call, call.people)
+    else:
+        post(server, x, call)
+    before = snapshot(server, x)
+    for _ in range(2):
+        start(server, x, 409, "NO_PASSENGER_BOARDED" if is_absent else "STATE_VERSION_CONFLICT")
+    start(server, x, 409, "STATE_VERSION_CONFLICT", state_version=version(server, x) - 1)
+    start(server, x, 403, "NOT_ASSIGNED_DRIVER", token=make_shift(server).token)
+    assert snapshot(server, x) == before
+
+
+def test_no_show_locks_every_call_and_the_driver_before_it_writes(server, monkeypatch):
+    """근무를 바꾼 뒤에 상대 호출이나 기사를 잠그면 다른 처리와 순서가 뒤집힌다."""
+    from boarding import passengers
+    x = make_trip(server, [2], [3])
+    arrive(server, x)
+    process, taken = passengers._process, []
+
+    async def check(*args):
+        taken.extend(server.sql("select call_id from calls where call_id = any(%s) for update skip locked", [c.id for c in x.calls]))
+        taken.extend(server.sql("select driver_id from drivers where driver_id = (select driver_id from shifts where shift_id = %s)"
+                                " for update skip locked", x.driver.shift))
+        return await process(*args)
+    monkeypatch.setattr(passengers, "_process", check)
+    absent(server, x, x.calls[1], x.calls[1].people)
+    assert taken == []
+
+
+def test_no_show_answer_has_the_latest_state(server):
+    x = make_trip(server, [2])
+    arrive(server, x)
+    call = x.calls[0]
+    server.sql("update trips set boarding_deadline_at = now() - interval '1 second' where trip_id = %s", x.id)
+    data = server("POST", f"/driver/calls/{call.id}/no-show", x.driver.token,
+                  json={"trip_id": x.id, "participant_ids": [call.people[0].participant], "is_contact_attempted": True})
+    assert [(data["call_status"], data["state_version"])] == server.sql("select status, state_version from calls where call_id = %s", call.id)
+
+
+@pytest.mark.parametrize("is_absent_first", [True, False], ids=["미탑승 먼저", "취소 먼저"])
+def test_one_absent_and_one_canceled_ends_the_trip(server, is_absent_first):
+    x = approved(server, make_trip(server, [2], [3]))
+    book_points(server, x)
+    arrive(server, x)
+    gone, left = x.calls
+    if is_absent_first:
+        absent(server, x, gone, gone.people)
+        assert ended(server, x)[0] == "ASSIGNED"  # 아직 확인하지 않은 일행이 있다
+        post(server, x, left)
+    else:
+        post(server, x, left)
+        absent(server, x, gone, gone.people)
+    assert ended(server, x) == ("CANCELED", "ALL_NO_SHOW", "RELEASED", "ONLINE") and points_returned(server, x) == [1, 1]
+    assert dict(server.sql("select call_id, status from calls where call_id = any(%s)", [gone.id, left.id])) == {gone.id: "NO_SHOW", left.id: "CANCELED"}
+    assert server.sql("select count(*) from trip_events where trip_id = %s and event_type = 'CANCELED'", x.id) == [(1,)]
+
+
+def test_boarded_party_keeps_the_trip(server):
+    x = make_trip(server, [2], [3], [4])
+    book_points(server, x)
+    arrive(server, x)
+    a, b, c = x.calls
+    board(server, x, a)
+    absent(server, x, b, b.people)
+    post(server, x, c)
+    assert ended(server, x) == ("ASSIGNED", None, "OCCUPIED", "ASSIGNED")
+    assert points_returned(server, x) == [0, 0, 1]  # 운행이 이어지면 미탑승한 사람의 혜택은 정산이 돌려준다
+    start(server, x)
+
+
+def test_canceled_party_loses_the_pin_and_contact(server):
+    x = make_trip(server, [2], [3])
+    call = x.calls[0]
+    post(server, x, call)
+    server("GET", f"/driver/calls/{call.id}/messages", x.driver.token, 403, "NOT_ASSIGNED_DRIVER")
+    server("GET", f"/driver/calls/{x.calls[1].id}/messages", x.driver.token)

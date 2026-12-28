@@ -7,6 +7,7 @@ import logging
 import re
 from collections.abc import Collection
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -30,6 +31,14 @@ DISTRICT = re.compile(r"(?!.*(?:입구|출구)$)[가-힣]+(?:시|군|구)")
 TOWN = re.compile(r"(?![가나다라마바사아자차카타파하]동|.*(?:아파트|빌라|빌딩|타운|타워|맨션|오피스텔|단지|상가|관리))[가-힣]+(?:읍|면|동)|[가-힣]+동?\d가")
 VILLAGE = re.compile(r"[가-힣]+\d*리")
 LOT = re.compile(r"산?\d+(?:-\d+)?(?:번지)?,?")
+
+
+class Canceled(NamedTuple):
+    """승객이 취소한 호출. 함께 풀려나는 상대 호출에는 사유와 상세 내용을 남기지 않는다."""
+    call_id: str
+    reason: str
+    detail: str | None
+    at: datetime
 
 
 class DispatchLost(RuntimeError):
@@ -427,9 +436,15 @@ async def emit(conn: AsyncConnection, type: str, scope: str, scope_id: str, data
     await add_event(conn, type, scope, scope_id, data, version, ":".join(map(str, (type, *key, scope, scope_id))))
 
 
-async def note_call(conn: AsyncConnection, call_id: str, before: str, after: str, reason: str | None, actor: str, at: datetime) -> None:
-    await conn.execute("insert into call_events (call_id, before_status, after_status, reason, actor, occurred_at) values (%s, %s, %s, %s, %s, %s)",
-                       (call_id, before, after, reason, actor, at))
+async def bump(conn: AsyncConnection, call_id: str) -> None:
+    """알릴 이벤트가 없어도 앱이 본 상태가 옛것이 되게 한다."""
+    await conn.execute("update calls set state_version = state_version + 1 where call_id = %s", (call_id,))
+
+
+async def note_call(conn: AsyncConnection, call_id: str, before: str, after: str, reason: str | None, actor: str, at: datetime,
+                    detail: str | None = None) -> None:
+    await conn.execute("insert into call_events (call_id, before_status, after_status, reason, detail, actor, occurred_at) values (%s, %s, %s, %s, %s, %s, %s)",
+                       (call_id, before, after, reason, detail, actor, at))
 
 
 async def note(conn: AsyncConnection, p: dict, kind: str, actor: str, at: datetime, reason: str | None = None) -> None:
@@ -453,21 +468,25 @@ async def tell_request_closed(conn: AsyncConnection, p: dict, attempt: dict, rea
                p["proposal_id"], p["version"], attempt["attempt_no"])
 
 
-async def end_call(conn: AsyncConnection, call: dict, now: datetime, reason: str, actor: str) -> str:
-    """제안이나 운행에서 풀려난 호출의 다음 상태. 접수 시각과 마감, 동의한 상한은 건드리지 않는다."""
-    status = "UNMATCHED" if call["wait_limit_at"] and now >= call["wait_limit_at"] else "REQUESTED"
+async def end_call(conn: AsyncConnection, call: dict, now: datetime, reason: str | None = None, actor: str = "SYSTEM", canceled: Canceled | None = None) -> str:
+    """제안이나 운행에서 풀려난 호출의 다음 상태. canceled가 이 호출이면 취소로 끝낸다. 접수 시각과 마감, 동의한 상한은 건드리지 않는다."""
+    detail = None
+    if canceled and canceled.call_id == call["call_id"]:
+        status, now, reason, detail, actor = "CANCELED", canceled.at, canceled.reason, canceled.detail, "CUSTOMER"
+    else:
+        status = "UNMATCHED" if call["wait_limit_at"] and now >= call["wait_limit_at"] else "REQUESTED"
     if await change(conn, "update calls set status = %s, active_proposal_id = null, dispatch_job_id = null, dispatch_generation = dispatch_generation + 1"
                           " where call_id = %s and status = %s and active_proposal_id is not distinct from %s",
                     status, call["call_id"], call["status"], call["active_proposal_id"]) != 1:
         raise DispatchLost(call["call_id"])
-    await note_call(conn, call["call_id"], call["status"], status, reason, actor, now)
+    await note_call(conn, call["call_id"], call["status"], status, reason, actor, now, detail)
     call |= {"status": status, "active_proposal_id": None, "dispatch_job_id": None}
     if status != "REQUESTED":  # 다시 찾는 호출은 잡아 둔 쿠폰과 포인트를 그대로 쓴다
-        await _return_benefits(conn, call["party_id"])
+        await return_benefits(conn, call["party_id"])
     return status
 
 
-async def _return_benefits(conn: AsyncConnection, party_id: str) -> None:
+async def return_benefits(conn: AsyncConnection, party_id: str) -> None:
     """끝난 호출의 일행이 잡아 둔 쿠폰과 포인트를 돌려준다. 잡은 뒤에 일행에서 빠진 사람도 있어 초대 상태를 가리지 않는다."""
     for person in await rows(conn, "select participant_id from party_members where party_id = %s order by participant_id", party_id):
         await release_benefits(conn, person["participant_id"])
@@ -478,7 +497,7 @@ async def tell_unmatched(conn: AsyncConnection, call: dict) -> None:
                {"call_id": call["call_id"], "call_status": "UNMATCHED", "wait_limit_at": utc_z(call["wait_limit_at"])}, call["call_id"])
 
 
-async def release(conn: AsyncConnection, p: dict, reason: str, now: datetime, detail: str | None = None, actor: str = "SYSTEM") -> dict[str, str]:
+async def release(conn: AsyncConnection, p: dict, reason: str, now: datetime, detail: str | None = None, canceled: Canceled | None = None) -> dict[str, str]:
     """이 제안이 잡은 칸·사람·호출만 푼다. {풀려난 호출: 다음 상태}를 준다. 제안의 상태는 보지 않으며, 다시 불러도 아무것도 바꾸지 않는다."""
     if attempt := open_attempt_of(p):
         await close_attempt(conn, p, attempt, reason, now)
@@ -487,7 +506,7 @@ async def release(conn: AsyncConnection, p: dict, reason: str, now: datetime, de
     freed = {}
     for call_id, call in p["calls"].items():
         if call["active_proposal_id"] == p["proposal_id"]:
-            freed[call_id] = await end_call(conn, call, now, detail or reason, actor)
+            freed[call_id] = await end_call(conn, call, now, detail or reason, canceled=canceled)
             if freed[call_id] == "UNMATCHED":
                 await tell_unmatched(conn, call)
     if freed and released != 1:
@@ -498,7 +517,8 @@ async def release(conn: AsyncConnection, p: dict, reason: str, now: datetime, de
     return freed
 
 
-async def close_proposal(conn: AsyncConnection, p: dict, reason: str, now: datetime, detail: str | None = None) -> bool:
+async def close_proposal(conn: AsyncConnection, p: dict, reason: str, now: datetime, detail: str | None = None,
+                         canceled: Canceled | None = None) -> bool:
     """배차가 맡은 제안(is_ours)을 닫고 푼다. 이미 끝난 제안이면 아무것도 바꾸지 않고 False다."""
     if await change(conn, "update proposals set status = 'CLOSED', close_reason = %s where proposal_id = %s and version = %s and status = any(%s)",
                     reason, p["proposal_id"], p["version"], list(ACTIVE)) != 1:
@@ -506,10 +526,10 @@ async def close_proposal(conn: AsyncConnection, p: dict, reason: str, now: datet
     p |= {"status": "CLOSED", "close_reason": reason}
     if detail == "HANDOFF_LOST":
         log.error("배차 제안 %s의 인계 기록과 기사 요청이 맞지 않아 닫음", p["proposal_id"])
-    await note(conn, p, "CLOSED", "SYSTEM", now, detail or reason)
-    for call_id, status in (await release(conn, p, reason, now, detail)).items():
+    await note(conn, p, "CLOSED", "CUSTOMER" if canceled else "SYSTEM", now, detail or reason)
+    for call_id, status in (await release(conn, p, reason, now, detail, canceled)).items():
         wait_limit_at = p["calls"][call_id]["wait_limit_at"]
-        await emit(conn, "dispatch.failed", "CALL", call_id,
+        await emit(conn, "group.closed" if canceled else "dispatch.failed", "CALL", call_id,
                    {"proposal_id": p["proposal_id"], "close_reason": reason, "call_status": status,
                     "wait_limit_at": wait_limit_at and utc_z(wait_limit_at)}, p["proposal_id"], p["version"])
     return True

@@ -154,6 +154,15 @@ def _party_quote(party: Party, taxi_type: str, at: datetime, solo: int, pay: int
             "shares": [{"participant_id": i, "estimate_krw": won} for i, won in zip(weights, shares)]}
 
 
+def has_cancel_fee(mode: str, taxi_type: str | None, *, is_reserved: bool, is_assigned: bool, is_by_customer: bool) -> bool | None:
+    """수수료가 붙는 취소인지. 택시 종류를 몰라 정할 수 없으면 None이다."""
+    if not (is_assigned and is_by_customer and mode == "SOLO"):
+        return False
+    if is_reserved:
+        return True
+    return None if taxi_type is None else taxi_type == "DELUXE"
+
+
 def cancel_fee(rule: FareRule, mode: str, taxi_type: str, *, is_reserved: bool, is_assigned: bool, is_by_customer: bool) -> int:
-    is_charged = is_assigned and is_by_customer and mode == "SOLO" and (is_reserved or taxi_type == "DELUXE")
+    is_charged = has_cancel_fee(mode, taxi_type, is_reserved=is_reserved, is_assigned=is_assigned, is_by_customer=is_by_customer)
     return rule.cancel_fee_krw if is_charged else 0

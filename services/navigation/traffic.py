@@ -111,7 +111,8 @@ def _read_speed(value) -> float | None:
 
 def make_traffic(graph: Graph, matches: Matches,
                  links: Mapping[str, LinkSpeed]) -> Traffic | None:
-    seconds = [edge.seconds for edge in graph.edges]
+    edges = graph.edges
+    seconds = edges.seconds.tolist()
     pieces = {}
     slowness: dict[int, float] = {}
     top_speed, observed_at = 0.0, None
@@ -140,24 +141,27 @@ def make_traffic(graph: Graph, matches: Matches,
     if observed_at is None:
         return None
     around = _slowness_around(graph, slowness)
-    for edge in graph.edges:
-        if edge.id not in slowness:
-            points = edge.points
-            a, b = points[(len(points) - 1) // 2], points[len(points) // 2]
-            seconds[edge.id] *= around(cell_of(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)))
-        if seconds[edge.id]:
-            top_speed = max(top_speed, edge.meters / seconds[edge.id])
+    for i, meters in enumerate(edges.meters):
+        if i not in slowness:
+            first, size = edges.first_points[i], edges.first_points[i + 1] - edges.first_points[i]
+            a, b = first + (size - 1) // 2, first + size // 2
+            seconds[i] *= around(cell_of(((edges.lats[a] + edges.lats[b]) / 2,
+                                          (edges.lngs[a] + edges.lngs[b]) / 2)))
+        if seconds[i]:
+            top_speed = max(top_speed, meters / seconds[i])
     return Traffic(uuid4().hex, graph.version, tuple(seconds), MappingProxyType(pieces),
                    top_speed, observed_at)
 
 
 def with_congestion(graph: Graph, base: Traffic | None, road_name: str,
                     kmh: float) -> Traffic:
-    jammed = {edge.id: edge.meters * 3.6 / kmh for edge in graph.edges
-              if road_name and edge.name == road_name}
+    edges = graph.edges
+    name_id = edges.names.index(road_name) if road_name and road_name in edges.names else None
+    jammed = {i: edges.meters[i] * 3.6 / kmh for i, name in enumerate(edges.name_ids)
+              if name == name_id}
     if not jammed:
         raise ValueError("그 이름의 도로가 없음")
-    base = base or Traffic("", graph.version, tuple(edge.seconds for edge in graph.edges),
+    base = base or Traffic("", graph.version, tuple(edges.seconds),
                            MappingProxyType({}), graph.top_speed, _now())
     seconds = list(base.seconds)
     for edge_id, value in jammed.items():
@@ -184,17 +188,16 @@ def _slowness_around(graph: Graph, slowness: Mapping[int, float]):
     return around
 
 
-def read_matches(graph: Graph, osm_path: str) -> Matches:
-    folder = Path(osm_path).parent
+def read_matches(graph: Graph, map_path: str) -> Matches:
+    folder = Path(map_path).parent
     info = json.loads((folder / "traffic_links.json").read_text(encoding="utf-8"))
     data = (folder / "traffic_links.csv").read_bytes()
     if info["graph_version"] != graph.version:
         raise ValueError("graph_version이 다름")
     if info["links_sha256"] != hashlib.sha256(data).hexdigest():
         raise ValueError("links_sha256이 다름")
-    with open(osm_path, "rb") as file:
-        if info["osm_sha256"] != hashlib.file_digest(file, "sha256").hexdigest():
-            raise ValueError("osm_sha256이 다름")
+    if info["osm_sha256"] != graph.osm_sha256:
+        raise ValueError("osm_sha256이 다름")
     rows = csv.reader(io.StringIO(data.decode("utf-8")))
     if next(rows, None) != ["edge_id", "link_id", "begin", "finish"]:
         raise ValueError("칸 이름이 다름")
@@ -211,7 +214,7 @@ def read_matches(graph: Graph, osm_path: str) -> Matches:
     return {edge_id: tuple(found) for edge_id, found in matches.items()}
 
 
-def start(graph: Graph, osm_path: str) -> None:
+def start(graph: Graph, map_path: str) -> None:
     global _task
     if os.environ.get("NAV_TRAFFIC") != "1":
         return
@@ -219,7 +222,7 @@ def start(graph: Graph, osm_path: str) -> None:
     if not key:
         log.warning("ITS_API_KEY가 없어 고정 속도로 길을 찾음")
         return
-    _task = asyncio.create_task(_run(graph, osm_path, key))
+    _task = asyncio.create_task(_run(graph, map_path, key))
 
 
 async def stop() -> None:
@@ -232,10 +235,10 @@ async def stop() -> None:
 
 
 # shortcut: 서버마다 ITS를 따로 부른다, 서버가 여러 대면 한 곳에서 받아 나눠 쓴다
-async def _run(graph: Graph, osm_path: str, key: str) -> None:
+async def _run(graph: Graph, map_path: str, key: str) -> None:
     global _current
     try:
-        matches = await asyncio.to_thread(read_matches, graph, osm_path)
+        matches = await asyncio.to_thread(read_matches, graph, map_path)
     except Exception as error:
         log.warning("교통 짝짓기 파일을 쓸 수 없어 고정 속도로 길을 찾음: %s",
                     error if type(error) is ValueError else type(error).__name__)

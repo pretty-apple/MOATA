@@ -97,11 +97,17 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
 
 지도 데이터: © OpenStreetMap contributors
 
-`api`는 켜질 때 이 파일을 한 번 읽는다(약 11초). 파일을 새로 받았으면 `api`를 다시 켠다.
+이어서 `api`가 바로 읽는 지도 파일 `osrm/roads.graph`(약 54MiB)로 바꾼다. `api`는 켜질 때 이 파일만 읽는다(1초 이내, 지도 메모리 약 66MiB).
+
+```bash
+docker compose run --rm --build --no-deps -v "$PWD/osrm:/out" api python -m tools.pack_graph /map/roads.osm /out/roads.graph
+```
+
+`roads.osm`을 새로 받았거나 `services/navigation/graph.py`, `roads.py`를 고쳤으면 다시 바꾸고 `api`를 다시 켠다.
 
 ```bash
 NAV_DEMO=1 docker compose up -d --build --force-recreate api                    # 기사 앱의 길 안내 시연까지 켜기
-docker compose run --rm --build api pytest -q tests/test_nav_engine.py tests/test_navigation.py tests/test_nav_check.py
+docker compose run --rm --build api pytest -q tests/test_nav_engine.py tests/test_navigation.py tests/test_nav_check.py tests/test_roads.py
 docker compose run --rm -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_check 200   # OSRM과 비교. 아래 "OSRM"을 먼저 켠다
 ```
 

@@ -213,3 +213,18 @@ def test_pieces_never_overlap_or_vanish(build):  # noqa: F811
         for _, begin, finish in parts:
             assert done <= begin < finish <= 1
             done = finish
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_two_roads_alike_leave_the_link_out(build, order):  # noqa: F811
+    nodes = {"a": (0, 5), "b": (400, 5), "c": (0, -5), "d": (400, -5), "e": (800, 5)}
+    main = {"highway": "primary", "oneway": "yes"}
+    roads = {1: ("ab", main), 2: ("cd", main)}
+    graph = build(nodes, {i: roads[i] for i in order} | {3: ("be", main)})
+    found = match_roads(graph, [link("one", (0, 0), (800, 0))]).pieces
+    assert pieces(graph, found, 1) == pieces(graph, found, 2) == []
+    assert pieces(graph, found, 3) == [("one", 0, 1)]
+    named = {1: ("ab", {**main, "name": "큰길"}), 2: roads[2]}
+    graph = build(nodes, {i: named[i] for i in order})
+    found = match_roads(graph, [link("one", (0, 0), (400, 0), name="큰길")]).pieces
+    assert pieces(graph, found, 1) == [("one", 0, 1)] and pieces(graph, found, 2) == []

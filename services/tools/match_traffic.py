@@ -284,17 +284,26 @@ def _overlap(begin: float, finish: float, begin2: float, finish2: float) -> floa
 def _one_road_per_link(chosen: dict[int, list[Run]]) -> dict[int, list[Run]]:
     claims = sorted((run.cost, edge_id, i) for edge_id, runs in chosen.items()
                     for i, run in enumerate(runs))
-    taken: dict[int, list[tuple[float, float]]] = defaultdict(list)
-    kept: dict[int, list[Run]] = defaultdict(list)
+    taken: dict[int, list[tuple[int, Run]]] = defaultdict(list)
+    unclear: set[tuple[int, Run]] = set()
     for _, edge_id, i in claims:
         run = chosen[edge_id][i]
-        begin, finish = run.link_begin, run.link_finish
-        if any(_overlap(begin, finish, *other)
-               > min(finish - begin, other[1] - other[0]) / 2 for other in taken[run.link]):
-            continue
-        taken[run.link].append((begin, finish))
-        kept[edge_id].append(run)
+        blocked = [other for other in taken[run.link] if _same_place(run, other[1])]
+        if not blocked:
+            taken[run.link].append((edge_id, run))
+        unclear.update(other for other in blocked
+                       if run.cost - other[1].cost < CLEAR_GAP_METERS)
+    kept: dict[int, list[Run]] = defaultdict(list)
+    for owners in taken.values():
+        for edge_id, run in owners:
+            if (edge_id, run) not in unclear:
+                kept[edge_id].append(run)
     return {i: sorted(runs, key=lambda r: r.begin) for i, runs in kept.items()}
+
+
+def _same_place(a: Run, b: Run) -> bool:
+    shorter = min(a.link_finish - a.link_begin, b.link_finish - b.link_begin)
+    return _overlap(a.link_begin, a.link_finish, b.link_begin, b.link_finish) > shorter / 2
 
 
 def _sha256(path: str | Path) -> str:

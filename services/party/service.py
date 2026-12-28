@@ -1,4 +1,4 @@
-"""신청 전 중형 일행의 초대·응답(P05).
+"""신청 전 중형 일행의 초대·응답(P05)과 일행 경로 계획(P06).
 
 이미 있는 일행을 받아 메모리에서만 다룬다. 일행 만들기, 내보내기, 나가기, 초대 상세, 요금, DB 저장은 없다.
 actor_id는 서버가 로그인 토큰으로 확인한 사람이다. 요청 본문에서 받은 값을 넣지 않는다.
@@ -16,8 +16,9 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from core.http import ApiError, utc_z
+from party import routes
 
-MAX_PEOPLE = 3
+MAX_PEOPLE, MAX_LIMIT_MINUTES = 3, 120
 MEDIUM = "MEDIUM"
 DRAFT = "DRAFT"  # 신청 전. 다른 값이면 모두 신청한 뒤로 본다
 PENDING, ACCEPTED, DECLINED = "PENDING", "ACCEPTED", "DECLINED"
@@ -46,6 +47,7 @@ class Acceptance:
 class Member:
     member_id: str
     dropoff: Dropoff | None = None
+    detour_limit_seconds: int | None = None
     is_pool_agreed: bool = False
     is_mixed_agreed: bool = False
 
@@ -56,6 +58,16 @@ class Invitation:
     invitee_id: str
     expires_at: datetime
     status: str = PENDING
+
+
+@dataclass(frozen=True)
+class RoutePlan:
+    route_plan_id: str
+    version: int
+    group_version: int
+    detour_limit_minutes: int
+    order: tuple[str, ...]
+    recommended: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -71,6 +83,8 @@ class Party:
     is_external_pool: bool = False
     is_mixed: bool = False
     invitations: tuple[Invitation, ...] = ()
+    plan: RoutePlan | None = None
+    plan_version: int = 0  # 마지막으로 쓴 계획 버전. 계획을 새로 만들어도 1로 돌아가지 않는다
     is_confirmed: bool = False
     rechecks: tuple[str, ...] = RECHECKS
 
@@ -131,6 +145,10 @@ def _invitation_not_found() -> ApiError:
     return ApiError(404, "INVITATION_NOT_FOUND", "초대를 찾을 수 없습니다.")
 
 
+def _plan_not_found() -> ApiError:
+    return ApiError(404, "ROUTE_PLAN_NOT_FOUND", "경로가 바뀌었거나 없습니다. 경로를 다시 만들어 주세요.")
+
+
 def _version_conflict() -> ApiError:
     return ApiError(409, "VERSION_CONFLICT", "내용이 바뀌었습니다. 최신 내용을 확인해 주세요.")
 
@@ -141,6 +159,24 @@ def _already_member() -> ApiError:
 
 def _full() -> ApiError:
     return ApiError(409, "GROUP_FULL", "일행 정원이 찼습니다.")
+
+
+ROUTE_ERRORS = {
+    routes.COST_MISSING: (503, "ROUTE_COST_UNAVAILABLE", "지금은 경로 시간을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요."),
+    routes.COST_INVALID: (503, "ROUTE_COST_UNAVAILABLE", "지금은 경로 시간을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요."),
+    routes.ORDER_INVALID: (400, "INVALID_REQUEST", "유효하지 않은 요청입니다."),
+    routes.DETOUR_LIMIT: (409, "ROUTE_NOT_FEASIBLE", "우회 한도를 지킬 수 없는 순서입니다."),
+    routes.NOT_FEASIBLE: (409, "ROUTE_NOT_FEASIBLE", "우회 한도를 지키는 경로가 없습니다."),
+    routes.NOT_EDITABLE: (409, "ROUTE_NOT_EDITABLE", "순서를 바꿀 수 없는 경로입니다."),
+    routes.RIDERS_INVALID: (409, "ROUTE_NOT_FEASIBLE", "이 일행으로는 경로를 만들 수 없습니다."),
+}
+
+
+def _route(calculate: Callable[..., routes.Route], *args: Any) -> routes.Route:
+    try:
+        return calculate(*args)
+    except routes.RouteError as error:
+        raise ApiError(*ROUTE_ERRORS[error.code]) from error
 
 
 def _is_text(value: Any) -> bool:
@@ -192,7 +228,7 @@ def _check_party(party: Party) -> None:
         and _is_count(party.capacity, 1, MAX_PEOPLE) and len(ids) <= party.capacity and _is_count(party.version, 1)
         and all(m.dropoff is None or _is_dropoff(m.dropoff) for m in party.members)
         and all(m.dropoff is None or _is_consistent_stop(party, m.dropoff) for m in party.members)
-        and all(_is_invitation(i, ids) for i in party.invitations))
+        and all(_is_invitation(i, ids) for i in party.invitations) and party.plan is None)
     if not is_valid:
         raise ValueError("올바르지 않은 일행이다")
 
@@ -244,17 +280,28 @@ def _join(party: Party, invitation: Invitation, acceptance: Acceptance) -> Party
         raise _full()
     _require_personal_consents(party, acceptance)
     _require_consistent_stop(party, acceptance.dropoff)
-    member = Member(invitation.invitee_id, acceptance.dropoff, acceptance.is_pool_agreed, acceptance.is_mixed_agreed)
+    member = Member(invitation.invitee_id, acceptance.dropoff, None, acceptance.is_pool_agreed, acceptance.is_mixed_agreed)
     return replace(_answered(party, invitation, ACCEPTED), members=(*party.members, member), version=party.version + 1,
-                   is_confirmed=False, rechecks=RECHECKS)
+                   plan=None, is_confirmed=False, rechecks=RECHECKS)
 
 
 def _answered(party: Party, invitation: Invitation, status: str) -> Party:
     return replace(party, invitations=tuple(replace(i, status=status) if i == invitation else i for i in party.invitations))
 
 
+def _riders(party: Party) -> list[routes.Rider]:
+    if any(m.dropoff is None for m in party.members):
+        raise ApiError(409, "DROPOFF_REQUIRED", "일행 모두 하차지를 정해야 합니다.")
+    return [routes.Rider(m.member_id, party.group_id, m.dropoff.stop_id, m.detour_limit_seconds) for m in party.members]
+
+
+def _refs(plan: RoutePlan) -> dict[str, str]:
+    """정차 ID는 장소를 알아낼 수 있는 값이라 앱에는 이 계획 안에서만 쓰는 이름을 준다. 순서를 바꿔도 이름은 그대로다."""
+    return {stop_id: f"S{i}" for i, stop_id in enumerate(sorted(plan.order), 1)}
+
+
 class PartyService:
-    def __init__(self, parties: Iterable[Party], *, invite_ttl: timedelta, checks: Checks | None = None,
+    def __init__(self, parties: Iterable[Party], *, invite_ttl: timedelta, checks: Checks | None = None, costs: routes.Costs | None = None,
                  now: Callable[[], datetime] = _utc_now) -> None:
         parties = tuple(parties)
         for party in parties:
@@ -270,6 +317,7 @@ class PartyService:
         self._receipt_lock = Lock()  # 같은 키를 두 일행에 동시에 써도 하나만 저장한다. 늘 일행 잠금 다음에 잡는다
         self._invite_ttl, self._now = invite_ttl, now
         self._checks: Checks = checks or DenyAll()
+        self._costs = routes.freeze_costs(costs or {})
 
     def snapshot(self, group_id: str) -> Party:
         """서버 안에서만 쓴다. 모두의 하차지가 들어 있어 앱에 그대로 보내지 않는다."""
@@ -358,6 +406,75 @@ class PartyService:
         return self._run(attempt, lambda p: any(i.invitation_id == invitation_id for i in p.invitations), _invitation_not_found, work,
                          verify if details else None)
 
+    def create_route_plan(self, actor_id: str, group_id: str, taxi_type: str, detour_limit_minutes: int, key: str) -> dict:
+        """추천 순서로 새 계획을 만든다. 앞의 계획은 ID도 버전도 더는 쓸 수 없다."""
+        if not _is_count(detour_limit_minutes, 0, MAX_LIMIT_MINUTES):
+            raise _invalid()
+        if taxi_type != MEDIUM:
+            raise ApiError(409, "NOT_MEDIUM", "중형 택시 일행만 할 수 있습니다.")
+        verified_version: int | None = None
+
+        def work(party: Party) -> tuple[Party, dict]:
+            _require_representative(party, actor_id)
+            _require_open(party)
+            if verified_version not in (None, party.version):  # 확인하는 사이 들어온 사람은 확인하지 않았다
+                raise _version_conflict()
+            if len(party.members) > party.capacity:
+                raise _full()
+            for member in party.members:
+                _require_personal_consents(party, member)
+            route = _route(routes.recommend, party.origin_id, _riders(party), self._costs, detour_limit_minutes * 60)
+            plan = RoutePlan(str(uuid4()), party.plan_version + 1, party.version, detour_limit_minutes, route.order, route.order)
+            planned = replace(party, plan=plan, plan_version=plan.version, is_confirmed=False, rechecks=())
+            return planned, self._plan_view(planned, plan, actor_id)
+
+        def verify(party: Party) -> None:
+            nonlocal verified_version
+            self._require_everyone_verified(party)
+            verified_version = party.version
+
+        attempt = _attempt(actor_id, key, "CREATE_PLAN", group_id, taxi_type, detour_limit_minutes)
+        return self._run(attempt, lambda p: p.group_id == group_id, _group_not_found, work, verify)
+
+    def read_route_plan(self, actor_id: str, route_plan_id: str) -> dict:
+        party = self.snapshot(self._find(lambda p: p.plan is not None and p.plan.route_plan_id == route_plan_id, _plan_not_found))
+        return self._plan_view(party, self._current_plan(party, route_plan_id, actor_id), actor_id)
+
+    def edit_stops(self, actor_id: str, route_plan_id: str, version: int, stop_order: list[str], key: str) -> dict:
+        """전체 순서를 바꾼다. 추천으로 되돌릴 때는 recommended_order를 그대로 보낸다. 지금과 같은 순서면 아무것도 바꾸지 않는다.
+
+        계획을 만든 뒤 동의를 거둔 사람이 있을 수 있어 만들 때처럼 모두 다시 확인한다.
+        """
+        if not _is_count(version, 1) or not isinstance(stop_order, list):
+            raise _invalid()
+        asked = tuple(stop_order)  # 확인하는 사이 밖에서 리스트를 고쳐도 검사, 해시, 저장이 모두 같은 순서를 쓴다
+        if not all(_is_text(ref) for ref in asked):
+            raise _invalid()
+
+        def work(party: Party) -> tuple[Party, dict]:
+            plan = self._current_plan(party, route_plan_id, actor_id)
+            _require_representative(party, actor_id)
+            _require_open(party)
+            for member in party.members:
+                _require_personal_consents(party, member)
+            if party.is_external_pool:  # 다른 일행의 하차 순서까지 바뀐다
+                raise ApiError(*ROUTE_ERRORS[routes.NOT_EDITABLE])
+            if plan.version != version:
+                raise _version_conflict()
+            stop_ids = {ref: stop_id for stop_id, ref in _refs(plan).items()}
+            order = [stop_ids.get(ref, "") for ref in asked]
+            route = _route(routes.reorder, party.origin_id, _riders(party), self._costs, plan.detour_limit_minutes * 60, order)
+            if route.order == plan.order:
+                return party, self._plan_view(party, plan, actor_id)
+            plan = replace(plan, version=plan.version + 1, order=route.order)
+            edited = replace(party, plan=plan, plan_version=plan.version, is_confirmed=False)
+            return edited, self._plan_view(edited, plan, actor_id)
+
+        attempt = _attempt(actor_id, key, "EDIT_STOPS", route_plan_id, version, asked)
+        # 확인하는 사이 일행이나 계획이 바뀌면 잠근 뒤의 work가 계획 ID와 버전으로 막는다
+        return self._run(attempt, lambda p: p.plan is not None and p.plan.route_plan_id == route_plan_id, _plan_not_found, work,
+                         self._require_everyone_verified)
+
     def _run(self, attempt: Attempt, holds: Callable[[Party], bool], missing: Callable[[], ApiError], work: Work,
              verify: Callable[[Party], None] | None = None) -> dict:
         """work가 오류를 내면 일행도 키도 그대로다. verify는 오래 걸릴 수 있어 잠금 밖에서 부르고, 그 뒤 잠근 채 처음부터 다시 검사한다."""
@@ -399,3 +516,29 @@ class PartyService:
             raise ApiError(403, "PHONE_NOT_VERIFIED", "휴대폰 인증이 필요합니다.")
         if self._checks.has_required_consents(member_id) is not True:
             raise ApiError(403, "REQUIRED_CONSENT_MISSING", "필수 약관 동의가 필요합니다.")
+
+    def _require_everyone_verified(self, party: Party) -> None:
+        for member in party.members:
+            self._require_verified(member.member_id)
+
+    def _current_plan(self, party: Party, route_plan_id: str, actor_id: str) -> RoutePlan:
+        plan = party.plan
+        if not plan or plan.route_plan_id != route_plan_id or plan.group_version != party.version or not _member(party, actor_id):
+            raise _plan_not_found()
+        return plan
+
+    def _plan_view(self, party: Party, plan: RoutePlan, actor_id: str) -> dict:
+        """볼 때마다 한도와 비용을 다시 확인한다. 다른 사람의 장소와 개인 시간은 넣지 않는다."""
+        route = _route(routes.evaluate, party.origin_id, _riders(party), self._costs, plan.detour_limit_minutes * 60, plan.order)
+        me, refs = _member(party, actor_id), _refs(plan)
+        mine = next(t for t in route.times if t.member_id == actor_id)
+        return {"route_plan_id": plan.route_plan_id, "version": plan.version, "group_id": party.group_id, "taxi_type": party.taxi_type,
+                "detour_limit_minutes": plan.detour_limit_minutes, "total_seconds": route.total_seconds,
+                "is_recommended": plan.order == plan.recommended,
+                "is_editable": (actor_id == party.representative_id and party.status == DRAFT and not party.is_external_pool
+                                and len(plan.order) > 1),
+                "recommended_order": [refs[stop_id] for stop_id in plan.recommended],
+                "stops": [{"stop_ref": refs[s.stop_id], "sequence": s.sequence, "arrival_seconds": s.arrival_seconds,
+                           "is_mine": s.stop_id == mine.stop_id, "name": me.dropoff.name if s.stop_id == mine.stop_id else None}
+                          for s in route.stops],
+                "my_time": {"arrival_seconds": mine.arrival_seconds, "direct_seconds": mine.direct_seconds, "detour_seconds": mine.detour_seconds}}

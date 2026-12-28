@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  NOT_READY, acceptBlockers, acceptBody, createGroupSession, createPartyApi, createResponseSession, failureKind,
-  readinessFor, type GroupState, type Readiness, type Request, type ResponseState,
+  NOT_READY, acceptBlockers, acceptBody, canChangePlan, createGroupSession, createPartyApi, createPlanSession, createResponseSession, failureKind,
+  moveStop, readinessFor, type GroupState, type PlanState, type Readiness, type Request, type ResponseState, type Viewer,
 } from './api.ts';
 
 type Sent = { method: string; path: string; body: any; key?: string };
@@ -11,6 +11,14 @@ type Sent = { method: string; path: string; body: any; key?: string };
 const fail = (status: number, code: string) => Object.assign(new Error(`안내 ${code}`), { status, code });
 const network = () => fail(0, 'NETWORK');
 
+// 12/28 명세 초안의 응답. 'p2+p3'은 같은 곳에서 내리는 두 사람이다
+const rawPlan = (version: number, order = ['p1', 'p2'], changes = {}) => ({
+  route_plan_id: 'r1', route_version: version, is_recommended: order[0] === 'p1', duration_seconds: 390,
+  stops: order.map((ids, i) => ({
+    sequence: i + 1, participant_ids: ids.split('+'), name: ids === 'p1' ? '가역' : '남의 집', arrive_at: `2026-12-28T03:0${i}:00Z`, detour_seconds: i * 90,
+  })),
+  ...changes,
+});
 const rawGroup = (count = 1, changes = {}) => ({
   group_id: 'g1', confirmed_count: count,
   members: Array.from({ length: count }, (_, i) => ({
@@ -20,6 +28,8 @@ const rawGroup = (count = 1, changes = {}) => ({
   ...changes,
 });
 const rawInvitation = { invitation_id: 'i1', invite_status: 'PENDING', expires_at: '2026-12-28T03:10:00Z' };
+
+const EDITOR: Viewer = { isRepresentative: true, isGroupOnly: true, isBeforeRequest: true };
 
 function server(...answers: (unknown | Promise<unknown>)[]) {
   const sent: Sent[] = [];
@@ -44,6 +54,14 @@ const newKeys = () => {
   return () => `k${++n}`;
 };
 
+function planScreen(...answers: unknown[]) {
+  const { api, sent } = server(...answers);
+  const seen: PlanState[] = [];
+  const session = createPlanSession(api, 'g1', newKeys(), (state) => seen.push(state), 'p1');
+  session.enter();
+  return { api, sent, session, state: () => seen.at(-1)! };
+}
+
 function responseScreen(...answers: unknown[]) {
   const { api, sent } = server(...answers);
   const seen: ResponseState[] = [];
@@ -58,24 +76,44 @@ const READY: Readiness = {
 };
 
 test('명세 초안의 주소와 본문으로 보낸다', async () => {
-  const { api, sent } = server(rawInvitation, rawGroup(1), { invite_status: 'DECLINED' });
+  const { api, sent } = server(rawInvitation, rawGroup(1), { invite_status: 'DECLINED' }, rawPlan(1), rawPlan(1), rawPlan(2), rawPlan(3));
   assert.deepEqual(await api.invite('g/1', 'a'), { invitationId: 'i1', expiresAt: '2026-12-28T03:10:00Z' });
   assert.deepEqual(await api.members('g1'), {
     groupId: 'g1', confirmedCount: 1, members: [{ participantId: 'p1', name: '회원1', status: 'ACCEPTED' }],
   });
   assert.equal(await api.respond('i1', { decision: 'DECLINED' }, 'b'), 'DECLINED');
+  await api.createPlan('g1', 5, 'c');
+  assert.deepEqual(await api.readPlan('r1', 'p1'), {
+    routePlanId: 'r1', version: 1, groupId: null, durationSeconds: 390, isRecommended: true, hasAllParticipants: true,
+    stops: [
+      { ref: 'p1', sequence: 1, participantIds: ['p1'], isMine: true, name: '가역', arriveAt: '2026-12-28T03:00:00Z', detourSeconds: 0 },
+      { ref: 'p2', sequence: 2, participantIds: ['p2'], isMine: false, name: null, arriveAt: '2026-12-28T03:01:00Z', detourSeconds: 90 },
+    ],
+  });
+  await api.editStops('r1', 1, ['p2', 'p1'], 'd');
+  await api.resetStops('r1', 2, 'e');
   assert.deepEqual(sent, [
     { method: 'POST', path: '/customer/groups/g%2F1/invitations', body: { channel: 'LINK', phone: null }, key: 'a' },
     { method: 'GET', path: '/customer/groups/g1/members', body: undefined, key: undefined },
     { method: 'POST', path: '/customer/invitations/i1/responses', body: { decision: 'DECLINED' }, key: 'b' },
+    { method: 'POST', path: '/customer/route-plans', body: { group_id: 'g1', taxi_type: 'MEDIUM', detour_limit_minutes: 5 }, key: 'c' },
+    { method: 'GET', path: '/customer/route-plans/r1', body: undefined, key: undefined },
+    { method: 'PATCH', path: '/customer/route-plans/r1/stops', body: { route_version: 1, participant_ids: ['p2', 'p1'], is_reset: false }, key: 'd' },
+    { method: 'PATCH', path: '/customer/route-plans/r1/stops', body: { route_version: 2, is_reset: true }, key: 'e' },
   ]);
 });
 
-test('다른 사람의 하차지와 연락처는 화면에 넘기지 않는다', async () => {
+test('서버가 잘못 보내도 다른 사람의 장소는 화면에 넘기지 않는다', async () => {
+  const leaked = rawPlan(1);
+  Object.assign(leaked.stops[1], { address: '서울 비밀로 3' });
   const group = rawGroup(2);
   Object.assign(group.members[1], { address: '서울 비밀로 3', phone: '01000000000' });
-  const { api } = server(group);
-  assert.doesNotMatch(JSON.stringify(await api.members('g1')), /비밀로|남의 집|0100/);
+  const { api } = server(leaked, group, rawPlan(1));
+  const plan = await api.readPlan('r1', 'p1');
+  assert.deepEqual(plan.stops.map((stop) => stop.name), ['가역', null]);
+  assert.doesNotMatch(JSON.stringify([plan, await api.members('g1')]), /비밀로|남의 집|0100/);
+  const unknownMe = await api.readPlan('r1'); // 내가 누구인지 모르면 어느 곳도 내 하차지로 보지 않는다
+  assert.deepEqual(unknownMe.stops.map((stop) => [stop.isMine, stop.name]), [[false, null], [false, null]]);
 });
 
 test('확인되지 않은 것이 하나라도 있으면 수락할 수 없다', () => {
@@ -168,6 +206,19 @@ test('초대 번호를 바꾼 뒤 화면을 떠나도 늦은 답을 버리고, �
   await session.respond('i2', { decision: 'DECLINED' });
   session.enter();
   assert.equal(state!.result, 'DECLINED');
+});
+
+test('화면을 떠난 뒤의 오류는 보여 주지 않는다', async () => {
+  const { answer, release } = held<unknown>();
+  const { api } = server(answer);
+  let state: PlanState | undefined;
+  const session = createPlanSession(api, 'g1', newKeys(), (next) => (state = next));
+  const leave = session.enter();
+  const late = session.load('r1');
+  leave();
+  release(fail(500, 'UNKNOWN'));
+  await late;
+  assert.equal(state!.error, '');
 });
 
 function groupScreen(...answers: unknown[]) {
@@ -477,6 +528,726 @@ test('목록 조회가 실패한 직후 어느 순간에 다시 읽어도 성공
 test('확인한 값은 받은 초대에만 쓰고 다른 초대에는 쓰지 않는다', () => {
   assert.equal(readinessFor('i1', ' i1 ', READY), READY);
   for (const [given, target] of [['i1', 'i2'], ['i1', ''], ['', 'i2'], ['', '']]) assert.equal(readinessFor(given, target, READY), NOT_READY);
+});
+
+test('409면 최신 경로를 다시 읽고 이유를 보여 준다', async () => {
+  const { sent, session, state } = planScreen(rawPlan(1), fail(409, 'VERSION_CONFLICT'), rawPlan(4, ['p2', 'p1']), rawPlan(5));
+  await session.load('r1');
+  await session.edit(['p2', 'p1'], EDITOR);
+  assert.deepEqual([state().plan!.version, state().error, state().isSending], [4, '안내 VERSION_CONFLICT', false]);
+  await session.restore(EDITOR);
+  assert.deepEqual(sent.at(-1)!.body, { route_version: 4, is_reset: true });
+  assert.deepEqual(sent.filter((one) => one.method === 'PATCH').map((one) => one.key), ['k1', 'k2']);
+  assert.equal(state().error, '');
+});
+
+test('순서 바꾸기가 끊기면 같은 버전과 같은 키로 다시 보낸다', async () => {
+  const { sent, session, state } = planScreen(rawPlan(1), network(), rawPlan(2, ['p2', 'p1']));
+  await session.load('r1');
+  await session.edit(['p2', 'p1'], EDITOR);
+  assert.equal(state().plan!.version, 1);
+  await session.edit(['p2', 'p1'], EDITOR);
+  assert.deepEqual(sent[1], sent[2]);
+  assert.equal(state().plan!.version, 2);
+});
+
+test('복원해서 v3이 된 뒤에는 이전 키의 v2 영수증도, 늦은 v2 조회도 v3을 덮지 않는다', async () => {
+  const slow = held<unknown>();
+  const { api, sent, session, state } = planScreen(
+    rawPlan(1), network(), rawPlan(2, ['p2', 'p1']), slow.answer, rawPlan(3), rawPlan(2, ['p2', 'p1']), rawPlan(3));
+  await session.load('r1');
+  await session.edit(['p2', 'p1'], EDITOR); // 서버에는 v2로 저장됐지만 답을 받지 못했다
+  await session.load();
+  assert.equal(state().plan!.version, 2);
+  const late = session.load();
+  await session.restore(EDITOR);
+  assert.equal(state().plan!.version, 3);
+  slow.release(rawPlan(2, ['p2', 'p1']));
+  await late;
+  assert.equal(state().plan!.version, 3);
+
+  const first = sent.find((one) => one.method === 'PATCH')!;
+  const receipt = await api.editStops('r1', first.body.route_version, first.body.participant_ids, first.key!);
+  assert.equal(receipt.version, 2);
+  const before = sent.length;
+  const received = session.receive(receipt);
+  assert.deepEqual([state().plan!.version, state().plan!.isRecommended], [3, true]);
+  await received;
+  assert.deepEqual([state().plan!.version, state().error, state().isLoading], [3, '', false]);
+  assert.deepEqual(sent.slice(before).map((one) => [one.method, one.path]), [['GET', '/customer/route-plans/r1']]);
+});
+
+test('옛 영수증을 받으면 최신 경로를 한 번만 다시 읽고, 그 답이 더 낮아도 또 읽지 않는다', async () => {
+  for (const [latest, version] of [[rawPlan(5), 5], [rawPlan(2), 3], [network(), 3]] as const) {
+    const { sent, session, state } = planScreen(rawPlan(3), latest);
+    await session.load('r1');
+    await session.receive({ ...state().plan!, version: 2 });
+    assert.equal(state().plan!.version, version);
+    assert.equal(state().isLoading, false);
+    assert.equal(sent.length, 2);
+  }
+});
+
+test('끊긴 만들기를 같은 키로 다시 보내 옛 영수증이 오면 보던 경로를 두고 최신 경로를 다시 읽는다', async () => {
+  const { sent, session, state } = planScreen(network(), rawPlan(3), rawPlan(1), rawPlan(4));
+  await session.create(5);
+  await session.load('r1');
+  await session.create(5);
+  assert.deepEqual(sent.map((one) => [one.method, one.key]), [['POST', 'k1'], ['GET', undefined], ['POST', 'k1'], ['GET', undefined]]);
+  assert.deepEqual([state().plan!.version, state().error, state().isSending], [4, '', false]);
+});
+
+const secondPlan = (version: number) => rawPlan(version, undefined, { route_plan_id: 'r2' });
+
+test('새 경로를 만들기 전에 시작한 조회는 어떤 답이 와도 새 경로를 바꾸지 않는다', async () => {
+  for (const answer of [fail(404, 'ROUTE_PLAN_NOT_FOUND'), fail(403, 'X'), fail(401, 'X'), fail(500, 'X'), rawPlan(1), rawPlan(9)]) {
+    const slow = held<unknown>();
+    const { sent, session, state } = planScreen(rawPlan(1), slow.answer, secondPlan(2), secondPlan(2));
+    await session.load('r1');
+    const late = session.load();
+    await session.create(5);
+    assert.equal(state().isLoading, false);
+    slow.release(answer);
+    await late;
+    assert.deepEqual([state().plan!.routePlanId, state().plan!.version, state().error, state().isLoading], ['r2', 2, '', false]);
+    await session.load('r1');
+    assert.equal(sent.at(-1)!.path, '/customer/route-plans/r2');
+    assert.deepEqual([state().plan!.version, state().error], [2, '']);
+  }
+});
+
+test('첫 조회가 끝나기 전에 만든 경로도 옛 ID의 오류로 사라지지 않는다', async () => {
+  const slow = held<unknown>();
+  const { session, state } = planScreen(slow.answer, secondPlan(2));
+  const late = session.load('r1');
+  await session.create(5);
+  slow.release(fail(404, 'ROUTE_PLAN_NOT_FOUND'));
+  await late;
+  assert.deepEqual([state().plan!.routePlanId, state().error, state().isLoading], ['r2', '', false]);
+});
+
+test('저장하는 동안 시작한 조회도 저장이 끝나면 버린다', async () => {
+  for (const answer of [fail(404, 'ROUTE_PLAN_NOT_FOUND'), fail(500, 'X'), rawPlan(1)]) {
+    const saving = held<unknown>();
+    const slow = held<unknown>();
+    const { session, state } = planScreen(rawPlan(1), saving.answer, slow.answer);
+    await session.load('r1');
+    const created = session.create(5);
+    const late = session.load();
+    assert.equal(state().isLoading, true);
+    saving.release(secondPlan(2));
+    await created;
+    assert.equal(state().isLoading, false);
+    slow.release(answer);
+    await late;
+    assert.deepEqual([state().plan!.routePlanId, state().plan!.version, state().error, state().isLoading], ['r2', 2, '', false]);
+  }
+});
+
+test('조회하는 동안 다른 경로를 받았으면 옛 ID의 오류로 지우지 않는다', async () => {
+  for (const status of [401, 403, 404, 500]) {
+    const slow = held<unknown>();
+    const { session, state } = planScreen(rawPlan(1), slow.answer);
+    await session.load('r1');
+    const late = session.load();
+    await session.receive({ ...state().plan!, routePlanId: 'r2', version: 2 });
+    slow.release(fail(status, 'X'));
+    await late;
+    assert.deepEqual([state().plan!.routePlanId, state().error, state().isLoading], ['r2', '', false], String(status));
+  }
+});
+
+test('볼 수 없게 된 경로는 과거 답으로 되살리지 않고, 새로 읽어 성공하면 같은 버전도 보여 준다', async () => {
+  for (const status of [401, 403]) {
+    const slow = held<unknown>();
+    const { sent, session, state } = planScreen(rawPlan(3), slow.answer, fail(status, 'X'), rawPlan(3), fail(status, 'X'), rawPlan(3));
+    await session.load('r1');
+    const past = state().plan!;
+    const late = session.load();
+    await session.edit(['p2', 'p1'], EDITOR);
+    slow.release(rawPlan(3));
+    await late;
+    await session.receive(past);
+    assert.deepEqual([state().plan, state().error, state().isLoading, sent.length], [null, '안내 X', false, 3]);
+    await session.load();
+    assert.deepEqual([state().plan!.version, state().error], [3, '']);
+
+    await session.load(); // 조회에서 볼 수 없다고 해도 같다
+    await session.receive(past);
+    assert.equal(state().plan, null);
+    await session.load('r1');
+    assert.equal(state().plan!.version, 3);
+  }
+});
+
+type PlanSession = ReturnType<typeof planScreen>['session'];
+const writes: ((session: PlanSession) => Promise<void>)[] = [
+  (session) => session.create(5), (session) => session.edit(['p1', 'p2'], EDITOR), (session) => session.restore(EDITOR),
+];
+
+test('저장 전에 시작한 조회가 저장 중에 권한을 잃었다고 하면 바로 숨기고 늦은 저장 답은 버린다', async () => {
+  for (const status of [401, 403]) {
+    for (const write of writes) {
+      for (const answer of [rawPlan(4), fail(503, 'LATE'), fail(409, 'VERSION_CONFLICT')]) {
+        const slow = held<unknown>();
+        const saving = held<unknown>();
+        const before = rawPlan(3, ['p2', 'p1']);
+        const { sent, session, state } = planScreen(before, slow.answer, saving.answer, before, rawPlan(4));
+        await session.load('r1');
+        const reading = session.load();
+        const late = write(session);
+        slow.release(fail(status, 'X'));
+        await reading;
+        assert.deepEqual([state().plan, state().error, state().isLoading, state().isSending], [null, '안내 X', false, true]);
+        saving.release(answer);
+        await late;
+        assert.deepEqual([state().plan, state().error, state().isLoading, state().isSending], [null, '안내 X', false, false]);
+        assert.deepEqual([sent.length, state().canReload], [3, true]);
+
+        await session.load(); // 새 조회가 성공해야 다시 보이고, 같은 저장은 같은 키로 보낸다
+        assert.deepEqual([state().plan!.version, state().error], [3, '']);
+        await write(session);
+        assert.equal(state().plan!.version, 4);
+        assert.equal(sent[4].key, sent[2].key);
+      }
+    }
+  }
+});
+
+test('저장한 경로를 받지 못했으면 진행 중이던 조회가 나중에 권한을 잃었다고 해도 숨긴다', async () => {
+  const unsaved = [[fail(503, 'Y'), /안내 Y/], [rawPlan(4, undefined, { group_id: 'g2' }), /다른 일행/]] as const;
+  for (const status of [401, 403]) {
+    for (const write of writes) {
+      for (const isReadFirst of [true, false]) {
+        for (const [answer, message] of unsaved) {
+          const slow = held<unknown>();
+          const saving = held<unknown>();
+          const before = rawPlan(3, ['p2', 'p1']);
+          const { session, state } = planScreen(before, ...(isReadFirst ? [slow.answer, saving.answer] : [saving.answer, slow.answer]), before);
+          await session.load('r1');
+          const first = isReadFirst ? session.load() : null;
+          const writing = write(session);
+          const reading = first ?? session.load();
+          saving.release(answer);
+          await writing;
+          assert.deepEqual([state().plan!.version, state().isLoading, state().isSending], [3, true, false]);
+          assert.match(state().error, message);
+          slow.release(fail(status, 'X'));
+          await reading;
+          assert.deepEqual([state().plan, state().error, state().canReload, state().isLoading], [null, '안내 X', true, false]);
+          await session.load();
+          assert.deepEqual([state().plan!.version, state().error], [3, '']);
+        }
+      }
+    }
+  }
+});
+
+test('저장한 경로를 받은 뒤에는 저장 전에 시작한 조회의 권한 오류도 무시한다', async () => {
+  for (const status of [401, 403]) {
+    for (const write of writes) {
+      const slow = held<unknown>();
+      const { session, state } = planScreen(rawPlan(3, ['p2', 'p1']), slow.answer, rawPlan(4));
+      await session.load('r1');
+      const late = session.load();
+      await write(session);
+      assert.deepEqual([state().plan!.version, state().isLoading], [4, false]);
+      slow.release(fail(status, 'X'));
+      await late;
+      assert.deepEqual([state().plan!.version, state().error, state().isLoading, state().isSending], [4, '', false, false]);
+    }
+  }
+});
+
+test('409 뒤에는 새로 시작한 조회의 답만 따른다', async () => {
+  for (const status of [401, 403]) {
+    for (const write of writes) {
+      for (const [answer, version] of [[rawPlan(4), 4], [fail(status, 'X'), undefined]] as const) {
+        const slow = held<unknown>();
+        const latest = held<unknown>();
+        const { sent, session, state } = planScreen(rawPlan(3, ['p2', 'p1']), slow.answer, fail(409, 'VERSION_CONFLICT'), latest.answer);
+        await session.load('r1');
+        const late = session.load();
+        const writing = write(session);
+        await tick();
+        assert.equal(sent.length, 4);
+        slow.release(fail(status, 'OLD'));
+        await late;
+        assert.deepEqual([state().plan!.version, state().isLoading, state().isSending], [3, true, true]);
+        latest.release(answer);
+        await writing;
+        assert.deepEqual([state().plan?.version, state().error], [version, '안내 VERSION_CONFLICT']);
+        assert.deepEqual([state().isLoading, state().isSending], [false, false]);
+      }
+    }
+  }
+});
+
+test('저장이 끊긴 뒤 먼저 시작한 조회가 끝나도 저장 오류를 남긴다', async () => {
+  for (const answer of [rawPlan(1), fail(500, 'OLD')]) {
+    const slow = held<unknown>();
+    const { session, state } = planScreen(rawPlan(1), slow.answer, network());
+    await session.load('r1');
+    const late = session.load();
+    await session.edit(['p2', 'p1'], EDITOR);
+    slow.release(answer);
+    await late;
+    assert.deepEqual([state().plan!.version, state().error, state().isLoading], [1, '안내 NETWORK', false]);
+  }
+});
+
+test('저장하다 경로가 사라졌으면 그 경로의 늦은 권한 오류로 새 경로를 버리지 않는다', async () => {
+  for (const status of [401, 403]) {
+    const slow = held<unknown>();
+    const saving = held<unknown>();
+    const { session, state } = planScreen(rawPlan(1), slow.answer, fail(404, 'ROUTE_PLAN_NOT_FOUND'), saving.answer);
+    await session.load('r1');
+    const late = session.load();
+    await session.edit(['p2', 'p1'], EDITOR);
+    assert.deepEqual([state().plan, state().error, state().isLoading], [null, '안내 ROUTE_PLAN_NOT_FOUND', false]);
+    const creating = session.create(5);
+    slow.release(fail(status, 'X'));
+    await late;
+    saving.release(secondPlan(2));
+    await creating;
+    assert.deepEqual([state().plan!.routePlanId, state().error, state().isSending], ['r2', '', false]);
+  }
+});
+
+test('경로를 저장하는 동안 권한을 잃으면 늦은 답은 버리고 다시 읽지도 않는다', async () => {
+  for (const status of [401, 403]) {
+    for (const write of writes) {
+      for (const answer of [rawPlan(4), fail(409, 'VERSION_CONFLICT'), fail(403, 'LATE'), fail(404, 'LATE'), network()]) {
+        const saving = held<unknown>();
+        const before = rawPlan(3, ['p2', 'p1']);
+        const { sent, session, state } = planScreen(before, saving.answer, fail(status, 'X'), before, rawPlan(4));
+        await session.load('r1');
+        const late = write(session);
+        await session.load();
+        assert.deepEqual([state().plan, state().error, state().isSending], [null, '안내 X', true]);
+        saving.release(answer);
+        await late;
+        assert.deepEqual([state().plan, state().error, state().isLoading, state().isSending], [null, '안내 X', false, false]);
+        assert.deepEqual([sent.length, state().canReload], [3, true]);
+
+        await session.load(); // 새 조회가 성공하면 같은 버전도 보이고, 같은 저장은 같은 키로 보낸다
+        assert.deepEqual([state().plan!.version, state().error], [3, '']);
+        await write(session);
+        assert.equal(state().plan!.version, 4);
+        assert.equal(sent[4].key, sent[1].key);
+      }
+    }
+  }
+});
+
+test('경로 저장 답과 권한을 잃었다는 조회 답이 연달아 와도 저장 답을 버리고 다시 읽지 않는다', async () => {
+  for (const status of [401, 403]) {
+    for (const write of writes) {
+      for (const answer of [rawPlan(4), fail(409, 'VERSION_CONFLICT'), fail(403, 'LATE'), fail(404, 'LATE'), network()]) {
+        for (const isSavedFirst of [true, false]) {
+          const saving = held<unknown>();
+          const reading = held<unknown>();
+          const before = rawPlan(3, ['p2', 'p1']);
+          const { sent, session, state } = planScreen(before, saving.answer, reading.answer, before, rawPlan(4));
+          await session.load('r1');
+          const both = [write(session), session.load()];
+          if (isSavedFirst) saving.release(answer);
+          reading.release(fail(status, 'X')); // 두 답 사이에 await가 없다
+          if (!isSavedFirst) saving.release(answer);
+          await Promise.all(both);
+          assert.deepEqual([state().plan, state().error, state().isLoading, state().isSending], [null, '안내 X', false, false]);
+          assert.deepEqual([sent.length, state().canReload], [3, true]);
+
+          await session.load();
+          await write(session);
+          assert.equal(state().plan!.version, 4);
+          assert.equal(sent[4].key, sent[1].key);
+        }
+      }
+    }
+  }
+});
+
+test('경로 저장 답이 온 직후 어느 순간에 화면을 바꿔도 이미 쓴 경로만 남고, 버린 저장은 같은 키로 다시 보낸다', async () => {
+  for (const answer of [rawPlan(4), fail(409, 'VERSION_CONFLICT')]) {
+    const used = new Set<boolean>();
+    for (const moment of MOMENTS) {
+      const saving = held<unknown>();
+      const { sent, session, state } = planScreen(rawPlan(3), saving.answer, rawPlan(4), rawPlan(4));
+      await session.load('r1');
+      const late = session.create(5);
+      saving.release(answer);
+      await passMoments(moment);
+      const version = state().plan!.version;
+      const count = sent.length;
+      const isUsed = version === 4 || count === 3; // 409를 썼으면 최신 경로를 다시 읽기 시작했다
+      session.enter();
+      await late;
+      assert.deepEqual([state().plan!.version, sent.length, state().error], [version, count, ''], String(moment));
+      assert.deepEqual([state().isLoading, state().isSending], [false, false]);
+      await session.create(5);
+      const keys = sent.filter((one) => one.method === 'POST').map((one) => one.key);
+      assert.deepEqual(keys, ['k1', isUsed && !(answer instanceof Error) ? 'k2' : 'k1'], String(moment));
+      used.add(isUsed);
+    }
+    assert.equal(used.size, 2);
+  }
+});
+
+test('볼 수 없는 동안 만든 경로는 새 조회가 성공한 뒤에 보여 준다', async () => {
+  const { sent, session, state } = planScreen(rawPlan(1), fail(403, 'X'), secondPlan(2), network(), secondPlan(2));
+  await session.load('r1');
+  await session.load();
+  await session.create(5);
+  assert.deepEqual([state().plan, state().error, state().canReload, state().isSending], [null, '안내 NETWORK', true, false]);
+  await session.load();
+  assert.deepEqual([state().plan!.routePlanId, state().error], ['r2', '']);
+  assert.equal(sent.at(-1)!.path, '/customer/route-plans/r2');
+});
+
+test('만들 권한이 없다는 답이면 그사이 읽은 경로도 숨기고 다시 확인하게 한다', async () => {
+  for (const status of [401, 403]) {
+    const saving = held<unknown>();
+    const { session, state } = planScreen(saving.answer, rawPlan(1), rawPlan(1));
+    const creating = session.create(5);
+    await session.load('r1');
+    assert.equal(state().plan!.version, 1);
+    saving.release(fail(status, 'X'));
+    await creating;
+    assert.deepEqual([state().plan, state().error, state().canReload, state().isSending], [null, '안내 X', true, false]);
+    await session.load();
+    assert.equal(state().plan!.version, 1);
+  }
+});
+
+test('경로를 만드는 동안 앞의 경로가 사라진 것은 권한을 잃은 것이 아니므로 새 경로를 보여 준다', async () => {
+  const saving = held<unknown>();
+  const { session, state } = planScreen(rawPlan(1), saving.answer, fail(404, 'ROUTE_PLAN_NOT_FOUND'));
+  await session.load('r1');
+  const creating = session.create(5);
+  await session.load();
+  assert.deepEqual([state().plan, state().canReload], [null, false]);
+  saving.release(secondPlan(2));
+  await creating;
+  assert.deepEqual([state().plan!.routePlanId, state().error, state().canReload, state().isSending], ['r2', '', true, false]);
+});
+
+test('처음에 경로 ID 없이 만들었어도 권한을 잃은 뒤 다시 읽을 수 있고, 사라졌으면 읽을 것이 없다', async () => {
+  const { session, state } = planScreen(rawPlan(1), fail(403, 'X'), rawPlan(1), fail(404, 'ROUTE_PLAN_NOT_FOUND'));
+  assert.equal(state().canReload, false);
+  await session.create(5);
+  await session.load();
+  assert.deepEqual([state().plan, state().canReload], [null, true]);
+  await session.load();
+  assert.deepEqual([state().plan!.version, state().error], [1, '']);
+  await session.load();
+  assert.deepEqual([state().plan, state().canReload], [null, false]);
+});
+
+test('409 뒤 최신 경로를 읽는 동안에는 다시 보내지 않는다', async () => {
+  const latest = held<unknown>();
+  const { sent, session, state } = planScreen(rawPlan(1), fail(409, 'VERSION_CONFLICT'), latest.answer);
+  await session.load('r1');
+  const first = session.edit(['p2', 'p1'], EDITOR);
+  await new Promise((done) => setTimeout(done, 0));
+  assert.deepEqual([sent.length, state().isSending], [3, true]);
+  await session.restore(EDITOR);
+  assert.equal(sent.length, 3);
+  latest.release(rawPlan(2));
+  await first;
+  assert.deepEqual([state().plan!.version, state().error, state().isSending], [2, '안내 VERSION_CONFLICT', false]);
+});
+
+test('사라진 경로는 지우고, 늦게 온 같은 경로로 되살리지 않는다', async () => {
+  const { api, session, state } = planScreen(rawPlan(3), fail(404, 'ROUTE_PLAN_NOT_FOUND'), rawPlan(3), rawPlan(4, ['p1', 'p2'], { route_plan_id: 'r2' }));
+  await session.load('r1');
+  await session.edit(['p2', 'p1'], EDITOR);
+  assert.equal(state().plan, null);
+  session.receive(await api.readPlan('r1'));
+  assert.equal(state().plan, null);
+  await session.create(5);
+  assert.deepEqual([state().plan!.routePlanId, state().plan!.version], ['r2', 4]);
+});
+
+test('다른 일행의 경로는 보여 주지 않는다', async () => {
+  const { session, state } = planScreen(rawPlan(1, ['p1', 'p2'], { group_id: 'g2' }));
+  await session.load('r1');
+  assert.equal(state().plan, null);
+  assert.notEqual(state().error, '');
+});
+
+test('저장한 답에 다른 일행이 적혀 있으면 보던 경로를 두고 같은 키로 다시 보낸다', async () => {
+  for (const group_id of ['g2', '', null, 7]) {
+    for (const write of writes) {
+      const { sent, session, state } = planScreen(
+        rawPlan(3, ['p2', 'p1']), rawPlan(4, undefined, { group_id }), rawPlan(4, undefined, { group_id: 'g1' }), rawPlan(5));
+      await session.load('r1');
+      await write(session);
+      assert.deepEqual([state().plan!.version, state().seen, state().isSending, sent.length], [3, 3, false, 2], String(group_id));
+      assert.match(state().error, /다른 일행/);
+      await write(session);
+      assert.deepEqual([state().plan!.version, state().error], [4, '']);
+      assert.deepEqual(sent[1], sent[2]);
+      await write(session); // 일행이 없는 답은 그대로 받는다
+      assert.deepEqual([state().plan!.version, state().error], [5, '']);
+      assert.deepEqual(sent.slice(1).map((one) => one.key), ['k1', 'k1', 'k2']);
+    }
+  }
+});
+
+test('조회한 답에 잘못된 일행이 적혀 있으면 어느 조회에서도 받지 않고, 뒤에 온 더 낮은 정상 버전을 받는다', async () => {
+  for (const group_id of [null, '', ' ', 7, ' g1 ', 'g2']) {
+    const wrong = rawPlan(8, undefined, { group_id });
+    const right = rawPlan(6, undefined, { group_id: 'g1' });
+    const name = JSON.stringify(group_id);
+
+    const first = planScreen(wrong, right, rawPlan(7));
+    await first.session.load('r1');
+    assert.deepEqual([first.state().plan, first.state().seen, first.state().canReload, first.state().isLoading], [null, 0, false, false], name);
+    assert.match(first.state().error, /다른 일행/);
+    await first.session.load('r1');
+    assert.deepEqual([first.state().plan!.version, first.state().error], [6, ''], name);
+    await first.session.load(); // 일행이 없는 답은 그대로 받는다
+    assert.deepEqual([first.state().plan!.version, first.state().error], [7, ''], name);
+
+    const reads: ((session: PlanSession, past: NonNullable<PlanState['plan']>) => Promise<void>)[] = [
+      (session) => session.load(), (session, past) => session.receive({ ...past, version: 4 }),
+    ];
+    for (const read of reads) {
+      const { session, state } = planScreen(rawPlan(5), wrong, right);
+      await session.load('r1');
+      const past = state().plan!;
+      await read(session, past);
+      assert.deepEqual([state().plan!.version, state().seen, state().isLoading], [5, 5, false], name);
+      assert.match(state().error, /다른 일행/);
+      await read(session, past);
+      assert.deepEqual([state().plan!.version, state().error], [6, ''], name);
+    }
+
+    for (const write of writes) {
+      const { sent, session, state } = planScreen(rawPlan(5, ['p2', 'p1']), fail(409, 'VERSION_CONFLICT'), wrong, right);
+      await session.load('r1');
+      await write(session);
+      assert.deepEqual([state().plan!.version, state().seen, state().error, state().isSending], [5, 5, '안내 VERSION_CONFLICT', false], name);
+      await session.load();
+      assert.deepEqual([state().plan!.version, state().error, sent.length], [6, '', 4], name);
+    }
+  }
+});
+
+test('일행을 모르고 조회해도 적힌 일행의 형식은 확인한다', async () => {
+  for (const group_id of [null, '', ' ', 7]) {
+    await assert.rejects(server(rawPlan(1, undefined, { group_id })).api.readPlan('r1'), /다른 일행/, JSON.stringify(group_id));
+  }
+  assert.equal((await server(rawPlan(1, undefined, { group_id: 'g2' })).api.readPlan('r1')).groupId, 'g2');
+  assert.equal((await server(rawPlan(1)).api.readPlan('r1')).groupId, null);
+});
+
+test('옛 영수증을 받아 다시 읽는 데 성공하면 앞의 조회 오류만 지우고 저장 오류는 남긴다', async () => {
+  const read = planScreen(rawPlan(3), fail(500, 'X'), rawPlan(4));
+  await read.session.load('r1');
+  const past = { ...read.state().plan!, version: 2 };
+  await read.session.load();
+  assert.equal(read.state().error, '안내 X');
+  await read.session.receive(past);
+  assert.deepEqual([read.state().plan!.version, read.state().error], [4, '']);
+
+  for (const error of [network(), fail(500, 'X')]) { // 조회 오류와 문구가 같은 저장 오류도 남긴다
+    const slow = held<unknown>();
+    const { session, state } = planScreen(rawPlan(3), fail(500, 'X'), slow.answer, error);
+    await session.load('r1');
+    await session.load();
+    const reading = session.receive(past);
+    await session.edit(['p2', 'p1'], EDITOR);
+    slow.release(rawPlan(4));
+    await reading;
+    assert.deepEqual([state().plan!.version, state().error, state().isLoading], [4, error.message, false]);
+  }
+
+  const conflict = planScreen(rawPlan(3), fail(500, 'X'), fail(409, 'VERSION_CONFLICT'), rawPlan(4), rawPlan(5));
+  await conflict.session.load('r1');
+  await conflict.session.load();
+  await conflict.session.edit(['p2', 'p1'], EDITOR);
+  await conflict.session.receive(past);
+  assert.deepEqual([conflict.state().plan!.version, conflict.state().error], [5, '안내 VERSION_CONFLICT']);
+});
+
+test('옛 영수증으로 시작한 조회가 늦게 실패해도 저장 오류를 조회 오류로 바꾸지 않아 다음 조회가 지우지 않는다', async () => {
+  for (const late of [fail(503, 'SAVE'), fail(500, 'READ')]) { // 저장 오류와 문구가 같아도, 달라도 같다
+    const slow = held<unknown>();
+    const { sent, session, state } = planScreen(rawPlan(3), slow.answer, fail(503, 'SAVE'), rawPlan(3), rawPlan(4, ['p2', 'p1']));
+    await session.load('r1');
+    const past = { ...state().plan!, version: 2 };
+    const reading = session.receive(past);
+    await session.edit(['p2', 'p1'], EDITOR);
+    slow.release(late);
+    await reading;
+    assert.deepEqual([state().plan!.version, state().error, state().isLoading], [3, '안내 SAVE', false]);
+    await session.receive(past);
+    assert.deepEqual([state().plan!.version, state().error, state().isLoading], [3, '안내 SAVE', false]);
+    await session.edit(['p2', 'p1'], EDITOR); // 다시 저장하면 같은 키로 보내고 오류를 지운다
+    assert.deepEqual(sent[2], sent[4]);
+    assert.deepEqual([state().plan!.version, state().error], [4, '']);
+  }
+
+  for (const status of [401, 403]) { // 권한을 잃었으면 경로를 숨기고 그 이유를 보여 준다
+    const slow = held<unknown>();
+    const { session, state } = planScreen(rawPlan(3), slow.answer, fail(503, 'SAVE'));
+    await session.load('r1');
+    const reading = session.receive({ ...state().plan!, version: 2 });
+    await session.edit(['p2', 'p1'], EDITOR);
+    slow.release(fail(status, 'X'));
+    await reading;
+    assert.deepEqual([state().plan, state().error, state().canReload], [null, '안내 X', true]);
+  }
+
+  const read = planScreen(rawPlan(3), fail(500, 'A'), fail(500, 'B'), rawPlan(4)); // 조회 오류만 있으면 새 오류로 바꾸고 성공하면 지운다
+  await read.session.load('r1');
+  const past = { ...read.state().plan!, version: 2 };
+  for (const error of ['안내 A', '안내 B', '']) {
+    await read.session.receive(past);
+    assert.equal(read.state().error, error);
+  }
+  assert.equal(read.state().plan!.version, 4);
+});
+
+test('경로 조회가 실패한 직후 어느 순간에 다시 읽어도 성공하면 옛 오류를 남기지 않는다', async () => {
+  for (const status of [403, 500]) {
+    for (const moment of MOMENTS) {
+      const slow = held<unknown>();
+      const { session, state } = planScreen(rawPlan(1), slow.answer, rawPlan(2));
+      await session.load('r1');
+      const late = session.load();
+      slow.release(fail(status, 'OLD'));
+      await passMoments(moment);
+      await session.load();
+      await late;
+      assert.deepEqual([state().plan!.version, state().error, state().isLoading], [2, '', false], String(moment));
+    }
+  }
+});
+
+test('바꿀 수 없는 경로와 온전하지 않은 순서는 보내지 않는다', async () => {
+  const one = planScreen(rawPlan(1, ['p1']));
+  await one.session.load('r1');
+  await one.session.edit(['p1'], EDITOR);
+  await one.session.restore(EDITOR);
+  assert.equal(one.sent.length, 1);
+
+  const two = planScreen(rawPlan(1));
+  await two.session.load('r1');
+  for (const order of [['p1'], ['p1', 'p1'], ['p1', 'p3'], ['p1', 'p2', 'p2']]) await two.session.edit(order, EDITOR);
+  assert.equal(two.sent.length, 1);
+});
+
+test('대표이고 일행 전용이고 신청 전인 것을 모두 알 때만 순서를 바꾼다', async () => {
+  const { sent, session, state } = planScreen(rawPlan(1));
+  await session.load('r1');
+  assert.equal(canChangePlan(state().plan!, EDITOR), true);
+  const others: Viewer[] = [{}];
+  for (const name of ['isRepresentative', 'isGroupOnly', 'isBeforeRequest']) others.push({ ...EDITOR, [name]: false }, { ...EDITOR, [name]: undefined });
+  for (const viewer of others) {
+    assert.equal(canChangePlan(state().plan!, viewer), false, JSON.stringify(viewer));
+    await session.edit(['p2', 'p1'], viewer);
+    await session.restore(viewer);
+  }
+  assert.equal(sent.length, 1);
+});
+
+test('같은 곳에서 내리는 두 사람은 함께 옮기고 참여자 전체를 보낸다', async () => {
+  const { sent, session, state } = planScreen(rawPlan(1, ['p1', 'p3+p2', 'p4']), rawPlan(2, ['p3+p2', 'p1', 'p4']));
+  await session.load('r1');
+  const order = moveStop(state().plan!.stops.map((stop) => stop.ref), 1, -1);
+  await session.edit(order, EDITOR);
+  assert.deepEqual(sent[1].body, { route_version: 1, participant_ids: ['p3', 'p2', 'p1', 'p4'], is_reset: false });
+  assert.deepEqual(state().plan!.stops.map((stop) => stop.participantIds), [['p3', 'p2'], ['p1'], ['p4']]);
+});
+
+test('참여자 ID가 빠지거나 겹치면 순서는 못 바꾸고 추천 복원만 할 수 있다', async () => {
+  for (const participant_ids of [undefined, [], [''], [7], ['p1']]) {
+    const broken = rawPlan(1);
+    Object.assign(broken.stops[1], { participant_ids });
+    const { sent, session, state } = planScreen(broken, rawPlan(2));
+    await session.load('r1');
+    const refs = state().plan!.stops.map((stop) => stop.ref);
+    assert.equal(state().plan!.hasAllParticipants, false);
+    assert.equal(new Set(refs).size, 2);
+    await session.edit([...refs].reverse(), EDITOR);
+    assert.equal(sent.length, 1, JSON.stringify(participant_ids));
+    await session.restore(EDITOR);
+    assert.deepEqual(sent[1].body, { route_version: 1, is_reset: true });
+  }
+});
+
+test('누구의 하차지인지 분명하지 않으면 어느 곳의 이름과 시간도 넘기지 않는다', async () => {
+  const cases: [unknown, unknown][] = [[['p1'], ['p1']], [['p1', 'p1'], ['p2']], [['p1'], ['p2', 'p1']], [['p1'], undefined], [['p1'], ['']], [['p2'], ['p3']]];
+  for (const ids of cases) {
+    const raw = rawPlan(1, ['p1', 'p1']);
+    raw.stops.forEach((stop, i) => Object.assign(stop, { participant_ids: ids[i] }));
+    const plan = await server(raw).api.readPlan('r1', 'p1');
+    for (const { isMine, name, arriveAt, detourSeconds } of plan.stops) {
+      assert.deepEqual([isMine, name, arriveAt, detourSeconds], [false, null, null, null], JSON.stringify(ids));
+    }
+  }
+});
+
+test('참여자 ID에 구분 기호가 있어도 하차지의 이름이 겹치지 않는다', async () => {
+  for (const [first, second] of [[['a+b'], ['a', 'b']], [['a+b'], ['a%2Bb']]]) {
+    const raw = rawPlan(1);
+    Object.assign(raw.stops[0], { participant_ids: first });
+    Object.assign(raw.stops[1], { participant_ids: second });
+    const { sent, session, state } = planScreen(raw, rawPlan(2));
+    await session.load('r1');
+    const refs = state().plan!.stops.map((stop) => stop.ref);
+    assert.equal(new Set(refs).size, 2);
+    await session.edit([...refs].reverse(), EDITOR);
+    assert.deepEqual(sent[1].body.participant_ids, [...second, ...first]);
+  }
+});
+
+test('음수이거나 정확히 담을 수 없는 버전은 거부한다', async () => {
+  for (const route_version of [-1, 1.5, NaN, Infinity, 2 ** 53, '2', null]) {
+    const { session, state } = planScreen(rawPlan(1), rawPlan(2, undefined, { route_version }));
+    await session.load('r1');
+    await session.load();
+    assert.equal(state().plan!.version, 1, String(route_version));
+    assert.match(state().error, /버전을 확인할 수 없어요/);
+  }
+});
+
+test('경로 ID가 다르거나 버전·순서가 빠진 답은 거부하고 보던 경로를 남긴다', async () => {
+  const wrong = [
+    rawPlan(2, undefined, { route_plan_id: 'r2' }), rawPlan(2, undefined, { route_plan_id: undefined }),
+    rawPlan(2, undefined, { route_version: undefined }), rawPlan(2, undefined, { route_version: undefined, version: 2 }), // 서비스 내부 이름
+    rawPlan(2, undefined, { stops: undefined }), rawPlan(2, undefined, { stops: [{ participant_ids: ['p1'] }] }),
+  ];
+  const { session, state } = planScreen(rawPlan(1), ...wrong, ...wrong);
+  await session.load('r1');
+  for (const act of [() => session.load(), () => session.edit(['p2', 'p1'], EDITOR)]) {
+    for (let i = 0; i < wrong.length; i++) {
+      await act();
+      assert.equal(state().plan!.version, 1);
+      assert.match(state().error, /없어요/);
+    }
+  }
+});
+
+test('빠진 시간과 추천 여부를 0이나 거짓으로 만들지 않고, 하차지는 순서대로 놓는다', async () => {
+  const { api } = server(rawPlan(1, undefined, {
+    duration_seconds: undefined, is_recommended: undefined,
+    stops: [{ sequence: 2, participant_ids: ['p2'] }, { sequence: 1, participant_ids: ['p1'], arrive_at: '모름', detour_seconds: null }],
+  }));
+  const plan = await api.readPlan('r1', 'p1');
+  assert.deepEqual([plan.durationSeconds, plan.isRecommended], [null, null]);
+  assert.deepEqual(plan.stops.map((stop) => [stop.ref, stop.arriveAt, stop.detourSeconds]), [['p1', null, null], ['p2', null, null]]);
+});
+
+test('순서 옮기기는 원래 배열을 바꾸지 않고 끝을 넘지 않는다', () => {
+  const order = ['p1', 'p2', 'p3'];
+  assert.deepEqual(moveStop(order, 0, 1), ['p2', 'p1', 'p3']);
+  assert.deepEqual(moveStop(order, 0, -1), order);
+  assert.deepEqual(moveStop(order, 2, 1), order);
+  assert.deepEqual(order, ['p1', 'p2', 'p3']);
 });
 
 test('오류를 다음에 할 일로 나눈다', () => {

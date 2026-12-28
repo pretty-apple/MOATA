@@ -54,6 +54,7 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres confirmed_g
 | 실시간 서버 (WebSocket) | `services/realtime.py` | `/ws`는 모두에게 보냄, 앱별 stream은 토큰 확인까지만 |
 | 이벤트 발행 워커 (Outbox) | `services/worker_outbox.py` | DB `outbox` 표 → Redis `events:v1` |
 | 혼잡 예측 워커 | `services/worker_predict.py`, `prediction/live.py` | 1분마다 DB의 호출로 5분·10분 뒤를 예측해 저장. 5분마다 서울시 도시데이터를 받는다 ([설명](docs/forecast.md#실시간-예측-db)) |
+| 정산·결제 워커 | `services/worker_payments.py`, `fares/`, `payments/` | 로컬은 가짜 결제사, 키를 넣으면 포트원. [docs/payments.md](docs/payments.md) |
 | 동승 매칭 워커 | `services/worker_match.py`, `matching/` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
 | 배정·확정 관리 | `rides/`의 confirm | 별도 서버 없이 api 안에 |
 | ElastiCache Redis | `redis` | 같은 키 구조 |

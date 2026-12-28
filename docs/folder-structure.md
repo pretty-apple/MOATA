@@ -16,6 +16,7 @@ services/
 ├─ worker_match.py        ✅ 실행 파일: 30초마다 매칭 호출
 ├─ worker_predict.py      ✅ 실행 파일: 1분마다 DB를 읽어 예측하고 저장
 ├─ worker_outbox.py       ✅ 실행 파일: 저장된 이벤트를 Redis로 발행
+├─ worker_payments.py     ✅ 실행 파일: 끝난 운행 정산, 재확인·환불 처리
 │
 ├─ core/                  공통 코드
 │  ├─ config.py           ✅ 환경 변수, DB 주소
@@ -53,7 +54,8 @@ services/
 │  ├─ phone.py            ✅ 문자 인증 (SOLAPI)
 │  └─ kakao.py            ✅ 카카오 로그인
 ├─ dispatch/              🔜 기사 위치, 배차 수락
-├─ fares/                 🔜 요금 분할
+├─ fares/                 ✅ 요금 분할과 정산. docs/payments.md 참고
+├─ payments/              ✅ 결제, 재확인, 카드 변경, 이중 결제 신고, 환불, 쿠폰·포인트. pg.py(가짜) / portone.py(진짜)
 ├─ places/                🔜 장소 검색, 길찾기
 ├─ notifications/         🔜 Expo 푸시
 ├─ backoffice/            운영자 조회
@@ -68,7 +70,7 @@ services/
 
 ### 규칙
 
-- **실행 파일 5개는 제자리에 둔다.** `k8s/`와 `docker-compose.yml`이 `api:app`, `worker_match.py` 같은 이름으로 실행한다. 옮기거나 이름을 바꾸면 배포 설정도 같이 바꿔야 한다.
+- **실행 파일 6개는 제자리에 둔다.** `k8s/`와 `docker-compose.yml`이 `api:app`, `worker_match.py` 같은 이름으로 실행한다. 옮기거나 이름을 바꾸면 배포 설정도 같이 바꿔야 한다.
 - 기능 폴더는 `router.py`(주소) → `service.py`(처리) 순서로 부르고, 입력·응답 모델이 있으면 `schemas.py`에 둔다. 필요 없는 파일은 만들지 않는다.
 - 여러 기능이 같이 쓰는 코드만 `core/`에 둔다.
 - **API 주소는 `/api/v1/...`로 하고, `APIRouter(prefix="/api/v1")`에 적는다.** `include_router(..., prefix="/api/v1")`에 적으면 요청 지표의 `path`에서 그 부분이 빠져 대시보드에 다르게 나온다.
@@ -92,12 +94,13 @@ apps/
 │     │  ├─ index.tsx        ✅ 로그인, 🔜 지도, 혼잡도
 │     │  ├─ kakao.tsx, link.tsx  ✅ 카카오 로그인, 기존 계정 연결
 │     │  ├─ signup/          ✅ 가입 3단계와 완료
-│     │  ├─ me/              ✅ 내 정보, 번호 바꾸기, 탈퇴
+│     │  ├─ me/              ✅ 내 정보, 번호 바꾸기, 요금 결제, 탈퇴
 │     │  ├─ request.tsx      🔜 목적지 입력, 동승 신청
 │     │  ├─ group/[id].tsx   🔜 조 제안, 동의, 확정
 │     │  └─ trip/[id].tsx    🔜 탑승, 요금
 │     ├─ features/           기능별 화면 부품과 로직
 │     │  ├─ auth/            ✅
+│     │  ├─ pay/             ✅ 카드 등록 창 (휴대폰 IssueCard.tsx, 브라우저 IssueCard.web.tsx)
 │     │  ├─ ride-request/    🔜
 │     │  ├─ group/           🔜
 │     │  └─ trip/            🔜

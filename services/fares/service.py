@@ -1,0 +1,281 @@
+"""끝난 운행의 요금을 나눠 저장한다(정산). 결제는 payments가 한다.
+
+운행마다 한 번만 정산한다. 다시 불러도 금액이 바뀌거나 두 번 청구되지 않는다.
+중단된 운행도 중단한 곳까지의 요금을 탄 사람끼리 나눈다. 끝까지 못 간 승객은 누구
+책임인지 정해질 때까지 청구를 보류한다.
+"""
+
+import os
+from dataclasses import dataclass
+
+from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
+
+from fares.rules import (
+    EarlyExit,
+    Passenger,
+    Segment,
+    apply_cap,
+    split_early_exits,
+    split_trip,
+)
+
+# 1이면 같이 타다가 먼저 내린 사람도 원래 목적지까지 간 만큼 낸다. 규칙 정의서 FEE-03과
+# 달라서 팀이 정하기 전에는 끈다
+EARLY_EXIT_FARE = os.getenv("EARLY_EXIT_FARE") == "1"
+ENDED = ("COMPLETED", "INTERRUPTED")
+# 끝났고 구간 기록이 있는데 아직 주문이 없는 운행
+WAITING = f"""select trip_id from trips t where t.status in {ENDED}
+    and exists (select 1 from trip_segments where trip_id = t.trip_id)
+    and not exists (select 1 from orders join trip_parties p using (trip_party_id) where
+        p.trip_id = t.trip_id)
+    order by t.ended_at, trip_id"""
+
+
+class SettlementError(Exception):
+    """운행 기록이 모자라거나 서로 맞지 않아 돈을 나눌 수 없다. 사람이 봐야 한다."""
+
+
+@dataclass(frozen=True)
+class Party:
+    party_id: str
+    call_id: str
+    policy_id: str
+    cap: int | None
+    payment_type: str
+    before: dict[str, int]  # {사람: 상한을 적용하기 전 몫}
+    # {사람: 실제로 탄 구간만 냈을 때의 몫}. 먼저 내린 규칙을 쓰지 않으면 before와 같다
+    ridden: dict[str, int]
+
+
+async def calculate_party_fares(conn: AsyncConnection, trip_id: str) -> dict[str, int]:
+    """{호출: 일행이 낼 요금}.
+
+    운행을 끝내는 트랜잭션 안에서 구간과 하차 기록을 저장한 뒤 부른다. 저장하지 않고
+    계산만 한다.
+
+    기록이 서로 맞지 않으면 {}를 준다. 요금 때문에 운행 종료가 막히지 않게 하려는
+    것이고, 까닭은 정산 워커가 로그에 남긴다.
+    아무도 타지 않은 일행은 들어 있지 않다. 상한이 걸리면 합이 미터 금액보다 작다.
+    """
+    try:
+        *_, parties = await _calculate_shares(conn, trip_id)
+    except SettlementError:
+        return {}
+    return {p.call_id: sum(apply_cap(p.before, p.cap).values()) for p in parties}
+
+
+async def settle_trip(conn: AsyncConnection, trip_id: str) -> bool:
+    """정산했으면 True, 이미 정산한 운행이면 False."""
+    async with conn.transaction():
+        # 같은 운행을 동시에 정산하면 뒤에 온 쪽은 여기서 기다렸다가 아래에서 False로
+        # 끝난다
+        trip = await (
+            await conn.execute(
+                "select status, ended_at from trips where trip_id = %s for update",
+                (trip_id,),
+            )
+        ).fetchone()
+        if not trip or trip[0] not in ENDED:
+            raise SettlementError(f"{trip_id}: 끝난 운행이 아닙니다")
+        if await (
+            await conn.execute(
+                "select 1 from orders join trip_parties using (trip_party_id) where"
+                " trip_id = %s",
+                (trip_id,),
+            )
+        ).fetchone():
+            return False
+        split, extras, parties = await _calculate_shares(conn, trip_id)
+        # 마지막 구간까지 타고 있던 사람이 끝까지 못 간 승객이다. 중단은 내리지 않은
+        # 승객이 있을 때만 할 수 있다
+        held = set(list(split.values())[-1]) if trip[0] == "INTERRUPTED" else set()
+        for party in parties:
+            await _insert_order(conn, party, trip[1], split, extras, held)
+    return True
+
+
+async def _calculate_shares(
+    conn: AsyncConnection, trip_id: str
+) -> tuple[dict, dict, list[Party]]:
+    """({구간: {사람: 똑같이 나눈 몫}}, {구간: {사람: 먼저 내린 뒤에 더 내는 돈}},
+    일행들)
+    """
+    segments = await _list_segments(conn, trip_id)
+    riders, parties = await _list_passengers(conn, trip_id)
+    exits = await _list_early_exits(conn, trip_id) if EARLY_EXIT_FARE else {}
+    try:
+        ridden = split_trip(segments, riders)
+        split, extras = (
+            split_early_exits(segments, riders, exits) if exits else (ridden, {})
+        )
+    except ValueError as e:
+        raise SettlementError(str(e)) from None
+
+    def total(party_id, *tables):
+        return {
+            r.ride_id: sum(
+                shares.get(r.ride_id, 0)
+                for table in tables
+                for shares in table.values()
+            )
+            for r in riders
+            if r.party_id == party_id
+        }
+
+    return (
+        split,
+        extras,
+        [
+            Party(
+                party_id,
+                *terms,
+                total(party_id, split, extras),
+                total(party_id, ridden),
+            )
+            for party_id, terms in parties.items()
+        ],
+    )
+
+
+async def _list_early_exits(
+    conn: AsyncConnection, trip_id: str
+) -> dict[str, EarlyExit]:
+    """{사람: 원래 내릴 지점과 1인 예상액}.
+
+    예상액은 대표가 동의한 제안의 견적에 있다. 중단된 운행은 원래 목적지까지 갔을지 알
+    수 없어 뺀다.
+    """
+    rows = await (
+        await conn.execute(
+            "select e.ride_id, s.sequence, (select jsonb_path_query_first(q.quote_body,"
+            " '$.parties[*].shares[*] ? (@.participant_id == $who).estimate_krw',  "
+            " jsonb_build_object('who', r.participant_id))::int from dispatch_context x"
+            " join dispatch_quotes q using (quote_id) where x.proposal_id ="
+            " p.accepted_proposal_id) from trip_events e join trips t on t.trip_id ="
+            " e.trip_id left join trip_passengers r on r.ride_id = e.ride_id left join"
+            " trip_parties p on p.trip_party_id = r.trip_party_id left join trip_stops"
+            " s on s.trip_id = e.trip_id and s.stop_id = e.reason where e.trip_id = %s"
+            " and e.event_type = 'EARLY_ALIGHTED' and t.status <> 'INTERRUPTED' order"
+            " by e.event_no",
+            (trip_id,),
+        )
+    ).fetchall()
+    return {
+        ride_id: EarlyExit(planned, estimate) for ride_id, planned, estimate in rows
+    }
+
+
+async def _list_segments(conn: AsyncConnection, trip_id: str) -> list[Segment]:
+    rows = await (
+        await conn.execute(
+            "select s.segment_id, a.sequence, b.sequence, s.meter_fare, s.rider_count,"
+            " s.status from trip_segments s join trip_stops a on a.stop_id ="
+            " s.from_stop_id left join trip_stops b on b.stop_id = s.to_stop_id where"
+            " s.trip_id = %s order by s.sequence",
+            (trip_id,),
+        )
+    ).fetchall()
+    if not rows or any(row[5] != "CLOSED" for row in rows):
+        raise SettlementError(f"{trip_id}: 닫히지 않은 구간이 있습니다")
+    if any(before[2] != after[1] for before, after in zip(rows, rows[1:])):
+        raise SettlementError(f"{trip_id}: 구간이 이어지지 않습니다")
+    return [Segment(*row[:5]) for row in rows]
+
+
+async def _list_passengers(
+    conn: AsyncConnection, trip_id: str
+) -> tuple[list[Passenger], dict]:
+    """실제로 탄 사람을 먼저 신청한 순서로. 미탑승자는 뺀다."""
+    rows = await (
+        await conn.execute(
+            "select r.ride_id, trip_party_id, a.sequence, b.sequence, call_id,"
+            " c.policy_id, c.agreed_cap, c.payment_type from trip_passengers r join"
+            " trip_parties p using (trip_party_id) join calls c using (call_id) join"
+            " party_members m on m.participant_id = r.participant_id left join"
+            " trip_stops a on a.stop_id = r.pickup_stop_id left join trip_stops b on"
+            " b.stop_id = r.dropoff_stop_id where p.trip_id = %s and r.status in"
+            " ('BOARDED', 'ALIGHTED') order by c.requested_at, c.call_no, m.invite_seq",
+            (trip_id,),
+        )
+    ).fetchall()
+    if any(row[2] is None or row[3] is None for row in rows):
+        raise SettlementError(f"{trip_id}: 승하차 지점이 없는 승객이 있습니다")
+    return [Passenger(*row[:4]) for row in rows], {row[1]: row[4:] for row in rows}
+
+
+async def _insert_order(
+    conn, party: Party, ended_at, split, extras, held: set[str]
+) -> None:
+    before, cap, payment_type = party.before, party.cap, party.payment_type
+    after = apply_cap(before, cap)
+    # 0원은 보류할 것이 없다
+    on_hold = {ride for ride, amount in after.items() if ride in held and amount}
+    # 모두 보류면 아직 청구한 것이 없다
+    status = "ESTIMATED" if len(on_hold) == len(after) else "BILLED"
+    order_id = (
+        await (
+            await conn.execute(
+                "insert into orders (trip_party_id, policy_id, base_fare, agreed_cap,"
+                " final_fare, status, billed_at) values (%s, %s, %s, %s, %s, %s, case"
+                " when %s = 'BILLED' then now() end) returning order_id",
+                (
+                    party.party_id,
+                    party.policy_id,
+                    sum(before.values()),
+                    cap,
+                    sum(after.values()),
+                    status,
+                    status,
+                ),
+            )
+        ).fetchone()
+    )[0]
+    for ride_id, amount in after.items():
+        # 현장 결제는 기사에게 직접 냈고, 0원은 낼 것이 없다. 보류한 사람은 냈다고 보지
+        # 않는다
+        is_held = ride_id in on_hold
+        is_paid = not is_held and (payment_type == "ON_SITE" or amount == 0)
+        basis = {
+            "before_cap": before[ride_id],
+            "cap": cap,
+            "payment_type": payment_type,
+        }
+        # 먼저 내린 규칙으로 달라진 금액. 문의가 오면 두 금액을 견준다
+        if before != party.ridden:
+            basis["ridden_only"] = party.ridden[ride_id]
+        share_id = (
+            await (
+                await conn.execute(
+                    "insert into order_shares (order_id, ride_id, amount,"
+                    " effective_amount, basis, status, paid_at, settlement_status,"
+                    " billing_hold) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " returning share_id",
+                    (
+                        order_id,
+                        ride_id,
+                        amount,
+                        amount,
+                        Jsonb(basis),
+                        "PAID" if is_paid else "UNPAID",
+                        ended_at if is_paid else None,
+                        "ESTIMATED" if is_held else "BILLED",
+                        is_held,
+                    ),
+                )
+            ).fetchone()
+        )[0]
+        parts = [
+            (i, min(shares.values()), shares[ride_id] - min(shares.values()))
+            for i, shares in split.items()
+            if ride_id in shares
+        ]
+        parts += [
+            (i, extra[ride_id], 0) for i, extra in extras.items() if ride_id in extra
+        ]
+        for segment_id, base, left in parts:
+            await conn.execute(
+                "insert into segment_shares (segment_id, ride_id, share_id,"
+                " base_amount, remainder_won) values (%s, %s, %s, %s, %s)",
+                (segment_id, ride_id, share_id, base, left),
+            )

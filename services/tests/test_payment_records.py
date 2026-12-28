@@ -1,0 +1,543 @@
+"""일행 주문, 이중 결제 신고, 혜택 이력과 쿠폰, 운영자 거래 조회와 재확인."""
+
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from test_boarding import key
+from test_drivers import operator  # noqa: F401
+from test_payments import (  # noqa: F401
+    card,
+    charges,
+    fake_pg,
+    give,
+    my_order,
+    pay,
+    receipt,
+    refund,
+    ride,
+    together,
+    work,
+)
+
+SOLO = {"parties": [{"가": 1}], "fares": (9000,)}
+
+
+@pytest.fixture
+def admin(operator):  # noqa: F811
+    return operator("ADMIN")
+
+
+def report(api, trip, who, payment, status=202, error=None, headers=None, **body):
+    """현장에서도 냈다는 신고."""
+    at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    return api(
+        "POST",
+        f"/customer/payments/{payment}/corrections",
+        trip.token[who],
+        status,
+        error,
+        headers=headers or key(),
+        json={
+            "on_site_paid_at": at.isoformat(),
+            "on_site_amount_krw": 6000,
+            **body,
+        },
+    )
+
+
+def get_task(api, trip, who, task, status=200, error=None):
+    path = f"/customer/payment-tasks/{task}"
+    return api("GET", path, trip.token[who], status, error)
+
+
+def list_adjustments(api, trip, who, payment):
+    path = f"/customer/payments/{payment}/adjustments"
+    return [
+        (i["kind"], i["amount_krw"], i["status"])
+        for i in api("GET", path, trip.token[who])["items"]
+    ]
+
+
+def list_history(api, trip, who, **params):
+    path = "/customer/me/benefits/history"
+    return api("GET", path, trip.token[who], params=params)
+
+
+def issue(api, trip, who, status=201, error=None, headers=None, code="FIRST_POOL"):
+    return api(
+        "POST",
+        "/customer/me/coupons",
+        trip.token[who],
+        status,
+        error,
+        headers=headers or key(),
+        json={"coupon_code": code},
+    )
+
+
+# --- 일행 주문 ---
+
+
+def test_party_sees_its_order(api, ride, admin):  # noqa: F811
+    trip = ride(
+        parties=[{"가": 1, "나": 2}, {"다": 2}], fares=(9000, 6000), caps=(5000,)
+    )
+    order, token = my_order(api, trip, "가"), trip.token["가"]
+    seen = api("GET", f"/customer/orders/{order}", token)
+    assert seen == {
+        "order_id": order,
+        "trip_id": trip.id,
+        "base_fare_krw": 9000,
+        "agreed_cap_krw": 5000,
+        "final_fare_krw": 5000,
+        "service_support_krw": 4000,
+        "status": "BILLED",
+        "billed_at": seen["billed_at"],
+    }
+    # 9,000원은 셋이, 6,000원은 둘이 나눈다. 다른 일행의 몫은 나오지 않는다
+    breakdown = api("GET", f"/customer/orders/{order}/fare-breakdown", token)
+    assert breakdown == {
+        "order_id": order,
+        "policy_id": breakdown["policy_id"],
+        "segments": [
+            {
+                "sequence": 1,
+                "meter_fare_krw": 9000,
+                "rider_count": 3,
+                "party_amount_krw": 6000,
+            },
+            {
+                "sequence": 2,
+                "meter_fare_krw": 6000,
+                "rider_count": 2,
+                "party_amount_krw": 3000,
+            },
+        ],
+        "subtotal_krw": 9000,
+        "cap_krw": 5000,
+        "cap_adjustment_krw": 4000,
+        "final_fare_krw": 5000,
+    }
+    path = f"/admin/orders/{order}/fare-breakdown"
+    assert api("GET", path, admin["access_token"]) == breakdown
+    path = "/admin/orders/none/fare-breakdown"
+    api("GET", path, admin["access_token"], 404, "ORDER_NOT_FOUND")
+
+
+@pytest.mark.parametrize("path", ["", "/fare-breakdown", "/shares"])
+def test_other_party_cannot_see_the_order(api, ride, path):  # noqa: F811
+    trip = ride()
+    order = my_order(api, trip, "민지")
+    stranger = trip.token["윤서"]
+    api("GET", f"/customer/orders/{order}{path}", stranger, 403, "NOT_ORDER_MEMBER")
+    api("GET", f"/customer/orders/none{path}", stranger, 404, "ORDER_NOT_FOUND")
+
+
+def test_party_sees_who_paid_but_not_how(api, ride):  # noqa: F811
+    trip = ride(parties=[{"가": 1, "나": 1, "다": 1, "라": 1}], fares=(12000,))
+    pay(api, trip, "가")
+    pay(api, trip, "나", "fake-timeout")
+    pay(api, trip, "다", "fake-decline")
+    order = my_order(api, trip, "가")
+    shares = api("GET", f"/customer/orders/{order}/shares", trip.token["라"])
+    assert shares["order_id"] == order
+    assert [i["payment_state"] for i in shares["items"]] == [
+        "PAID",
+        "CHECKING",
+        "RETRY_REQUIRED",
+        "UNPAID",
+    ]
+    assert {tuple(i) for i in shares["items"]} == {
+        ("participant_id", "display_name", "payment_state")
+    }
+
+
+# --- 이중 결제 신고 ---
+
+
+def test_report_waits_for_a_person(api, ride, work):  # noqa: F811
+    trip = ride()
+    payment = pay(api, trip, "민지")["payment_id"]
+    same = key()
+    task = report(api, trip, "민지", payment, headers=same, evidence_file_ids=["f1"])
+    assert task == {
+        "task_id": task["task_id"],
+        "payment_id": payment,
+        "kind": "DUPLICATE_CORRECTION",
+        "status": "QUEUED",
+        "amount_krw": 6000,
+        "requested_at": task["requested_at"],
+        "completed_at": None,
+        "fail_reason": None,
+        "case_id": task["case_id"],
+    }
+    # 다시 신고해도 문의와 작업은 하나다
+    assert report(api, trip, "민지", payment)["task_id"] == task["task_id"]
+    work(), work()
+    assert get_task(api, trip, "민지", task["task_id"])["status"] == "QUEUED"
+    assert charges(api, receipt(api, trip, "민지")["share_id"]) == 6000
+    assert list_adjustments(api, trip, "민지", payment) == []
+    kind, category, original, share = api.sql(
+        "select kind, category, original, share_id from cases join case_links using"
+        " (case_id) where case_id = %s",
+        task["case_id"],
+    )[0]
+    assert (kind, category) == ("INQUIRY", "FARE")
+    assert "6,000원" in original and payment in original
+    assert share == receipt(api, trip, "민지")["share_id"]
+    # 확인하는 동안 카드를 바꾸면 어느 승인을 취소할지 알 수 없다
+    api(
+        "POST",
+        f"/customer/payments/{payment}/card-changes",
+        trip.token["민지"],
+        409,
+        "PAYMENT_CHECKING",
+        headers=key(),
+        json={"new_method_id": card(api, trip, "민지")},
+    )
+
+
+def test_reports_at_once_make_one_task(api, ride):  # noqa: F811
+    trip = ride()
+    payment = pay(api, trip, "민지")["payment_id"]
+    tasks = together(*[lambda: report(api, trip, "민지", payment)] * 4)
+    assert len({t["task_id"] for t in tasks}) == len({t["case_id"] for t in tasks}) == 1
+
+
+def test_confirmed_report_cancels_only_the_app_payment(
+    api,
+    ride,  # noqa: F811
+    work,  # noqa: F811
+    admin,
+):
+    trip = ride()
+    give(api, trip.people["민지"].member, point=1000)
+    payment = pay(api, trip, "민지", point_krw=1000)["payment_id"]
+    task = report(api, trip, "민지", payment)
+    assert task["amount_krw"] == 5000
+    refund(api, admin, payment, 5000, case_id=task["case_id"])
+    work()
+    done = get_task(api, trip, "민지", task["task_id"])
+    assert (done["status"], done["fail_reason"]) == ("SUCCEEDED", None)
+    assert done["completed_at"]
+    assert charges(api, receipt(api, trip, "민지")["share_id"]) == 0
+    # 운임은 현장에서 냈으므로 포인트는 돌려주지 않는다
+    assert list_adjustments(api, trip, "민지", payment) == [
+        ("REFUND", 5000, "SUCCEEDED")
+    ]
+    assert list_history(api, trip, "민지")["items"][0]["action"] == "USE"
+    report(api, trip, "민지", payment)  # 끝난 신고를 그대로 준다
+    assert len(list_adjustments(api, trip, "민지", payment)) == 1
+
+
+def test_wrong_report_is_closed_with_the_case(api, ride, work):  # noqa: F811
+    trip = ride()
+    payment = pay(api, trip, "민지")["payment_id"]
+    task = report(api, trip, "민지", payment)
+    api.sql("update cases set status = 'RESOLVED' where case_id = %s", task["case_id"])
+    work()
+    done = get_task(api, trip, "민지", task["task_id"])
+    assert (done["status"], done["fail_reason"]) == (
+        "FAILED",
+        "확인 결과 중복 결제가 아닙니다",
+    )
+    assert charges(api, receipt(api, trip, "민지")["share_id"]) == 6000
+    assert report(api, trip, "민지", payment)["task_id"] != task["task_id"]
+
+
+def test_failed_refund_keeps_the_report_open(api, ride, work, admin):  # noqa: F811
+    trip = ride()
+    payment = pay(api, trip, "민지", "fake-cancel-decline")["payment_id"]
+    task = report(api, trip, "민지", payment)
+    refund(api, admin, payment, 6000, case_id=task["case_id"])
+    work()
+    assert get_task(api, trip, "민지", task["task_id"])["status"] == "QUEUED"
+
+
+def test_report_is_refused(api, ride):  # noqa: F811
+    trip = ride()
+    failed = pay(api, trip, "민지", "fake-decline")["payment_id"]
+    report(api, trip, "민지", failed, 409, "PAYMENT_NOT_APPROVED")
+    payment = pay(api, trip, "민지")["payment_id"]
+    report(api, trip, "윤서", payment, 403, "NOT_PAYMENT_OWNER")
+    report(api, trip, "민지", "none", 404, "PAYMENT_NOT_FOUND")
+    later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    for wrong in (
+        {"on_site_paid_at": later},
+        {"on_site_paid_at": "2026-12-28T10:00:00"},  # 시간대가 없다
+        {"on_site_amount_krw": 0},
+        {"evidence_file_ids": ["f"] * 6},
+    ):
+        report(api, trip, "민지", payment, 400, "INVALID_REQUEST", **wrong)
+    assert api.sql(
+        "select count(*)::int from payment_tasks where payment_id = %s", payment
+    ) == [(0,)]
+
+
+def test_task_is_only_for_the_payer(api, ride, admin):  # noqa: F811
+    trip = ride()
+    payment = pay(api, trip, "민지")["payment_id"]
+    task = refund(api, admin, payment, 1000)["task_id"]
+    seen = get_task(api, trip, "민지", task)
+    assert seen == {
+        "task_id": task,
+        "payment_id": payment,
+        "kind": "REFUND",
+        "status": "QUEUED",
+        "amount_krw": 1000,
+        "requested_at": seen["requested_at"],
+        "completed_at": None,
+        "fail_reason": None,
+    }
+    get_task(api, trip, "윤서", task, 403, "NOT_PAYMENT_OWNER")
+    get_task(api, trip, "민지", "none", 404, "PAYMENT_TASK_NOT_FOUND")
+    path = f"/customer/payments/{payment}/adjustments"
+    api("GET", path, trip.token["윤서"], 403, "NOT_PAYMENT_OWNER")
+    path = "/customer/payments/none/adjustments"
+    api("GET", path, trip.token["민지"], 404, "PAYMENT_NOT_FOUND")
+
+
+# --- 혜택 ---
+
+
+def test_full_refund_gives_benefits_back(api, ride, work, admin):  # noqa: F811
+    trip = ride()
+    coupon = give(api, trip.people["민지"].member, point=1000, coupon=2000)
+    payment = pay(api, trip, "민지", coupon_id=coupon, point_krw=1000)["payment_id"]
+
+    def wallet():
+        mine = api("GET", "/customer/me/benefits", trip.token["민지"])
+        return mine["point_balance"], mine["coupons"][0]["status"]
+
+    refund(api, admin, payment, 1000)
+    work()
+    assert wallet() == (0, "USED")  # 일부만 환불하면 그대로다
+    refund(api, admin, payment, 2000)
+    work(), work()
+    assert wallet() == (1000, "AVAILABLE")
+    assert list_adjustments(api, trip, "민지", payment) == [
+        ("REFUND", 1000, "SUCCEEDED"),
+        ("REFUND", 2000, "SUCCEEDED"),
+        ("POINT_RESTORE", 1000, "SUCCEEDED"),
+        ("COUPON_RESTORE", 2000, "SUCCEEDED"),
+    ]
+
+
+def test_card_change_does_not_give_benefits_back(api, ride, work):  # noqa: F811
+    trip = ride()
+    give(api, trip.people["민지"].member, point=1000)
+    payment = pay(api, trip, "민지", point_krw=1000)["payment_id"]
+    task = api(
+        "POST",
+        f"/customer/payments/{payment}/card-changes",
+        trip.token["민지"],
+        202,
+        headers=key(),
+        json={"new_method_id": card(api, trip, "민지")},
+    )
+    work()
+    assert get_task(api, trip, "민지", task["task_id"])["status"] == "SUCCEEDED"
+    assert list_adjustments(api, trip, "민지", payment) == [
+        ("CARD_CHANGE", 5000, "SUCCEEDED")
+    ]
+    mine = api("GET", "/customer/me/benefits", trip.token["민지"])
+    assert mine["point_balance"] == 0
+
+
+def test_history_is_newest_first(api, ride):  # noqa: F811
+    trip = ride()
+    give(api, trip.people["민지"].member, point=1000)
+    pay(api, trip, "민지", point_krw=1000)
+    pages = [list_history(api, trip, "민지", page=n, size=2) for n in (1, 2)]
+    assert [(p["page"], p["size"], p["total_count"]) for p in pages] == [
+        (1, 2, 3),
+        (2, 2, 3),
+    ]
+    items = pages[0]["items"] + pages[1]["items"]
+    assert [(i["kind"], i["action"], i["amount"]) for i in items] == [
+        ("POINT", "USE", -1000),
+        ("POINT", "RESERVE", -1000),
+        ("POINT", "ISSUE", 1000),
+    ]
+    share = receipt(api, trip, "민지")["share_id"]
+    assert [i["share_id"] for i in items] == [share, share, None]
+    assert list_history(api, trip, "윤서")["items"] == []
+
+
+def test_first_pool_coupon_is_given_once(api, ride):  # noqa: F811
+    trip, same = ride(**SOLO), key()
+    coupon = issue(api, trip, "가", headers=same)
+    assert coupon == {
+        "coupon_id": coupon["coupon_id"],
+        "name": "첫 같이 타기 쿠폰",
+        "amount_krw": 2000,
+        "status": "AVAILABLE",
+        "expires_at": coupon["expires_at"],
+    }
+    assert issue(api, trip, "가", headers=same) == coupon
+    issue(api, trip, "가", 409, "COUPON_ALREADY_ISSUED")
+    issue(api, trip, "가", 400, "INVALID_REQUEST", code="ANY")
+    [entry] = list_history(api, trip, "가")["items"]
+    assert (entry["kind"], entry["action"], entry["amount"]) == (
+        "COUPON",
+        "ISSUE",
+        2000,
+    )
+    # 혼자 탄 운행에는 쓸 수 없다
+    pay(
+        api,
+        trip,
+        "가",
+        status=409,
+        error="COUPON_NOT_AVAILABLE",
+        coupon_id=coupon["coupon_id"],
+    )
+
+
+def test_coupons_at_once_are_one(api, ride):  # noqa: F811
+    trip = ride(**SOLO)
+    member = trip.people["가"].member
+
+    def ask():
+        return api.client.post(
+            "/api/v1/customer/me/coupons",
+            headers={"Authorization": f"Bearer {trip.token['가']}", **key()},
+            json={"coupon_code": "FIRST_POOL"},
+        ).status_code
+
+    assert sorted(together(*[ask] * 4)) == [201, 409, 409, 409]
+    count = "select count(*)::int from coupons where member_id = %s"
+    assert api.sql(count, member) == [(1,)]
+
+
+def test_coupon_is_for_the_first_shared_ride(api, ride):  # noqa: F811
+    trip = ride()
+    issue(api, trip, "민지", 422, "COUPON_NOT_ELIGIBLE")  # 이미 같이 탔다
+    # 타기 전에 받아 둔 쿠폰은 같이 탄 운행에 쓴다
+    coupon = api.sql(
+        "insert into coupons (member_id, coupon_code, name, amount, condition,"
+        " expires_at) values (%s, 'FIRST_POOL', '첫 같이 타기 쿠폰', 2000,"
+        " 'POOL_ONLY', now() + interval '1 day') returning coupon_id",
+        trip.people["민지"].member,
+    )[0][0]
+    assert pay(api, trip, "민지", coupon_id=coupon)["amount_krw"] == 4000
+
+
+@pytest.mark.parametrize(
+    "now, end",
+    [
+        ("2026-12-27T15:00:00", "2027-01-31T23:59:59"),
+        ("2027-01-31T23:59:59", "2027-02-28T23:59:59"),
+        ("2027-07-01T00:00:00", "2027-08-31T23:59:59"),
+        ("2027-02-10T09:00:00", "2027-03-31T23:59:59"),
+    ],
+)
+def test_coupon_ends_with_the_next_month(now, end):
+    from payments.benefits import _get_next_month_end
+
+    assert _get_next_month_end(datetime.fromisoformat(now)).isoformat() == end
+
+
+# --- 운영자 ---
+
+
+def test_operator_rechecks_an_unknown_payment(api, ride, work, admin):  # noqa: F811
+    trip, token = ride(), admin["access_token"]
+    payment = pay(api, trip, "민지", "fake-timeout")["payment_id"]
+    path, same = f"/admin/payments/{payment}/rechecks", key()
+    body = {"reason": "승객 문의"}
+    task = api("POST", path, token, 202, headers=same, json=body)
+    assert task == {
+        "task_id": task["task_id"],
+        "payment_id": payment,
+        "kind": "RECHECK",
+        "amount_krw": None,
+        "status": "QUEUED",
+        "requested_by_type": "OPERATOR",
+        "operator_id": admin["operator_id"],
+        "queued_at": task["queued_at"],
+        "completed_at": None,
+        "fail_reason": None,
+    }
+    assert api("POST", path, token, 202, headers=same, json=body) == task
+    work()
+    done = api("GET", f"/admin/payment-tasks/{task['task_id']}", token)
+    assert (done["status"], done["kind"]) == ("SUCCEEDED", "RECHECK")
+    share = receipt(api, trip, "민지")
+    assert (share["status"], charges(api, share["share_id"])) == ("PAID", 6000)
+    error = "RECHECK_NOT_REQUIRED"
+    api("POST", path, token, 409, error, headers=key(), json=body)
+    assert api.sql(
+        "select reason from audit_logs where action = 'PAYMENT_RECHECK' and"
+        " target_key = %s",
+        payment,
+    ) == [("승객 문의",)]
+
+
+def test_recheck_and_tasks_need_permission(api, ride, operator, admin):  # noqa: F811
+    trip = ride()
+    payment = pay(api, trip, "민지", "fake-timeout")["payment_id"]
+    path, body = f"/admin/payments/{payment}/rechecks", {"reason": "확인"}
+    support = operator("CUSTOMER_SUPPORT")["access_token"]
+    reviewer = operator("DRIVER_REVIEWER")["access_token"]
+    denied, token = "PERMISSION_DENIED", admin["access_token"]
+    api("POST", path, support, 403, denied, headers=key(), json=body)
+    for wrong in ({}, {**body, "case_id": "none"}):
+        api("POST", path, token, 400, "INVALID_REQUEST", headers=key(), json=wrong)
+    missing = "/admin/payments/none/rechecks"
+    api("POST", missing, token, 404, "PAYMENT_NOT_FOUND", headers=key(), json=body)
+    api("GET", "/admin/payment-tasks/none", token, 404, "PAYMENT_TASK_NOT_FOUND")
+    api("GET", "/admin/transactions/none", token, 404, "TRANSACTION_NOT_FOUND")
+    for page in (
+        "transactions",
+        "transactions/x",
+        "payment-tasks/x",
+        "orders/x/fare-breakdown",
+    ):
+        api("GET", f"/admin/{page}", reviewer, 403, denied)
+
+
+def test_operator_finds_transactions(api, ride, work, admin):  # noqa: F811
+    trip, token = ride(), admin["access_token"]
+    payment = pay(api, trip, "민지", "fake-cancel-decline")["payment_id"]
+    refund(api, admin, payment, 1000)
+    work()
+    order = my_order(api, trip, "민지")
+
+    def search(**params):
+        found = api("GET", "/admin/transactions", token, params=params)
+        assert found["total_count"] >= len(found["items"])
+        return found["items"]
+
+    refused, approved = search(order_id=order)  # 최신순
+    assert approved == {
+        "transaction_id": approved["transaction_id"],
+        "payment_id": payment,
+        "order_id": order,
+        "kind": "APPROVAL",
+        "amount_krw": 6000,
+        "status": "SUCCEEDED",
+        "provider_ref": approved["provider_ref"],
+        "occurred_at": approved["occurred_at"],
+    }
+    detail = api("GET", f"/admin/transactions/{refused['transaction_id']}", token)
+    assert detail == {
+        **refused,
+        "fail_reason": "취소할 수 없는 거래입니다",
+        "share_id": receipt(api, trip, "민지")["share_id"],
+    }
+    assert search(payment_id=payment, kind="APPROVAL") == [approved]
+    assert search(payment_id=payment, status="FAILED") == [refused]
+    since = approved["occurred_at"]
+    assert search(payment_id=payment, to=since) == []
+    assert len(search(**{"payment_id": payment, "from": since})) == 2
+    assert search(order_id=uuid.uuid4().hex) == []
+    api(
+        "GET",
+        "/admin/transactions",
+        token,
+        400,
+        "INVALID_REQUEST",
+        params={"kind": "REPLACE"},
+    )

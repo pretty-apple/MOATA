@@ -76,6 +76,8 @@ def api():
 @pytest.fixture(autouse=True)
 def no_fakes(monkeypatch):
     from boarding import shares, voice
+    from payments import pg
+    monkeypatch.setattr(pg, "FAKE", False)
     monkeypatch.setattr(voice, "FAKE", False)
     monkeypatch.setattr(shares, "FAKE_SAFE_NUMBER", False)
 

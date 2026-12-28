@@ -212,13 +212,26 @@ def test_list(desk):
         get(desk, op, "", 400, "INVALID_REQUEST", **bad)
 
 
-def test_only_single_target_links_are_shown():
+def test_detail_links_show_single_targets_and_customer_trip():
     from support.admin_cases import LINKS, _links
 
-    def row(link_id, **targets):
-        return (link_id, *(targets.get(type) for type in LINKS))
-    assert _links([row("link_1", DRIVER="drv_1"), row("link_2", CALL="call_1", TRIP="trip_1"), row("link_3")]) \
-        == [{"link_id": "link_1", "type": "DRIVER", "target_id": "drv_1"}]
+    def row(link_id, relation="SUBJECT", **targets):
+        return (link_id, relation, *(targets.get(kind) for kind in LINKS))
+
+    assert _links([
+        row("link_1", DRIVER="drv_1"),
+        row("link_2", CALL="call_1", TRIP="trip_1"),
+        row("link_3"),
+        row("link_4", "TRIP", TRIP="trip_2", RIDE="ride_2"),
+        row("link_5", TRIP="trip_3", RIDE="ride_3"),
+        row("link_6", "TRIP", TRIP="trip_4", RIDE="ride_4", CALL="call_4"),
+        row("link_7", "TRIP", TRIP="trip_5", DRIVER="drv_5"),
+        row("link_8", RIDE="ride_6"),
+    ]) == [
+        {"link_id": "link_1", "type": "DRIVER", "target_id": "drv_1"},
+        {"link_id": "link_4", "type": "TRIP", "target_id": "trip_2"},
+        {"link_id": "link_8", "type": "RIDE", "target_id": "ride_6"},
+    ]
 
 
 def test_detail_hides_internal_records(desk):

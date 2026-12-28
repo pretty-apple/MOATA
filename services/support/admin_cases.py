@@ -208,9 +208,16 @@ def _event_view(row: tuple) -> dict:
 
 
 def _links(rows: list[tuple]) -> list[dict]:
-    """대상이 하나인 연결만 보인다. 여러 열이 함께 찬 줄은 뜻이 정해지지 않아 별개의 연결로 나누지 않는다."""
-    found = [(row[0], [pair for pair in zip(LINKS, row[1:]) if pair[1]]) for row in rows]
-    return [{"link_id": link_id, "type": pairs[0][0], "target_id": pairs[0][1]} for link_id, pairs in found if len(pairs) == 1]
+    """승객이 운행을 연결하면 함께 저장된 탑승 ID는 별도 대상으로 표시하지 않는다."""
+    links = []
+    for link_id, relation, *values in rows:
+        targets = {kind: value for kind, value in zip(LINKS, values) if value}
+        if relation == "TRIP" and targets.keys() == {"TRIP", "RIDE"}:
+            del targets["RIDE"]
+        if len(targets) == 1:
+            kind, target_id = targets.popitem()
+            links.append({"link_id": link_id, "type": kind, "target_id": target_id})
+    return links
 
 
 def _search(keyword: str) -> tuple[str, list]:
@@ -252,7 +259,7 @@ async def read_detail(who: Who, case_id: str) -> dict:
     async with _enter(who, case_id) as (conn, _, _):
         row = await (await conn.execute(f"select {ITEM}, c.original, c.plate_reported from cases c where c.case_id = %s", (case_id,))).fetchone()
         links = await (await conn.execute(
-            f"select link_id, {', '.join(LINKS.values())} from case_links where case_id = %s order by linked_at, link_id", (case_id,))).fetchall()
+            f"select link_id, relation, {', '.join(LINKS.values())} from case_links where case_id = %s order by linked_at, link_id", (case_id,))).fetchall()
         replies = await (await conn.execute(
             "select reply_id, body, sent_at from replies where case_id = %s and status = 'SENT' order by sent_at, reply_id", (case_id,))).fetchall()
         resolved = await (await conn.execute(

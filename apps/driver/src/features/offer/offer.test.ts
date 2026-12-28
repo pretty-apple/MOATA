@@ -82,7 +82,7 @@ test('수락: 정해진 본문을 한 번만 보내고, 조회한 배정을 보�
   server.onPost = async () => accept();
   await Promise.all([duty.reply('ACCEPTED'), duty.reply('ACCEPTED'), duty.reply('REJECTED', 'UNAVAILABLE')]);
   assert.deepEqual(server.sent, [{
-    path: '/driver/dispatch-proposals/PR-5/responses', body: { proposal_id: 'PR-5', version: 1, attempt_no: 1, decision: 'ACCEPTED' }, key: 'key-1',
+    path: '/driver/dispatch-proposals/PR-5/responses', body: { version: 1, attempt_no: 1, decision: 'ACCEPTED' }, key: 'key-1',
   }]);
   assert.equal(duty.get().current?.pending_request ?? null, null);
   assert.equal(duty.get().current?.trip?.trip_id, 'T-1');
@@ -97,8 +97,63 @@ test('거절: 사유를 함께 보내고 카드를 닫는다', async () => {
     return { attempt_status: 'DECLINED', attempt_no: 1, proposal_status: 'DRIVER_PENDING', retry_pending: true };
   };
   await duty.reply('REJECTED', 'UNAVAILABLE');
-  assert.deepEqual(server.sent[0].body, { proposal_id: 'PR-5', version: 1, attempt_no: 1, decision: 'REJECTED', decline_reason: 'UNAVAILABLE' });
+  assert.deepEqual(server.sent[0].body, { version: 1, attempt_no: 1, decision: 'DECLINED', decline_reason: 'UNAVAILABLE' });
   assert.equal(duty.get().current?.pending_request ?? null, null);
+});
+
+test('거절 응답을 잃어도 같은 키와 같은 DECLINED 본문으로 다시 보낸다', async () => {
+  const { server, duty } = setup();
+  await duty.load();
+  let count = 0;
+  server.onPost = async () => {
+    if (++count === 1) throw lost();
+    server.current = { ...server.current, state_version: 6, pending_request: null };
+    return { proposal_id: 'PR-5', decision: 'DECLINED', result: 'DECLINED', trip_id: null, duty_status: 'ONLINE', state_version: 6 };
+  };
+  await duty.reply('REJECTED', 'UNAVAILABLE');
+  assert.equal(server.sent.length, 2);
+  assert.deepEqual(server.sent[0], server.sent[1]);
+  assert.deepEqual(server.sent[0].body, { version: 1, attempt_no: 1, decision: 'DECLINED', decline_reason: 'UNAVAILABLE' });
+  assert.equal(duty.get().current?.pending_request ?? null, null);
+});
+
+test('본문이 같아도 제안이 다르면 다른 키를 쓴다', async () => {
+  const { server, duty } = setup();
+  await duty.load();
+  for (const [proposal_id, state_version] of [['PR-5', 6], ['PR-6', 7]] as const) {
+    server.current = { ...server.current, state_version, pending_request: asked({ proposal_id }) };
+    await duty.load();
+    server.onPost = async () => ((server.current = { ...server.current, pending_request: null }), {});
+    await duty.reply('REJECTED', 'UNAVAILABLE');
+  }
+  assert.deepEqual(server.sent.map(({ path }) => path), ['PR-5', 'PR-6'].map((id) => `/driver/dispatch-proposals/${id}/responses`));
+  assert.deepEqual(server.sent[0].body, server.sent[1].body);
+  assert.notEqual(server.sent[0].key, server.sent[1].key);
+});
+
+test('409와 410이면 카드를 닫고 이유를 알리며 다시 보내지 않는다', async () => {
+  for (const [status, code] of [[409, 'PROPOSAL_VERSION_CONFLICT'], [409, 'PROPOSAL_ALREADY_CLOSED'], [409, 'RECHECK_FAILED'], [410, 'PROPOSAL_EXPIRED']] as const) {
+    for (const decision of ['ACCEPTED', 'REJECTED'] as const) {
+      const { server, duty } = setup();
+      await duty.load();
+      server.onPost = async () => {
+        throw new ApiError(status, code, '끝난 요청이에요.');
+      };
+      await duty.reply(decision, decision === 'REJECTED' ? 'UNAVAILABLE' : undefined);
+      assert.equal(server.sent.length, 1);
+      assert.equal(duty.get().current?.pending_request ?? null, null);
+      assert.equal(duty.get().notice, '끝난 요청이에요.');
+    }
+  }
+});
+
+test('앞선 요청이 없을 때 제안 ID가 빠진 요청이 와도 조회가 실패하지 않는다', async () => {
+  const { server, duty } = setup({ request: null });
+  await duty.load();
+  server.current = { ...server.current, state_version: 6, pending_request: { ...asked(), proposal_id: undefined } as never };
+  await duty.load();
+  assert.equal(duty.get().error, '');
+  assert.equal(requestOf(duty.get().current), null);
 });
 
 test('503이나 응답 유실 뒤 아직 열려 있으면 같은 키와 본문으로 다시 보낸다', async () => {
@@ -421,13 +476,13 @@ test('탑승 알림을 받으면 운행을 다시 조회한다', async () => {
   assert.equal(duty.get().current?.trip?.trip_status, 'IN_PROGRESS');
 });
 
-test('서버가 응답 가능 여부와 통제를 아직 주지 않으면 회차와 기한만으로 응답하고, 거절은 REJECTED로 보낸다', async () => {
+test('서버가 응답 가능 여부와 통제를 아직 주지 않으면 회차와 기한만으로 응답하고, 거절은 DECLINED로 보낸다', async () => {
   const { server, duty } = setup({ request: asked({ can_respond: undefined, is_pickup_blocked: undefined }) });
   await duty.load();
   assert.equal(canReply(duty.get(), NOW), true);
   assert.equal(canReply(duty.get(), Date.parse('2026-12-24T13:04:41Z')), false);
   await duty.reply('REJECTED', 'UNAVAILABLE');
-  assert.deepEqual(server.sent[0].body, { proposal_id: 'PR-5', version: 1, attempt_no: 1, decision: 'REJECTED', decline_reason: 'UNAVAILABLE' });
+  assert.deepEqual(server.sent[0].body, { version: 1, attempt_no: 1, decision: 'DECLINED', decline_reason: 'UNAVAILABLE' });
 });
 
 test('취소되면 근무 상태를 단정하지 않고, 조회한 뒤 대기와 종료를 구분하며 이력의 이유와 시각을 알린다', async () => {

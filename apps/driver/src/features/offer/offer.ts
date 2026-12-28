@@ -44,7 +44,7 @@ type Links = { duty: Duty; request: Api['request']; now: () => number | null; ne
 export type Offer = ReturnType<typeof createOffer>;
 
 type Attempt = Pick<Request, 'proposal_id' | 'version' | 'attempt_no'>;
-const isSame = (a: Attempt | null | undefined, b: Attempt) => a?.proposal_id === b.proposal_id && a.version === b.version && a.attempt_no === b.attempt_no;
+const isSame = (a: Attempt | null | undefined, b: Attempt) => !!a && a.proposal_id === b.proposal_id && a.version === b.version && a.attempt_no === b.attempt_no;
 
 const isCount = (value: unknown) => Number.isInteger(value) && (value as number) > 0;
 const isAttempt = ({ proposal_id, version, attempt_no }: Partial<Attempt>) => typeof proposal_id === 'string' && proposal_id !== '' && isCount(version) && isCount(attempt_no);
@@ -80,9 +80,9 @@ export const canReply = ({ me, current, reply }: { me: Me | null; current: Curre
     && request.can_respond !== false && !request.is_pickup_blocked && now < Date.parse(request.respond_by);
 };
 
-/** 기사 응답의 본문. 거절 값과 본문의 제안 ID는 서버 명세가 확정되면 여기만 맞춘다. */
-const bodyOf = ({ proposal_id, version, attempt_no }: Request, decision: Decision, reason?: string) =>
-  ({ proposal_id, version, attempt_no, decision, ...(decision === 'REJECTED' ? { decline_reason: reason } : {}) });
+/** 기사 응답의 본문. 제안 ID는 경로에만 싣고, 거절은 서버의 값으로 바꾼다. */
+const bodyOf = ({ version, attempt_no }: Request, decision: Decision, reason?: string) =>
+  ({ version, attempt_no, ...(decision === 'REJECTED' ? { decision: 'DECLINED', decline_reason: reason } : { decision }) });
 
 /** 지금 받은 배정 요청에 대한 응답과 그 결과. 요청과 운행은 근무의 조회 결과를 쓰고, 이벤트는 다시 조회할 계기로만 쓴다. */
 export function createOffer({ duty, request, now, newKey, wait }: Links) {

@@ -18,7 +18,7 @@ export function ApplicationStatus({ application, vehicle, onRefresh }: State & {
   return (
     <>
       {status === 'APPROVED' ? (
-        <Note title="심사를 통과했어요">영업 화면을 준비하고 있어요.</Note>
+        <Note title="심사를 통과했어요">배차 대기를 시작할 수 있어요.</Note>
       ) : status === 'SUBMITTED' ? (
         <Note title="결과는 알림으로 알려 드려요">앱을 닫아도 괜찮아요. 서류가 부족하면 보완을 요청해요.</Note>
       ) : (

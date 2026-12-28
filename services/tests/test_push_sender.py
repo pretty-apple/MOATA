@@ -320,3 +320,26 @@ def test_slow_push_does_not_delay_events(api, join, fcm, key, monkeypatch):  # n
         await asyncio.gather(worker, return_exceptions=True)
     asyncio.run(go())
     assert "while.push.is.stuck" in published
+
+
+def test_event_becomes_a_notice_and_then_a_push(api, fcm, send):
+    from test_notice_events import emit, publish
+    from test_trips import arrive, make_trip
+
+    x = make_trip(api, [2])
+    rider = x.people[0]
+    token = device(api, {"access_token": rider.token})
+    arrive(api, x)
+    publish(api)
+    send()
+    assert [(m["notification"]["title"], m["data"]["target_id"], m["token"]) for m, _ in fcm.sent] == [
+        ("기사님이 승차 지점에 도착했어요", x.calls[0].id, token)]
+    publish(api)
+    assert send() == [0]
+    fcm.sent.clear()
+    phone = device(api, {"access_token": x.driver.token}, path="/driver/me/push-tokens")
+    for seconds in (15, -1):
+        emit(api, "dispatch.requested", x.driver.shift, {"respond_by": in_seconds(api, seconds)}, scope="SHIFT")
+    publish(api)
+    send()
+    assert [(m["notification"]["title"], m["token"]) for m, _ in fcm.sent] == [("새 배차 요청이 왔어요. 시간 안에 답해 주세요", phone)]

@@ -11,8 +11,10 @@ CALL = f"""select c.call_id, c.mode, c.status, c.requested_at, {matching.WAIT_LI
     from party_members m join calls c using (party_id) left join call_conditions k using (call_id)
     where m.member_id = %s and m.invite_status = 'ACCEPTED' and c.status in ('REQUESTED', 'PROVISIONAL', 'CONFIRMED', 'BOARDED')
     order by array_position(array['BOARDED', 'CONFIRMED', 'PROVISIONAL', 'REQUESTED'], c.status), c.requested_at desc, c.call_id limit 1"""
-HELD = f"""select p.proposal_id, p.status, p.expires_at, {matching.DECISION} as decision
-    from offer_parties o join proposals p using (proposal_id) where o.proposal_id = %s and o.call_id = %s"""
+WAITING = f"""select p.proposal_id, p.status, p.expires_at, {matching.DECISION} as decision
+    from offer_parties o join proposals p using (proposal_id)
+    where o.call_id = %s and p.status = 'REP_PENDING' and p.expires_at > %s and p.proposal_id = coalesce(%s, p.proposal_id)
+    order by p.expires_at desc, p.proposal_id limit 1"""
 TRIP = """select t.trip_id, t.status, z.zone_id, z.name as zone_name, st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng,
     b.bay_id, b.bay_no, p.status as ride_status
     from trip_parties y join trips t using (trip_id)
@@ -33,19 +35,13 @@ async def read_current(member_id: str) -> dict | None:
         call = await row(conn, CALL, member_id)
         if not call:
             return None
-        if call["active_proposal_id"]:
-            offer = await row(conn, HELD, call["active_proposal_id"], call["call_id"])
-        else:
-            latest = await matching.latest_proposal(conn, call["call_id"])
-            offer = latest and latest._asdict()
+        offer = await row(conn, WAITING, call["call_id"], call["now"], call["active_proposal_id"])
         trip = await row(conn, TRIP, call["participant_id"], call["call_id"])
-    is_waiting = offer and offer["status"] == "REP_PENDING" and offer["expires_at"] > call["now"]
     return {
         "call": {"call_id": call["call_id"], "mode": call["mode"], "status": call["status"], "origin": _place(call, "origin"),
                  "destination": _place(call, "dropoff"), "headcount": call["headcount"], "requested_at": utc_z(call["requested_at"]),
                  "wait_limit_at": call["wait_limit_at"] and utc_z(call["wait_limit_at"]), "state_version": call["state_version"]},
-        "active_proposal": {"proposal_id": offer["proposal_id"], "status": offer["status"], "expires_at": utc_z(offer["expires_at"]),
-                            "decision": offer["decision"]} if is_waiting else None,
+        "active_proposal": offer and {**offer, "expires_at": utc_z(offer["expires_at"])},
         "trip": trip and {"trip_id": trip["trip_id"], "status": trip["status"]},
         "pickup": {"pickup_zone_id": trip["zone_id"], "name": trip["zone_name"], "bay_id": trip["bay_id"], "bay_name": f"{trip['bay_no']}번 칸",
                    "lat": trip["lat"], "lng": trip["lng"]} if trip and trip["bay_id"] else None,

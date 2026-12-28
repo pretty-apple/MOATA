@@ -154,6 +154,13 @@ def test_old_proposal_does_not_hide_the_one_held_now(api):
     assert current(api, call.people[0])["active_proposal"] is None
 
 
+def test_old_proposal_does_not_hide_a_new_one_from_matching(api):
+    call = call_of(api, "REQUESTED")
+    propose(api, call, "CONFIRMED", now() + 3 * HOUR)
+    new = propose(api, call)
+    assert current(api, call.people[0])["active_proposal"]["proposal_id"] == new
+
+
 def test_assigned_call_has_everything(api, ride):  # noqa: F811
     x = ride()
     api.sql("update calls set mode = 'EXTERNAL_POOL', origin_name = '잠실종합운동장', origin_address = '서울 송파구 올림픽로 25' where call_id = %s", x.call.id)
@@ -214,16 +221,16 @@ def test_reassigned_call_shows_the_new_trip(api, ride):  # noqa: F811
 
 
 def test_reassignment_during_the_read_is_not_mixed(api, ride, monkeypatch):  # noqa: F811
-    from matching import repository
-    x, read, moved = ride(), repository.latest_proposal, []
+    from calls import service
+    x, read, moved = ride(), service.row, []
     board(api, x, x.people[:1])
     before = still(current(api, x.people[0]))
 
-    async def pause(conn, call_id):
-        if not moved:
+    async def pause(conn, query, *values):
+        if query != service.CALL and not moved:
             moved.append(move(api, x.call))
-        return await read(conn, call_id)
-    monkeypatch.setattr(repository, "latest_proposal", pause)
+        return await read(conn, query, *values)
+    monkeypatch.setattr(service, "row", pause)
     assert still(current(api, x.people[0])) == before
     after = current(api, x.people[0])
     assert (after["trip"]["trip_id"], after["pickup"]["bay_id"], after["my_ride"]["status"]) == (moved[0].id, moved[0].bay, "WAITING")

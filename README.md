@@ -124,6 +124,12 @@ docker compose run --rm --build --no-deps -v "$PWD/osrm:/out" api python -m tool
 
 `roads.osm`을 새로 받으면 도로 번호가 바뀌므로 두 번째 명령을 다시 실행한다(약 35초). 이 도구는 ITS를 부르지 않는다.
 
+`.env`에 `ITS_API_KEY`를 넣고 `NAV_TRAFFIC=1`로 켜면 `api`가 5분마다 ITS에서 속도를 받는다(서버 한 대당 하루 288번, 다시 켤 때마다 1번 더). 기본은 꺼짐이다. 꺼져 있거나 키·짝짓기 파일이 없으면 ITS를 부르지 않고 고정 속도로 길을 찾는다.
+
+```bash
+NAV_TRAFFIC=1 docker compose up -d --build --force-recreate api
+```
+
 ## OSRM (선택)
 
 1. Geofabrik에서 `south-korea-latest.osm.pbf`를 받는다.

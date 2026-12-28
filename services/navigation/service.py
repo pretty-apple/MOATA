@@ -7,8 +7,10 @@ from datetime import timedelta
 from functools import cache
 
 from core.http import utc_z
+from navigation import traffic
 from navigation.engine import RoadEnd, find_path
-from navigation.graph import Graph, LatLng, distance_meters, load_graph
+from navigation.graph import (
+    EAST, NORTH, SOUTH, WEST, Graph, LatLng, distance_meters, load_graph)
 from navigation.guidance import make_maneuvers
 from navigation.schemas import (
     Coordinate, Leg, Maneuver, PickupEta, PickupEtasIn, PickupEtasOut, RouteIn, RouteOut)
@@ -16,8 +18,6 @@ from navigation.schemas import (
 log = logging.getLogger("uvicorn.error")
 
 TIME_LIMIT_SECONDS = 3
-SOUTH, NORTH = 37.42, 37.70
-WEST, EAST = 126.76, 127.19
 
 _load_lock = threading.Lock()
 
@@ -33,13 +33,16 @@ def _graph() -> Graph:
 
 
 async def prepare() -> None:
-    if not os.environ.get("NAV_GRAPH_FILE"):
+    path = os.environ.get("NAV_GRAPH_FILE")
+    if not path:
         log.warning("NAV_GRAPH_FILE이 없어 길찾기를 쓸 수 없음")
         return
     try:
-        await asyncio.to_thread(_graph)
+        graph = await asyncio.to_thread(_graph)
     except Exception:
         log.exception("도로 파일을 읽지 못함")
+        return
+    traffic.start(graph, path)
 
 
 def _where(point: Coordinate) -> LatLng:

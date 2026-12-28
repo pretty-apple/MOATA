@@ -25,6 +25,8 @@ STRAIGHT_MAX_DEGREES = 30
 MAJOR_ROADS = {"motorway", "trunk", "primary", "secondary", "tertiary"}
 METERS_PER_DEGREE = 111_195
 CELL_LAT, CELL_LNG = 0.0028, 0.0035
+SOUTH, NORTH = 37.42, 37.70
+WEST, EAST = 126.76, 127.19
 
 
 @dataclass(frozen=True, slots=True)

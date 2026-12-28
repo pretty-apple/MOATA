@@ -74,7 +74,7 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, extra }:
         <>
           <Field
             label="차량번호" value={plate} onChangeText={setPlate} maxLength={20} placeholder="서울 32바 4821"
-            hint={plate.length >= 9 && !validPlate ? '지역까지 써 주세요. 예: 서울 32바 4821' : ''}
+            hint={/[0-9]{4}$/.test(plate.trim()) && !validPlate ? '지역까지 써 주세요. 예: 서울 32바 4821' : ''}
           />
           <View accessibilityRole="radiogroup" accessibilityLabel="차종">
             <Text style={styles.label}>차종</Text>

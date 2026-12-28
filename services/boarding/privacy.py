@@ -9,11 +9,14 @@ SPOKEN_DIGITS = str.maketrans("공영일이삼사오육칠팔구", "00123456789"
 GAP = r"[\s\-.,]*"
 SPOKEN_PHONE = re.compile(
     rf"(?<!\d)(?:0(?:{GAP}\d){{8}}"
-    rf"|0{GAP}(?:2|1{GAP}[016-9]|[3-7](?:{GAP}\d){{1,2}})[^013-9]{{0,9}}\d(?:{GAP}\d){{2,3}}[^013-9]{{0,9}}\d(?:{GAP}\d){{3}})"
+    rf"|0{GAP}(?:2|1{GAP}[016-9]|[3-7](?:{GAP}\d){{1,2}})[^013-9]{{0,9}}\d(?:{GAP}\d){{2,3}}[^013-9]{{0,9}}\d(?:{GAP}\d){{3}}"
+    r"|\d{4}[\s\-]*\d{4}(?!에|요))"
 )
+ONE_DIGIT = rf"(?:{'|'.join(SPOKEN_WORDS)}|[공영일이삼사오육칠팔구])"
+EIGHT_DIGITS = re.compile(rf"{ONE_DIGIT}(?:[\s\-]*{ONE_DIGIT}){{7}}")
 
 
 def has_contact(text: str | None) -> bool:
     visible = "".join(c for c in unicodedata.normalize("NFKC", text or "") if unicodedata.category(c) != "Cf")
     spoken = re.sub("|".join(SPOKEN_WORDS), lambda found: SPOKEN_WORDS[found[0]], visible).translate(SPOKEN_DIGITS)
-    return bool(CONTACT.search(visible) or SPOKEN_PHONE.search(spoken))
+    return bool(CONTACT.search(visible) or EIGHT_DIGITS.search(visible) or SPOKEN_PHONE.search(spoken))

@@ -74,13 +74,17 @@ app.mount("/admin", StaticFiles(directory="admin", html=True, check_dir=False))
 @app.middleware("http")
 async def record(request: Request, call_next):
     t0 = time.perf_counter()
-    res = await call_next(request)
-    route = request.scope.get("route")
-    path = route.path if route else "other"  # /api/groups/{gid}/confirm 처럼 템플릿으로 묶어야 지표가 폭증하지 않는다
-    if path != "/metrics":
-        metrics.http_requests.labels(path, res.status_code).inc()
-        metrics.http_seconds.labels(path).observe(time.perf_counter() - t0)
-    return res
+    status = 500
+    try:
+        res = await call_next(request)
+        status = res.status_code
+        return res
+    finally:
+        route = request.scope.get("route")
+        path = route.path if route else "other"  # /api/groups/{gid}/confirm 처럼 템플릿으로 묶어야 지표가 폭증하지 않는다
+        if path != "/metrics":
+            metrics.http_requests.labels(path, status).inc()
+            metrics.http_seconds.labels(path).observe(time.perf_counter() - t0)
 
 
 @app.get("/api/health")  # ALB가 경로 앞부분을 떼지 않으므로 모든 경로를 /api 아래에 둔다

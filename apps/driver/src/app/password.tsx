@@ -10,7 +10,8 @@ export default function PasswordReset() {
   const [confirm, setConfirm] = useState('');
   const [done, setDone] = useState(false);
   const phone = usePhoneCheck(api, 'PASSWORD_RESET');
-  const weak = passwordHint(password, digits(phone.phone));
+  const number = digits(phone.phone);
+  const weak = passwordHint(password, number.length === 11 ? number : '');
   const keyFor = useIdempotencyKey();
   const { busy, error, run } = useTask();
 

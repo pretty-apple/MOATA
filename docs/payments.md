@@ -106,7 +106,7 @@ PENDING ─승인─▶ APPROVED
 | 결제 정정 | `POST /customer/payments/{payment_id}/corrections`(현장에서도 냈다는 신고), `GET .../adjustments`(돌려준 돈과 혜택) |
 | D12, D13 | `GET /driver/trips`, `GET /driver/trips/{trip_id}/fares`(명세에 없음. 일행별 운임) |
 | O06 | `GET /admin/orders`, `GET /admin/orders/{order_id}`, `.../fare-breakdown`, `.../payments`, `GET /admin/payments/{payment_id}/transactions`, `GET /admin/transactions`, `GET /admin/transactions/{transaction_id}` |
-| O07, O14 | `GET /admin/refunds`(명세에 없음. 환불 목록), `POST /admin/payments/{payment_id}/refunds`, `.../rechecks`, `GET /admin/payment-tasks/{task_id}` |
+| O07, O14 | `GET /admin/refunds`(명세에 없음. 환불 목록), `POST /admin/payments/{payment_id}/refunds`, `.../rechecks`, `GET /admin/payment-tasks/{task_id}`, `POST /admin/order-shares/{share_id}/hold-decisions`(명세에 없음. 보류한 금액 청구·취소) |
 | O08 | `GET /admin/policies/{policy_id}`, `GET /admin/calls/{call_id}/fare-policy`(명세에 없음. 호출의 정책과 신청 조건) |
 
 결제는 결과를 바로 돌려준다. **카드 변경, 환불, 재확인은 202로 접수만 하고 `worker-payments`가 처리한다.** 앞의 작업이 끝나기 전에는 같은 결제에 다시 요청할 수 없다(409).
@@ -279,7 +279,35 @@ fare_krw = fares.get(call_id)             # 계산할 수 없으면 None
 | 중단 전에 내린 사람 | 평소처럼 청구한다 |
 | 중단할 때 타고 있던 사람(`dropoff_stop_id`가 `INTERRUPTED`인 지점) | `billing_hold = true`, `settlement_status = ESTIMATED`. 결제를 누르면 409 `BILLING_ON_HOLD` |
 
-명세의 규칙은 "사업자 귀책이면 0원, 귀책 미확정이면 청구 보류"다. 어떤 사유를 사업자 귀책으로 볼지 팀이 정하지 않아 **모두 보류한다. 보류를 풀거나 0원으로 바꾸는 기능은 아직 없다.**
+명세의 규칙은 "사업자 귀책이면 0원, 귀책 미확정이면 청구 보류"다. 어떤 사유를 사업자 귀책으로 볼지 팀이 정하지 않아 **모두 보류한다.** 운영자가 확인한 뒤 아래 API로 처리한다.
+
+### 보류한 금액 처리
+
+`POST /admin/order-shares/{share_id}/hold-decisions` (명세에 없음, `PAYMENT_WRITE` 권한, `Idempotency-Key` 필수)
+
+```json
+{ "decision": "CHARGE", "reason": "PIN과 위치 기록으로 탑승 확인" }
+```
+
+| `decision` | 언제 | 결과 |
+|---|---|---|
+| `CHARGE` | 탑승이 맞다 | 보류를 풀고 `BILLED`로 바꾼다. 현장 결제이거나 혜택으로 다 낸 금액이면 바로 `PAID`다 |
+| `VOID` | 타지 않았거나 받지 않기로 했다 | `VOIDED`, 낼 금액 0원. 이미 낸 돈은 전액 환불을 접수하고 쿠폰·포인트를 돌려준다. `amount`는 그대로 남긴다 |
+
+- `VOID`는 보류하지 않은 분담금도 된다. 단, 그 승객의 미탑승 신고(`REPORT`, `NO_SHOW`, `case_links.ride_id`)가 있어야 한다. 이미 결제한 사람의 신고가 여기에 해당한다.
+- 쿠폰·포인트는 `VOID`할 때 바로 돌려준다. 환불이 끝나기를 기다리지 않는다.
+- 현장 결제는 앱에서 돌려줄 돈이 없다. 기사에게 정말 냈다면 따로 확인해야 한다.
+- 환불은 다른 환불처럼 `worker-payments`가 처리한다. 결제사가 거절하면 `POST /admin/payments/{payment_id}/refunds`로 다시 요청한다.
+- 문의는 닫지 않는다. 문의 완료 API로 따로 닫는다.
+- 뺀 금액을 같이 탄 사람에게 다시 나누지 않는다. 그만큼 서비스가 부담한다.
+
+| 오류 | 언제 |
+|---|---|
+| 404 `ORDER_SHARE_NOT_FOUND` | 분담금이 없다. 정산 전에도 없다 |
+| 409 `BILLING_NOT_HELD` | 보류하지 않았고 미탑승 신고도 없다 |
+| 409 `SHARE_ALREADY_VOIDED` | 이미 취소했다 |
+| 409 `PAYMENT_IN_PROGRESS` | 결제나 환불이 처리 중이다. 끝난 뒤 다시 한다 |
+| 409 `BILLING_NOT_READY` | 진짜 결제사를 쓰는 외부 동승이다. 견적과 정산을 맞추기 전이라 `CHARGE`할 수 없다 |
 
 보류한 금액은 미결제 금액에 넣지 않는다. 승객이 낼 방법이 없는데 탈퇴가 막히지 않게 하려는 것이다.
 

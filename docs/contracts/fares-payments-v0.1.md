@@ -32,6 +32,7 @@
 |---|---|
 | `order_shares.amount` | 할인 전 분담금 |
 | `order_shares.effective_amount` | 쿠폰·포인트를 뺀, 실제로 낼 금액 |
+| `order_shares.status` | 운영자가 청구를 취소하면 `VOIDED`이고 `effective_amount`는 0이다 |
 | `order_shares.settlement_status` | `ESTIMATED`면 결제할 수 없다. 청구하면 `BILLED` |
 | `order_shares.billing_hold` | `true`면 결제를 막는다 |
 | `order_shares.hold_case_id` | 미탑승 신고 때문에 보류했을 때 그 신고. 처리되지 않은 신고(`REPORT`, `NO_SHOW`)가 정산 전에 있으면 정산이 신고한 승객만 보류하고 저장한다. 0원은 보류하지 않는다 |

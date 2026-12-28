@@ -7,7 +7,7 @@ from core.auth import Customer, Driver
 from core.http import ok
 from core.idempotency import IdempotencyKey, fingerprint
 from core.permissions import allowed
-from payments import admin_views, benefits, calls, corrections, service, views
+from payments import admin_views, benefits, calls, corrections, holds, service, views
 from payments.schemas import (
     CallBenefitsIn,
     CardChangeIn,
@@ -16,6 +16,7 @@ from payments.schemas import (
     CorrectionIn,
     CouponIn,
     DriverTripQuery,
+    HoldDecisionIn,
     OrderQuery,
     PaymentIn,
     ReceiptQuery,
@@ -434,4 +435,21 @@ async def create_refund(
             operator_id, payment_id, body, key, await fingerprint(request)
         ),
         "환불 요청을 접수했습니다.",
+    )
+
+
+@router.post("/admin/order-shares/{share_id}/hold-decisions")
+async def decide_hold(
+    request: Request,
+    operator_id: Refunder,
+    share_id: PathId,
+    key: IdempotencyKey,
+    body: HoldDecisionIn,
+):
+    return ok(
+        request,
+        await holds.decide_hold(
+            operator_id, share_id, body, key, await fingerprint(request)
+        ),
+        "청구 보류를 처리했습니다.",
     )

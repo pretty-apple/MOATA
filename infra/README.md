@@ -145,7 +145,7 @@ kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   #
 
 ## 길찾기 지도 올리기
 
-`api` 파드는 켜지기 전에 서류 버킷의 `maps/`에서 지도를 받고 SHA-256을 확인한다. 받지 못하거나 값이 다르면 계속 다시 시도하고, 그 파드는 켜지지 않는다. 배포 중이면 기존 파드가 계속 요청을 받는다. 지도 만들기는 [`README.md`](../README.md)에 있다.
+`api` 파드는 켜지기 전에 서류 버킷의 `maps/`에서 지도를 받고 SHA-256을 확인한다. 받지 못하거나 값이 다르면 계속 다시 시도하고, 그 파드는 켜지지 않는다. 배포 중이면 기존 파드가 계속 요청을 받는다. 5분 넘게 받지 못한 파드가 있으면 알람 메일(`NmmMapDownload`)이 온다. 지도 만들기는 [`README.md`](../README.md)에 있다.
 
 ```powershell
 $DOCS = terraform -chdir=infra/base output -raw documents_bucket

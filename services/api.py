@@ -9,6 +9,7 @@ from accounts.router import router as accounts_router
 from backoffice.router import router as backoffice_router
 from boarding.router import router as boarding_router
 from calls.router import router as calls_router
+from party.groups import router as groups_router
 from core import http, metrics
 from core.db import db
 from core.redis import r
@@ -19,7 +20,6 @@ from navigation import service as navigation
 from navigation import traffic
 from navigation.demo import router as nav_demo_router
 from notifications.router import router as notifications_router
-from party.groups import router as groups_router
 from rides.router import router as rides_router
 from support.router import router as support_router
 from trips.router import router as trips_router
@@ -44,11 +44,11 @@ app.include_router(backoffice_router)
 app.include_router(notifications_router)
 app.include_router(boarding_router)
 app.include_router(calls_router)
+app.include_router(groups_router)
 app.include_router(support_router)
 app.include_router(matching_router)
 app.include_router(fare_estimate_router)
 app.include_router(trips_router)
-app.include_router(groups_router)
 app.include_router(nav_demo_router)
 app.mount("/admin", StaticFiles(directory="admin", html=True, check_dir=False))
 

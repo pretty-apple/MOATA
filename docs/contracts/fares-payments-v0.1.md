@@ -34,6 +34,7 @@
 | `order_shares.effective_amount` | 쿠폰·포인트를 뺀, 실제로 낼 금액 |
 | `order_shares.settlement_status` | `ESTIMATED`면 결제할 수 없다. 청구하면 `BILLED` |
 | `order_shares.billing_hold` | `true`면 결제를 막는다 |
+| `order_shares.hold_case_id` | 미탑승 신고 때문에 보류했을 때 그 신고. 처리되지 않은 신고(`REPORT`, `NO_SHOW`)가 정산 전에 있으면 정산이 신고한 승객만 보류하고 저장한다. 0원은 보류하지 않는다 |
 
 - 금액은 원 단위 정수다. 운행마다 한 번만 정산하고, 청구한 뒤에는 `amount`를 바꾸지 않는다.
 - `effective_amount`는 정산할 때 정하고, 승객이 결제하면서 혜택을 다시 고르면 결제가 바꾼다.

@@ -7,7 +7,11 @@ import { label, time } from '../labels.ts'
 type Field = { name: string; title: string; max: number; rows?: number }
 type Send = (action: string, body: Record<string, unknown>, done: string) => Promise<boolean>
 
-const CATEGORIES: Record<string, string> = { CALL: '호출', FARE: '요금', ACCOUNT: '계정', APPLICATION: '심사 신청', FOUND_ITEM: '습득물' }
+const CATEGORIES: Record<string, string> = {
+  CALL: '호출', POOL: '동승', FARE: '요금', ACCOUNT: '계정', APPLICATION: '심사 신청',
+  VEHICLE_MISMATCH: '차량 불일치', PASSENGER_DISCOMFORT: '승객 불편', EXTRA_CHARGE: '추가 요금', EARLY_DROPOFF: '조기 하차',
+  LOST_ITEM: '분실물', FOUND_ITEM: '습득물',
+}
 const EVENTS: Record<string, string> = {
   ASSIGN: '담당 지정', LINK: '기록 연결', NOTE: '메모', NOTE_CORRECTION: '메모 정정', REPLY: '답변', RESOLVE: '완료', REOPEN: '재개',
 }

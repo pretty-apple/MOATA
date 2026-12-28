@@ -36,7 +36,8 @@ function Actions({ callId, tripId, path, session, onChange }: Props & { session:
       tell('');
       if (kind === 'recover') {
         const options = await request<Recovery>('GET', path + '/recovery-options');
-        if (options.call_id !== callId) stale();
+        if (options.call_id !== callId || !Array.isArray(options.options)) stale();
+        if (!options.options.some(d => Object.hasOwn(decisions, d))) return tell('지금 선택할 수 있는 복구 방법이 없어요.');
         show(options);
         return;
       }
@@ -93,8 +94,8 @@ function Actions({ callId, tripId, path, session, onChange }: Props & { session:
     {panel && 'estimate' in panel && <>
       <Rows items={[
         ['예상 취소 수수료', money(panel.estimate.fee_krw)],
-        ['오늘 취소', panel.estimate.today_cancel_count + '회'],
-        ['이용 제한', panel.estimate.will_be_restricted ? (panel.estimate.restricted_until ? new Date(panel.estimate.restricted_until).toLocaleString('ko-KR') + '까지' : '제한 예정') : '없음'],
+        ['오늘 취소', Number.isInteger(panel.estimate.today_cancel_count) ? panel.estimate.today_cancel_count + '회' : '확인 중'],
+        ['이용 제한', panel.estimate.will_be_restricted == null ? '확인 중' : panel.estimate.will_be_restricted ? (panel.estimate.restricted_until ? new Date(panel.estimate.restricted_until).toLocaleString('ko-KR') + '까지' : '제한 예정') : '없음'],
       ]} />
       {(Object.keys(reasons) as (keyof typeof reasons)[]).map(r => <Check key={r} label={reasons[r]} checked={r === reason} disabled={task.busy} onChange={() => select(r)} />)}
       <Button title={money(panel.estimate.fee_krw) + ' 확인 후 호출 취소'} busy={task.busy} disabled={!reason} onPress={confirm} />

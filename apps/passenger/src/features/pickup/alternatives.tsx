@@ -17,6 +17,12 @@ export function Alternatives({ callId, session, recheck }: { callId: string; ses
     show(undefined);
     const data = await request<Changes>('GET', '/customer/calls/' + encodeURIComponent(callId) + '/pickup-alternatives');
     if (data.call_id !== callId) stale();
+    if (!data.current?.name || !Array.isArray(data.alternatives) || data.alternatives.some(a =>
+      !a.pickup?.name || !a.proposal_id || !Number.isInteger(a.version) || !Number.isFinite(Date.parse(a.pickup_at)) ||
+      ![a.walk_seconds, a.wait_seconds, a.party_fare_estimate_krw, a.party_fare_cap_krw].every(Number.isFinite))) {
+      setNotice('비교할 승차장 정보가 아직 없어요. 새 지점이 확정될 때까지 기다려 주세요.');
+      return;
+    }
     show(data);
   });
   function respond(item: Alternative, decision: Decision) {

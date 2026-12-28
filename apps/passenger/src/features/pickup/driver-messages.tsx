@@ -20,7 +20,7 @@ export function DriverMessages({ callId, session }: { callId: string; session: n
       .sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at)));
   }
   useStream('customer', api, ({ type, data }) => {
-    if (type === 'message.received' && data.call_id === callId) add([data]);
+    if (type === 'message.received' && data.call_id === callId && typeof data.body === 'string' && data.sent_at) add([data]);
   });
   function load() {
     toggle(true);

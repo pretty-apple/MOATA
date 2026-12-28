@@ -46,6 +46,18 @@ def test_passenger_and_driver_can_try_boarding(api, demo):
         json={"trip_id": demo["trip_id"], "participant_ids": demo["participant_ids"][1:], "is_contact_attempted": True})
 
 
+def test_driver_can_finish_the_trip(api, demo):
+    token, trip = demo["driver_token"], f"/driver/trips/{demo['trip_id']}"
+    api("POST", f"/driver/calls/{demo['call_id']}/boarding", token,
+        json={"trip_id": demo["trip_id"], "pin": demo["pin"], "participant_ids": demo["participant_ids"]})
+    version = api.sql("select state_version from shifts join trips using (shift_id) where trip_id = %s", demo["trip_id"])[0][0]
+    started = api("POST", f"{trip}/start", token, json={"state_version": version})
+    left = api("POST", f"/driver/calls/{demo['call_id']}/alighting", token, headers=key(), json={
+        "trip_id": demo["trip_id"], "stop_sequence": started["next_stop"]["sequence"], "participant_ids": demo["participant_ids"], "meter_total_krw": 15000})
+    done = api("POST", f"{trip}/completion", token, headers=key(), json={"state_version": left["state_version"], "meter_total_krw": 15000})
+    assert (done["status"], done["parties"][0]["passenger_count"]) == ("COMPLETED", 2)
+
+
 def test_operator_has_something_to_see(api, demo):
     token = demo["admin_token"]
     waiting = api("GET", "/admin/applications", token, params={"status": "SUBMITTED", "size": 100})["items"]

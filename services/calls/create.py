@@ -18,7 +18,8 @@ from core.http import ApiError, ok, utc_z
 from core.idempotency import fingerprint, once
 from dispatch.repository import clock, row, rows
 
-READY_MINUTES, READY_DELAY = (0, 5, 10), timedelta(seconds=10)  # 앱이 시각을 정한 뒤 서버에 닿기까지 걸린 시간만 봐준다
+READY_MINUTES = (0, 5, 10)
+READY_DELAY, READY_AHEAD = timedelta(seconds=10), timedelta(seconds=3)  # 앱이 시각을 정한 뒤 서버에 닿기까지 걸린 시간과, 앱의 시계가 조금 빠른 것만 봐준다
 TAXI_TYPES = ("MEDIUM", "DELUXE")  # 서울 요금 정책(0015)에 요금이 있는 차종. 대형은 형식으로만 받는다
 MAX_HEADCOUNT, MAX_POOL_HEADCOUNT = 4, 2
 POOL_WAITS = (5, 10, 15, 20)
@@ -110,7 +111,7 @@ async def _create(conn: AsyncConnection, member_id: str, session_id: str, key: U
 
 
 def _check_conditions(body: CallIn, now: datetime) -> None:
-    ready_in = next((m for m in READY_MINUTES if timedelta(0) <= now + timedelta(minutes=m) - body.ready_at <= READY_DELAY), None)
+    ready_in = next((m for m in READY_MINUTES if -READY_DELAY <= body.ready_at - now - timedelta(minutes=m) <= READY_AHEAD), None)
     if ready_in is None:
         raise ApiError(400, "INVALID_REQUEST", "준비 시각을 확인해 주세요.")
     is_solo, is_pool = body.mode == "SOLO", body.mode == "EXTERNAL_POOL"

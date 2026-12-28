@@ -106,6 +106,11 @@ def z(at):
     return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def exact(at):
+    """z()는 초 아래를 버린다. 준비 시각의 경계를 볼 때는 마이크로초까지 보낸다."""
+    return at.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
 def ready(api, **later):
     return z(api.sql("select clock_timestamp()")[0][0] + timedelta(**later))
 
@@ -327,6 +332,46 @@ def test_ready_time(api, minutes, late):
     at = ready(api, minutes=minutes, seconds=-late)
     call = post(api, me, solo(api, me, ready_at=at))["call_id"]
     assert z(api.sql("select ready_at from call_conditions where call_id = %s", call)[0][0]) == at
+
+
+@pytest.fixture
+def fixed_time(api, monkeypatch):
+    """접수가 처음과 마지막에 읽는 시각을 하나로 고정한다. 초 아래가 0이 아니어서 어디서든 잘라 내면 경계가 어긋난다."""
+    from calls import create
+    at = api.sql("select date_trunc('second', clock_timestamp())")[0][0] + timedelta(microseconds=123456)
+
+    async def clock(_):
+        return at
+    monkeypatch.setattr(create, "clock", clock)
+    return at
+
+
+def saved_ready_times(api, call_id):
+    return api.sql("select p.ready_at, n.ready_at from calls c join parties p using (party_id) join call_conditions n using (call_id) where call_id = %s", call_id)
+
+
+@pytest.mark.parametrize("minutes", [0, 5, 10])
+@pytest.mark.parametrize("offset", [{"seconds": -10}, {"seconds": 0}, {"seconds": 2}, {"seconds": 3}])
+def test_ready_time_within_the_window(api, fixed_time, minutes, offset):
+    """세 선택 모두 10초 전부터 3초 뒤까지 양 끝을 포함해 받고, 보낸 시각을 그대로 남긴다."""
+    me, at = customer(api), fixed_time + timedelta(minutes=minutes) + timedelta(**offset)
+    call = post(api, me, solo(api, me, ready_at=exact(at)))["call_id"]
+    assert saved_ready_times(api, call) == [(at, at)]
+
+
+@pytest.mark.parametrize("minutes", [0, 5, 10])
+@pytest.mark.parametrize("offset", [{"seconds": -10, "microseconds": -1}, {"seconds": 3, "microseconds": 1}])
+def test_ready_time_just_outside_the_window(api, payments, fixed_time, minutes, offset):
+    me, at = customer(api), fixed_time + timedelta(minutes=minutes) + timedelta(**offset)
+    refuse(api, me, solo(api, me, ready_at=exact(at)), 400, "INVALID_REQUEST")
+    assert payments.asked == []
+
+
+def test_group_call_keeps_the_ready_time_it_was_sent(api, fixed_time):
+    """일행의 준비 시각은 새로 만들지 않고 고쳐 쓰므로 혼자 부를 때와 따로 본다."""
+    g, at = group(api), fixed_time + timedelta(seconds=3)
+    call = post(api, g.rep, together(api, g, ready_at=exact(at)))["call_id"]
+    assert saved_ready_times(api, call) == [(at, at)]
 
 
 def test_party_only_call_ends_open_invitations(api):
@@ -1102,7 +1147,7 @@ def test_saved_answer_is_not_judged_again(api, payments, monkeypatch):
     me, headers = customer(api), key()
     body = solo(api, me)
     first = send(api, me, body, headers)
-    monkeypatch.setattr(create, "READY_DELAY", timedelta(seconds=-1))  # 어떤 준비 시각도 받지 않는다
+    monkeypatch.setattr(create, "READY_MINUTES", ())  # 어떤 준비 시각도 받지 않는다
     owe(api, me)
     add(api, "sanctions", member_id=me.id, source_type="AUTO", action="CALL_LIMIT", status="ACTIVE", reason="반복 취소")
     again = send(api, me, body, headers)

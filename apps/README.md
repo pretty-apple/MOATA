@@ -19,6 +19,7 @@ npm start             # 평소에는 이것만. 설치된 앱이 여기에 붙�
 
 - 이미 `android/`, `ios/` 폴더가 있으면 네이티브 모듈, `app.json`, `app.config.js`, 지도 키를 바꾼 뒤 `npx expo prebuild --clean`을 먼저 실행한다. 안 하면 바뀐 설정이 앱에 들어가지 않는다.
 - 기사 앱 지도는 `apps/driver/.env.local`의 `NAVER_MAPS_CLIENT_ID`를 읽는다.
+- 휴대폰 푸시는 Android만 된다. Firebase에서 받은 `google-services.json`은 저장소 밖에 두고, `apps/passenger/.env.local`과 `apps/driver/.env.local`의 `GOOGLE_SERVICES_JSON`에 그 파일의 전체 경로를 적은 뒤 앱을 다시 만든다. 서버는 `FCM_SERVICE_ACCOUNT`를 읽는다. 둘 중 하나라도 없으면 푸시만 오지 않는다.
 - 인증번호는 `docker compose logs api`에 찍힌다.
 - 배차 기능 없이 승차 안내, 탑승 확인, 알림, 운영자 화면을 눌러 보려면 `docker compose exec api python tools/demo.py`로 가짜 데이터를 넣는다. 계정과 열어 볼 주소가 나온다. 실행할 때마다 새로 만들고, 로컬에서만 된다. 로컬에서는 AI 음성도 가짜라서, 기사 앱에서 1초보다 짧게 답하면 한 번 더 묻고 길게 답하면 정해진 말로 끝난다. AWS에서는 `VOICE_MODEL_ID`가 있으면 진짜 음성 인식과 AI를 쓰고, 없으면 AI로 물어볼 수 없다.
 - 서버 주소: 브라우저와 iOS 시뮬레이터는 내 컴퓨터의 8000번, Android 에뮬레이터는 `10.0.2.2:8000`. 실제 휴대폰은 `EXPO_PUBLIC_API_URL`에 서버 주소를 적는다.

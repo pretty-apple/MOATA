@@ -3,7 +3,8 @@
 from backoffice.field import TASK, _task
 from core.db import db
 from core.http import ApiError
-from payments.holds import NON_BOARDING_CASE
+from fares.refunds import calculate_refund
+from payments.holds import IS_INTERRUPTED, NON_BOARDING_CASE
 from payments.schemas import OrderQuery, RefundQuery, TransactionQuery
 from payments.views import (
     PAYMENT,
@@ -94,7 +95,8 @@ async def get_order(order_id: str) -> dict:
         shares = await fetch_all(
             conn,
             f"select a.*, w.approved - w.refunded as net_paid_krw, {NON_BOARDING_CASE}"
-            f" as non_boarding_case_id from ({SHARE} where s.order_id = %s) a join"
+            f" as non_boarding_case_id, {IS_INTERRUPTED} as is_interrupted from ({SHARE}"
+            " where s.order_id = %s) a join"
             " order_shares s using (share_id) cross join"
             f" {build_money_sql('p.share_id = a.share_id')} w order by a.share_id",
             order_id,
@@ -113,6 +115,7 @@ async def get_order(order_id: str) -> dict:
                     "status",
                     "is_billing_held",
                     "non_boarding_case_id",
+                    "is_interrupted",
                 ),
             }
             for s in shares
@@ -136,6 +139,8 @@ async def list_order_payments(order_id: str) -> dict:
             " (participant_id)) m using (share_id) order by requested_at, attempt_no",
             order_id,
         )
+        for item in items:
+            item["suggested_refund"] = await calculate_refund(conn, item["payment_id"])
     return {"order_id": order_id, "items": items}
 
 

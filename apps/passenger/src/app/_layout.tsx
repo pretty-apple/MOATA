@@ -1,17 +1,18 @@
-import { usePushToken } from '@moata/shared';
+import { usePushTap, usePushToken } from '@moata/shared';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 
 import { api, useSession } from '../features/auth/api';
 import { SignupProvider } from '../features/auth/signup';
-import { pendingPath } from '../features/entry/entry';
+import { pathOf, pendingPath } from '../features/entry/entry';
 
 export default function Layout() {
   const router = useRouter();
   const { ready, tokens } = useSession();
   const loggedIn = !!tokens;
   usePushToken('customer', api, loggedIn);
+  usePushTap(ready, (target) => router.push(pathOf(target) ?? '/me/notifications'));
   useEffect(() => {
     const path = pendingPath();
     if (loggedIn && path) router.replace(path);
@@ -33,6 +34,10 @@ export default function Layout() {
           <Stack.Screen name="me/benefits/history" />
           <Stack.Screen name="me/trips/index" />
           <Stack.Screen name="me/trips/[tripId]" />
+          <Stack.Screen name="me/orders/[orderId]" />
+          <Stack.Screen name="me/payments/[paymentId]/card" />
+          <Stack.Screen name="me/payments/[paymentId]/correction" />
+          <Stack.Screen name="me/payment-tasks/[taskId]" />
           <Stack.Screen name="me/phone" />
           <Stack.Screen name="me/withdraw" />
           <Stack.Screen name="calls/[callId]/pickup" />

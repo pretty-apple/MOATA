@@ -1,4 +1,10 @@
-import type { Attempt, Breakdown, PartyShare, TripReceipt } from './api';
+import type {
+    Attempt,
+    Breakdown,
+    PartyBreakdown,
+    PartyShare,
+    TripReceipt,
+} from './api';
 
 export type Row = [string, string];
 export const won = (amount: number) => `${amount.toLocaleString('ko-KR')}원`;
@@ -53,6 +59,28 @@ export function buildSegmentRows(segments: TripReceipt['segments']): Row[] {
     ]);
 }
 
+/** 우리 일행의 구간 합계에서 낼 금액까지. */
+export function buildPartyRows(b: PartyBreakdown): Row[] {
+    const rows: Row[] = [['우리 일행의 구간 합계', won(b.subtotal_krw)]];
+    if (b.booking_fee_krw)
+        rows.push(['동승 호출료·예약료', won(b.booking_fee_krw)]);
+    if (b.cap_adjustment_krw)
+        rows.push([
+            '상한을 넘어 모아타가 낸 금액',
+            minus(b.cap_adjustment_krw),
+        ]);
+    rows.push(['우리 일행이 낼 금액', won(b.final_fare_krw)]);
+    return rows;
+}
+
+export const buildPartySegmentRows = (
+    segments: PartyBreakdown['segments'],
+): Row[] =>
+    segments.map((s) => [
+        `${s.sequence}구간`,
+        `${won(s.meter_fare_krw)} · ${s.rider_count}명 → 우리 일행 ${won(s.party_amount_krw)}`,
+    ]);
+
 /** 결제할 수 있는지. CHECKING일 때 다시 결제하면 두 번 낼 수 있다. */
 export function getPayState(
     receipt: Pick<TripReceipt, 'status' | 'is_billing_held' | 'payments'>,
@@ -64,6 +92,11 @@ export function getPayState(
     return last === 'FAILED' ? 'RETRY' : 'UNPAID';
 }
 
-/** 지금 유효한 승인. 카드를 바꾸면 새 카드의 승인이 뒤에 온다. */
-export const findApproved = (payments: Attempt[]) =>
-    payments.filter((p) => p.status === 'APPROVED').at(-1);
+/**
+ * 지금 유효한 승인. 카드를 바꾸면 새 카드의 승인이 뒤에 온다.
+ * 옛 결제를 취소하지 못해 새 승인을 되돌렸으면 돈이 남아 있는 옛 결제다.
+ */
+export function findApproved(payments: Attempt[]): Attempt | undefined {
+    const approved = payments.filter((p) => p.status === 'APPROVED');
+    return approved.filter((p) => p.refundable_krw > 0).at(-1) ?? approved.at(-1);
+}

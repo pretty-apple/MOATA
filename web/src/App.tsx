@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ApiError, clearToken, hasToken, request, type Operator } from './api/client.ts'
+import { ApiError, clearToken, getToken, hasToken, request, type Operator } from './api/client.ts'
+import { Failed } from './components.tsx'
 import Account from './pages/Account.tsx'
 import { ApplicationDetail, ApplicationList } from './pages/Applications.tsx'
 import { AuditLog, AuditLogs } from './pages/Audit.tsx'
+import { CallDetail, Calls } from './pages/Calls.tsx'
 import { DriverDetail, Drivers } from './pages/Drivers.tsx'
 import Login from './pages/Login.tsx'
 import PaymentTask from './pages/PaymentTask.tsx'
@@ -21,6 +23,7 @@ type Menu = { hash: string; name: string; permission?: string; hidden?: boolean;
 const MENUS: Menu[] = [
   { hash: 'applications', name: '기사·차량 심사', permission: 'DRIVER_REVIEW', view: (id) => (id ? <ApplicationDetail id={id} /> : <ApplicationList />) },
   { hash: 'drivers', name: '기사·차량', permission: 'DRIVER_READ', view: (id, operator) => (id ? <DriverDetail id={id} operator={operator} /> : <Drivers />) },
+  { hash: 'calls', name: '호출·배정', permission: 'TRIP_READ', view: (id) => (id ? <CallDetail id={id} /> : <Calls />) },
   { hash: 'trips', name: '운행', permission: 'TRIP_READ', hidden: true, view: (id, operator) => id && <Trip id={id} operator={operator} /> },
   { hash: 'zones', name: '운영 현황', permission: 'TRIP_READ', view: () => <Zones /> },
   { hash: 'orders', name: '주문·결제', permission: 'PAYMENT_READ', view: (id, operator) => (id ? <Order id={id} operator={operator} /> : <Orders />) },
@@ -42,6 +45,7 @@ export default function App() {
   const [loading, setLoading] = useState(hasToken)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [denied, setDenied] = useState(false)
   const hash = useSyncExternalStore(subscribe, () => window.location.hash)
   const main = useRef<HTMLElement>(null)
   const [name, id] = hash.slice(1).split('/')
@@ -52,18 +56,32 @@ export default function App() {
   const leave = useCallback((message: string) => {
     clearToken()
     setOperator(null)
+    setLoading(false)
     setError('')
+    setDenied(false)
     setNotice(message)
   }, [])
 
   const load = useCallback(
-    () =>
-      request<Operator>('GET', '/auth/me')
-        .then(setOperator, (e) => {
-          if (e instanceof ApiError && (e.status === 401 || e.status === 403)) leave(EXPIRED)
-          else setError(e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.')
-        })
-        .finally(() => setLoading(false)),
+    () => {
+      const token = getToken()
+      const ifSame = <T,>(apply: (value: T) => void) => (value: T) => {
+        if (token === getToken()) apply(value) // 기다리는 사이 만료되거나 다른 세션이 됐으면 버린다
+      }
+      return request<Operator>('GET', '/auth/me')
+        .then(
+          ifSame((next) => {
+            if (new Date(next.expires_at).getTime() <= Date.now()) return leave(EXPIRED)
+            setOperator(next)
+            setDenied(false)
+          }),
+          ifSame((e) => {
+            if (e instanceof ApiError && (e.status === 401 || e.status === 403)) leave(EXPIRED)
+            else setError(e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.')
+          }),
+        )
+        .finally(() => setLoading(false))
+    },
     [leave],
   )
 
@@ -96,6 +114,15 @@ export default function App() {
   useEffect(() => {
     main.current?.focus({ preventScroll: true })
   }, [hash])
+  // 호출 조회가 한 번이라도 거부되면 열린 상세를 모두 닫고, 권한을 다시 확인할 때까지 조회하지 않는다
+  useEffect(() => {
+    const deny = () => {
+      setDenied(true)
+      setOperator((now) => now && { ...now, permissions: now.permissions.filter((permission) => permission !== 'TRIP_READ') })
+    }
+    window.addEventListener('moata-calls-denied', deny)
+    return () => window.removeEventListener('moata-calls-denied', deny)
+  }, [])
 
   async function logOut() {
     setError('')
@@ -135,6 +162,7 @@ export default function App() {
       </aside>
       <main ref={main} tabIndex={-1}>
         {error && <p role="alert" className="error">{error}</p>}
+        {denied && <Failed message="호출과 운행을 볼 권한이 없습니다." retry={retry} />}
         <div key={`${menu.hash}/${id}`}>{menu.view(id, operator)}</div>
       </main>
     </div>

@@ -244,3 +244,25 @@ def test_shared_ride_stays_held_with_the_real_provider(  # noqa: F811
     decide(api, op, share, "CHARGE", 409, "BILLING_NOT_READY")
     assert state(api, share)[2]
     assert decide(api, op, share, "VOID")["status"] == "VOIDED"
+
+
+def test_void_after_interrupted_ride_was_charged(api, ride, work, operator):  # noqa: F811
+    trip, op = ride(is_interrupted=True), operator("ADMIN")
+    share = receipt(api, trip, "지호")["share_id"]
+    decide(api, op, share, "CHARGE")
+    paid = pay(api, trip, "지호")
+    order_id = receipt(api, trip, "지호")["order_id"]
+    order = api("GET", f"/admin/orders/{order_id}", op["access_token"])
+    shown = {s["share_id"]: s["is_interrupted"] for s in order["shares"]}
+    assert shown[share] is True
+    [asked] = decide(api, op, share, "VOID")["refunds"]
+    assert (asked["payment_id"], asked["amount_krw"]) == (paid["payment_id"], 10000)
+    work()
+    assert charges(api, share) == 0
+
+
+def test_void_needs_a_reason_from_the_ride(api, ride, operator):  # noqa: F811
+    trip, op = ride(is_interrupted=True), operator("ADMIN")
+    share = receipt(api, trip, "민지")["share_id"]
+    pay(api, trip, "민지")
+    decide(api, op, share, "VOID", 409, "BILLING_NOT_HELD")

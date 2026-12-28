@@ -15,6 +15,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import {
     type Card,
+    type CardEdit,
     createCard,
     deleteCard,
     type Fare,
@@ -24,8 +25,11 @@ import {
     listFinishedTrips,
     type Settings,
     type Share,
+    updateCard,
 } from '../../features/pay/api';
+import { describeLock, nameCard } from '../../features/pay/cards';
 import { readContact } from '../../features/pay/contact';
+import { EditCard } from '../../features/pay/EditCard';
 import { won } from '../../features/pay/fare';
 import { IssueCard } from '../../features/pay/IssueCard';
 import { usePayment } from '../../features/pay/usePayment';
@@ -37,6 +41,7 @@ export default function Pay() {
     const [fares, setFares] = useState<Fare[]>([]);
     const [chosen, setChosen] = useState('');
     const [adding, setAdding] = useState<'' | 'contact' | 'card'>('');
+    const [editing, setEditing] = useState(''); // 고치고 있는 카드
     const [phone, setPhone] = useState('');
     const [email, setEmail] = useState('');
     const [message, setMessage] = useState('');
@@ -91,6 +96,12 @@ export default function Pay() {
             return '카드를 등록했어요.';
         });
     };
+    const handleEdit = (card: Card, changes: CardEdit) =>
+        act(async () => {
+            await updateCard(card.method_id, changes);
+            setEditing('');
+            return '카드 정보를 바꿨어요.';
+        });
     const handleRemove = (card: Card) =>
         act(async () => {
             await deleteCard(card.method_id);
@@ -143,22 +154,51 @@ export default function Pay() {
                         결제할 카드
                     </Text>
                     {cards.map((card) => (
-                        <View key={card.method_id} style={styles.card}>
-                            <Check
-                                label={`${card.card_company} ${card.last_four}`}
-                                checked={chosen === card.method_id}
-                                disabled={busy}
-                                onChange={() => setChosen(card.method_id)}
-                            />
-                            <Button
-                                small
-                                kind="plain"
-                                title="삭제"
-                                disabled={
-                                    busy || card.is_locked || cards.length < 2
-                                }
-                                onPress={() => handleRemove(card)}
-                            />
+                        <View key={card.method_id} style={styles.trip}>
+                            <View style={styles.card}>
+                                <View style={styles.name}>
+                                    <Check
+                                        label={`${nameCard(card)}${card.is_default ? ' · 기본' : ''}`}
+                                        checked={chosen === card.method_id}
+                                        disabled={busy}
+                                        onChange={() =>
+                                            setChosen(card.method_id)
+                                        }
+                                    />
+                                </View>
+                                <Button
+                                    small
+                                    kind="plain"
+                                    title="수정"
+                                    disabled={busy || card.is_locked}
+                                    onPress={() => setEditing(card.method_id)}
+                                />
+                                <Button
+                                    small
+                                    kind="plain"
+                                    title="삭제"
+                                    disabled={
+                                        busy ||
+                                        card.is_locked ||
+                                        cards.length < 2
+                                    }
+                                    onPress={() => handleRemove(card)}
+                                />
+                            </View>
+                            {card.is_locked ? (
+                                <Text style={styles.note}>
+                                    {describeLock(card)}
+                                </Text>
+                            ) : editing === card.method_id ? (
+                                <EditCard
+                                    card={card}
+                                    busy={working.busy}
+                                    onSave={(changes) =>
+                                        handleEdit(card, changes)
+                                    }
+                                    onClose={() => setEditing('')}
+                                />
+                            ) : null}
                         </View>
                     ))}
                     {!cards.length ? (
@@ -328,6 +368,7 @@ const styles = StyleSheet.create({
         justifyContent: 'space-between',
         alignItems: 'center',
     },
+    name: { flex: 1 },
     trip: { gap: 8 },
     done: { fontSize: 15, fontWeight: '700', color: color.ink },
     empty: { fontSize: 15, color: color.ink },

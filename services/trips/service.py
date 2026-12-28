@@ -10,6 +10,7 @@ from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
 from dispatch import repository as repo
+from fares.service import calculate_party_fares
 from saved_places.service import remember_trip
 from trips.schemas import AlightingIn, ArrivalIn, CompletionIn, InterruptionIn, StartIn
 
@@ -41,6 +42,10 @@ async def _lock_trip(conn: AsyncConnection, driver_id: str, trip_id: str) -> dic
 
 def _stops_not_ready() -> ApiError:
     return ApiError(409, "ASSIGNMENT_NOT_READY", "정차 정보가 준비되지 않았습니다.")
+
+
+def _no_passenger() -> ApiError:
+    return ApiError(409, "NO_PASSENGER_BOARDED", "탑승한 승객이 없습니다.")
 
 
 def _wrong_meter() -> ApiError:
@@ -131,14 +136,18 @@ async def arrive(driver_id: str, trip_id: str, body: ArrivalIn) -> dict:
 async def start(driver_id: str, trip_id: str, body: StartIn) -> dict:
     async with db.connection() as conn, conn.transaction():
         trip = await _lock_trip(conn, driver_id, trip_id)
-        if trip["status"] != "ASSIGNED" or trip["state_version"] != body.state_version:
+        if trip["state_version"] != body.state_version:
+            raise _state_changed()
+        if (trip["status"], trip["cancel_reason"]) == ("CANCELED", "ALL_NO_SHOW"):  # 모두 타지 않아 이미 끝낸 운행이다
+            raise _no_passenger()
+        if trip["status"] != "ASSIGNED":
             raise _state_changed()
         passengers = await _passengers(conn, trip_id)
         riders = _on_board(passengers)
         if any(p["status"] in WAITING for p in passengers):
             raise ApiError(409, "BOARDING_NOT_COMPLETED", "확인하지 않은 승객이 있습니다.")
         if not riders:
-            raise ApiError(409, "NO_PASSENGER_BOARDED", "탑승한 승객이 없습니다.")
+            raise _no_passenger()
         riding = {p["call_id"] for p in riders}
         if any(p["participant_id"] == p["current_rep_id"] and p["status"] == "NO_SHOW" and p["call_id"] in riding for p in passengers):
             raise ApiError(409, "REPRESENTATIVE_NOT_CONFIRMED", "새 대표의 확인을 기다리고 있습니다.")
@@ -257,8 +266,8 @@ async def _complete(conn: AsyncConnection, driver_id: str, trip_id: str, body: C
     data |= {"duty_status": "ONLINE", "total_fare_krw": body.meter_total_krw}
     await repo.emit(conn, "trip.completed", "SHIFT", trip["shift_id"], data, trip_id)
     await _tell_settlement(conn, trip_id, "COMPLETED", now, body.meter_total_krw, None, [])
-    counts = Counter(p["call_id"] for p in rode)
-    return {**data, "parties": [{"call_id": i, "passenger_count": counts[i], "fare_krw": None} for i in sorted(counts)],
+    counts, fares = Counter(p["call_id"] for p in rode), await calculate_party_fares(conn, trip_id)
+    return {**data, "parties": [{"call_id": i, "passenger_count": counts[i], "fare_krw": fares.get(i)} for i in sorted(counts)],
             "state_version": await _version(conn, trip)}
 
 

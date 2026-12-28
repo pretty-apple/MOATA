@@ -1,7 +1,9 @@
+import hashlib
 import logging
 import math
 import re
 import xml.etree.ElementTree as ET
+from array import array
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
@@ -23,6 +25,8 @@ STRAIGHT_MAX_DEGREES = 30
 MAJOR_ROADS = {"motorway", "trunk", "primary", "secondary", "tertiary"}
 METERS_PER_DEGREE = 111_195
 CELL_LAT, CELL_LNG = 0.0028, 0.0035
+SOUTH, NORTH = 37.42, 37.70
+WEST, EAST = 126.76, 127.19
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +40,8 @@ class Edge:
     meters: float
     seconds: float
     service_area: int | None
+    highway: str
+    signal_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +67,7 @@ class Graph:
     uturns: set[tuple[int, int]]
     top_speed: float
     min_lng_scale: float
+    version: str
 
 
 def distance_meters(a: LatLng, b: LatLng) -> float:
@@ -94,7 +101,16 @@ def load_graph(path: str) -> Graph:
                  *_turn_states(len(edges), next_edges, patterns, banned),
                  max((e.meters / e.seconds for e in edges if e.seconds), default=1.0),
                  min((math.cos(math.radians(lat)) for lat, _ in nodes.values()),
-                     default=1.0))
+                     default=1.0),
+                 _version(edges))
+
+
+def _version(edges: list[Edge]) -> str:
+    digest = hashlib.sha256()
+    for edge in edges:
+        digest.update(array("q", (edge.way_id, edge.start, edge.end, len(edge.points))))
+        digest.update(array("d", (value for point in edge.points for value in point)))
+    return digest.hexdigest()
 
 
 def _reachable(sources: set[int], neighbors: list[list[int]]) -> set[int]:
@@ -190,10 +206,12 @@ def _make_edges(nodes, signals, ways):
         points = tuple(nodes[n] for n in refs)
         meters = sum(map(distance_meters, points, points[1:]))
         seconds = meters / _speed_mps(tags)
-        seconds += SIGNAL_SECONDS * sum(n in signals for n in refs[1:])
+        signal_seconds = SIGNAL_SECONDS * sum(n in signals for n in refs[1:])
+        seconds += signal_seconds
         area = area_of(refs) if tags["highway"] == "service" else None
         edges.append(Edge(len(edges), way_id, tags.get("name", ""), refs[0], refs[-1],
-                          points, meters, seconds, area))
+                          points, meters, seconds, area,
+                          tags["highway"], signal_seconds))
         leaving[refs[0]].append(edges[-1].id)
         return edges[-1].id
 

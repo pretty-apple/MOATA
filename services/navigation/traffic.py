@@ -1,0 +1,289 @@
+import asyncio
+import csv
+import hashlib
+import io
+import json
+import logging
+import os
+import time
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from statistics import median
+from types import MappingProxyType
+from uuid import uuid4
+
+import httpx
+
+from navigation.graph import EAST, NORTH, SOUTH, WEST, Graph, cell_of
+
+log = logging.getLogger("uvicorn.error")
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
+
+ITS_URL = "https://openapi.its.go.kr:9443/trafficInfo"
+KOREA = timezone(timedelta(hours=9))
+UPDATE_SECONDS = 300
+REQUEST_SECONDS = 10
+MAX_AGE = timedelta(minutes=15)
+MAX_AHEAD = timedelta(minutes=5)
+MIN_KMH, MAX_KMH = 0.1, 150
+transport: httpx.AsyncBaseTransport | None = None
+
+Matches = Mapping[int, tuple[tuple[str, float, float], ...]]
+
+
+@dataclass(frozen=True)
+class LinkSpeed:
+    kmh: float
+    observed_at: datetime
+
+
+@dataclass(frozen=True)
+class Traffic:
+    id: str
+    graph_version: str
+    seconds: tuple[float, ...]
+    pieces: Mapping[int, tuple[tuple[float, float, float], ...]]
+    top_speed: float
+    observed_at: datetime
+
+    def between(self, edge_id: int, begin: float, finish: float) -> float:
+        parts = self.pieces.get(edge_id)
+        if parts is None:
+            return self.seconds[edge_id] * (finish - begin)
+        return sum(seconds * ((min(finish, f) - max(begin, b)) / (f - b))
+                   for b, f, seconds in parts if max(begin, b) < min(finish, f))
+
+
+_current: Traffic | None = None
+_task: asyncio.Task | None = None
+
+
+def current() -> Traffic | None:
+    return _current
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def read_items(items: list, before: Mapping[str, LinkSpeed],
+               now: datetime) -> dict[str, LinkSpeed]:
+    newest: dict[str, tuple[datetime, set[float | None]]] = {}
+    for item in items:
+        try:
+            link_id = item["linkId"]
+            observed_at = datetime.strptime(item["createdDate"], "%Y%m%d%H%M%S").replace(
+                tzinfo=KOREA).astimezone(timezone.utc)
+        except (TypeError, KeyError, ValueError, OverflowError):
+            continue
+        if (not isinstance(link_id, str)
+                or not now - MAX_AGE <= observed_at <= now + MAX_AHEAD):
+            continue
+        kmh = _read_speed(item.get("speed"))
+        known = newest.get(link_id)
+        if known is None or observed_at > known[0]:
+            newest[link_id] = observed_at, {kmh}
+        elif observed_at == known[0]:
+            known[1].add(kmh)
+    links = {link_id: speed for link_id, speed in before.items()
+             if speed.observed_at >= now - MAX_AGE}
+    for link_id, (observed_at, found) in newest.items():
+        if link_id in links and links[link_id].observed_at > observed_at:
+            continue
+        links.pop(link_id, None)
+        kmh = found.pop()
+        if not found and kmh is not None:
+            links[link_id] = LinkSpeed(kmh, observed_at)
+    return links
+
+
+def _read_speed(value) -> float | None:
+    try:
+        kmh = float(str(value))
+    except ValueError:
+        return None
+    return kmh if MIN_KMH <= kmh <= MAX_KMH else None
+
+
+def make_traffic(graph: Graph, matches: Matches,
+                 links: Mapping[str, LinkSpeed]) -> Traffic | None:
+    seconds = [edge.seconds for edge in graph.edges]
+    pieces = {}
+    slowness: dict[int, float] = {}
+    top_speed, observed_at = 0.0, None
+    for edge_id, matched in matches.items():
+        edge = graph.edges[edge_id]
+        parts, done = [], 0.0
+        for link_id, begin, finish in matched:
+            link = links.get(link_id)
+            if link is None:
+                continue
+            if begin > done:
+                parts.append((done, begin, edge.seconds * (begin - done)))
+            parts.append((begin, finish, edge.meters * (finish - begin) * 3.6 / link.kmh))
+            done = finish
+            if observed_at is None or link.observed_at > observed_at:
+                observed_at = link.observed_at
+        if not parts or not edge.seconds:
+            continue
+        if done < 1:
+            parts.append((done, 1.0, edge.seconds * (1 - done)))
+        seconds[edge_id] = sum(part[2] for part in parts)
+        slowness[edge_id] = seconds[edge_id] / edge.seconds
+        if len(parts) > 1:
+            pieces[edge_id] = tuple(parts)
+            top_speed = max(top_speed, *(edge.meters * (f - b) / s for b, f, s in parts))
+    if observed_at is None:
+        return None
+    around = _slowness_around(graph, slowness)
+    for edge in graph.edges:
+        if edge.id not in slowness:
+            points = edge.points
+            a, b = points[(len(points) - 1) // 2], points[len(points) // 2]
+            seconds[edge.id] *= around(cell_of(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)))
+        if seconds[edge.id]:
+            top_speed = max(top_speed, edge.meters / seconds[edge.id])
+    return Traffic(uuid4().hex, graph.version, tuple(seconds), MappingProxyType(pieces),
+                   top_speed, observed_at)
+
+
+def with_congestion(graph: Graph, base: Traffic | None, road_name: str,
+                    kmh: float) -> Traffic:
+    jammed = {edge.id: edge.meters * 3.6 / kmh for edge in graph.edges
+              if road_name and edge.name == road_name}
+    if not jammed:
+        raise ValueError("그 이름의 도로가 없음")
+    base = base or Traffic("", graph.version, tuple(edge.seconds for edge in graph.edges),
+                           MappingProxyType({}), graph.top_speed, _now())
+    seconds = list(base.seconds)
+    for edge_id, value in jammed.items():
+        seconds[edge_id] = value
+    return replace(base, id=uuid4().hex, seconds=tuple(seconds),
+                   pieces=MappingProxyType({edge_id: parts for edge_id, parts
+                                            in base.pieces.items() if edge_id not in jammed}),
+                   top_speed=max(base.top_speed, kmh / 3.6))
+
+
+def _slowness_around(graph: Graph, slowness: Mapping[int, float]):
+    by_cell = {cell: [i for i in ids if i in slowness]
+               for cell, ids in graph.cells.items()}
+    known: dict[tuple[int, int], float] = {}
+
+    def around(cell: tuple[int, int]) -> float:
+        if cell not in known:
+            row, col = cell
+            near = {i for r in (row - 1, row, row + 1) for c in (col - 1, col, col + 1)
+                    for i in by_cell.get((r, c), ())}
+            known[cell] = max(1.0, median(slowness[i] for i in near)) if near else 1.0
+        return known[cell]
+
+    return around
+
+
+def read_matches(graph: Graph, osm_path: str) -> Matches:
+    folder = Path(osm_path).parent
+    info = json.loads((folder / "traffic_links.json").read_text(encoding="utf-8"))
+    data = (folder / "traffic_links.csv").read_bytes()
+    if info["graph_version"] != graph.version:
+        raise ValueError("graph_version이 다름")
+    if info["links_sha256"] != hashlib.sha256(data).hexdigest():
+        raise ValueError("links_sha256이 다름")
+    with open(osm_path, "rb") as file:
+        if info["osm_sha256"] != hashlib.file_digest(file, "sha256").hexdigest():
+            raise ValueError("osm_sha256이 다름")
+    rows = csv.reader(io.StringIO(data.decode("utf-8")))
+    if next(rows, None) != ["edge_id", "link_id", "begin", "finish"]:
+        raise ValueError("칸 이름이 다름")
+    matches = defaultdict(list)
+    for edge_text, link_id, begin_text, finish_text in rows:
+        edge_id, begin, finish = int(edge_text), float(begin_text), float(finish_text)
+        done = matches[edge_id][-1][2] if edge_id in matches else 0.0
+        if (not 0 <= edge_id < len(graph.edges) or not link_id
+                or not done <= begin < finish <= 1):
+            raise ValueError("도로 번호나 비율이 잘못됨")
+        matches[edge_id].append((link_id, begin, finish))
+    if not matches:
+        raise ValueError("짝지은 도로가 없음")
+    return {edge_id: tuple(found) for edge_id, found in matches.items()}
+
+
+def start(graph: Graph, osm_path: str) -> None:
+    global _task
+    if os.environ.get("NAV_TRAFFIC") != "1":
+        return
+    key = os.environ.get("ITS_API_KEY")
+    if not key:
+        log.warning("ITS_API_KEY가 없어 고정 속도로 길을 찾음")
+        return
+    _task = asyncio.create_task(_run(graph, osm_path, key))
+
+
+async def stop() -> None:
+    global _task, _current
+    task, _task = _task, None
+    if task:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    _current = None
+
+
+# shortcut: 서버마다 ITS를 따로 부른다, 서버가 여러 대면 한 곳에서 받아 나눠 쓴다
+async def _run(graph: Graph, osm_path: str, key: str) -> None:
+    global _current
+    try:
+        matches = await asyncio.to_thread(read_matches, graph, osm_path)
+    except Exception as error:
+        log.warning("교통 짝짓기 파일을 쓸 수 없어 고정 속도로 길을 찾음: %s",
+                    error if type(error) is ValueError else type(error).__name__)
+        return
+    links: dict[str, LinkSpeed] = {}
+    while True:
+        due = time.monotonic() + UPDATE_SECONDS
+        items = []
+        try:
+            items = await _fetch(key)
+        except Exception as error:
+            _warn("교통 정보를 받지 못함", error)
+        try:
+            while True:
+                links = await asyncio.to_thread(read_items, items, links, _now())
+                _current = await asyncio.to_thread(make_traffic, graph, matches, links)
+                oldest = min((link.observed_at for link in links.values()), default=None)
+                if oldest is None:
+                    break
+                expires = (oldest + MAX_AGE - _now()).total_seconds() + 0.1
+                if time.monotonic() + expires >= due:
+                    break
+                items = []
+                await asyncio.sleep(expires)
+        except Exception as error:
+            _current = None
+            _warn("교통 시간표를 만들지 못해 고정 속도로 길을 찾음", error)
+        await asyncio.sleep(due - time.monotonic())
+
+
+def _warn(what: str, error: Exception) -> None:
+    status = (error.response.status_code if isinstance(error, httpx.HTTPStatusError)
+              else "")
+    log.warning("%s: %s %s", what, type(error).__name__, status)
+
+
+async def _fetch(key: str) -> list:
+    async with (asyncio.timeout(REQUEST_SECONDS),
+                httpx.AsyncClient(timeout=REQUEST_SECONDS, transport=transport) as client):
+        response = await client.get(ITS_URL, params={
+            "apiKey": key, "type": "all", "getType": "json",
+            "minX": WEST, "maxX": EAST, "minY": SOUTH, "maxY": NORTH})
+        response.raise_for_status()
+        return await asyncio.to_thread(_items, response.content)
+
+
+def _items(content: bytes) -> list:
+    items = json.loads(content)["body"]["items"]
+    if not isinstance(items, list) or not items:
+        raise LookupError("교통 정보가 없음")
+    return items

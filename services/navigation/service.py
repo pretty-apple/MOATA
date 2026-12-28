@@ -7,8 +7,10 @@ from datetime import timedelta
 from functools import cache
 
 from core.http import utc_z
+from navigation import traffic
 from navigation.engine import RoadEnd, find_path
-from navigation.graph import Graph, LatLng, distance_meters, load_graph
+from navigation.graph import (
+    EAST, NORTH, SOUTH, WEST, Graph, LatLng, distance_meters, load_graph)
 from navigation.guidance import make_maneuvers
 from navigation.schemas import (
     Coordinate, Leg, Maneuver, PickupEta, PickupEtasIn, PickupEtasOut, RouteIn, RouteOut)
@@ -16,8 +18,6 @@ from navigation.schemas import (
 log = logging.getLogger("uvicorn.error")
 
 TIME_LIMIT_SECONDS = 3
-SOUTH, NORTH = 37.42, 37.70
-WEST, EAST = 126.76, 127.19
 
 _load_lock = threading.Lock()
 
@@ -33,13 +33,21 @@ def _graph() -> Graph:
 
 
 async def prepare() -> None:
-    if not os.environ.get("NAV_GRAPH_FILE"):
+    path = os.environ.get("NAV_GRAPH_FILE")
+    if not path:
         log.warning("NAV_GRAPH_FILE이 없어 길찾기를 쓸 수 없음")
         return
     try:
-        await asyncio.to_thread(_graph)
+        graph = await asyncio.to_thread(_graph)
     except Exception:
         log.exception("도로 파일을 읽지 못함")
+        return
+    traffic.start(graph, path)
+
+
+def _traffic_for(graph: Graph) -> traffic.Traffic | None:
+    now = traffic.current()
+    return now if now and now.graph_version == graph.version else None
 
 
 def _where(point: Coordinate) -> LatLng:
@@ -50,9 +58,17 @@ def _in_region(point: Coordinate) -> bool:
     return SOUTH <= point.lat <= NORTH and WEST <= point.lng <= EAST
 
 
-async def calculate_route(req: RouteIn) -> RouteOut:
+async def congested(road_name: str, kmh: float) -> traffic.Traffic:
+    def make() -> traffic.Traffic:
+        graph = _graph()
+        return traffic.with_congestion(graph, _traffic_for(graph), road_name, kmh)
+
+    return await asyncio.to_thread(make)
+
+
+async def calculate_route(req: RouteIn, now: traffic.Traffic | None = None) -> RouteOut:
     try:
-        return await asyncio.to_thread(_calculate_route, req)
+        return await asyncio.to_thread(_calculate_route, req, now)
     except TimeoutError:
         return RouteOut(status="TIMEOUT")
     except Exception:
@@ -60,8 +76,9 @@ async def calculate_route(req: RouteIn) -> RouteOut:
         return RouteOut(status="ERROR")
 
 
-def _calculate_route(req: RouteIn) -> RouteOut:
+def _calculate_route(req: RouteIn, now: traffic.Traffic | None) -> RouteOut:
     graph = _graph()
+    now = now or _traffic_for(graph)
     deadline = time.monotonic() + TIME_LIMIT_SECONDS
     stops = [req.origin, *req.waypoints, req.destination]
     if not all(map(_in_region, stops)):
@@ -73,7 +90,7 @@ def _calculate_route(req: RouteIn) -> RouteOut:
     maneuvers: list[Maneuver] = []
     driven = 0.0
     for start, stop in zip(stops, stops[1:]):
-        path = find_path(graph, here, _where(stop), heading, deadline)
+        path = find_path(graph, here, _where(stop), heading, deadline, traffic=now)
         if path is None:
             return RouteOut(status="NO_ROUTE")
         legs.append(Leg(from_=start.point_id, to=stop.point_id,
@@ -91,7 +108,8 @@ def _calculate_route(req: RouteIn) -> RouteOut:
         duration_seconds=sum(leg.duration_seconds for leg in legs),
         legs=legs,
         polyline=[Coordinate(lat=lat, lng=lng) for lat, lng in line],
-        maneuvers=maneuvers)
+        maneuvers=maneuvers,
+        traffic_at=utc_z(now.observed_at) if now else None)
 
 
 async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
@@ -107,6 +125,7 @@ def _estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
     except Exception:
         log.exception("도로 파일을 읽지 못함")
         return PickupEtasOut(results=results)
+    now = _traffic_for(graph)
     deadline = time.monotonic() + TIME_LIMIT_SECONDS
     pickup = _where(req.pickup)
     nearest_first = sorted(range(len(results)), key=lambda i: distance_meters(
@@ -118,7 +137,7 @@ def _estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
             continue
         try:
             path = find_path(graph, _where(candidate), pickup,
-                             candidate.heading_degrees, deadline)
+                             candidate.heading_degrees, deadline, traffic=now)
             if path is None:
                 result.status = "NO_ROUTE"
                 continue

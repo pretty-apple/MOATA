@@ -1,12 +1,17 @@
 import math
+import os
 import random
+import subprocess
+import sys
 import time
+from datetime import datetime, timezone
 
 import pytest
 
 from navigation import engine
 from navigation.engine import find_path
 from navigation.graph import SPEED_RATIO, load_graph
+from navigation.traffic import Traffic
 
 LAT, LNG = 37.5, 127.0
 METERS_PER_DEGREE = 111_195
@@ -551,3 +556,141 @@ def test_waypoint_does_not_reset_uturn_penalty(build):
     graph = build(DIVIDED, divided() | {2: ("xpby", back), 6: AROUND})
     first = find_path(graph, at(-100, 0), at(0, 10))
     assert way_ids(graph, find_path(graph, first.end, at(-100, 20))) == [3, 6, 2]
+
+
+VERSION_NODES = {"a": (0, 0), "m": (200, 50), "b": (400, 0), "c": (800, 0)}
+VERSION_WAYS = {1: ("amb", {"highway": "primary"}), 2: ("bc", {})}
+
+
+def test_version_follows_every_point_and_order(build, tmp_path):
+    graph = build(VERSION_NODES, VERSION_WAYS)
+    assert build(VERSION_NODES, VERSION_WAYS).version == graph.version
+    code = ("import sys; from navigation.graph import load_graph; "
+            "print(load_graph(sys.argv[1]).version)")
+    other = subprocess.run([sys.executable, "-c", code, str(tmp_path / "roads.osm")],
+                           capture_output=True, text=True, check=True,
+                           env={**os.environ, "PYTHONHASHSEED": "7"})
+    assert other.stdout.strip() == graph.version
+    moved = build({**VERSION_NODES, "m": (200, 51)}, VERSION_WAYS)
+    swapped = build(VERSION_NODES, dict(reversed(VERSION_WAYS.items())))
+    assert len({graph.version, moved.version, swapped.version}) == 3
+
+
+def test_edges_keep_road_kind_and_signal_time(build):
+    graph = build({"a": (0, 0), "m": (200, 0), "n": (300, 0), "b": (400, 0)},
+                  {1: ("amnb", {"highway": "primary", "oneway": "yes"})}, signals="mn")
+    edge, = graph.edges
+    assert (edge.highway, edge.signal_seconds) == ("primary", 4)
+    assert edge.seconds == pytest.approx(400 / (50 * .8 / 3.6) + 4, abs=.1)
+
+
+def timetable(graph, kmh):
+    seconds = [edge.seconds for edge in graph.edges]
+    pieces, top_speed = {}, graph.top_speed
+    for edge_id, parts in kmh.items():
+        edge = graph.edges[edge_id]
+        pieces[edge_id] = tuple((b, f, edge.meters * (f - b) * 3.6 / speed)
+                                for b, f, speed in parts)
+        seconds[edge_id] = sum(part[2] for part in pieces[edge_id])
+        top_speed = max(top_speed, *(speed / 3.6 for _, _, speed in parts))
+    return Traffic("t", graph.version, tuple(seconds), pieces, top_speed,
+                   datetime(2026, 12, 27, 12, 35, tzinfo=timezone.utc))
+
+
+def random_timetable(graph, seed):
+    pick = random.Random(seed)
+    kmh = {}
+    for edge in pick.sample(graph.edges, len(graph.edges) * 2 // 3):
+        marks = [0, *sorted(pick.uniform(.05, .95) for _ in range(pick.choice([0, 1, 2]))), 1]
+        kmh[edge.id] = [(b, f, pick.choice([3, 10, 40, 150])) for b, f in zip(marks, marks[1:])]
+    return timetable(graph, kmh)
+
+
+def middles(graph):
+    spots = [engine.cut(edge, 0.3, 1)[0] for edge in graph.edges]
+    return [(a, b) for a in spots for b in spots]
+
+
+def test_fixed_timetable_changes_nothing(build):
+    graph = town(build)
+    for pair in middles(graph):
+        assert find_path(graph, *pair, traffic=timetable(graph, {})) == find_path(graph, *pair)
+
+
+def test_avoids_jammed_road(build):
+    graph = build(BLOCK, block())
+    assert way_ids(graph, find_path(graph, at(-100, 0), at(500, 0))) == [3, 1, 4]
+    jammed = {e.id: [(0, 1, 5)] for e in graph.edges if e.way_id == 1}
+    path = find_path(graph, at(-100, 0), at(500, 0), traffic=timetable(graph, jammed))
+    assert way_ids(graph, path) == [3, 2, 4]
+
+
+@pytest.mark.parametrize("start, to, seconds", [
+    (100, 200, 10), (300, 400, 40), (100, 300, 10 + 40), (250, 150, 12), (400, 0, 48)])
+def test_only_the_driven_part_counts(build, start, to, seconds):
+    graph = build({"a": (0, 0), "b": (400, 0)}, {1: ("ab", {})})
+    east = next(e.id for e in graph.edges if e.points[0][1] < e.points[-1][1])
+    traffic = timetable(graph, {east: [(0, .5, 36), (.5, 1, 9)], 1 - east: [(0, 1, 30)]})
+    path = find_path(graph, at(start, 0), at(to, 0), traffic=traffic)
+    assert path.seconds == pytest.approx(seconds, abs=.1)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_traffic_costs_agree_everywhere(build, monkeypatch, seed):
+    graph = town(build)
+    traffic = random_timetable(graph, seed)
+    popped, pop = [], engine.heapq.heappop
+    monkeypatch.setattr(engine.heapq, "heappop",
+                        lambda queue: popped.append(pop(queue)) or popped[-1])
+    for origin, destination in middles(graph):
+        fast = find_path(graph, origin, destination, traffic=traffic)
+        cost = popped[-1][4]
+        plain = find_path(graph, origin, destination, traffic=traffic, use_astar=False)
+        assert (fast is None) == (plain is None)
+        if not fast:
+            continue
+        assert cost == pytest.approx(popped[-1][4], abs=1e-6)
+        penalties = (cost - fast.seconds) / 60
+        assert penalties == pytest.approx(round(penalties), abs=1e-6) and penalties > -.1
+        assert fast.seconds == pytest.approx(driven(graph, traffic, origin, fast), abs=1e-6)
+
+
+def driven(graph, traffic, origin, path):
+    ids = path.edge_ids
+    begins = [engine._project(graph.edges[ids[0]], origin)[1]] + [0] * (len(ids) - 1)
+    ends = [1] * (len(ids) - 1) + [path.end.fraction]
+    return sum(map(traffic.between, ids, begins, ends))
+
+
+def test_fast_first_piece_of_the_last_road(build):
+    nodes = {"a": (0, 0), "b": (0, 1000), "c": (1000, 0), "d": (1000, 1000),
+             "s": (-100, 0)}
+    way = {"oneway": "yes"}
+    graph = build(nodes, {1: ("sa", way), 2: ("ab", way), 3: ("bd", way), 4: ("ac", way),
+                          5: ("cd", way), 6: ("ds", way)})
+    last = next(e.id for e in graph.edges if e.way_id == 5)
+    traffic = timetable(graph, {last: [(0, .9, 150), (.9, 1, 2)]})
+    to = at(1000, 850)
+    fast = find_path(graph, at(-50, 0), to, traffic=traffic)
+    plain = find_path(graph, at(-50, 0), to, traffic=traffic, use_astar=False)
+    assert way_ids(graph, fast) == way_ids(graph, plain) == [1, 4, 5]
+    assert fast.seconds == plain.seconds
+
+
+def test_traffic_continues_from_waypoint(build):
+    graph = build(BLOCK, block())
+    ab = next(e.id for e in graph.edges if e.way_id == 1 and e.points[0][1] < e.points[-1][1])
+    traffic = timetable(graph, {ab: [(0, .5, 36), (.5, 1, 9)]})
+    first = find_path(graph, at(-100, 0), at(100, 0), 90, traffic=traffic)
+    path = find_path(graph, first.end, at(300, 0), traffic=traffic)
+    assert path.seconds == pytest.approx(10 + 40, abs=.1)
+
+
+def test_traffic_when_turning_at_the_stop(build):
+    graph = build(STUB, {1: ("wa", {}), 2: ("ae", {}), 3: ("ams", {"highway": "service"})})
+    first = find_path(graph, at(-200, 0), at(0, 100), 90)
+    traffic = random_timetable(graph, 5)
+    path = find_path(graph, first.end, at(200, 0), traffic=traffic)
+    assert path.turns_at_start
+    assert path.seconds == pytest.approx(
+        driven(graph, traffic, first.points[-1], path), abs=1e-6)

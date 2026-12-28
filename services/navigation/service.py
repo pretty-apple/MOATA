@@ -3,6 +3,7 @@ import logging
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from functools import cache
 
@@ -13,11 +14,19 @@ from navigation.graph import (
     EAST, NORTH, SOUTH, WEST, Graph, LatLng, distance_meters, load_graph)
 from navigation.guidance import make_maneuvers
 from navigation.schemas import (
-    Coordinate, Leg, Maneuver, PickupEta, PickupEtasIn, PickupEtasOut, RouteIn, RouteOut)
+    Coordinate, Leg, Maneuver, PickupEta, PickupEtasIn, PickupEtasOut, RouteIn, RouteOut,
+    RoutePoint)
 
 log = logging.getLogger("uvicorn.error")
 
-TIME_LIMIT_SECONDS = 3
+TIME_LIMIT_SECONDS = 3  # 기다린 시간도 포함한다
+LONG_METERS = 12_000
+SHORT_AT_ONCE = 2
+
+# 긴 탐색은 하나에 약 50MiB를 쓰고, 함께 돌려도 빨라지지 않아 한 번에 하나만 계산한다.
+# 짧은 탐색은 그 뒤에서 기다리지 않게 따로 둔다
+_long = ThreadPoolExecutor(1, "nav-long")
+_short = ThreadPoolExecutor(SHORT_AT_ONCE, "nav-short")
 
 _load_lock = threading.Lock()
 
@@ -67,8 +76,12 @@ async def congested(road_name: str, kmh: float) -> traffic.Traffic:
 
 
 async def calculate_route(req: RouteIn, now: traffic.Traffic | None = None) -> RouteOut:
+    deadline = time.monotonic() + TIME_LIMIT_SECONDS
+    stops = list(map(_where, _stops(req)))
+    is_long = sum(map(distance_meters, stops, stops[1:])) >= LONG_METERS
     try:
-        return await asyncio.to_thread(_calculate_route, req, now)
+        return await asyncio.get_running_loop().run_in_executor(
+            _long if is_long else _short, _calculate_route, req, now, deadline)
     except TimeoutError:
         return RouteOut(status="TIMEOUT")
     except Exception:
@@ -76,11 +89,14 @@ async def calculate_route(req: RouteIn, now: traffic.Traffic | None = None) -> R
         return RouteOut(status="ERROR")
 
 
-def _calculate_route(req: RouteIn, now: traffic.Traffic | None) -> RouteOut:
+def _stops(req: RouteIn) -> list[RoutePoint]:
+    return [req.origin, *req.waypoints, req.destination]
+
+
+def _calculate_route(req: RouteIn, now: traffic.Traffic | None, deadline: float) -> RouteOut:
     graph = _graph()
     now = now or _traffic_for(graph)
-    deadline = time.monotonic() + TIME_LIMIT_SECONDS
-    stops = [req.origin, *req.waypoints, req.destination]
+    stops = _stops(req)
     if not all(map(_in_region, stops)):
         return RouteOut(status="NO_ROUTE")
     here: LatLng | RoadEnd = _where(req.origin)
@@ -113,10 +129,12 @@ def _calculate_route(req: RouteIn, now: traffic.Traffic | None) -> RouteOut:
 
 
 async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
-    return await asyncio.to_thread(_estimate_pickup_etas, req)
+    # 기사마다 탐색해 오래 걸리므로 긴 탐색과 같은 자리에서 계산한다
+    return await asyncio.get_running_loop().run_in_executor(
+        _long, _estimate_pickup_etas, req, time.monotonic() + TIME_LIMIT_SECONDS)
 
 
-def _estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
+def _estimate_pickup_etas(req: PickupEtasIn, deadline: float) -> PickupEtasOut:
     results = [PickupEta(driver_id=c.driver_id, vehicle_id=c.vehicle_id,
                          pickup_point_id=req.pickup.pickup_point_id, status="ERROR")
                for c in req.candidates]
@@ -126,7 +144,6 @@ def _estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
         log.exception("도로 파일을 읽지 못함")
         return PickupEtasOut(results=results)
     now = _traffic_for(graph)
-    deadline = time.monotonic() + TIME_LIMIT_SECONDS
     pickup = _where(req.pickup)
     nearest_first = sorted(range(len(results)), key=lambda i: distance_meters(
         _where(req.candidates[i]), pickup))

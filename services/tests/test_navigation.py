@@ -1,5 +1,7 @@
 import asyncio
 import math
+import threading
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 
@@ -587,3 +589,93 @@ def test_rejects_bad_congestion(jammed, bad):
     fixed = jammed.drive(jammed.me)
     jammed.jam(jammed.me, **bad, status=400, error="INVALID_REQUEST")
     assert jammed.drive(jammed.me) == fixed
+
+
+def at_the_same_time(monkeypatch, name, *requests):
+    """요청을 한꺼번에 보내고 (동시에 계산한 가장 큰 수, 결과)를 준다"""
+    running, most, lock = 0, 0, threading.Lock()
+    real = getattr(service, name)
+
+    def slow(*args):
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+        time.sleep(.05)
+        try:
+            return real(*args)
+        finally:
+            with lock:
+                running -= 1
+
+    monkeypatch.setattr(service, name, slow)
+
+    async def together():
+        return await asyncio.gather(*requests)
+
+    return asyncio.run(together()), most
+
+
+def trip(*east):
+    first, *middle, last = [point(str(i), at(x, 0)) for i, x in enumerate(east)]
+    return RouteIn(depart_at=DEPART, origin=first, waypoints=middle, destination=last)
+
+
+@pytest.mark.parametrize("stops, most", [
+    ((-100, 500), service.SHORT_AT_ONCE),
+    ((0, service.LONG_METERS + 100), 1),
+    ((0, service.LONG_METERS * .6, 0), 1)])
+def test_long_routes_are_calculated_one_at_a_time(use_map, monkeypatch, stops, most):
+    use_map(BLOCK, block())
+    routes = [service.calculate_route(trip(*stops)) for _ in range(6)]
+    assert at_the_same_time(monkeypatch, "_calculate_route", *routes)[1] == most
+
+
+def test_etas_are_calculated_one_at_a_time(use_map, monkeypatch):
+    use_map(BLOCK, block())
+    body = PickupEtasIn(
+        depart_at=DEPART, pickup={"pickup_point_id": "p", "lat": at(500, 0)[0],
+                                  "lng": at(500, 0)[1]},
+        candidates=[{"driver_id": "d", "vehicle_id": "v", "recorded_at": DEPART,
+                     "lat": at(-100, 0)[0], "lng": at(-100, 0)[1]}])
+    out, most = at_the_same_time(monkeypatch, "_estimate_pickup_etas",
+                                 *(service.estimate_pickup_etas(body) for _ in range(3)))
+    assert most == 1
+    assert {o.results[0].status for o in out} == {"OK"}
+
+
+def test_waiting_counts_toward_the_time_limit(use_map, monkeypatch):
+    use_map(BLOCK, block())
+    service._graph()
+    monkeypatch.setattr(service, "TIME_LIMIT_SECONDS", .3)
+    gate = threading.Event()
+
+    async def wait_behind():
+        for _ in range(service.SHORT_AT_ONCE):
+            service._short.submit(gate.wait, 5)
+        late = asyncio.create_task(service.calculate_route(trip(-100, 500)))
+        await asyncio.sleep(.4)
+        gate.set()
+        out = await late
+        return out.status, (await service.calculate_route(trip(-100, 500))).status
+
+    assert asyncio.run(wait_behind()) == ("TIMEOUT", "OK")
+
+
+def test_cancelled_request_never_starts(use_map, monkeypatch):
+    use_map(BLOCK, block())
+    started, gate = [], threading.Event()
+    monkeypatch.setattr(service, "_calculate_route", lambda *args: started.append(args))
+
+    async def leave():
+        busy = service._long.submit(gate.wait, 5)
+        waiting = asyncio.create_task(service.calculate_route(trip(0, service.LONG_METERS + 100)))
+        await asyncio.sleep(.05)
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        gate.set()
+        await asyncio.wrap_future(busy)
+        await asyncio.wrap_future(service._long.submit(lambda: None))
+
+    asyncio.run(leave())
+    assert started == []

@@ -27,6 +27,7 @@ from prediction.router import router as prediction_router
 from reservations.router import router as reservations_router
 from rides.router import router as rides_router
 from saved_places.router import router as saved_places_router
+from support.admin_cases import router as admin_cases_router
 from support.router import router as support_router
 from support.customer_router import router as customer_support_router
 from trips.customer_router import router as customer_trips_router
@@ -58,6 +59,7 @@ app.include_router(calls_router)
 app.include_router(reservations_router)
 app.include_router(support_router)
 app.include_router(customer_support_router)
+app.include_router(admin_cases_router)
 app.include_router(customer_trips_router)
 app.include_router(payments_router)
 app.include_router(prediction_router)

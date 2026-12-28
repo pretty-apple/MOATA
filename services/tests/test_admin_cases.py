@@ -1,7 +1,8 @@
-"""운영자 문의 처리. 라우터가 아직 api.py에 없어서 따로 만든 앱과 연결 풀로 시험한다."""
+"""운영자 문의 처리. 대부분 따로 만든 앱과 연결 풀로 시험하고, 실제 서버(api.py) 연결은 server로 확인한다."""
 import os
 import time
 import uuid
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -42,6 +43,17 @@ def desk(url):
             patch.setattr(module, "db", pool)
         with TestClient(app, raise_server_exceptions=False) as client:
             yield Api(client, conn)
+
+
+@pytest.fixture
+def server(api, monkeypatch):
+    """실제 서버. desk가 모듈이 끝날 때까지 바꿔 두는 연결 풀을 이 시험 동안만 서버의 것으로 되돌린다."""
+    from core import auth, permissions
+    from core.db import db
+    from support import admin_cases
+    for module in (auth, permissions, admin_cases):
+        monkeypatch.setattr(module, "db", db)
+    return api
 
 
 def key():
@@ -116,6 +128,43 @@ def while_locked(desk, url, lock, values, send, meanwhile):
         meanwhile()
         other.rollback()
         return running.result(timeout=20)
+
+
+# server를 쓰는 시험은 desk보다 앞에 둔다. api가 desk보다 먼저 만들어져야 desk가 끝날 때 JWT_SECRET이 지워지지 않는다
+
+
+def test_server_registers_case_routes_once(server):
+    """app.routes에는 include한 라우터가 묶여 있어 직접 훑지 않고 OpenAPI로 펼친다. 두 번 등록하면 중복 경고가 오류가 된다."""
+    from fastapi.openapi.utils import get_openapi
+    prefix = "/api/v1/admin/cases"
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Duplicate Operation ID .*admin_cases")
+        paths = get_openapi(title="test", version="1", routes=server.client.app.routes)["paths"]
+    found = sorted((method.upper(), path.removeprefix(prefix)) for path, methods in paths.items() if path.startswith(prefix) for method in methods)
+    assert found == sorted([
+        ("GET", ""), ("GET", "/{case_id}"), ("GET", "/{case_id}/events"), ("POST", ""), ("POST", "/{case_id}/assignments"), ("POST", "/{case_id}/notes"),
+        ("POST", "/{case_id}/notes/{entry_id}/corrections"), ("POST", "/{case_id}/resolution"), ("POST", "/{case_id}/reopen")])
+    server("GET", "/admin/cases", None, 401, "UNAUTHORIZED")
+    get(server, operator(server, "DRIVER_REVIEWER"), "", 403, "PERMISSION_DENIED")
+
+
+def test_role_change_is_seen_only_by_auth_me(server):
+    """C-D1 재현: 로그인을 유지한 채 관리자가 되면 읽기와 이전 키의 쓰기가 모두 성공해, 화면은 /auth/me로만 바뀐 것을 안다."""
+    op, h = operator(server), key()
+    reporter, = server.sql("insert into members (phone, name, gender, birth_date) values (%s, '김윤서', 'FEMALE', '2001-03-15') returning member_id",
+                           f"010{uuid.uuid4().int % 10**8:08d}")[0]
+    case = started(server, op, reporter_id=reporter)
+    note = post(server, op, case, "notes", 201, headers=h, note="확인")
+    before = server("GET", "/admin/auth/me", op["token"])
+    assert server("GET", "/admin/auth/me", op["token"]) == before
+
+    server.sql("update operators set role = 'ADMIN' where operator_id = %s", op["id"])
+    assert get(server, op, f"/{case['case_id']}")["original"] == "요금이 이상해요."
+    assert post(server, op, case, "notes", 201, headers=h, note="확인") == note
+    after = server("GET", "/admin/auth/me", op["token"])
+    assert (before["role"], after["role"]) == ("CUSTOMER_SUPPORT", "ADMIN")
+    assert (after["operator_id"], after["expires_at"]) == (before["operator_id"], before["expires_at"])
+    assert {"CASE_READ", "CASE_WRITE"} <= set(before["permissions"]) < set(after["permissions"])
 
 
 def test_receive(desk):

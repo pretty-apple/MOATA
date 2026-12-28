@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from navigation import service
-from navigation.engine import find_path
+from navigation.engine import find_path, find_paths_to
 from navigation.graph import distance_meters
 from navigation.schemas import PickupEtasIn, RouteIn
 from test_boarding import person
@@ -174,7 +174,7 @@ def test_eta(use_map, monkeypatch):
     use_map(BLOCK, block())
     path = find_path(service._graph(), at(-100, 0), at(500, 0))
     slow = type(path)(path.meters, 638.4, path.points, path.edge_ids, path.end)
-    monkeypatch.setattr(service, "find_path", lambda *args, **kwargs: slow)
+    monkeypatch.setattr(service, "find_paths_to", lambda *args: [(0, slow)])
     [result] = etas(at(500, 0), (at(-100, 0), None))
     assert result.model_dump() == {
         "driver_id": "drv_0", "vehicle_id": "veh_0", "pickup_point_id": "pick_1",
@@ -190,17 +190,15 @@ def test_one_driver_fails(use_map):
         None, None, None)
 
 
-def test_one_driver_error_keeps_the_rest(use_map, monkeypatch):
+def test_error_keeps_drivers_already_found(use_map, monkeypatch):
     use_map(BLOCK, block())
-    broken = at(100, 0)
 
-    def fail_one(graph, origin, *args, **kwargs):
-        if origin == broken:
-            raise RuntimeError("고장")
-        return find_path(graph, origin, *args, **kwargs)
+    def break_after_one(*args):
+        yield next(find_paths_to(*args))
+        raise RuntimeError("고장")
 
-    monkeypatch.setattr(service, "find_path", fail_one)
-    results = etas(at(500, 0), (broken, None), (at(-100, 0), None))
+    monkeypatch.setattr(service, "find_paths_to", break_after_one)
+    results = etas(at(500, 0), (at(-100, 0), None), (at(400, 0), None))
     assert [r.status for r in results] == ["ERROR", "OK"]
 
 
@@ -233,14 +231,12 @@ def test_eta_matches_route(use_map, nodes, ways, pickup, drivers):
 
 def test_eta_time_limit(use_map, monkeypatch):
     use_map(BLOCK, block())
-    now = [0.0]
 
-    def two_seconds_each(*args, **kwargs):
-        now[0] += 2
-        return find_path(*args, **kwargs)
+    def out_of_time_after_one(*args):
+        yield next(find_paths_to(*args))
+        raise TimeoutError
 
-    monkeypatch.setattr(service.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(service, "find_path", two_seconds_each)
+    monkeypatch.setattr(service, "find_paths_to", out_of_time_after_one)
     far, near, middle = (at(-250, 0), None), (at(400, 0), None), (at(100, 0), None)
     results = etas(at(500, 0), far, near, middle)
     assert [r.driver_id for r in results] == ["drv_0", "drv_1", "drv_2"]
@@ -517,14 +513,20 @@ def test_one_snapshot_for_the_whole_answer(use_map, monkeypatch):
         service.traffic._current = slower
         return find_path(*args, traffic=traffic, **kwargs)
 
+    def swap_back(*args):
+        used.append(args[-1])
+        service.traffic._current = slower
+        return find_paths_to(*args)
+
     monkeypatch.setattr(service.traffic, "_current", slow)
     monkeypatch.setattr(service, "find_path", swap)
+    monkeypatch.setattr(service, "find_paths_to", swap_back)
     out = route(at(-100, 0), at(500, 0), at(200, 0), at(-200, 0))
     assert len(out.legs) == 3 and out.traffic_at
     service.traffic._current = slow
     results = etas(at(500, 0), *[(at(-10 * i, 0), None) for i in range(30)])
     assert {r.status for r in results} == {"OK"}
-    assert len(used) == 33 and all(t is slow for t in used)
+    assert len(used) == 4 and all(t is slow for t in used)
 
 
 @pytest.fixture

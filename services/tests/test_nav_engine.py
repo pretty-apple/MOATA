@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import pytest
 
 from navigation import engine
-from navigation.engine import find_path
+from navigation.engine import find_path, find_paths_to
 from navigation.graph import SPEED_RATIO, load_graph
 from navigation.roads import save_graph
 from navigation.traffic import Traffic
@@ -588,7 +588,7 @@ def test_edges_keep_road_kind_and_signal_time(build):
 
 
 def timetable(graph, kmh):
-    seconds = [edge.seconds for edge in graph.edges]
+    seconds = graph.edges.seconds[:]
     pieces, top_speed = {}, graph.top_speed
     for edge_id, parts in kmh.items():
         edge = graph.edges[edge_id]
@@ -596,7 +596,7 @@ def timetable(graph, kmh):
                                 for b, f, speed in parts)
         seconds[edge_id] = sum(part[2] for part in pieces[edge_id])
         top_speed = max(top_speed, *(speed / 3.6 for _, _, speed in parts))
-    return Traffic("t", graph.version, tuple(seconds), pieces, top_speed,
+    return Traffic("t", graph.version, seconds, pieces, top_speed,
                    datetime(2026, 12, 27, 12, 35, tzinfo=timezone.utc))
 
 
@@ -697,3 +697,42 @@ def test_traffic_when_turning_at_the_stop(build):
     assert path.turns_at_start
     assert path.seconds == pytest.approx(
         driven(graph, traffic, first.points[-1], path), abs=1e-6)
+
+
+@pytest.mark.parametrize("seed", [None, 0, 1, 2, 3])
+def test_searching_back_matches_one_by_one(build, seed):
+    graph = town(build)
+    traffic = None if seed is None else random_timetable(graph, seed)
+    pick = random.Random(seed)
+    spots = sorted({spot for pair in middles(graph) for spot in pair})
+    spots += [at(75, 20), at(-90, -120), at(600, 75), at(5000, 0)]
+    missing = 0
+    for destination in spots:
+        origins = [(spot, pick.choice([None, 0, 90, 180, 270])) for spot in spots]
+        found = dict(find_paths_to(graph, origins, destination, traffic=traffic))
+        assert sorted(found) == list(range(len(origins)))
+        for number, (origin, heading) in enumerate(origins):
+            alone = find_path(graph, origin, destination, heading, traffic=traffic)
+            assert (found[number] is None) == (alone is None)
+            missing += alone is None
+            if alone:
+                assert found[number].seconds == pytest.approx(alone.seconds, abs=1e-6)
+    assert missing
+
+
+def test_searching_back_gives_near_ones_first_and_stops_in_time(build, monkeypatch):
+    graph = build(BLOCK, block())
+    origins = [(at(-250, 0), None), (at(400, 0), None), (at(100, 0), None)]
+    assert [number for number, _ in find_paths_to(graph, origins, at(500, 0))] == [1, 2, 0]
+    with pytest.raises(TimeoutError):
+        list(find_paths_to(graph, origins, at(500, 0), deadline=time.monotonic() - 1))
+
+
+def test_previous_states_are_the_next_states_reversed(build):
+    graph = town(build)
+    count, states = len(graph.edges), len(graph.edges) + len(graph.turn_states)
+    onward = {(state, following) for state in range(states)
+              for following in graph.turns.get(
+                  state, graph.next_edges[state] if state < count else ())}
+    assert onward == {(before, state) for state in range(states)
+                      for before in graph.prev_states[state]}

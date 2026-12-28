@@ -9,7 +9,7 @@ from functools import cache
 
 from core.http import utc_z
 from navigation import traffic
-from navigation.engine import RoadEnd, find_path
+from navigation.engine import Path, RoadEnd, find_path, find_paths_to
 from navigation.graph import (
     EAST, NORTH, SOUTH, WEST, Graph, LatLng, distance_meters, load_graph)
 from navigation.guidance import make_maneuvers
@@ -148,7 +148,7 @@ def _calculate_route(req: RouteIn, now: traffic.Traffic | None, deadline: float)
 
 
 async def estimate_pickup_etas(req: PickupEtasIn) -> PickupEtasOut:
-    # 기사마다 탐색해 오래 걸리므로 긴 탐색과 같은 자리에서 계산한다
+    # 넓게 탐색해 메모리와 시간을 많이 쓰므로 긴 탐색과 같은 자리에서 계산한다
     deadline = time.monotonic() + TIME_LIMIT_SECONDS
     try:
         return await _run(_long, deadline, _estimate_pickup_etas, req, deadline)
@@ -169,31 +169,37 @@ def _estimate_pickup_etas(req: PickupEtasIn, deadline: float) -> PickupEtasOut:
     except Exception:
         log.exception("도로 파일을 읽지 못함")
         return PickupEtasOut(results=results)
-    now = _traffic_for(graph)
-    pickup = _where(req.pickup)
-    nearest_first = sorted(range(len(results)), key=lambda i: distance_meters(
-        _where(req.candidates[i]), pickup))
-    for i in nearest_first:
-        candidate, result = req.candidates[i], results[i]
-        if not _in_region(candidate) or not _in_region(req.pickup):
+    asked = []
+    for candidate, result in zip(req.candidates, results):
+        if _in_region(candidate) and _in_region(req.pickup):
+            asked.append((candidate, result))
+        else:
             result.status = "NO_ROUTE"
-            continue
-        try:
-            path = find_path(graph, _where(candidate), pickup,
-                             candidate.heading_degrees, deadline, traffic=now)
+    left = dict(enumerate(asked))
+    try:
+        for number, path in find_paths_to(
+                graph, [(_where(c), c.heading_degrees) for c, _ in asked],
+                _where(req.pickup), deadline, _traffic_for(graph)):
+            _, result = left.pop(number)
             if path is None:
                 result.status = "NO_ROUTE"
-                continue
-            seconds = round(path.seconds)
-            eta = utc_z(req.depart_at + timedelta(seconds=seconds))
-        except TimeoutError:
+            else:
+                _fill_eta(result, req, path)
+    except TimeoutError:
+        for _, result in left.values():
             result.status = "TIMEOUT"
-            continue
-        except Exception:
-            log.exception("기사 도착 시간 계산 실패")
-            continue
-        result.status = "OK"
-        result.distance_meters = round(path.meters)
-        result.duration_seconds = seconds
-        result.eta = eta
+    except Exception:
+        log.exception("기사 도착 시간 계산 실패")
     return PickupEtasOut(results=results)
+
+
+def _fill_eta(result: PickupEta, req: PickupEtasIn, path: Path) -> None:
+    seconds = round(path.seconds)
+    try:
+        result.eta = utc_z(req.depart_at + timedelta(seconds=seconds))
+    except OverflowError:
+        log.exception("기사 도착 시각이 날짜 범위를 넘음")
+        return
+    result.status = "OK"
+    result.distance_meters = round(path.meters)
+    result.duration_seconds = seconds

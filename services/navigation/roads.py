@@ -4,7 +4,7 @@ import os
 import sys
 from array import array
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import accumulate
 from uuid import uuid4
 
@@ -92,6 +92,10 @@ class Graph:
     min_lng_scale: float
     version: str
     osm_sha256: str
+    prev_states: Rows = field(init=False)  # 거꾸로 찾을 때 쓴다. 이 상태로 올 수 있는 앞 상태들
+
+    def __post_init__(self):
+        self.prev_states = _prev_states(self)
 
 
 def pack_edges(edges: list[Edge]) -> Edges:
@@ -118,6 +122,28 @@ def pack_edges(edges: list[Edge]) -> Edges:
 
 def pack_rows(rows: Sequence[Sequence[int]]) -> Rows:
     return Rows(_firsts(map(len, rows)), array("i", (value for row in rows for value in row)))
+
+
+def _prev_states(graph: Graph) -> Rows:
+    count = len(graph.edges)
+    states = range(count + len(graph.turn_states))
+    first, values, turns = graph.next_edges.first, graph.next_edges.values, graph.turns
+
+    def following(state: int) -> Iterable[int]:
+        special = turns.get(state)
+        return values[first[state]:first[state + 1]] if special is None else special
+
+    sizes = array("i", bytes(4 * len(states)))
+    for state in states:
+        for next_state in following(state):
+            sizes[next_state] += 1
+    firsts = _firsts(sizes)
+    free, found = firsts[:], array("i", bytes(4 * firsts[-1]))
+    for state in states:
+        for next_state in following(state):
+            found[free[next_state]] = state
+            free[next_state] += 1
+    return Rows(firsts, found)
 
 
 def _firsts(sizes: Iterable[int]) -> array:

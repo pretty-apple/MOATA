@@ -12,6 +12,7 @@ from calls.router import router as calls_router
 from core import http, metrics
 from core.db import db
 from core.redis import r
+from dispatch.driver_trip import router as driver_trip_router
 from drivers.router import router as drivers_router
 from fares.estimate_router import router as fare_estimate_router
 from matching.router import router as matching_router
@@ -21,9 +22,14 @@ from navigation.demo import router as nav_demo_router
 from navigation.router import router as navigation_router
 from notifications.router import router as notifications_router
 from payments.router import router as payments_router
+from places.router import router as places_router
 from prediction.router import router as prediction_router
+from reservations.router import router as reservations_router
 from rides.router import router as rides_router
+from saved_places.router import router as saved_places_router
 from support.router import router as support_router
+from support.customer_router import router as customer_support_router
+from trips.customer_router import router as customer_trips_router
 from trips.router import router as trips_router
 
 
@@ -41,12 +47,18 @@ http.install(app)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
 app.include_router(rides_router)
 app.include_router(accounts_router)
+app.include_router(driver_trip_router)
+app.include_router(saved_places_router)
 app.include_router(drivers_router)
 app.include_router(backoffice_router)
 app.include_router(notifications_router)
 app.include_router(boarding_router)
+app.include_router(places_router)
 app.include_router(calls_router)
+app.include_router(reservations_router)
 app.include_router(support_router)
+app.include_router(customer_support_router)
+app.include_router(customer_trips_router)
 app.include_router(payments_router)
 app.include_router(prediction_router)
 app.include_router(matching_router)

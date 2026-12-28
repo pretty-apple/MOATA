@@ -7,8 +7,9 @@ from core.auth import Customer, Driver
 from core.http import ok
 from core.idempotency import IdempotencyKey, fingerprint
 from core.permissions import allowed
-from payments import admin_views, benefits, corrections, service, views
+from payments import admin_views, benefits, calls, corrections, service, views
 from payments.schemas import (
+    CallBenefitsIn,
     CardChangeIn,
     CardEdit,
     CardIn,
@@ -92,6 +93,23 @@ async def list_benefit_history(
         request,
         await benefits.list_benefit_history(user, query),
         "혜택 이력 조회를 완료했습니다.",
+    )
+
+
+@router.post("/customer/calls/{call_id}/benefits")
+async def change_call_benefits(
+    request: Request,
+    user: Customer,
+    call_id: PathId,
+    key: IdempotencyKey,
+    body: CallBenefitsIn,
+):
+    return ok(
+        request,
+        await calls.change_benefits(
+            user, call_id, body, key, await fingerprint(request)
+        ),
+        "호출 혜택 적용을 완료했습니다.",
     )
 
 

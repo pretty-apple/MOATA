@@ -35,6 +35,7 @@ services/
 │  ├─ router.py           ✅ 신청·확정 주소
 │  ├─ schemas.py          ✅ RideRequest
 │  └─ service.py          ✅ 신청·확정 처리, SQL
+├─ reservations/          ✅ 일반·모범 당일 예약, 변경, 취소. 칸 점유를 적는 reservations 표와 다르다
 ├─ matching/              조 편성
 │  ├─ rules.py            ✅ 편성 규칙
 │  └─ service.py          ✅ 임시 확보, 조 제안
@@ -53,10 +54,11 @@ services/
 │  ├─ sessions.py         ✅ 세션, 로그인 횟수 제한, 약관
 │  ├─ phone.py            ✅ 문자 인증 (SOLAPI)
 │  └─ kakao.py            ✅ 카카오 로그인
+├─ saved_places/          ✅ 즐겨찾는 장소, 최근 이용 장소
 ├─ dispatch/              🔜 기사 위치, 배차 수락
 ├─ fares/                 ✅ 요금 분할과 정산. docs/payments.md 참고
 ├─ payments/              ✅ 결제, 재확인, 카드 변경, 이중 결제 신고, 환불, 쿠폰·포인트. calls.py(호출 담당이 부르는 함수), pg.py(가짜) / portone.py(진짜)
-├─ places/                🔜 장소 검색, 길찾기
+├─ places/                ✅ 장소 검색 (카카오 로컬)
 ├─ notifications/         🔜 Expo 푸시
 ├─ backoffice/            운영자 조회
 │  ├─ router.py           ✅ 기사 검색과 이력, 운행 상세, 작업 이력 주소

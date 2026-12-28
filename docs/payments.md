@@ -194,8 +194,8 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 | 상태 | 명세 |
 |---|---|
 | 맞춤 | 결제수단 4개, 혜택 조회·이력·쿠폰 등록, 분담금 결제·결과·영수증·카드 변경, 결제 작업 결과, 정정 요청·내역, 이용 내역, 내 분담금과 계산 근거, 일행 주문·요금 근거·납부 상태, 기사 운행 내역, 운영자 주문·요금 근거·결제 시도·거래 검색·환불·재확인·정책 |
-| 더한 것 | 결제 요청의 `coupon_id`·`point_krw`(호출에 혜택 적용이 없어서), 이용 내역의 `order_id`(이용 상세가 없어서) |
-| 없음 | 이용 상세, 파일 업로드(정정 요청의 `evidence_file_ids`는 받은 글자를 그대로 저장만 한다) |
+| 더한 것 | 결제 요청의 `coupon_id`·`point_krw`(호출할 때 고르지 않은 혜택을 결제할 때 고른다), 이용 내역의 `order_id` |
+| 없음 | 파일 업로드(정정 요청의 `evidence_file_ids`는 받은 글자를 그대로 저장만 한다) |
 
 | 정한 것 | 확인할 곳 |
 |---|---|
@@ -204,7 +204,8 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 | `amount`는 할인 전, `effective_amount`는 실제로 낼 금액 | A·D (ERD) |
 | 정산하면 바로 청구한다(`BILLED`) | 팀 |
 | 외부 동승은 견적과 정산의 계산 방식을 맞추기 전까지 진짜 결제사로 청구하지 않는다. 정산할 때 청구 보류로 저장한다. 가짜 결제사에서는 청구한다 | 금액 담당과 합의 |
-| 동승 호출료는 `booking_fee`에 넣고 분담금에 포함한다. `mode`가 `EXTERNAL_POOL`이면 "동승 호출료", 아니면 "예약료"로 보여 준다. 지금은 넣는 코드가 없어 0이다 | 금액 담당과 합의 |
+| 동승 호출료는 `booking_fee`에 넣고 분담금에 포함한다. `mode`가 `EXTERNAL_POOL`이면 "동승 호출료", 아니면 "예약료"로 보여 준다. 동승 호출료는 넣는 코드가 없어 0이다 | 금액 담당과 합의 |
+| 예약한 호출은 예약료 2,000원을 대표의 분담금에 넣는다. 상한에는 걸리지 않는다. 기사가 정해진 뒤 승객이 취소하면 예약료 대신 취소 수수료 2,000원만 청구한다(`fares/reservation_fees.py`) | 금액 담당과 합의 |
 | 카드가 거절돼도 쿠폰·포인트를 잡아 둔다(명세). 다시 고르면 바뀐다. 포인트는 한 번에 1,000P까지(규칙 정의서) | - |
 | 이용 내역의 `CANCELED`에는 배차 실패와 미탑승도 넣는다. 진행 중인 호출은 넣지 않는다 | 팀 |
 | 기사 운행 내역의 날짜는 끝난 시각(한국 시간)이다 | 팀 |
@@ -238,6 +239,8 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 - `ON_SITE`에 카드가 함께 오면 저장하지 않고 `method_id`를 `null`로 돌려준다.
 
 **`release_benefits(conn, participant_id)`**: 호출이 취소되거나 매칭 없이 끝날 때 부른다. 여러 번 불러도 한 번만 돌려준다. 매칭 없이 끝나는 곳은 `dispatch/repository.py`의 `end_call`(`UNMATCHED`)이고, 여기서 일행 전원의 혜택을 돌려준다. 호출 취소는 **아직 연결하지 않았다.** 운행이 끝난 뒤 타지 않은 사람의 혜택은 정산이 돌려준다.
+
+**`POST /customer/calls/{call_id}/benefits`**: 승객이 호출한 뒤 혜택을 바꾼다. 일행마다 자기 혜택만 바꾸고, 쿠폰 `null`·포인트 0이면 예약을 푼다. 끝난 호출은 정산이 예약을 분담금으로 옮기므로 409 `BENEFIT_LOCKED`, 취소되거나 매칭 없이 끝난 호출은 422 `BENEFIT_NOT_APPLICABLE`이다.
 
 ## 운행 종료와 맞물리는 곳 (C 담당에게)
 

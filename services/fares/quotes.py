@@ -11,7 +11,8 @@ from dispatch import repository as repo
 from dispatch.rules import check_driver
 from fares.estimates import FareRule, Leg, Party, allocate, meter_fare, pick_level, quote_alone, quote_pool
 from fares.estimate_schemas import RouteEstimateIn
-from navigation.schemas import RouteIn, RoutePoint
+from navigation.graph import LatLng
+from navigation.schemas import RouteIn, RouteOut, RoutePoint
 from navigation.service import calculate_route
 
 QUOTE_LIFE = timedelta(minutes=3)
@@ -72,33 +73,41 @@ async def _count_taxis(conn: AsyncConnection, seats: int, now: datetime) -> int:
     return sum(check_driver(need, driver, now) is None for driver in await repo.load_drivers(conn))
 
 
-async def _read_current_rule(conn: AsyncConnection) -> FareRule:
-    found = await repo.row(conn, "select fare_rule from fare_policies where region = '서울' and fare_rule <> '{}' and valid_from <= now()"
+async def read_current_policy(conn: AsyncConnection) -> tuple[str, FareRule]:
+    found = await repo.row(conn, "select policy_id, fare_rule from fare_policies where region = '서울' and fare_rule <> '{}' and valid_from <= now()"
                                  " and (valid_to is null or valid_to > now()) order by valid_from desc, version desc limit 1")
     if not found:
         raise LookupError("지금 쓸 요금 정책이 없다")
-    return FareRule.model_validate(found["fare_rule"])
+    return found["policy_id"], FareRule.model_validate(found["fare_rule"])
 
 
 async def estimate_route(q: RouteEstimateIn) -> dict:
-    if (q.origin_lat, q.origin_lng) == (q.dest_lat, q.dest_lng):
-        raise ApiError(422, "SAME_ORIGIN_DESTINATION", "출발지와 목적지가 같습니다.")
     async with db.connection() as conn:
-        rule, now = await _read_current_rule(conn), await repo.clock(conn)
-    via = [] if q.via_lat is None else [RoutePoint(point_id="via", lat=q.via_lat, lng=q.via_lng)]
-    route = await calculate_route(RouteIn(depart_at=now, origin=RoutePoint(point_id="origin", lat=q.origin_lat, lng=q.origin_lng), waypoints=via,
-                                          destination=RoutePoint(point_id="destination", lat=q.dest_lat, lng=q.dest_lng)))
-    if route.status == "NO_ROUTE":
-        raise ApiError(422, "OUT_OF_SERVICE_AREA", "서비스 지역이 아닙니다.")
-    if route.status != "OK":
-        raise ApiError(503, "ROUTE_UNAVAILABLE", "지금은 경로를 계산할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
-    fares = {taxi_type: meter_fare(meter, route.distance_meters, route.duration_seconds, now) for taxi_type, meter in rule.meters.items()}
+        (_, rule), now = await read_current_policy(conn), await repo.clock(conn)
+    route, fares = await price_route(rule, (q.origin_lat, q.origin_lng), (q.dest_lat, q.dest_lng),
+                                     None if q.via_lat is None else (q.via_lat, q.via_lng), q.depart_at or now)
     return {
         "distance_meters": route.distance_meters, "duration_seconds": route.duration_seconds,
         "polyline": encode_polyline([(p.lat, p.lng) for p in route.polyline]),
         "options": [{"mode": "SOLO", "taxi_type": taxi_type, "fare_estimate_krw": won, "wait_seconds": None}
                     for taxi_type, won in sorted(fares.items(), key=lambda item: item[1])],
         "calculated_at": utc_z(now)}
+
+
+async def price_route(rule: FareRule, origin: LatLng, destination: LatLng, via: LatLng | None, at: datetime) -> tuple[RouteOut, dict[str, int]]:
+    """at에 혼자 출발할 때의 경로와 차종별 예상 요금. 심야 할증도 at으로 정한다."""
+    if origin == destination:
+        raise ApiError(422, "SAME_ORIGIN_DESTINATION", "출발지와 목적지가 같습니다.")
+
+    def point(name: str, place: LatLng) -> RoutePoint:
+        return RoutePoint(point_id=name, lat=place[0], lng=place[1])
+    route = await calculate_route(RouteIn(depart_at=at, origin=point("origin", origin), waypoints=[point("via", via)] if via else [],
+                                          destination=point("destination", destination)))
+    if route.status == "NO_ROUTE":
+        raise ApiError(422, "OUT_OF_SERVICE_AREA", "서비스 지역이 아닙니다.")
+    if route.status != "OK":
+        raise ApiError(503, "ROUTE_UNAVAILABLE", "지금은 경로를 계산할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
+    return route, {taxi_type: meter_fare(meter, route.distance_meters, route.duration_seconds, at) for taxi_type, meter in rule.meters.items()}
 
 
 def encode_polyline(points: list[tuple[float, float]]) -> str:

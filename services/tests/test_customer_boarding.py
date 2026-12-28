@@ -9,7 +9,7 @@ import pytest
 from test_boarding import add, events, make_call
 from test_trips import absent, arrive, assert_versions_match_events, board, make_trip, start
 
-numbers = count(300000)
+numbers = count(760000)
 PATHS = [("GET", "boarding"), ("GET", "boarding-info"), ("GET", "check-ins"), ("POST", "check-ins")]
 
 

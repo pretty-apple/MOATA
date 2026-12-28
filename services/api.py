@@ -12,6 +12,7 @@ from core import http, metrics
 from core.db import db
 from core.redis import r
 from drivers.router import router as drivers_router
+from matching.router import router as matching_router
 from navigation import service as navigation
 from navigation import traffic
 from navigation.demo import router as nav_demo_router
@@ -39,6 +40,7 @@ app.include_router(backoffice_router)
 app.include_router(notifications_router)
 app.include_router(boarding_router)
 app.include_router(support_router)
+app.include_router(matching_router)
 app.include_router(nav_demo_router)
 app.mount("/admin", StaticFiles(directory="admin", html=True, check_dir=False))
 

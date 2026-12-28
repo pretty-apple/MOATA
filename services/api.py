@@ -16,6 +16,7 @@ from party.groups import router as groups_router
 from core import http, metrics
 from core.db import db
 from core.redis import r
+from dispatch.admin_api import router as dispatch_admin_router
 from dispatch.driver_trip import router as driver_trip_router
 from dispatch import eta, pipeline
 from dispatch.driver_api import router as driver_api_router
@@ -82,6 +83,7 @@ app.include_router(customer_trips_router)
 app.include_router(payments_router)
 app.include_router(prediction_router)
 app.include_router(matching_router)
+app.include_router(dispatch_admin_router)
 app.include_router(fare_estimate_router)
 app.include_router(trips_router)
 app.include_router(dispatch_router)

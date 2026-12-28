@@ -578,6 +578,36 @@ def test_changing_one_call_frees_the_rest_of_the_waiting_job(w, is_answered):  #
         assert record(w)["error"] == "STALE_JOB"
 
 
+@pytest.mark.parametrize("who, call, error", [("P1", "C-1042", "NOT_REPRESENTATIVE"), ("P3", "C-1042", "NOT_CALL_MEMBER"), ("P2", "C-none", "CALL_NOT_FOUND")],
+                         ids=["일행원", "외부인", "없는 호출"])
+def test_edit_without_the_right_waits_for_no_one(w, who, call, error):  # noqa: F811
+    """배차와 함께 맡긴 호출을 남이 쥐고 있어도 바로 거절한다."""
+    register(w)
+    before = w.sql("select * from calls order by call_id")
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(w.dsn) as other:
+        other.execute("select pg_advisory_xact_lock(2, 1)")
+        other.execute("select 1 from calls where call_id = 'C-1043' for update")
+        done = pool.submit(asyncio.run, proposals.edit_preferences(w.member(who), call, 0, {"walk_limit_minutes": 7}, uuid.uuid4(), "hash"))
+        with pytest.raises(ApiError) as e:
+            done.result(timeout=10)
+    assert e.value.error == error and w.count("idempotency_keys") == 0 and w.sql("select * from calls order by call_id") == before
+
+
+def test_former_representative_gets_the_first_result_with_the_same_key(w):  # noqa: F811
+    register(w)
+    key = uuid.uuid4()
+
+    def edit(key, request_hash="hash"):
+        return asyncio.run(proposals.edit_preferences(w.member("P2"), "C-1042", 0, {"walk_limit_minutes": 7}, key, request_hash))
+    first = edit(key)
+    change_representative(w)
+    assert edit(key) == first
+    for again, request_hash, error in ((key, "other", "IDEMPOTENCY_KEY_REUSED"), (uuid.uuid4(), "hash", "NOT_REPRESENTATIVE")):
+        with pytest.raises(ApiError) as e:
+            edit(again, request_hash)
+        assert e.value.error == error
+
+
 def test_changing_a_call_leaves_other_jobs_alone(w):  # noqa: F811
     other = w.another("-two", bay="B-4")
     register(w)

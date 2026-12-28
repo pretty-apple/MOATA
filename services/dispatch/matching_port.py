@@ -48,7 +48,9 @@ class NotHeld(proposals.StaleCandidate):
 class DispatchPort:
     """matching.proposals.Dispatch의 구현. 넘겨받은 연결만 쓰고 커밋하지 않는다."""
 
-    async def hold(self, conn: AsyncConnection, proposal_id: str, candidate: Candidate, pickup_at: datetime, *, selected: Selected) -> proposals.Hold:
+    async def hold(self, conn: AsyncConnection, proposal_id: str, candidate: Candidate, pickup_at: datetime, *, selected: Selected | None) -> proposals.Hold:
+        if selected is None:  # 매칭은 근거 없이도 제안을 만들 수 있지만, 배차는 무엇을 골랐는지 알아야 확보한다
+            raise NotHeld(service.rejected("OFFER_MISMATCH"))
         # 받은 후보를 그대로 기준으로 남기면 처음부터 틀린 값을 끝까지 알아채지 못한다. 저장해 둔 선택에서 다시 만들어 비교한다
         shown = await _load_shown(conn, selected)
         if shown and shown != candidate:

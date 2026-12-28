@@ -17,7 +17,8 @@ from psycopg.types.json import Jsonb
 from dispatch import expiry, search, service
 from dispatch import repository as repo
 from dispatch.basis import JobBasis
-from dispatch.matching_port import to_candidate
+from dispatch.matching_port import DispatchPort, NotHeld, to_candidate
+from matching.engine import Candidate
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 BOTH = {"C-1042": "REQUESTED", "C-1043": "REQUESTED"}
@@ -264,6 +265,21 @@ def test_eight_connections_hold_once(w):
 def test_undoing_the_proposal_undoes_the_hold(w):
     select_j17(w)
     assert hold(w, is_undone=True)["outcome"] == "APPLIED"
+    assert_untouched(w)
+
+
+def test_port_holds_nothing_without_the_selection(w):
+    select_j17(w)
+    candidate = Candidate.model_validate(shown(w))
+
+    async def go(c):
+        async with c.transaction():
+            await repo.lock(c)
+            pid = await propose(c, w)
+            await DispatchPort().hold(c, pid, candidate, candidate.pickup_at, selected=None)
+    with pytest.raises(NotHeld) as e:
+        run(w, go)
+    assert e.value.reply["error"] == "OFFER_MISMATCH"
     assert_untouched(w)
 
 

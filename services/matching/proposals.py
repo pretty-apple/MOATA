@@ -481,6 +481,13 @@ async def _own_call(conn: AsyncConnection, call_id: str, member_id: str) -> Any:
     return call
 
 
+async def _represented_call(conn: AsyncConnection, call_id: str, member_id: str) -> Any:
+    call = await _own_call(conn, call_id, member_id)
+    if not call.is_representative:
+        raise _not_representative()
+    return call
+
+
 def _preferences(call: Any) -> dict:
     return {"taxi_type": call.taxi_type, "gender_rule": call.gender_rule, "max_size": call.max_size,
             **{name: getattr(call, column) for column, name in MINUTES.items()}}
@@ -530,12 +537,11 @@ async def edit_preferences(member_id: str, call_id: str, version: int, changes: 
 
 
 async def _edit_preferences(conn: AsyncConnection, member_id: str, call_id: str, version: int, changes: dict) -> dict:
+    await _represented_call(conn, call_id, member_id)  # 바꿀 수 없는 사람이 배차 전체와 다른 일행의 호출을 잠그지 않게 먼저 거른다
     await lock(conn)
     together = await find_job_calls(conn, call_id)
     await repository.lock_calls(conn, {call_id, *together})
-    call = await _own_call(conn, call_id, member_id)
-    if not call.is_representative:
-        raise _not_representative()
+    call = await _represented_call(conn, call_id, member_id)  # 기다리는 사이 대표가 바뀌었을 수 있다
     if (call.status, call.mode, call.taxi_type) != ("REQUESTED", "EXTERNAL_POOL", "MEDIUM"):
         raise ApiError(409, "CALL_NOT_SEARCHING", "상대를 찾는 중인 중형 동승 호출만 바꿀 수 있습니다.")
     if call.state_version != version:

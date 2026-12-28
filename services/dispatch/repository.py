@@ -1,0 +1,287 @@
+"""배차 표의 잠금·조회·전이. 넘겨받은 연결만 쓰고 연결을 열거나 커밋하지 않는다.
+
+잠금 순서: 배차 공통 잠금 → 작업 → 호출·일행·참여자·회원·조건 → 제안·응답 → 기사·근무·차량·등록·위치 → 구역·정책·칸·예약. 같은 종류는 ID 순.
+시각은 필요한 행을 모두 잠근 뒤에 읽는다. 먼저 읽으면 잠금을 기다린 시간만큼 마감을 늘려 주게 된다.
+"""
+import logging
+from datetime import datetime
+
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+
+from core.http import utc_z
+from core.outbox import add_event
+from dispatch import rules
+
+log = logging.getLogger("uvicorn.error")
+
+ACTIVE = ("REP_PENDING", "DRIVER_PENDING")
+CONTROL_ENDED = ("ENDED", "CANCELED", "RELEASED")
+REP_REASONS = ("REP_REJECTED", "REP_TIMEOUT")
+
+
+class DispatchLost(RuntimeError):
+    """확보한 행이 예상과 다르다. 다른 제안의 점유를 건드리지 않게 전체를 되돌린다."""
+
+
+async def rows(conn: AsyncConnection, query: str, *values) -> list[dict]:
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(query, values)
+        return await cur.fetchall()
+
+
+async def row(conn: AsyncConnection, query: str, *values) -> dict | None:
+    found = await rows(conn, query, *values)
+    return found[0] if found else None
+
+
+async def change(conn: AsyncConnection, query: str, *values) -> int:
+    return (await conn.execute(query, values)).rowcount
+
+
+async def lock(conn: AsyncConnection) -> None:
+    """모든 배차 쓰기를 한 줄로 세운다. 차가 구역을 넘나들어 구역별로 나누지 않는다."""
+    await conn.execute("select pg_advisory_xact_lock(2, 1)")
+
+
+async def clock(conn: AsyncConnection) -> datetime:
+    """잠금을 기다린 뒤의 시각. now()는 트랜잭션 시작에 멈춰 있어 쓰지 않는다."""
+    return (await (await conn.execute("select clock_timestamp()")).fetchone())[0]
+
+
+async def load_calls(conn: AsyncConnection, call_ids: list[str]) -> dict[str, dict]:
+    ids = sorted(call_ids)
+    calls = await rows(conn, "select * from calls where call_id = any(%s) order by call_id for update", ids)
+    party_ids = [c["party_id"] for c in calls]
+    parties = {p["party_id"]: p for p in await rows(
+        conn, "select party_id, route_version, mode from parties where party_id = any(%s) order by party_id for update", party_ids)}
+    people = await rows(
+        conn, "select participant_id, party_id, member_id, role, invite_seq, pool_consent_at, dropoff_name, dropoff_address, dropoff::text as dropoff"
+        " from party_members where party_id = any(%s) and invite_status = 'ACCEPTED' order by participant_id for update", party_ids)
+    members = {m["member_id"]: m for m in await rows(
+        conn, "select member_id, status, phone_verified, gender from members where member_id = any(%s) order by member_id for share",
+        [p["member_id"] for p in people])}
+    limits = {c["call_id"]: c for c in await rows(conn, "select * from call_conditions where call_id = any(%s) order by call_id for share", ids)}
+    for call in calls:
+        call["route_version"] = parties[call["party_id"]]["route_version"]
+        call["limits"] = limits.get(call["call_id"])
+        call["people"] = [{**p, **members[p["member_id"]]} for p in people if p["party_id"] == call["party_id"]]
+        call["rep_id"] = next((p["participant_id"] for p in call["people"] if p["role"] == "REPRESENTATIVE"), None)
+    return {c["call_id"]: c for c in calls}
+
+
+async def load_proposal(conn: AsyncConnection, proposal_id: str) -> dict | None:
+    """확보한 제안 하나와 여기에 딸린 행을 모두 잠그고 읽는다. 배차가 확보하지 않은 제안이면 None."""
+    offered = await rows(conn, "select call_id from offer_parties join dispatch_context using (proposal_id) where proposal_id = %s", proposal_id)
+    if not offered:
+        return None
+    calls = await load_calls(conn, [o["call_id"] for o in offered])
+    p = await load_offers(conn, proposal_id)
+    p |= await row(conn, "select job_id, candidate_id, zone_id, held_at, rep_by, secure_by, quote_id, quote_until, snapshot"
+                         " from dispatch_context where proposal_id = %s", proposal_id)
+    p["calls"] = calls
+    p["reservation"] = await row(conn, "select * from reservations where proposal_id = %s for update", proposal_id)
+    return p
+
+
+async def load_offers(conn: AsyncConnection, proposal_id: str) -> dict | None:
+    """제안과 일행마다의 제시 금액. 아직 확보하지 않은 제안도 읽는다."""
+    p = await row(conn, "select * from proposals where proposal_id = %s for update", proposal_id)
+    return p and {**p, "offers": {o["call_id"]: o for o in await rows(
+        conn, "select * from offer_parties where proposal_id = %s order by call_id for update", proposal_id)}}
+
+
+async def shorten(conn: AsyncConnection, p: dict, now: datetime) -> None:
+    """확보한 뒤 앞당겨진 한도가 있으면 제안과 예약의 마감을 함께 줄인다. 늘리지 않고, 이미 지났으면 부르는 쪽이 닫는다."""
+    until = min(p["expires_at"], p["secure_by"], p["quote_until"], p["pickup_at"], *(c["wait_limit_at"] for c in p["calls"].values() if c["wait_limit_at"]))
+    if until >= p["expires_at"]:
+        return
+    p["expires_at"] = until
+    if now >= until:
+        return
+    if await change(conn, "update proposals set expires_at = %s where proposal_id = %s and version = %s and status = %s and expires_at > %s",
+                    until, p["proposal_id"], p["version"], p["status"], until) != 1:
+        raise DispatchLost(p["proposal_id"])
+    await conn.execute("update reservations set expires_at = %s where proposal_id = %s and status = 'HELD' and expires_at > %s", (until, p["proposal_id"], until))
+
+
+async def load_place(conn: AsyncConnection, zone_id: str, bay_id: str) -> dict | None:
+    # 통제를 넣는 쪽은 부모 구역을 잠그므로 여기서 잠그면 확정과 통제 중 하나가 먼저 끝난다
+    zone = await row(conn, "select zone_id, name, status, st_y(location::geometry) as lat, st_x(location::geometry) as lng, location::text as location"
+                           " from zones where zone_id = %s for update", zone_id)
+    policy = zone and await row(conn, "select * from dispatch_pickup_policy where zone_id = %s for update", zone_id)
+    bay = policy and await row(conn, "select bay_id, bay_no, status from bays where bay_id = %s and zone_id = %s for update", bay_id, zone_id)
+    entrance = await row(conn, "select name from entrances where zone_id = %s order by entrance_id limit 1", zone_id)
+    return {**zone, "policy": policy, "bay": bay, "entrance": entrance["name"] if entrance else zone["name"]} if zone else None
+
+
+async def find_block(conn: AsyncConnection, place: dict, start_at: datetime, end_at: datetime, now: datetime) -> str | None:
+    if place["status"] != "OPEN" or not place["bay"] or place["bay"]["status"] != "OPEN":
+        return "PLACE_CLOSED"
+    # 뜻을 모르는 상태 값은 통제 중으로 본다
+    blocked = await row(
+        conn, "select 1 from zone_controls where zone_id = %s and status <> all(%s) and (ends_at is null or ends_at > %s)"
+        " and (starts_at <= %s or tstzrange(starts_at, ends_at) && tstzrange(%s, %s)) limit 1",
+        place["zone_id"], list(CONTROL_ENDED), now, now, start_at, end_at)
+    return "ZONE_BLOCKED" if blocked else None
+
+
+def members_of(call: dict) -> dict[str, str]:
+    """어느 참여자 자리에 어느 회원이 있는지. 안에서 대조만 하고 응답·이벤트·견적에는 싣지 않는다."""
+    return {x["participant_id"]: x["member_id"] for x in call["people"]}
+
+
+def dropoffs_of(call: dict) -> dict[str, str]:
+    return {x["participant_id"]: x["dropoff"] for x in call["people"]}
+
+
+def basis_of(calls: dict[str, dict]) -> dict[str, dict]:
+    """매칭 작업이 어느 회원과 하차 위치를 두고 만들어졌는지. 작업과 함께 안에만 남긴다."""
+    return {i: {"members": members_of(c), "dropoffs": dropoffs_of(c)} for i, c in calls.items()}
+
+
+def _member_ids(calls: dict[str, dict]) -> list[str]:
+    return sorted(x["member_id"] for c in calls.values() for x in c["people"])
+
+
+async def is_busy(conn: AsyncConnection, calls: dict[str, dict]) -> bool:
+    """같은 회원이 두 일행에 있거나, 다른 제안·운행에 묶여 있는지."""
+    return await is_double_booked(conn, calls) or bool(await find_member_holders(conn, calls))
+
+
+async def find_member_holders(conn: AsyncConnection, calls: dict[str, dict]) -> set[str]:
+    """이 회원들을 쥔 제안."""
+    return {h["proposal_id"] for h in await rows(conn, "select proposal_id from dispatch_member_holds where member_id = any(%s)", _member_ids(calls))}
+
+
+async def find_bay_holders(conn: AsyncConnection, bay_id: str, start_at: datetime, end_at: datetime) -> set[str]:
+    """이 칸을 겹치는 시간에 쥔 제안."""
+    return {r["proposal_id"] for r in await rows(
+        conn, "select proposal_id from reservations where bay_id = %s and status <> 'RELEASED' and tstzrange(start_at, end_at) && tstzrange(%s, %s)",
+        bay_id, start_at, end_at)}
+
+
+async def is_double_booked(conn: AsyncConnection, calls: dict[str, dict]) -> bool:
+    """같은 회원이 두 일행에 있거나 이미 운행에 있는지. 만료를 정리해도 풀리지 않는다."""
+    members = _member_ids(calls)
+    if len(set(members)) != len(members):
+        return True
+    return await row(
+        conn, "select 1 from trip_passengers x join trip_parties y using (trip_party_id) join trips t using (trip_id) join party_members m using (participant_id)"
+        " where m.member_id = any(%s) and y.left_at is null and t.status in ('ASSIGNED', 'IN_PROGRESS') and x.status not in ('ALIGHTED', 'NO_SHOW') limit 1",
+        members) is not None
+
+
+DRIVERS = """
+    select s.shift_id, s.driver_id, s.vehicle_id, s.duty_status, s.registration_id, d.name, d.approval_status, d.status as driver_status,
+           d.is_pool_dispatch_enabled, v.status as vehicle_status, v.driver_id = s.driver_id as is_same_driver, v.model, v.color,
+           v.capacity as vehicle_capacity, v.taxi_type = r.taxi_type and v.plate_number = r.plate as is_same_vehicle,
+           r.plate, r.taxi_type, r.capacity, r.valid_from, r.valid_to,
+           exists (select 1 from trips t join shifts x using (shift_id) where x.driver_id = s.driver_id and t.status in ('ASSIGNED', 'IN_PROGRESS')) as has_trip,
+           (select q.proposal_id from driver_requests q where (q.driver_id = s.driver_id or q.vehicle_id = s.vehicle_id)
+              and q.decision is null and q.closed_at is null limit 1) as asked_by,
+           l.recorded_at, l.seq, l.zone_id, l.phase, l.arrived_at, st_y(l.position::geometry) as lat, st_x(l.position::geometry) as lng
+      from shifts s join drivers d using (driver_id) join vehicles v using (vehicle_id) join registrations r using (registration_id)
+      left join dispatch_presence l using (shift_id)"""
+
+
+async def load_drivers(conn: AsyncConnection) -> list[dict]:
+    return await rows(conn, f"{DRIVERS} where s.offline_at is null order by s.shift_id")
+
+
+async def lock_drivers(conn: AsyncConnection) -> None:
+    """후보가 될 수 있는 영업 중인 근무를 모두, 근무를 바꾸는 심사 승인과 같은 순서(기사 → 근무)로 잠근다."""
+    shift_ids = [s["shift_id"] for s in await rows(conn, "select shift_id from shifts where duty_status = 'ONLINE' and offline_at is null")]
+    for table, key in (("drivers", "driver_id"), ("shifts", "shift_id"), ("vehicles", "vehicle_id"), ("registrations", "registration_id"),
+                       ("dispatch_presence", "shift_id")):
+        await conn.execute(f"select 1 from {table} where {key} in (select {key} from shifts where shift_id = any(%s)) order by {key} for update", (shift_ids,))
+
+
+async def load_needs(conn: AsyncConnection, now: datetime) -> list[dict]:
+    """차가 필요하지만 아직 요청을 열지 않은 다른 조. 요청 중인 차는 load_drivers의 asked_by로 이미 빠진다."""
+    return await rows(
+        conn, "select p.proposal_id, x.zone_id, p.pickup_at, r.seat_count, x.rep_by is not null as is_pool,"
+        " array(select driver_id from driver_requests q where q.proposal_id = p.proposal_id and driver_id is not null) as tried"
+        " from proposals p join dispatch_context x using (proposal_id) join reservations r using (proposal_id)"
+        " where p.status = any(%s) and p.expires_at > %s and not exists"
+        " (select 1 from driver_requests q where q.proposal_id = p.proposal_id and q.closed_at is null) order by p.proposal_id",
+        list(ACTIVE), now)
+
+
+def find_edges(needs: list[dict], drivers: list[dict], supply: dict, now: datetime) -> tuple[dict[str, set[str]], bool]:
+    """조별로 태울 수 있는 근무와, 도착 시각을 몰라 판단하지 못한 차가 있는지."""
+    edges, is_unknown = {}, False
+    for need in needs:
+        found, reasons = rules.rank_drivers(need, drivers, supply, set(need.get("tried", ())), now)
+        edges[need["proposal_id"]] = {d["shift_id"] for d in found}
+        is_unknown = is_unknown or "ETA_UNKNOWN" in reasons.values()
+    return edges, is_unknown
+
+
+async def emit(conn: AsyncConnection, type: str, scope: str, scope_id: str, data: dict, *key) -> None:
+    """앱이 순서를 가릴 번호를 하나 올리고 같은 트랜잭션에 이벤트를 남긴다. key는 같은 사건을 가리키는 값이다."""
+    table, column = {"CALL": ("calls", "call_id"), "SHIFT": ("shifts", "shift_id")}[scope]
+    version = (await (await conn.execute(
+        f"update {table} set state_version = state_version + 1 where {column} = %s returning state_version", (scope_id,))).fetchone())[0]
+    await add_event(conn, type, scope, scope_id, data, version, ":".join(map(str, (type, *key, scope, scope_id))))
+
+
+async def note_call(conn: AsyncConnection, call_id: str, before: str, after: str, reason: str | None, actor: str, at: datetime) -> None:
+    await conn.execute("insert into call_events (call_id, before_status, after_status, reason, actor, occurred_at) values (%s, %s, %s, %s, %s, %s)",
+                       (call_id, before, after, reason, actor, at))
+
+
+async def note(conn: AsyncConnection, p: dict, kind: str, actor: str, at: datetime, reason: str | None = None) -> None:
+    for target in p["offers"]:
+        await conn.execute("insert into dispatch_events (proposal_id, call_id, kind, actor, version, reason, created_at) values (%s, %s, %s, %s, %s, %s, %s)",
+                           (p["proposal_id"], target, kind, actor, p["version"], reason, at))
+
+
+async def end_call(conn: AsyncConnection, call: dict, now: datetime, reason: str, actor: str) -> str:
+    """제안이나 운행에서 풀려난 호출의 다음 상태. 접수 시각과 마감, 동의한 상한은 건드리지 않는다."""
+    status = "UNMATCHED" if call["wait_limit_at"] and now >= call["wait_limit_at"] else "REQUESTED"
+    if await change(conn, "update calls set status = %s, active_proposal_id = null, dispatch_job_id = null, dispatch_generation = dispatch_generation + 1"
+                          " where call_id = %s and status = %s and active_proposal_id is not distinct from %s",
+                    status, call["call_id"], call["status"], call["active_proposal_id"]) != 1:
+        raise DispatchLost(call["call_id"])
+    await note_call(conn, call["call_id"], call["status"], status, reason, actor, now)
+    call |= {"status": status, "active_proposal_id": None, "dispatch_job_id": None}
+    return status
+
+
+async def tell_unmatched(conn: AsyncConnection, call: dict) -> None:
+    await emit(conn, "call.unmatched", "CALL", call["call_id"],
+               {"call_id": call["call_id"], "call_status": "UNMATCHED", "wait_limit_at": utc_z(call["wait_limit_at"])}, call["call_id"])
+
+
+async def release(conn: AsyncConnection, p: dict, reason: str, now: datetime, detail: str | None = None, actor: str = "SYSTEM") -> dict[str, str]:
+    """이 제안이 잡은 칸·사람·호출만 푼다. {풀려난 호출: 다음 상태}를 준다. 제안의 상태는 보지 않으며, 다시 불러도 아무것도 바꾸지 않는다."""
+    released = await change(conn, "update reservations set status = 'RELEASED' where proposal_id = %s and status = 'HELD'", p["proposal_id"])
+    await conn.execute("delete from dispatch_member_holds where proposal_id = %s", (p["proposal_id"],))
+    freed = {}
+    for call_id, call in p["calls"].items():
+        if call["active_proposal_id"] == p["proposal_id"]:
+            freed[call_id] = await end_call(conn, call, now, detail or reason, actor)
+            if freed[call_id] == "UNMATCHED":
+                await tell_unmatched(conn, call)
+    if freed and released != 1:
+        log.error("배차 제안 %s의 임시 예약이 %s건이었음", p["proposal_id"], released)
+    if (freed or released) and reason in REP_REASONS and len(p["offers"]) == 2:
+        await conn.execute("insert into dispatch_exclusions (call_lo, call_hi, proposal_id) values (%s, %s, %s) on conflict do nothing",
+                           (*sorted(p["offers"]), p["proposal_id"]))
+    return freed
+
+
+async def close_proposal(conn: AsyncConnection, p: dict, reason: str, now: datetime, detail: str | None = None) -> bool:
+    """배차가 직접 만든 제안을 닫고 푼다. 이미 끝난 제안이면 아무것도 바꾸지 않고 False다."""
+    if await change(conn, "update proposals set status = 'CLOSED', close_reason = %s where proposal_id = %s and version = %s and status = any(%s)",
+                    reason, p["proposal_id"], p["version"], list(ACTIVE)) != 1:
+        return False
+    p |= {"status": "CLOSED", "close_reason": reason}
+    await note(conn, p, "CLOSED", "SYSTEM", now, detail or reason)
+    for call_id, status in (await release(conn, p, reason, now, detail)).items():
+        wait_limit_at = p["calls"][call_id]["wait_limit_at"]
+        await emit(conn, "dispatch.failed", "CALL", call_id,
+                   {"proposal_id": p["proposal_id"], "close_reason": reason, "call_status": status,
+                    "wait_limit_at": wait_limit_at and utc_z(wait_limit_at)}, p["proposal_id"], p["version"])
+    return True

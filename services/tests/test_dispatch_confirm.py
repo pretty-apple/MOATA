@@ -165,23 +165,45 @@ def test_answer_sent_before_this_turn_does_not_count(w):  # noqa: F811
 
 
 @pytest.mark.parametrize("decision", ["ACCEPTED", "REJECTED"])
-@pytest.mark.parametrize("seconds_ago, is_counted", [(1, True), (3, False)], ids=["차례가 열린 뒤 도착", "열리기 전 도착"])
-def test_slow_clock_reading_does_not_move_the_arrival(w, monkeypatch, decision, seconds_ago, is_counted):  # noqa: F811
-    """13:04:26에 열린 차례의 답을 13:04:28에 처리한다. DB 시계를 읽고 돌아오는 데 2초가 걸려도 도착한 시각은 그대로다."""
+@pytest.mark.parametrize("is_late_before, seconds_ago, slow_reads, outcome", [
+    (False, 1, 1, "APPLIED"), (True, 1, 1, "APPLIED"), (False, 3, 1, "REJECTED"), (True, 3, 1, "REJECTED"),
+    (False, 1, 3, None), (True, 1, 3, "APPLIED"), (False, 3, 3, "REJECTED"), (True, 3, 3, None)],
+    ids=["제때·답이 늦음", "제때·요청이 늦음", "이른 답·답이 늦음", "이른 답·요청이 늦음",
+         "제때·계속 답이 늦음", "제때·계속 요청이 늦음", "이른 답·계속 답이 늦음", "이른 답·계속 요청이 늦음"])
+def test_slow_clock_reading_does_not_decide_the_answer(w, monkeypatch, decision, is_late_before, seconds_ago, slow_reads, outcome):  # noqa: F811
+    """13:04:26에 열린 차례의 답을 13:04:28에 처리한다. DB 시계 조회가 2초씩 걸려 앞뒤를 가릴 수 없으면 아무것도 남기지 않는다."""
     to_requested(w)
     w.set("13:04:28")
-    clock, late = repo.clock, [0]
+    clock, passed, reads, key = repo.clock, [0], [0], uuid.uuid4()
+
+    def wait():
+        passed[0] += 2
+        w.set(f"13:04:{28 + passed[0]}")
 
     async def slow(conn):
+        reads[0] += 1
+        is_slow = reads[0] <= slow_reads
+        if is_slow and is_late_before:
+            wait()
         now = await clock(conn)
-        late[0] += 2
+        if is_slow and not is_late_before:
+            wait()
         return now
-    monkeypatch.setattr(repo, "clock", slow)
-    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + late[0]))
-    done = answer(w, "V1", decision=decision, started=time.monotonic() - seconds_ago)
-    assert (done["outcome"], done["error"]) == (("APPLIED", None) if is_counted else ("REJECTED", "STALE_ATTEMPT"))
-    assert w.count("trips") == int(is_counted and decision == "ACCEPTED")
-    assert w.count("driver_requests", "decision is null") == int(not is_counted)
+    before = w.events()
+    with monkeypatch.context() as m:
+        m.setattr(repo, "clock", slow)
+        m.setattr(service, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + passed[0]))
+        if outcome:
+            done = answer(w, "V1", decision=decision, key=key, started=time.monotonic() - seconds_ago)
+            assert (done["outcome"], done["error"]) == (outcome, None if outcome == "APPLIED" else "STALE_ATTEMPT")
+            assert w.count("driver_requests", "decision is null") == int(outcome != "APPLIED")
+            assert w.count("trips") == int(outcome == "APPLIED" and decision == "ACCEPTED")
+            return
+        with pytest.raises(EvidenceStale):
+            answer(w, "V1", decision=decision, key=key, started=time.monotonic() - seconds_ago)
+    assert attempts(w) == [(1, "D-V1", None, None)] and w.count("trips") == 0 and w.events() == before
+    assert w.count("idempotency_keys", "key = %s", key) == 0
+    assert answer(w, "V1", decision=decision, key=key, started=time.monotonic())["outcome"] == "APPLIED"
 
 
 def test_hold_that_ends_while_saving_leaves_no_trip(w, monkeypatch):  # noqa: F811

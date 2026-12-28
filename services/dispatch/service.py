@@ -19,12 +19,14 @@ from core.idempotency import once
 from dispatch import expiry, rules
 from dispatch import repository as repo
 from dispatch.basis import JobBasis, canonical
-from dispatch.finalize import RecheckFailed, finalize_locked
+from dispatch.finalize import EvidenceStale, RecheckFailed, finalize_locked
 from dispatch.selection import DROP_RESULT, PREPARE_PROPOSAL, evaluate_selection
 from dispatch.supply import read_supply
 from matching.engine import Candidate
 
 CONFLICTS = {"dispatch_member_holds_pkey": "MEMBER_BUSY", "reservations_no_overlap": "RESELECT_RESOURCE"}
+
+CLOCK_SLACK = 0.1  # 수신 시각을 구할 때 DB 시계 조회가 이보다 오래 걸리면 다시 잰다(초)
 
 DROPPED = ("LATE_RESULT", "SELECTION_DEADLINE_EXCEEDED", "SELECTION_BUDGET_EXCEEDED")  # 서버가 직접 확인해 버린 결과로 남기는 사유
 
@@ -653,7 +655,7 @@ async def reply_driver(conn: AsyncConnection, driver_id: str, proposal_id: str, 
     """body = {version, attempt_no, decision(ACCEPTED|REJECTED), decline_reason}. 수락하면 같은 트랜잭션에서 확정까지 끝낸다.
 
     거절은 이 차례만 닫고 확보는 그대로 둔다. 다음 차례는 open_attempt가 연다.
-    위치나 도착 시각이 잠금 뒤 값과 다르면 EvidenceStale이다. 아무것도 저장하지 않았으므로 다시 조회해 같은 키로 부른다.
+    위치나 도착 시각이 잠금 뒤 값과 다르거나, 이 차례가 열린 뒤에 온 답인지 가릴 수 없으면 EvidenceStale이다. 아무것도 저장하지 않았으므로 다시 조회해 같은 키로 부른다.
     """
     body, supply = deepcopy(body), read_supply(supply)
     arrived = await _received_at(conn, started)
@@ -662,7 +664,7 @@ async def reply_driver(conn: AsyncConnection, driver_id: str, proposal_id: str, 
     async def work():
         await repo.lock(conn)
         p, now = await repo.load_current(conn, proposal_id)
-        attempt, done = await _check_reply(conn, p, driver_id, body["version"], body["attempt_no"], decision, now, arrived)
+        attempt, done = await _check_reply(conn, p, driver_id, body["version"], body["attempt_no"], decision, now, *arrived)
         if done:
             return done
         try:
@@ -677,19 +679,28 @@ async def reply_driver(conn: AsyncConnection, driver_id: str, proposal_id: str, 
     return await once(conn, driver_id, key, request_hash, work)
 
 
-async def _received_at(conn: AsyncConnection, started: float | None) -> datetime:
-    """잠금을 기다리기 전의 수신 시각. 조회만으로 트랜잭션이 열린 채 남지 않게 따로 끝낸다.
+async def _received_at(conn: AsyncConnection, started: float | None) -> tuple[datetime, datetime]:
+    """잠금을 기다리기 전에 구한 수신 시각의 (가장 이른, 가장 늦은) 값. 조회만으로 트랜잭션이 열린 채 남지 않게 따로 끝낸다.
 
     started는 요청이 서버에 닿았을 때의 time.monotonic()이다. 그 뒤 인증·연결 대기·길찾기 조회에 쓴 시간을 빼서 도착한 시각을 DB 시계로 구한다.
+    DB가 조회의 어느 순간에 시계를 읽었는지는 알 수 없어, 조회에 걸린 만큼 구간이 된다. 오래 걸렸으면 다시 재서 가장 좁은 것을 쓴다.
     """
-    # DB 시계를 읽기 직전에 잰다. 읽은 뒤에 재면 DB 답이나 트랜잭션 종료가 늦은 만큼 일찍 온 답으로 잘못 본다
-    async with conn.transaction():
-        waited = time.monotonic() - started if started is not None else 0
-        now = await repo.clock(conn)
-    return now - timedelta(seconds=waited)
+    found = None
+    for _ in range(3):
+        async with conn.transaction():
+            before = time.monotonic()
+            now = await repo.clock(conn)
+            after = time.monotonic()
+        if started is None:
+            return now, now
+        if not found or after - before < found[0]:
+            found = after - before, now - timedelta(seconds=after - started), now - timedelta(seconds=before - started)
+        if found[0] <= CLOCK_SLACK:
+            break
+    return found[1:]
 
 
-async def _check_reply(conn, p, driver_id, version, attempt_no, decision, now, arrived) -> tuple[dict | None, dict | None]:
+async def _check_reply(conn, p, driver_id, version, attempt_no, decision, now, earliest, arrived) -> tuple[dict | None, dict | None]:
     """잠근 제안에 이 기사가 이 차례의 답을 새로 남겨도 되는지. (답할 차례, None)이거나, 더 할 일이 없으면 (차례, 돌려줄 결과)다."""
     if not p:
         raise ApiError(404, "PROPOSAL_NOT_FOUND", "배정 제안을 찾을 수 없습니다.")
@@ -706,6 +717,8 @@ async def _check_reply(conn, p, driver_id, version, attempt_no, decision, now, a
         return attempt, rejected("ATTEMPT_EXPIRED") if attempt["close_reason"] == "TIMEOUT" else _closed(p)
     if min(now, arrived) < attempt["requested_at"]:  # 요청을 저장하기 전에 도착했다. 이 차례의 답이 아니므로 아무것도 바꾸지 않는다
         return attempt, rejected("STALE_ATTEMPT")
+    if earliest < attempt["requested_at"]:  # 차례가 열리기 전인지 후인지 가릴 수 없다. 결정도 키도 남기지 않고 다시 받는다
+        raise EvidenceStale("RECEIVED_AT")
     if not repo.is_ours(p):  # 인계가 끝난 것으로 남지 않았다. 매칭이 다시 넘기면 같은 키로 이어 간다
         raise repo.DispatchLost(p["proposal_id"])
     if repo.is_torn(p):  # 거절도 받지 않는다. 이어 갈 다음 차례를 정할 수 없다

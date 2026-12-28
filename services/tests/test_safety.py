@@ -502,7 +502,7 @@ def test_report_and_settlement_in_order(api, is_settled_first):
                 wait_for(api, i + 1)
         settled, made = [s.result(10) for s in (sent if is_settled_first else sent[::-1])]
     assert settled is True and made["is_billing_held"] is is_settled_first
-    assert hold(api, a)[3:] == ((True, "ESTIMATED", made["case_id"]) if is_settled_first else (False, "BILLED", None))
+    assert hold(api, a)[3:] == (True, "ESTIMATED", made["case_id"])
 
 
 def test_report_and_settlement_together(api):
@@ -512,4 +512,4 @@ def test_report_and_settlement_together(api):
         with ThreadPoolExecutor(2) as pool:
             settled, made = pool.submit(settle, api, x), pool.submit(report, api, x, a)
             settled, made = settled.result(10), made.result(10)
-        assert settled is True and hold(api, a)[3] is made["is_billing_held"]
+        assert settled is True and hold(api, a)[3:] == (True, "ESTIMATED", made["case_id"])

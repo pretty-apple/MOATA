@@ -1077,9 +1077,10 @@ def test_preferences_compare_the_state_version(api, spot):
 
 
 def stored(api, call):
-    """조건 변경이 건드리는 것 전부. 두 번호와 대기 마감은 calls에 있다."""
+    """조건 변경이 건드리는 줄 전부. 두 번호와 대기 마감은 calls에 있다."""
     rows = [api.sql(f"select * from {table} where call_id = %s", call.id) for table in ("calls", "call_conditions", "call_events")]
-    return rows, events(api, call.id), saved_keys(api, call.rep)
+    return (rows, api.sql("select * from outbox where entity_key = %s order by outbox_id", call.id),
+            api.sql("select * from idempotency_keys where user_id = %s order by key", call.rep.id))
 
 
 @pytest.mark.parametrize("now", [0, 1])
@@ -1108,6 +1109,73 @@ def test_wrong_version_type_does_not_close_the_ended_proposal(api, pair):
     for wrong in (True, "1", 1.0):
         edit(api, x.a, wrong, 400, "INVALID_REQUEST", walk_limit_minutes=3)
         assert (traces(api, x), stored(api, x.a), stored(api, x.b)) == before, repr(wrong)
+
+
+def converted(api, spot):
+    """번호 전환을 끝낸 기존 호출. 전환 전에 조건을 바꿔 version 2와 2번 이벤트가 남았고, state_version은 그보다 큰 3이다.
+
+    끝난 뒤의 값을 직접 넣는다. 서버가 번호를 저절로 맞춰 주지 않으며, 맞추는 절차는 여기서 확인하지 않는다.
+    """
+    call = pool_call(api, spot, walk_limit=3)
+    add(api, "outbox", event_type="matching.updated", entity_kind="CALL", entity_key=call.id, state_version=2, payload="{}", dedupe_key=uuid.uuid4().hex)
+    start_at(api, call, 2, 3)
+    return call
+
+
+def test_converted_call_counts_on_from_its_old_event(api, spot):
+    call, headers = converted(api, spot), key()
+
+    def seen():
+        return [api("GET", f"/customer/calls/{call.id}/{path}", call.rep.token)["state_version"] for path in ("matching", "dispatch")]
+
+    def refuse(*versions):
+        before = stored(api, call)
+        for old in versions:
+            edit(api, call, old, 409, "VERSION_CONFLICT", walk_limit_minutes=5)
+            assert stored(api, call) == before, old
+    assert seen() == [3, 3]
+    refuse(1, 2)
+    first = edit(api, call, 3, headers=headers, walk_limit_minutes=4)
+    assert first["state_version"] == 4 and seen() == [4, 4] and numbers(api, call) == [(3, 4)]
+    refuse(1, 2, 3)
+    assert edit(api, call, 4, walk_limit_minutes=6)["state_version"] == 5
+    assert [e[2] for e in events(api, call.id)] == [2, 4, 5]
+    after = stored(api, call)
+    assert edit(api, call, 3, headers=headers, walk_limit_minutes=4) == first
+    assert stored(api, call) == after
+
+
+def test_saved_key_does_not_excuse_a_wrong_version_type(api, spot):
+    """전환 전에는 문자열 번호도 받아 키를 저장했다. 그 키가 있어도 형식부터 거절하고, 정수로 고쳐 보내면 다른 내용으로 본다."""
+    from core.auth import keyed_hash
+    call, old, new = converted(api, spot), key(), key()
+    path = f"/customer/calls/{call.id}/preferences"
+
+    def body(version):
+        return f'{{"version":{version},"walk_limit_minutes":3}}'.encode()
+
+    def hashed(raw):
+        return keyed_hash(f"PATCH /api/v1{path}?\n".encode() + raw)
+
+    def send(version, headers, status=200, error=None):
+        return api("PATCH", path, call.rep.token, status, error, content=body(version), headers={"Content-Type": "application/json", **headers})
+    add(api, "idempotency_keys", user_id=call.rep.id, key=old["Idempotency-Key"], request_hash=hashed(body('"1"')), response='{"state_version": 2}')
+    before = stored(api, call)
+    for version, headers, status, error in (('"1"', old, 400, "INVALID_REQUEST"), (1, old, 409, "IDEMPOTENCY_KEY_REUSED"),
+                                            (3, old, 409, "IDEMPOTENCY_KEY_REUSED"), (1, key(), 409, "VERSION_CONFLICT")):
+        send(version, headers, status, error)
+        assert stored(api, call) == before, (version, error)
+
+    done = send(3, new)
+    assert done["state_version"] == 4
+    # 서버가 저장한 지문과 계산이 같다. 위에 넣은 옛 키의 지문도 실제 원문의 것이다
+    assert api.sql("select request_hash from idempotency_keys where user_id = %s and key = %s", call.rep.id, new["Idempotency-Key"]) == [(hashed(body(3)),)]
+    after = stored(api, call)
+    for wrong in ('"3"', "3.0", "true"):
+        send(wrong, new, 400, "INVALID_REQUEST")
+        assert stored(api, call) == after, wrong
+    send(4, new, 409, "IDEMPOTENCY_KEY_REUSED")
+    assert send(3, new) == done and stored(api, call) == after
 
 
 @pytest.mark.parametrize("is_same_key", [True, False])

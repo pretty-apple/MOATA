@@ -32,6 +32,7 @@ override_data {
       db_host          = "nmm-db.abc.ap-northeast-2.rds.amazonaws.com"
       redis_url        = "rediss://nmm-redis.abc.cache.amazonaws.com:6379/0"
       documents_bucket = "nmm-documents-test"
+      api_url          = "https://api.example.com"
     }
   }
 }
@@ -150,6 +151,10 @@ run "objects" {
       yamldecode(kubectl_manifest.config.yaml_body).data.DB_NAME == "nmm" && yamldecode(kubectl_manifest.config.yaml_body).metadata.name == "nmm-config"
     )
     error_message = "ConfigMap nmm-config: env 출력의 DB·Redis 주소"
+  }
+  assert {
+    condition     = yamldecode(kubectl_manifest.config.yaml_body).data.SHARE_PAGE_URL == "https://api.example.com/admin/share.html"
+    error_message = "보호자 공유 페이지는 api 주소의 /admin/share.html"
   }
   assert {
     condition = (

@@ -14,7 +14,7 @@ Version = Annotated[int, Field(ge=1)]
 
 
 class PreferencesIn(BaseModel):
-    version: Version  # 화면이 본 state_version
+    version: Annotated[int, Field(ge=0, strict=True)]  # 화면이 본 state_version. 0부터 센다
     gender_rule: Literal["SAME_GENDER", "ANY"] = None
     max_size: Annotated[int, Field(ge=2, le=4)] = None
     walk_limit_minutes: Annotated[int, Field(ge=0, le=60)] = None

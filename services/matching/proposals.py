@@ -147,9 +147,9 @@ async def create(conn: AsyncConnection, candidate: Candidate, quotes: dict[str, 
 async def _announce(conn: AsyncConnection, event: str, proposal_id: str, status: str, expires_at: datetime, call_ids: list[str],
                     close_reason: str | None = None) -> None:
     for call_id in sorted(call_ids):
-        version = await repository.bump_call(conn, call_id)
+        state_version = await repository.bump_state(conn, call_id)
         await add_event(conn, event, "CALL", call_id, {"call_id": call_id, "proposal_id": proposal_id, "status": status,
-                                                       "expires_at": utc_z(expires_at), "close_reason": close_reason}, version)
+                                                       "expires_at": utc_z(expires_at), "close_reason": close_reason}, state_version)
 
 
 @dataclass(frozen=True)
@@ -419,7 +419,7 @@ async def read_proposal(member_id: str, proposal_id: str) -> dict:
             "detour_seconds": mine.detour, "wait_seconds": mine.wait, "duration_seconds": plan.get("duration_seconds"),
             "stops": [{"sequence": s["sequence"], "arrival_seconds": s["arrival_seconds"], "is_mine": mine.call_id in s["call_ids"]}
                       for s in plan.get("stops", [])],
-            "close_reason": proposal.close_reason, "state_version": mine.call_version}
+            "close_reason": proposal.close_reason, "state_version": mine.state_version}
 
 
 async def _own_call(conn: AsyncConnection, call_id: str, member_id: str) -> Any:
@@ -468,7 +468,7 @@ async def read_matching(member_id: str, call_id: str) -> dict:
             "elapsed_seconds": max(0, int((call.now - call.requested_at).total_seconds())),
             "wait_limit_at": call.wait_limit_at and utc_z(call.wait_limit_at), "remaining_seconds": left,
             "is_representative": call.is_representative, "preferences": _preferences(call), "proposal": _summary(proposal),
-            "state_version": call.version}
+            "state_version": call.state_version}
 
 
 async def edit_preferences(member_id: str, call_id: str, version: int, changes: dict, key: UUID, request_hash: str) -> dict:
@@ -486,7 +486,7 @@ async def _edit_preferences(conn: AsyncConnection, member_id: str, call_id: str,
         raise _not_representative()
     if (call.status, call.mode, call.taxi_type) != ("REQUESTED", "EXTERNAL_POOL", "MEDIUM"):
         raise ApiError(409, "CALL_NOT_SEARCHING", "상대를 찾는 중인 중형 동승 호출만 바꿀 수 있습니다.")
-    if call.version != version:
+    if call.state_version != version:
         raise _version_conflict()
     if call.wait_limit_at and call.wait_limit_at <= call.now:  # 대기가 끝난 호출은 한도를 늘려도 되살아나지 않는다
         raise ApiError(409, "WAIT_LIMIT_ELAPSED", "대기 시간이 끝난 호출은 조건을 바꿀 수 없습니다.")
@@ -539,4 +539,4 @@ async def read_dispatch(member_id: str, call_id: str) -> dict:
             "trip": trip and {"trip_id": trip.trip_id, "status": trip.status, "assigned_at": utc_z(trip.assigned_at),
                               "pickup_at": utc_z(trip.pickup_at), "entrance": trip.entrance, "driver": {"name": trip.driver_name},
                               "vehicle": {"plate_number": trip.plate_shown, "model": trip.model, "color": trip.color, "taxi_type": trip.taxi_type}},
-            "state_version": call.version}
+            "state_version": call.state_version}

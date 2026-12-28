@@ -65,7 +65,7 @@ async def driver_current(conn: AsyncConnection, driver_id: str, request_view, tr
 async def assignment(conn: AsyncConnection, member_id: str, call_id: str, driver_eta_seconds: int | None = None) -> dict:
     async with _snapshot(conn):
         now = await repo.clock(conn)
-        call = await repo.row(conn, "select party_id, status from calls where call_id = %s", call_id)
+        call = await repo.row(conn, "select party_id, status, state_version from calls where call_id = %s", call_id)
         if not call:
             raise ViewError("CALL_NOT_FOUND")
         if not await repo.row(conn, "select 1 from party_members where party_id = %s and member_id = %s and invite_status = 'ACCEPTED'",
@@ -73,7 +73,7 @@ async def assignment(conn: AsyncConnection, member_id: str, call_id: str, driver
             raise ViewError("NOT_CALL_MEMBER")
         found = call["status"] in ("CONFIRMED", "BOARDED") and await repo.row(
             conn, "select t.trip_id, t.status as trip_status, t.boarding_deadline_at, t.plate_shown, y.accepted_proposal_id, y.pin_ref,"
-            " f.proposal_id, f.pickup_at, f.entrance, x.seat_no, d.name, v.model, v.color, z.name as zone_name, b.bay_id, b.bay_no"
+            " f.proposal_id, f.pickup_at, f.entrance, x.seat_no, d.name, v.model, v.color, z.zone_id, z.name as zone_name, b.bay_id, b.bay_no"
             " from trip_parties y join trips t using (trip_id) join shifts s using (shift_id) join drivers d using (driver_id)"
             " join vehicles v on v.vehicle_id = s.vehicle_id join proposals f on f.proposal_id = t.final_proposal_id"
             " join reservations r on r.proposal_id = f.proposal_id join bays b on b.bay_id = r.bay_id join zones z on z.zone_id = b.zone_id"
@@ -84,12 +84,51 @@ async def assignment(conn: AsyncConnection, member_id: str, call_id: str, driver
         if not found:
             raise ViewError("ASSIGNMENT_NOT_READY")
         blocked = await _is_blocked(conn, found["proposal_id"], found["pickup_at"], now)
+        stops = await repo.rows(
+            conn, "select distinct s.sequence, s.name, s.eta from trip_passengers x join trip_parties y using (trip_party_id)"
+            " join trip_stops s on s.stop_id = x.dropoff_stop_id where y.trip_id = %s and y.call_id = %s and y.left_at is null"
+            " and x.status <> 'NO_SHOW' order by s.sequence", found["trip_id"], call_id)
     deadline = found["boarding_deadline_at"]
     return {"call_id": call_id, "trip_id": found["trip_id"], "proposal_id": found["accepted_proposal_id"],
-            "trip_status": found["trip_status"],
+            "call_status": call["status"], "state_version": call["state_version"], "trip_status": found["trip_status"],
+            "stops": [{"sequence": s["sequence"], "name": s["name"], "eta": s["eta"] and utc_z(s["eta"])} for s in stops],
             "driver": {"display_name": found["name"][0] + "*" if len(found["name"]) > 1 else "*", "rating": None},
             "vehicle": {"plate_number": found["plate_shown"], "model": found["model"], "color": found["color"]},
-            "seat_no": found["seat_no"], "pickup": {"name": found["zone_name"], "bay_id": found["bay_id"], "bay_name": f"{found['bay_no']}번 칸",
+            "seat_no": found["seat_no"], "pickup": {"pickup_zone_id": found["zone_id"], "name": found["zone_name"], "bay_id": found["bay_id"], "bay_name": f"{found['bay_no']}번 칸",
                                         "entrance_name": found["entrance"]},
             "pickup_at": utc_z(found["pickup_at"]), "boarding_deadline_at": deadline and utc_z(deadline), "leave_at": None,
             "driver_eta_seconds": driver_eta_seconds, "party_pin": boarding_pin(found["pin_ref"]), "is_pickup_blocked": blocked}
+
+
+async def trip_view(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
+    """D5의 배정된 운행. 기사 앱이 읽는 모양이라 #93 운행 상세와 다르다."""
+    found = await repo.row(
+        conn, "select t.status, s.state_version, t.final_proposal_id, t.boarding_deadline_at, p.pickup_at, p.entrance, z.zone_id, z.name, b.bay_id,"
+        " st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng from trips t join shifts s using (shift_id)"
+        " join proposals p on p.proposal_id = t.final_proposal_id join reservations r on r.proposal_id = p.proposal_id"
+        " join bays b on b.bay_id = r.bay_id join zones z on z.zone_id = b.zone_id where t.trip_id = %s and s.driver_id = %s",
+        trip_id, driver_id)
+    riders = await repo.rows(
+        conn, "select y.call_id, c.status as call_status, x.participant_id, x.status, x.pickup_stop_id, x.dropoff_stop_id"
+        " from trip_passengers x join trip_parties y using (trip_party_id) join calls c using (call_id)"
+        " where y.trip_id = %s and y.left_at is null and x.status <> 'NO_SHOW' order by y.call_id, x.participant_id", trip_id)
+    stops = await repo.rows(conn, "select stop_id, sequence, kind, name, eta, arrived_at from trip_stops where trip_id = %s order by sequence",
+                            trip_id)
+    parties = {}
+    for r in riders:
+        party = parties.setdefault(r["call_id"], {"call_id": r["call_id"], "call_status": r["call_status"], "passengers": []})
+        party["passengers"].append({"participant_id": r["participant_id"], "status": r["status"]})
+    shown = []
+    for stop in stops:
+        ids = [r["participant_id"] for r in riders if stop["stop_id"] in (r["pickup_stop_id"], r["dropoff_stop_id"])]
+        eta = stop["eta"] or (found["pickup_at"] if stop["kind"] == "PICKUP" else None)
+        if ids:
+            shown.append({"sequence": stop["sequence"], "kind": stop["kind"], "name": stop["name"] if stop["kind"] == "PICKUP" else "하차 지점", "eta": eta and utc_z(eta),
+                          "arrived_at": stop["arrived_at"] and utc_z(stop["arrived_at"]), "participant_ids": ids})
+    deadline = found["boarding_deadline_at"]
+    return {"trip_id": trip_id, "proposal_id": found["final_proposal_id"], "trip_status": found["status"],
+            "state_version": found["state_version"],  # D8·D9와 같은 근무 순번. 앱의 취소 버튼이 비교한다
+            "pickup": {"pickup_zone_id": found["zone_id"], "name": found["name"], "bay_id": found["bay_id"], "lat": found["lat"],
+                       "lng": found["lng"]},
+            "pickup_at": utc_z(found["pickup_at"]), "boarding_deadline_at": deadline and utc_z(deadline),
+            "entrance_name": found["entrance"], "parties": list(parties.values()), "stops": shown}

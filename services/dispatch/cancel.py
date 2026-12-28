@@ -3,7 +3,7 @@
 확정된 호출은 승객이 화면에서 본 trip_id를 함께 보내야 취소된다. 확정을 모르고 보낸 취소가 새 운행까지 취소하지 않게 한다.
 시간을 정해 둔 예약은 수수료 청구까지 하는 시간 예약 취소(/customer/reservations)가 맡는다. 여기서는 거절한다.
 shortcut: 수수료는 확인만 하고 청구하지 않는다. 청구와 이용 제한은 정산 쪽이 정해지면 붙인다.
-shortcut: 기사 취소와 재배차, 남은 일행의 선택(P17)은 여기서 처리하지 않는다.
+shortcut: 기사 취소 뒤 기존 조를 다시 묶는 재배차(Q10)와 남은 일행의 선택(P17)은 여기서 처리하지 않는다.
 """
 import logging
 from datetime import datetime
@@ -18,6 +18,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
+from dispatch import cancel_rules, presence
 from dispatch import repository as repo
 from dispatch.schemas import CancelIn
 from fares.estimates import FareRule, has_cancel_fee
@@ -33,7 +34,7 @@ async def cancel_call(member_id: str, call_id: str, body: CancelIn, key: UUID, r
         return await once(conn, member_id, key, request_hash, lambda: _cancel(conn, member_id, call_id, body))
 
 
-async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: CancelIn) -> dict:
+async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: CancelIn, is_free: bool = False) -> dict:
     """거절은 모두 오류로 낸다. 아무것도 바뀌지 않고 키도 남지 않아 다시 확인한 뒤 새로 보낼 수 있다."""
     await _check_right(conn, member_id, call_id)  # 취소할 수 없는 사람이 배차 전체와 다른 일행의 호출을 잠그지 않게 먼저 거른다
     await repo.lock(conn)
@@ -45,10 +46,8 @@ async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: Can
     calls = await repo.load_calls(conn, list({call_id, *parties, *held, *together}))
     await _check_right(conn, member_id, call_id)  # 기다리는 사이 대표가 바뀌었을 수 있다
     call = calls[call_id]
-    if call["scheduled_at"] is not None:
-        raise ApiError(409, "RESERVATION_CANCELLATION_REQUIRED", "이 호출은 시간 예약입니다. 시간 예약 취소를 이용해 주세요.")
     _check(call, trip, body)
-    fee = await _read_fee(conn, call, trip)
+    fee = 0 if is_free else await _read_fee(conn, call, trip)
     if fee is None:
         raise ApiError(503, "CANCEL_FEE_UNAVAILABLE", "취소 수수료를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.")
     if fee != body.confirmed_fee_krw:
@@ -64,6 +63,105 @@ async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: Can
         if trip:
             await _leave_trip(conn, trip, calls, canceled)
     return {"call_id": call_id, "call_status": "CANCELED", "fee_krw": fee, "canceled_at": utc_z(canceled.at), "restricted_until": None}
+
+
+async def cancel_by_driver(driver_id: str, trip_id: str, body, key: UUID, request_hash: str) -> dict:
+    async with db.connection() as conn:
+        return await once(conn, driver_id, key, request_hash, lambda: _cancel_trip(conn, driver_id, trip_id, body))
+
+
+async def _cancel_trip(conn: AsyncConnection, driver_id: str, trip_id: str, body) -> dict:
+    """출발 전 기사 취소. 고장이 아니면 대기 한도가 남은 호출은 REQUESTED로 되돌리고, 지난 호출은 UNMATCHED로 끝낸다."""
+    owner = "select s.driver_id from trips t join shifts s using (shift_id) where t.trip_id = %s"
+    found = await repo.row(conn, owner, trip_id)
+    if not found:
+        raise ApiError(404, "TRIP_NOT_FOUND", "운행을 찾을 수 없습니다.")
+    if found["driver_id"] != driver_id:
+        raise ApiError(403, "NOT_ASSIGNED_DRIVER", "본인 운행만 취소할 수 있습니다.")
+    await repo.lock(conn)
+    trip = await repo.row(conn, "select * from trips where trip_id = %s for update", trip_id)
+    parties = await _lock_parties(conn, trip_id)
+    calls = await repo.load_calls(conn, list(parties))
+    shift = await repo.row(conn, "select driver_id, state_version from shifts where shift_id = %s", trip["shift_id"])
+    boarded = await repo.row(conn, "select count(*) as n from trip_passengers x join trip_parties y using (trip_party_id)"
+                                   " where y.trip_id = %s and x.status in ('BOARDED', 'ALIGHTED')", trip_id)
+    verdict = cancel_rules.driver_cancel({**trip, **shift, "boarded_count": boarded["n"]}, driver_id, body.state_version, body.reason, True)
+    if error := verdict["error"]:
+        raise ApiError(409, error, "지금은 취소할 수 없습니다. 운행 상태를 다시 확인해 주세요.")
+
+    now = await repo.clock(conn)
+    reason = "DRIVER_CANCELED" if verdict["can_rematch"] else cancel_rules.BREAKDOWN
+    statuses = {}
+    for call_id, call in calls.items():
+        if call["status"] != "CONFIRMED":
+            statuses[call_id] = call["status"]
+            continue
+        statuses[call_id] = await repo.end_call(conn, call, now, reason, "DRIVER") if verdict["can_rematch"] else await _end_unmatched(conn, call, now)
+        await repo.bump(conn, call_id)
+        if statuses[call_id] == "UNMATCHED" and call["wait_limit_at"]:
+            await repo.tell_unmatched(conn, call)
+    await conn.execute("update trip_parties set left_at = %s where trip_id = %s and left_at is null", (now, trip_id))
+    await conn.execute("update trips set reason_detail = %s where trip_id = %s", (body.detail, trip_id))
+    await _note(conn, trip_id, "DRIVER_CANCEL_REASON", body.reason, "DRIVER", now)
+    await _end_trip(conn, trip, statuses, reason, "DRIVER", now)
+    if not verdict["can_rematch"]:
+        await conn.execute("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = %s and offline_at is null",
+                           (now, trip["shift_id"]))
+    await presence.clear_presence(conn, trip["shift_id"], now)
+    duty = await repo.row(conn, "select duty_status from shifts where shift_id = %s", trip["shift_id"])
+    return {"trip_id": trip_id, "status": "CANCELED", "duty_status": duty["duty_status"], "reason": body.reason,
+            "canceled_at": utc_z(now), "is_auto_rematching": False,
+            "calls": [{"call_id": i, "call_status": s} for i, s in statuses.items()]}
+
+
+async def _end_unmatched(conn: AsyncConnection, call: dict, now: datetime) -> str:
+    """차량 고장은 다시 찾지 않고 요금 없이 끝낸다."""
+    if await repo.change(conn, "update calls set status = 'UNMATCHED', dispatch_generation = dispatch_generation + 1"
+                               " where call_id = %s and status = %s", call["call_id"], call["status"]) != 1:
+        raise repo.DispatchLost(call["call_id"])
+    await repo.note_call(conn, call["call_id"], call["status"], "UNMATCHED", cancel_rules.BREAKDOWN, "DRIVER", now)
+    await repo.return_benefits(conn, call["party_id"])
+    return "UNMATCHED"
+
+
+async def close_expired_waiting(conn: AsyncConnection, limit: int = 100) -> int:
+    """기사 취소로 다시 대기하다 한도가 지난, 아무 작업·제안에도 묶이지 않은 호출만 UNMATCHED로 끝낸다."""
+    async with conn.transaction():
+        await repo.lock(conn)
+        found = await repo.rows(
+            conn, "select c.* from calls c where c.status = 'REQUESTED' and c.wait_limit_at <= clock_timestamp()"
+            " and c.dispatch_job_id is null and c.active_proposal_id is null and (select t.cancel_reason from trip_parties y"
+            " join trips t using (trip_id) where y.call_id = c.call_id order by t.assigned_at desc, t.trip_no desc limit 1)"
+            " = 'DRIVER_CANCELED' order by c.call_id limit %s for update of c", limit)
+        now = await repo.clock(conn)
+        for call in found:
+            await repo.end_call(conn, call, now, "WAIT_EXPIRED")
+            await repo.tell_unmatched(conn, call)
+    return len(found)
+
+
+async def estimate(member_id: str, call_id: str) -> dict:
+    """지금 취소하면 확인해야 하는 수수료. 취소와 같은 권한·가능 여부·계산을 쓰고 아무것도 바꾸지 않는다."""
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute("set transaction isolation level repeatable read, read only")
+        await _check_right(conn, member_id, call_id)
+        call = await repo.row(conn, "select * from calls where call_id = %s", call_id)
+        call["limits"] = await repo.row(conn, "select * from call_conditions where call_id = %s", call_id)
+        trip = await repo.row(conn, "select t.* from trips t join trip_parties y using (trip_id) where y.call_id = %s and y.left_at is null"
+                                    " and t.status in ('ASSIGNED', 'IN_PROGRESS')", call_id)
+        _check_cancelable(call, trip)
+        fee = await _read_fee(conn, call, trip)
+    if fee is None:
+        raise ApiError(503, "CANCEL_FEE_UNAVAILABLE", "취소 수수료를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.")
+    return {"call_id": call_id, "call_status": call["status"], "state_version": call["state_version"],
+            "trip_id": trip and call["status"] == "CONFIRMED" and trip["trip_id"] or None, "can_cancel": True, "fee_krw": fee,
+            "fee_reason": "ASSIGNED_CANCEL" if fee else "FREE",
+            "today_cancel_count": None, "will_be_restricted": None, "restricted_until": None}
+
+
+async def cancel_free(conn: AsyncConnection, member_id: str, call_id: str, body: CancelIn) -> dict:
+    """다른 일행이 빠진 뒤의 무료 취소. 무료로 할 수 있는지는 부르는 쪽이 같은 잠금 안에서 확인한다."""
+    return await _cancel(conn, member_id, call_id, body, is_free=True)
 
 
 async def _check_right(conn: AsyncConnection, member_id: str, call_id: str) -> None:
@@ -87,11 +185,17 @@ def _not_representative() -> ApiError:
     return ApiError(403, "NOT_CALL_REPRESENTATIVE", "일행 대표만 취소할 수 있습니다.")
 
 
-def _check(call: dict, trip: dict | None, body: CancelIn) -> None:
+def _check_cancelable(call: dict, trip: dict | None) -> None:
+    if call["scheduled_at"] is not None:
+        raise ApiError(409, "RESERVATION_CANCELLATION_REQUIRED", "이 호출은 시간 예약입니다. 시간 예약 취소를 이용해 주세요.")
     if trip and trip["status"] == "IN_PROGRESS" and call["status"] in STAYING:
         raise ApiError(409, "TRIP_ALREADY_STARTED", "이미 출발해 취소할 수 없습니다.")
     if call["status"] not in ("REQUESTED", "PROVISIONAL", "CONFIRMED"):
         raise ApiError(409, "CALL_NOT_CANCELABLE", "취소할 수 없는 호출입니다.")
+
+
+def _check(call: dict, trip: dict | None, body: CancelIn) -> None:
+    _check_cancelable(call, trip)
     if call["status"] == "CONFIRMED" and (not trip or body.trip_id != trip["trip_id"]):
         raise ApiError(409, "CALL_ALREADY_CONFIRMED", "배차가 확정되었습니다. 배정된 차량을 확인해 주세요.")
     # 이미 끝난 운행을 보고 보냈으면 다시 찾는 중인 호출을 취소하지 않는다

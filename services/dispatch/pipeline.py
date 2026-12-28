@@ -3,12 +3,13 @@
 connect()는 새 연결을 주는 async context manager다(db.connection).
 """
 from contextlib import asynccontextmanager
+from functools import partial
 from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from dispatch import commands, engine_adapter, expiry, finalize, match_state, matching_port, quoting, recovery, registration, search, service
-from dispatch import driver_trip, supply, views
+from dispatch import cancel, commands, engine_adapter, expiry, finalize, match_state, matching_port, quoting, recovery, registration, search, service
+from dispatch import supply, views
 from dispatch import repository as repo
 from dispatch.selection import PREPARE_PROPOSAL
 from fares import quotes
@@ -142,7 +143,7 @@ def recovery_ports(connect) -> recovery.Ports:
 
     async def settle():
         async with connect() as conn:
-            return await expiry.settle(conn)
+            return await expiry.settle(conn) + await cancel.close_expired_waiting(conn)
 
     async def pending_handoffs(after, limit):
         async with connect() as conn, conn.transaction():
@@ -172,7 +173,7 @@ def recovery_ports(connect) -> recovery.Ports:
 
 async def driver_current(connect, driver_id: str) -> dict:
     async with connect() as conn:
-        return await views.driver_current(conn, driver_id, engine_adapter.request_viewer(service.request_view), driver_trip._read)
+        return await views.driver_current(conn, driver_id, engine_adapter.request_viewer(service.request_view), views.trip_view)
 
 
 async def driver_respond(connect, driver_id: str, proposal_id: str, body: dict, key: UUID, request_hash: str, started: float) -> dict:
@@ -181,7 +182,7 @@ async def driver_respond(connect, driver_id: str, proposal_id: str, body: dict, 
             return await supply.load(other, proposal_id=proposal_id, driver_id=driver_id)
 
     async with connect() as conn:
-        return await commands.respond(conn, driver_id, proposal_id, body, key, request_hash, reply_driver=service.reply_driver,
+        return await commands.respond(conn, driver_id, proposal_id, body, key, request_hash, reply_driver=partial(service.reply_driver, with_shift=True),
                                       collect_supply=collect_supply, stale=finalize.EvidenceStale, started=started)
 
 

@@ -1,6 +1,7 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from itertools import count
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,12 @@ from test_drivers import operator  # noqa: F401
 
 VERSION = 12
 MINUTE = timedelta(minutes=1)
+numbers = count(100000)
+
+
+@pytest.fixture(autouse=True)
+def own_numbers(monkeypatch):
+    monkeypatch.setattr("test_boarding.numbers", numbers)
 
 
 def make_trip(api, *parties, pickup_at=None, deadline=None, bay=None):

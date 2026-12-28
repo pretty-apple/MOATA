@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
+from accounts.pool_preferences import router as pool_preferences_router
 from accounts.router import router as accounts_router
 from backoffice.router import router as backoffice_router
 from boarding.router import router as boarding_router
@@ -48,6 +49,7 @@ http.install(app)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
 app.include_router(rides_router)
 app.include_router(accounts_router)
+app.include_router(pool_preferences_router)
 app.include_router(driver_trip_router)
 app.include_router(saved_places_router)
 app.include_router(drivers_router)

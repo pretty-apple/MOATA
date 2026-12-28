@@ -14,7 +14,7 @@ export function usePayment() {
         shareId: string,
         methodId: string | null,
         amount: number,
-    ): Promise<{ message: string; failure: string }> => {
+    ): Promise<{ message: string; failure: string; isApproved: boolean }> => {
         const what = `${shareId} ${methodId}`;
         if (asked.current?.what !== what)
             asked.current = { what, key: randomUUID() };
@@ -29,16 +29,19 @@ export function usePayment() {
                 return {
                     message: `${won(paid.amount_krw)}을 결제했어요.`,
                     failure: '',
+                    isApproved: true,
                 };
             if (paid.status !== 'FAILED')
                 return {
                     message:
                         '카드사에 결제 결과를 확인하고 있어요. 다시 결제하지 말고 잠시 후 확인해 주세요.',
                     failure: '',
+                    isApproved: false,
                 };
             return {
                 message: '',
                 failure: `결제하지 못했어요. ${paid.fail_reason ?? ''}`.trim(),
+                isApproved: false,
             };
         } catch (e) {
             if (e instanceof ApiError && e.status >= 400 && e.status < 500)

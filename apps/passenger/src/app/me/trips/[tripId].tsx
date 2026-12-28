@@ -101,7 +101,11 @@ export default function TripFare() {
     const [data, setData] = useState<Loaded | null>(null);
     const [chosen, setChosen] = useState('');
     const [showsSegments, setShowsSegments] = useState(false);
-    const [result, setResult] = useState({ message: '', failure: '' });
+    const [result, setResult] = useState({
+        message: '',
+        failure: '',
+        isApproved: false,
+    });
     const loading = useTask();
     const paying = useTask();
     const pay = usePayment();
@@ -120,7 +124,7 @@ export default function TripFare() {
 
     const handlePay = ({ receipt }: Loaded) =>
         paying.run(async () => {
-            setResult({ message: '', failure: '' });
+            setResult({ message: '', failure: '', isApproved: false });
             try {
                 setResult(
                     await pay(
@@ -207,7 +211,8 @@ export default function TripFare() {
                 ) : null
             }
         >
-            {result.message ? (
+            {/* 확인 중이라는 말은 아래 안내가 한다. 결과가 나온 뒤까지 남지 않게 한다 */}
+            {result.isApproved ? (
                 <Text role="status" style={styles.done}>
                     {result.message}
                 </Text>

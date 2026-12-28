@@ -12,6 +12,7 @@ from calls.router import router as calls_router
 from core import http, metrics
 from core.db import db
 from core.redis import r
+from dispatch.driver_trip import router as driver_trip_router
 from drivers.router import router as drivers_router
 from fares.estimate_router import router as fare_estimate_router
 from matching.router import router as matching_router
@@ -46,6 +47,7 @@ http.install(app)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
 app.include_router(rides_router)
 app.include_router(accounts_router)
+app.include_router(driver_trip_router)
 app.include_router(saved_places_router)
 app.include_router(drivers_router)
 app.include_router(backoffice_router)

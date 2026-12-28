@@ -21,6 +21,10 @@ class NoShowIn(BaseModel):
     is_contact_attempted: bool
 
 
+class NonBoardingIn(BaseModel):
+    description: text(2000, 0) | None = None
+
+
 class MessageIn(BaseModel):
     body: text(500)
 

@@ -4,6 +4,7 @@ import { useCallback, useReducer, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import { api } from '../../../features/auth/api';
+import { BenefitsLink } from '../../../features/benefits/BenefitsLink';
 import { stageOf } from '../../../features/entry/entry';
 import { LoginFirst } from '../../../features/entry/login-first';
 
@@ -68,6 +69,7 @@ function CallStage({ callId }: { callId: string }) {
           <Button kind="soft" title="다시 불러오기" onPress={reload} />
         </>
       ) : null}
+      {stage && stage !== 'ENDED' ? <BenefitsLink callId={callId} /> : null}
     </Screen>
   );
 }

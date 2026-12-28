@@ -29,7 +29,10 @@ export default function Layout() {
         <Stack.Protected guard={!!tokens}>
           <Stack.Screen name="application" />
           <Stack.Screen name="calls/[callId]" />
+          <Stack.Screen name="congestion" />
           <Stack.Screen name="found-items" />
+          <Stack.Screen name="history/index" />
+          <Stack.Screen name="history/[tripId]" />
           <Stack.Screen name="support/index" />
           <Stack.Screen name="support/[caseId]" />
           <Stack.Screen name="trip/[id]" />

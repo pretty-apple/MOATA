@@ -1261,6 +1261,11 @@ def test_what_drivers_and_operators_see(api, ride, operator):  # noqa: F811
     assert fares["total_fare_krw"] == 25000 and [
         p["fare_krw"] for p in fares["parties"]
     ] == [6000, 9000, 10000]
+    assert (
+        fares["origin_name"],
+        fares["destination_name"],
+        fares["passenger_count"],
+    ) == ("잠실 동문", "3번째 하차", 3)
     api(
         "GET",
         f"/driver/trips/{trip.id}/fares",

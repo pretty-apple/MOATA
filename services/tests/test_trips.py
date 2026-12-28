@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_boarding import POINT, add, events, key, make_call, make_shift
+from test_drivers import operator  # noqa: F401
 
 VERSION = 12
 MINUTE = timedelta(minutes=1)
@@ -312,6 +313,50 @@ def test_start_ignores_a_party_that_left(api):
     assert segments(api, x)[0][4] == 1 and events(api, x.calls[0].id) == before
 
 
+def drop_pickup(api, x):
+    api.sql("update trip_passengers set pickup_stop_id = null where pickup_stop_id = %s", x.stops[1])
+    api.sql("delete from trip_stops where stop_id = %s", x.stops[1])
+
+
+def test_arrival_needs_a_pickup_stop(api):
+    x = make_trip(api, [2])
+    drop_pickup(api, x)
+    before = snapshot(api, x)
+    arrive(api, x, 409, "STATE_VERSION_CONFLICT", state_version=VERSION - 1)
+    arrive(api, x, 409, "ASSIGNMENT_NOT_READY")
+    assert snapshot(api, x) == before
+
+
+def test_start_needs_a_pickup_stop(api):
+    x = boarded(api, [2])
+    drop_pickup(api, x)
+    before = snapshot(api, x)
+    start(api, x, 409, "ASSIGNMENT_NOT_READY")
+    assert snapshot(api, x) == before
+
+
+@pytest.mark.parametrize("column, stop", [("dropoff_stop_id", "none"), ("dropoff_stop_id", "other"), ("dropoff_stop_id", "pickup"), ("pickup_stop_id", "other")])
+def test_start_needs_stops_of_this_trip(api, column, stop):
+    x, other = boarded(api, [2], [2, 3]), make_trip(api, [2])
+    wrong = {"none": None, "pickup": x.stops[1], "other": other.stops[1 if column == "pickup_stop_id" else 2]}[stop]
+    right = api.sql(f"select {column} from trip_passengers where ride_id = %s", x.people[2].ride)[0][0]
+    api.sql(f"update trip_passengers set {column} = %s where ride_id = %s", wrong, x.people[2].ride)
+    before = snapshot(api, x)
+    start(api, x, 409, "ASSIGNMENT_NOT_READY")
+    assert snapshot(api, x) == before
+    api.sql(f"update trip_passengers set {column} = %s where ride_id = %s", right, x.people[2].ride)
+    start(api, x)
+
+
+def test_start_ignores_the_stop_of_someone_absent(api):
+    x = make_trip(api, [2], [3])
+    arrive(api, x)
+    absent(api, x, x.calls[0], x.calls[0].people)
+    board(api, x, x.calls[1])
+    api.sql("update trip_passengers set dropoff_stop_id = null where ride_id = %s", x.people[0].ride)
+    assert start(api, x)["next_stop"]["sequence"] == 3
+
+
 def test_starts_at_the_same_time(api):
     x = boarded(api, [2])
     done = together(api, *[(f"/driver/trips/{x.id}/start", x.driver.token, {"state_version": version(api, x)})] * 4)
@@ -578,6 +623,36 @@ def test_completion(api):
     complete(api, x, 13000, 409, "STATE_VERSION_CONFLICT")
     interrupt(api, x, 13000, 409, "INVALID_TRIP_STATUS")
     assert snapshot(api, x) == before
+
+
+def test_settlement_skips_a_party_that_left(api):
+    x = riding(api, [2], [3])
+    first, second = x.people
+    alight(api, x, [first], 2, 9000)
+    alight(api, x, [second], 3, 12000)
+    api.sql("update trip_parties set left_at = now() where trip_party_id = %s", x.calls[0].party)
+    complete(api, x, 12000)
+    assert [(s["meter_fare_krw"], s["participant_ids"]) for s in ended(api, x)[0][2]["segments"]] == [(9000, [second.participant]), (3000, [second.participant])]
+
+
+def test_operator_sees_the_finished_trip(api, operator):  # noqa: F811
+    x = make_trip(api, [2, 3], [4])
+    arrive(api, x)
+    board(api, x, x.calls[0])
+    absent(api, x, x.calls[1], x.calls[1].people)
+    start(api, x)
+    alight(api, x, x.people[:1], 2, 9000)
+    alight(api, x, x.people[1:2], 3, 12000)
+    done = complete(api, x, 12000)
+    seen = api("GET", f"/admin/trips/{x.id}", operator()["access_token"])
+    started_at = api.sql("select started_at from trips where trip_id = %s", x.id)[0][0]
+    assert (seen["trip_id"], seen["status"], seen["driver_id"], seen["shown_plate_number"]) == (x.id, "COMPLETED", x.driver.id, x.driver.plate)
+    assert (seen["started_at"], seen["ended_at"], seen["interruption_reason"]) == (utc(started_at), done["ended_at"], None)
+    assert seen["passenger_count"] == 2
+    at = api.sql("select arrived_at from trip_stops where trip_id = %s order by sequence", x.id)
+    assert at[3] == (None,) and all(a for a, in at[:3])
+    assert seen["stops"] == [{"sequence": n, "kind": "DROPOFF" if n > 1 else "PICKUP", "name": f"하차 {n}" if n > 1 else "동문", "arrived_at": a and utc(a)}
+                             for n, (a,) in enumerate(at, 1)]
 
 
 def test_completion_tells_only_the_last_party(api):

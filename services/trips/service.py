@@ -38,6 +38,10 @@ async def _lock_trip(conn: AsyncConnection, driver_id: str, trip_id: str) -> dic
     return trip
 
 
+def _stops_not_ready() -> ApiError:
+    return ApiError(409, "ASSIGNMENT_NOT_READY", "정차 정보가 준비되지 않았습니다.")
+
+
 def _wrong_meter() -> ApiError:
     return ApiError(422, "INVALID_METER_TOTAL", "미터 금액을 확인해 주세요.")
 
@@ -53,8 +57,9 @@ async def _version(conn: AsyncConnection, trip: dict) -> int:
 
 async def _passengers(conn: AsyncConnection, trip_id: str) -> list[dict]:
     return await repo.rows(
-        conn, "select p.ride_id, p.participant_id, p.status, y.call_id, y.current_rep_id, s.stop_id, s.sequence, s.name, s.eta"
-              " from trip_passengers p join trip_parties y using (trip_party_id) left join trip_stops s on s.stop_id = p.dropoff_stop_id"
+        conn, "select p.ride_id, p.participant_id, p.status, y.call_id, y.current_rep_id, p.pickup_stop_id, s.stop_id, s.sequence, s.name, s.eta"
+              " from trip_passengers p join trip_parties y using (trip_party_id) left join trip_stops s"
+              " on s.stop_id = p.dropoff_stop_id and s.trip_id = y.trip_id and s.kind = 'DROPOFF'"
               " where y.trip_id = %s and y.left_at is null order by p.participant_id", trip_id)
 
 
@@ -94,10 +99,12 @@ async def arrive(driver_id: str, trip_id: str, body: ArrivalIn) -> dict:
         stop = await repo.row(
             conn, "select stop_id, arrived_at, st_distance(location, st_setsrid(st_makepoint(%s::float8, %s::float8), 4326)::geography) as meters"
                   " from trip_stops where trip_id = %s and kind = 'PICKUP' order by sequence limit 1", body.lng, body.lat, trip_id)
-        if stop["arrived_at"]:
+        if stop and stop["arrived_at"]:
             return {"trip_id": trip_id, "status": trip["status"], "arrived_at": utc_z(stop["arrived_at"]), "state_version": trip["state_version"]}
         if trip["status"] != "ASSIGNED" or trip["state_version"] != body.state_version:
             raise _state_changed()
+        if not stop:
+            raise _stops_not_ready()
         bay = await repo.row(conn, "select bay_id from reservations where proposal_id = %s and status = 'RESERVED' for update", trip["final_proposal_id"])
         if not bay or bay["bay_id"] != body.bay_id:
             raise ApiError(409, "WRONG_PICKUP_BAY", "배정된 정차 칸이 아닙니다.")
@@ -134,15 +141,17 @@ async def start(driver_id: str, trip_id: str, body: StartIn) -> dict:
         riding = {p["call_id"] for p in riders}
         if any(p["participant_id"] == p["current_rep_id"] and p["status"] == "NO_SHOW" and p["call_id"] in riding for p in passengers):
             raise ApiError(409, "REPRESENTATIVE_NOT_CONFIRMED", "새 대표의 확인을 기다리고 있습니다.")
+        pickup = await repo.row(conn, "select stop_id from trip_stops where trip_id = %s and kind = 'PICKUP' order by sequence limit 1", trip_id)
+        if not pickup or any(not p["stop_id"] or p["pickup_stop_id"] not in (None, pickup["stop_id"]) for p in riders):
+            raise _stops_not_ready()
 
         await conn.execute("select 1 from reservations where proposal_id = %s for update", (trip["final_proposal_id"],))
         now = await repo.clock(conn)
         await conn.execute("update trips set status = 'IN_PROGRESS', started_at = %s where trip_id = %s", (now, trip_id))
         await conn.execute("update shifts set duty_status = 'ON_TRIP' where shift_id = %s", (trip["shift_id"],))
         await conn.execute("update reservations set status = 'RELEASED' where proposal_id = %s", (trip["final_proposal_id"],))
-        await conn.execute(
-            "insert into trip_segments (trip_id, from_stop_id, sequence, rider_count)"
-            " select trip_id, stop_id, 1, %s from trip_stops where trip_id = %s and kind = 'PICKUP' order by sequence limit 1", (len(riders), trip_id))
+        await conn.execute("insert into trip_segments (trip_id, from_stop_id, sequence, rider_count) values (%s, %s, 1, %s)",
+                           (trip_id, pickup["stop_id"], len(riders)))
         await _note(conn, trip_id, "STARTED", now)
         data = {"trip_id": trip_id, "status": "IN_PROGRESS", "started_at": utc_z(now)}
         for call_id in trip["calls"]:
@@ -210,10 +219,11 @@ async def _alight(conn: AsyncConnection, driver_id: str, call_id: str, body: Ali
 
 async def _tell_settlement(conn: AsyncConnection, trip_id: str, status: str, now: datetime, meter: int, reason: str | None, interrupted: list[str]) -> None:
     segments = await repo.rows(
-        conn, "select g.sequence, g.meter_fare as meter_fare_krw, g.rider_count, array_agg(p.participant_id order by p.participant_id) as participant_ids"
-              " from trip_segments g join trip_segments last on last.trip_id = g.trip_id and last.sequence >= g.sequence"
-              " join trip_passengers p on p.dropoff_stop_id = last.to_stop_id and p.status = 'ALIGHTED'"
-              " where g.trip_id = %s group by g.segment_id order by g.sequence", trip_id)
+        conn, "select g.sequence, g.meter_fare as meter_fare_krw, g.rider_count, array(select p.participant_id"
+              " from trip_segments last join trip_passengers p on p.dropoff_stop_id = last.to_stop_id join trip_parties y using (trip_party_id)"
+              " where last.trip_id = g.trip_id and last.sequence >= g.sequence and y.trip_id = g.trip_id and y.left_at is null"
+              " and p.status = 'ALIGHTED' order by p.participant_id) as participant_ids"
+              " from trip_segments g where g.trip_id = %s order by g.sequence", trip_id)
     await add_event(conn, "trip.ended", "TRIP", trip_id, {
         "trip_id": trip_id, "status": status, "ended_at": utc_z(now), "meter_total_krw": meter, "segments": segments,
         "interruption_reason": reason, "interrupted_participant_ids": interrupted}, dedupe_key=f"trip.ended:{trip_id}")

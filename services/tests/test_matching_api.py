@@ -1,7 +1,7 @@
 """실제 Postgres와 HTTP로 확인한다. 아직 없는 모듈(길찾기 결과, 요금, B의 칸 점유와 기사 요청)만 여기서 대신한다."""
 import asyncio
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 from itertools import count
 from types import SimpleNamespace
@@ -165,6 +165,15 @@ def details(api, x):
     return [reason for reason, in api.sql("select reason from dispatch_events where proposal_id = %s and kind = 'HOLD_RELEASE_REQUESTED'", x.id)]
 
 
+def numbers(api, *calls):
+    """호출마다 (후보를 다시 확인할 version, 앱이 순서를 가릴 state_version)."""
+    return [api.sql("select version, state_version from calls where call_id = %s", c.id)[0] for c in calls]
+
+
+def start_at(api, call, version, state_version):
+    api.sql("update calls set version = %s, state_version = %s where call_id = %s", version, state_version, call.id)
+
+
 def holds(api, x):
     return api.sql("select count(*) from reservations where proposal_id = %s", x.id)[0][0]
 
@@ -238,7 +247,7 @@ def test_both_accept_and_hand_over_once(api, pair):
     sent = events(api, x.b.id)
     assert [(e[0], e[3]["status"]) for e in sent] == [("proposal.created", "REP_PENDING"), ("proposal.updated", "REP_PENDING"),
                                                      ("proposal.updated", "DRIVER_PENDING")]
-    assert [e[2] for e in sent] == [2, 3, 4]
+    assert [e[2] for e in sent] == [1, 2, 3] and numbers(api, x.a, x.b) == [(1, 3), (1, 3)]
     # 새 키로 같은 결정을 다시 보내면 기존 결과를, 다른 결정이면 오류를 준다
     assert reply(api, x, x.b.rep) == second
     reply(api, x, x.b.rep, "DECLINED", 409, "PROPOSAL_ALREADY_RESPONDED")
@@ -433,7 +442,7 @@ def saved(api, spot, *calls):
     """제안을 만들다 실패하면 하나도 늘지 않아야 하는 것."""
     return (api.sql("select count(*) from proposals"), api.sql("select count(*) from offer_parties where call_id = any(%s)", [c.id for c in calls]),
             api.sql("select count(*) from reservations r join bays b using (bay_id) where b.zone_id = %s", spot.zone),
-            api.sql("select version from calls where call_id = any(%s) order by call_id", [c.id for c in calls]))
+            numbers(api, *calls))
 
 
 def move_away(api, spot, call):
@@ -779,49 +788,49 @@ def test_preferences_keep_the_first_request_time(api, spot):
     call, headers = pool_call(api, spot, 2, waited=10), key()
     path = f"/customer/calls/{call.id}/matching"
     before = api("GET", path, call.people[1].token)
-    assert (before["matching_status"], before["state_version"], before["is_representative"], before["proposal"]) == ("SEARCHING", 1, False, None)
+    assert (before["matching_status"], before["state_version"], before["is_representative"], before["proposal"]) == ("SEARCHING", 0, False, None)
     assert 600 <= before["elapsed_seconds"] < 630 and 1170 < before["remaining_seconds"] <= 1200
-    changed = edit(api, call, 1, wait_limit_minutes=20, detour_limit_minutes=5, headers=headers)
+    changed = edit(api, call, 0, wait_limit_minutes=20, detour_limit_minutes=5, headers=headers)
     assert changed["preferences"] == {"taxi_type": "MEDIUM", "gender_rule": "SAME_GENDER", "max_size": 3, "walk_limit_minutes": 5,
                                       "wait_limit_minutes": 20, "detour_limit_minutes": 5}
-    assert (changed["requested_at"], changed["state_version"]) == (before["requested_at"], 2)
-    assert edit(api, call, 1, wait_limit_minutes=20, detour_limit_minutes=5, headers=headers) == changed
+    assert (changed["requested_at"], changed["state_version"]) == (before["requested_at"], 1)
+    assert edit(api, call, 0, wait_limit_minutes=20, detour_limit_minutes=5, headers=headers) == changed
     after = api("GET", path, call.rep.token)
     assert after["preferences"] == changed["preferences"] and 570 < after["remaining_seconds"] <= 600
     assert api.sql("select wait_limit_at - requested_at from calls where call_id = %s", call.id) == [(minutes(20),)]
-    edit(api, call, 2, 409, "WAIT_LIMIT_ELAPSED", wait_limit_minutes=10)
-    edit(api, call, 1, 409, "VERSION_CONFLICT", walk_limit_minutes=3)
-    edit(api, call, 2, 409, "MIXED_CONSENT_REQUIRED", gender_rule="ANY")
-    edit(api, call, 2, 400, "INVALID_REQUEST", max_size=2)
-    edit(api, call, 2, 400, "INVALID_REQUEST")
-    edit(api, call, 2, 400, "INVALID_REQUEST", walk_limit_minutes=None)
-    edit(api, call, 2, 403, "NOT_REPRESENTATIVE", who=call.people[1], walk_limit_minutes=3)
-    edit(api, call, 2, 403, "NOT_CALL_MEMBER", who=person(api, "customer"), walk_limit_minutes=3)
-    assert api("GET", path, call.rep.token)["state_version"] == 2
-    assert [(e[0], e[2]) for e in events(api, call.id)] == [("matching.updated", 2)]
+    edit(api, call, 1, 409, "WAIT_LIMIT_ELAPSED", wait_limit_minutes=10)
+    edit(api, call, 0, 409, "VERSION_CONFLICT", walk_limit_minutes=3)
+    edit(api, call, 1, 409, "MIXED_CONSENT_REQUIRED", gender_rule="ANY")
+    edit(api, call, 1, 400, "INVALID_REQUEST", max_size=2)
+    edit(api, call, 1, 400, "INVALID_REQUEST")
+    edit(api, call, 1, 400, "INVALID_REQUEST", walk_limit_minutes=None)
+    edit(api, call, 1, 403, "NOT_REPRESENTATIVE", who=call.people[1], walk_limit_minutes=3)
+    edit(api, call, 1, 403, "NOT_CALL_MEMBER", who=person(api, "customer"), walk_limit_minutes=3)
+    assert api("GET", path, call.rep.token)["state_version"] == 1 and numbers(api, call) == [(2, 1)]
+    assert [(e[0], e[2]) for e in events(api, call.id)] == [("matching.updated", 1)]
 
 
 def test_any_gender_is_refused_even_when_everyone_agreed(api, spot):
     call, other = pool_call(api, spot, 2), pool_call(api, spot)
     api.sql("update party_members set mixed_consent_at = now() where participant_id = any(%s)", [p.participant for p in call.people])
-    edit(api, call, 1, 409, "GENDER_RULE_NOT_SUPPORTED", gender_rule="ANY", walk_limit_minutes=3)
-    assert api.sql("select k.gender_rule, k.walk_limit, c.version from calls c join call_conditions k using (call_id) where call_id = %s",
-                   call.id) == [("SAME_GENDER", 5, 1)]
+    edit(api, call, 0, 409, "GENDER_RULE_NOT_SUPPORTED", gender_rule="ANY", walk_limit_minutes=3)
+    assert api.sql("select k.gender_rule, k.walk_limit, c.version, c.state_version from calls c join call_conditions k using (call_id) where call_id = %s",
+                   call.id) == [("SAME_GENDER", 5, 1, 0)]
     assert events(api, call.id) == [] and len(find(api, call, other)) == 1
     # 전에 저장된 ANY는 후보가 되지 않고, 같은 성별로 되돌릴 수 있다
     api.sql("update call_conditions set gender_rule = 'ANY' where call_id = %s", call.id)
     assert find(api, call, other) == ()
-    assert edit(api, call, 1, gender_rule="SAME_GENDER")["preferences"]["gender_rule"] == "SAME_GENDER"
+    assert edit(api, call, 0, gender_rule="SAME_GENDER")["preferences"]["gender_rule"] == "SAME_GENDER"
     assert len(find(api, call, other)) == 1
 
 
 def test_preferences_wait_for_the_proposal(api, pair):
     x = pair()
-    edit(api, x.a, 2, 409, "PROPOSAL_IN_PROGRESS", walk_limit_minutes=3)
+    edit(api, x.a, 1, 409, "PROPOSAL_IN_PROGRESS", walk_limit_minutes=3)
     reply(api, x, x.a.rep, "DECLINED")
-    assert edit(api, x.a, 3, walk_limit_minutes=3)["state_version"] == 4
+    assert edit(api, x.a, 2, walk_limit_minutes=3)["state_version"] == 3
     api.sql("update calls set status = 'CANCELED' where call_id = %s", x.a.id)
-    edit(api, x.a, 4, 409, "CALL_NOT_SEARCHING", walk_limit_minutes=4)
+    edit(api, x.a, 3, 409, "CALL_NOT_SEARCHING", walk_limit_minutes=4)
 
 
 def test_wait_expired_and_not_a_pool_call(api, spot):
@@ -829,8 +838,8 @@ def test_wait_expired_and_not_a_pool_call(api, spot):
     seen = api("GET", f"/customer/calls/{late.id}/matching", late.rep.token)
     assert (seen["matching_status"], seen["remaining_seconds"]) == ("WAIT_EXPIRED", 0)
     assert api("GET", f"/customer/calls/{late.id}/dispatch", late.rep.token)["dispatch_status"] == "ENDED"
-    edit(api, late, 1, 409, "WAIT_LIMIT_ELAPSED", wait_limit_minutes=60)  # 한도를 늘려도 되살아나지 않는다
-    edit(api, late, 1, 409, "WAIT_LIMIT_ELAPSED", walk_limit_minutes=3)
+    edit(api, late, 0, 409, "WAIT_LIMIT_ELAPSED", wait_limit_minutes=60)  # 한도를 늘려도 되살아나지 않는다
+    edit(api, late, 0, 409, "WAIT_LIMIT_ELAPSED", walk_limit_minutes=3)
     api.sql("update calls set mode = 'SOLO' where call_id = %s", solo.id)
     api("GET", f"/customer/calls/{solo.id}/matching", solo.rep.token, 409, "NOT_POOL_CALL")
     assert api("GET", f"/customer/calls/{solo.id}/dispatch", solo.rep.token)["dispatch_status"] == "SEARCHING"
@@ -838,8 +847,7 @@ def test_wait_expired_and_not_a_pool_call(api, spot):
 
 def traces(api, x):
     """제안을 정리하면 달라지는 것."""
-    return (state(api, x), kinds(api, x), holds(api, x), events(api, x.a.id, x.b.id),
-            api.sql("select version from calls where call_id = any(%s) order by call_id", [x.a.id, x.b.id]))
+    return state(api, x), kinds(api, x), holds(api, x), events(api, x.a.id, x.b.id), numbers(api, x.a, x.b)
 
 
 @pytest.mark.parametrize("is_connected", [True, False])
@@ -855,11 +863,11 @@ def test_only_the_permitted_close_an_ended_proposal(api, pair, is_connected):
     reply(api, SimpleNamespace(id="prop_none"), other, status=404, error="PROPOSAL_NOT_FOUND")
     for path in ("matching", "dispatch"):
         api("GET", f"/customer/calls/{x.a.id}/{path}", other.token, 403, "NOT_CALL_MEMBER")
-    edit(api, x.a, 2, 403, "NOT_CALL_MEMBER", who=other, walk_limit_minutes=3)
+    edit(api, x.a, 1, 403, "NOT_CALL_MEMBER", who=other, walk_limit_minutes=3)
     # 대표가 아닌 일행은 볼 수만 있다
     member = x.a.people[1]
     reply(api, x, member, status=403, error="NOT_REPRESENTATIVE")
-    edit(api, x.a, 2, 403, "NOT_REPRESENTATIVE", who=member, walk_limit_minutes=3)
+    edit(api, x.a, 1, 403, "NOT_REPRESENTATIVE", who=member, walk_limit_minutes=3)
     assert traces(api, x) == before
     if is_connected:
         assert api("GET", f"/customer/calls/{x.a.id}/matching", member.token)["matching_status"] == "SEARCHING"
@@ -880,7 +888,7 @@ def test_permission_is_checked_again_after_waiting_for_the_lock(api, pair, is_re
         if is_reply:
             reply(api, x, x.a.rep, status=403, error="NOT_REPRESENTATIVE")
         else:
-            edit(api, x.a, 2, 403, "NOT_REPRESENTATIVE", walk_limit_minutes=3)
+            edit(api, x.a, 1, 403, "NOT_REPRESENTATIVE", walk_limit_minutes=3)
     with ThreadPoolExecutor(1) as pool, psycopg.connect(api.conn.info.dsn, password=api.conn.info.password) as other:
         change_representative(SimpleNamespace(sql=lambda query, *values: other.execute(query, values)), x.a)
         asking = pool.submit(ask)
@@ -972,3 +980,264 @@ def test_dispatch_shows_the_assigned_trip(api, pair):
     api.sql("update trips set status = 'COMPLETED' where trip_id = %s", trip)
     api.sql("update calls set status = 'COMPLETED' where call_id = %s", x.a.id)
     assert api("GET", f"/customer/calls/{x.a.id}/dispatch", x.a.rep.token)["dispatch_status"] == "ENDED"
+
+
+def shown(api, x, call):
+    """세 조회가 알려 주는 상태 번호."""
+    paths = f"/customer/dispatch-proposals/{x.id}", f"/customer/calls/{call.id}/matching", f"/customer/calls/{call.id}/dispatch"
+    return [api("GET", path, call.rep.token)["state_version"] for path in paths]
+
+
+def proposal_version(api, x):
+    return api.sql("select version from proposals where proposal_id = %s", x.id)[0][0]
+
+
+def saved_keys(api, who):
+    return api.sql("select count(*) from idempotency_keys where user_id = %s", who.id)[0][0]
+
+
+@pytest.mark.parametrize("ending", ["ACCEPTED", "DECLINED", "EXPIRED"])
+def test_each_call_counts_its_own_state(api, spot, ending):
+    """제안 이벤트는 호출마다 state_version만 올린다. 후보를 다시 확인할 version과 제안의 version은 그대로다."""
+    a, b = pool_call(api, spot), pool_call(api, spot, east=0.06)
+    start_at(api, a, 3, 17)
+    found, = find(api, a, b)
+    assert {p.call_id: p.version for p in found.parties} == {a.id: 3, b.id: 1}
+    x = SimpleNamespace(a=a, b=b, id=save(api, found))
+
+    def check(step):
+        before = traces(api, x)
+        for _ in range(2):  # 몇 번을 조회해도 바뀌지 않는다
+            assert (shown(api, x, a), shown(api, x, b)) == ([17 + step] * 3, [step] * 3)
+        assert traces(api, x) == before
+        assert numbers(api, a, b) == [(3, 17 + step), (1, step)] and proposal_version(api, x) == 1
+        for call, start in ((a, 17), (b, 0)):
+            assert [(e[0], e[2]) for e in events(api, call.id)] == [
+                ("proposal.updated" if i else "proposal.created", start + i + 1) for i in range(step)]
+    check(1)
+    if ending == "EXPIRED":
+        expire(api, x)
+        assert close(api, x) == 1 and state(api, x) == ("CLOSED", "REP_TIMEOUT")
+        check(2)
+        return
+    reply(api, x, a.rep)
+    check(2)
+    reply(api, x, b.rep, ending)
+    assert state(api, x) == (("DRIVER_PENDING", None) if ending == "ACCEPTED" else ("CLOSED", "REP_REJECTED"))
+    check(3)
+
+
+def test_reply_still_compares_the_proposal_version(api, pair):
+    x = pair()
+    start_at(api, x.a, 1, 17)
+    before = traces(api, x)
+    reply(api, x, x.a.rep, status=409, error="VERSION_CONFLICT", version=17)
+    for low in (0, -1):
+        reply(api, x, x.a.rep, status=400, error="INVALID_REQUEST", version=low)
+    assert traces(api, x) == before
+    assert reply(api, x, x.a.rep, version=1)["version"] == 1
+    assert numbers(api, x.a, x.b) == [(1, 18), (1, 2)] and proposal_version(api, x) == 1
+
+
+def test_duplicate_replies_at_the_same_time_count_once(api, pair):
+    x = pair()
+    start_at(api, x.a, 1, 17)
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(pool.map(lambda who: reply(api, x, who), (x.a.rep, x.a.rep, x.b.rep, x.b.rep)))
+    assert {(r["decision"], r["version"]) for r in replies} == {("ACCEPTED", 1)}
+    assert state(api, x) == ("DRIVER_PENDING", None) and proposal_version(api, x) == 1
+    assert [kinds(api, x).count(kind) for kind in ("REP_ACCEPTED", "ALL_ACCEPTED", "DRIVER_SEARCH_REQUESTED")] == [2, 1, 1]
+    assert numbers(api, x.a, x.b) == [(1, 19), (1, 3)]
+    assert ([e[2] for e in events(api, x.a.id)], [e[2] for e in events(api, x.b.id)]) == ([1, 18, 19], [1, 2, 3])
+
+
+def test_preferences_compare_the_state_version(api, spot):
+    call, headers = pool_call(api, spot), key()
+    start_at(api, call, 5, 0)
+
+    def conditions():
+        return api.sql("select k.walk_limit, k.wait_limit, c.wait_limit_at - c.requested_at from calls c join call_conditions k using (call_id)"
+                       " where call_id = %s", call.id)
+    edit(api, call, -1, 400, "INVALID_REQUEST", walk_limit_minutes=3)
+    for wrong in (1, 5):  # 5는 후보를 다시 확인할 version이다
+        edit(api, call, wrong, 409, "VERSION_CONFLICT", walk_limit_minutes=3)
+    assert numbers(api, call) == [(5, 0)] and events(api, call.id) == [] and conditions() == [(5, 30, None)]
+
+    first = edit(api, call, 0, headers=headers, walk_limit_minutes=3, wait_limit_minutes=40)
+    assert first["state_version"] == 1 and numbers(api, call) == [(6, 1)] and conditions() == [(3, 40, minutes(40))]
+    edit(api, call, 0, 409, "VERSION_CONFLICT", walk_limit_minutes=4)
+    assert numbers(api, call) == [(6, 1)] and conditions() == [(3, 40, minutes(40))]
+    assert edit(api, call, 1, walk_limit_minutes=4)["state_version"] == 2
+    # 그 사이 번호가 올라갔어도 같은 키에는 처음 결과를 주고 다시 바꾸지 않는다
+    assert edit(api, call, 0, headers=headers, walk_limit_minutes=3, wait_limit_minutes=40) == first
+    assert numbers(api, call) == [(7, 2)] and conditions() == [(4, 40, minutes(40))]
+    assert [(e[0], e[2]) for e in events(api, call.id)] == [("matching.updated", 1), ("matching.updated", 2)]
+    for path in ("matching", "dispatch"):
+        assert api("GET", f"/customer/calls/{call.id}/{path}", call.rep.token)["state_version"] == 2
+
+
+def stored(api, call):
+    """조건 변경이 건드리는 것 전부. 두 번호와 대기 마감은 calls에 있다."""
+    rows = [api.sql(f"select * from {table} where call_id = %s", call.id) for table in ("calls", "call_conditions", "call_events")]
+    return rows, events(api, call.id), saved_keys(api, call.rep)
+
+
+@pytest.mark.parametrize("now", [0, 1])
+def test_preferences_version_must_be_a_json_integer(api, spot, now):
+    """파이썬에서는 False == 0, 1.0 == 1이다. 지금 번호와 같아 보여도 정수가 아니면 저장하지 않는다."""
+    call, changes = pool_call(api, spot), {"walk_limit_minutes": 4, "wait_limit_minutes": 50}
+    if now:
+        edit(api, call, 0, walk_limit_minutes=3, wait_limit_minutes=40)
+    before = stored(api, call)
+    for wrong in (False, True, "0", "1", 0.0, 1.0, 0.5, 1.5, -1, None, "", [], {}):
+        edit(api, call, wrong, 400, "INVALID_REQUEST", **changes)
+        assert stored(api, call) == before, repr(wrong)
+    assert edit(api, call, now, **changes)["state_version"] == now + 1
+    after = stored(api, call)
+    assert after != before
+    edit(api, call, now, 409, "VERSION_CONFLICT", **changes)
+    assert stored(api, call) == after
+
+
+def test_wrong_version_type_does_not_close_the_ended_proposal(api, pair):
+    """형식이 틀린 요청은 만료 정리보다 먼저 거절한다."""
+    x = pair()
+    expire(api, x)
+    before = traces(api, x), stored(api, x.a), stored(api, x.b)
+    assert numbers(api, x.a) == [(1, 1)] and state(api, x) == ("REP_PENDING", None)
+    for wrong in (True, "1", 1.0):
+        edit(api, x.a, wrong, 400, "INVALID_REQUEST", walk_limit_minutes=3)
+        assert (traces(api, x), stored(api, x.a), stored(api, x.b)) == before, repr(wrong)
+
+
+@pytest.mark.parametrize("is_same_key", [True, False])
+def test_preferences_at_the_same_time_change_once(api, spot, is_same_key):
+    call, shared = pool_call(api, spot), key()
+    start_at(api, call, 5, 17)
+
+    def go(walk):
+        res = api.client.patch(f"/api/v1/customer/calls/{call.id}/preferences", json={"version": 17, "walk_limit_minutes": walk},
+                               headers={"Authorization": f"Bearer {call.rep.token}", **(shared if is_same_key else key())})
+        return res.status_code, res.json()["error"], res.json()["data"]
+    with ThreadPoolExecutor(2) as pool, psycopg.connect(api.conn.info.dsn, password=api.conn.info.password) as other:
+        other.execute("select 1 from calls where call_id = %s for update", (call.id,))
+        asked = [pool.submit(go, walk) for walk in ((3, 3) if is_same_key else (3, 4))]
+        assert not wait(asked, timeout=1).done  # 둘 다 요청한 뒤에 풀어 준다
+        other.commit()
+        first, second = sorted((a.result(timeout=10) for a in asked), key=lambda r: r[0])
+    assert first[:2] == (200, None) and first[2]["state_version"] == 18
+    assert second == (first if is_same_key else (409, "VERSION_CONFLICT", None))
+    assert numbers(api, call) == [(6, 18)] and [(e[0], e[2]) for e in events(api, call.id)] == [("matching.updated", 18)]
+    assert api.sql("select walk_limit from call_conditions where call_id = %s", call.id) == [(first[2]["preferences"]["walk_limit_minutes"],)]
+    assert api.sql("select count(*) from call_events where call_id = %s", call.id) == [(1,)] and saved_keys(api, call.rep) == 1
+
+
+def test_stale_preferences_still_close_the_ended_proposal(api, pair):
+    """만료 정리는 먼저 커밋한다. 정리하며 번호가 올라 변경이 거절돼도 정리는 남는다."""
+    x = pair()
+    before = api("GET", f"/customer/calls/{x.a.id}/matching", x.a.rep.token)["state_version"]
+    expire(api, x)
+    edit(api, x.a, before, 409, "VERSION_CONFLICT", walk_limit_minutes=3)
+    assert state(api, x) == ("CLOSED", "REP_TIMEOUT") and details(api, x) == ["REP_TIMEOUT"] and holds(api, x) == 0
+    assert numbers(api, x.a, x.b) == [(1, 2), (1, 2)] and saved_keys(api, x.a.rep) == 0
+    for call in (x.a, x.b):
+        assert [(e[0], e[2]) for e in events(api, call.id)] == [("proposal.created", 1), ("proposal.updated", 2)]
+    assert api.sql("select walk_limit from call_conditions where call_id = %s", x.a.id) == [(5,)]
+    assert edit(api, x.a, 2, walk_limit_minutes=3)["state_version"] == 3
+    assert numbers(api, x.a, x.b) == [(2, 3), (1, 2)]
+
+
+def fail_event(patch, nth):
+    """nth번째 이벤트를 Outbox에 저장할 때 오류를 낸다.
+
+    그 순간 같은 트랜잭션에서 보이는 {호출: (version, state_version, 그 번호의 이벤트가 있는지)}를 준다. 되돌릴 것이 정말 있었는지 확인하는 데 쓴다.
+    """
+    from matching import proposals
+    real, tried, written = proposals.add_event, [], {}
+
+    async def broken(conn, event, scope, scope_id, *args):
+        tried.append(scope_id)
+        if len(tried) < nth:
+            return await real(conn, event, scope, scope_id, *args)
+        cur = await conn.execute(
+            "select c.call_id, c.version, c.state_version, exists (select 1 from outbox o where o.entity_key = c.call_id and o.state_version = c.state_version)"
+            " from calls c where c.call_id = any(%s)", (tried,))
+        written.update({call_id: tuple(rest) for call_id, *rest in await cur.fetchall()})
+        raise RuntimeError("outbox")
+    patch.setattr(proposals, "add_event", broken)
+    return written
+
+
+def test_creating_rolls_back_when_the_second_event_fails(api, spot, monkeypatch):
+    a, b = pool_call(api, spot), pool_call(api, spot, east=0.06)
+    start_at(api, a, 3, 17)
+    found, = find(api, a, b)
+    before, after = saved(api, spot, a, b), {a.id: (3, 18), b.id: (1, 1)}
+    with monkeypatch.context() as patch:
+        written = fail_event(patch, 2)
+        with pytest.raises(RuntimeError, match="outbox"):
+            save(api, found)
+    first, second = sorted((a.id, b.id))
+    assert written == {first: (*after[first], True), second: (*after[second], False)}
+    assert saved(api, spot, a, b) == before and events(api, a.id, b.id) == []
+    x = SimpleNamespace(a=a, b=b, id=save(api, found))
+    assert numbers(api, a, b) == [(3, 18), (1, 1)] and kinds(api, x) == ["PROPOSED", "PROPOSED"]
+    assert [(e[0], e[2]) for c in (a, b) for e in events(api, c.id)] == [("proposal.created", 18), ("proposal.created", 1)]
+
+
+@pytest.mark.parametrize("decision, ended", [("ACCEPTED", ("DRIVER_PENDING", None)), ("DECLINED", ("CLOSED", "REP_REJECTED"))])
+def test_reply_rolls_back_when_the_second_event_fails(api, pair, monkeypatch, decision, ended):
+    x, headers = pair(), key()
+    start_at(api, x.a, 3, 17)
+    reply(api, x, x.a.rep)
+
+    def everything():
+        return (traces(api, x), saved_keys(api, x.b.rep), proposal_version(api, x),
+                api.sql("select call_id, decision, replied_at from offer_parties where proposal_id = %s order by call_id", x.id),
+                api.sql("select expires_at from proposals where proposal_id = %s", x.id))
+    before, after = everything(), {x.a.id: (3, 19), x.b.id: (1, 3)}
+    with monkeypatch.context() as patch:
+        written = fail_event(patch, 2)
+        reply(api, x, x.b.rep, decision, 500, "INTERNAL_SERVER_ERROR", headers=headers)
+    first, second = sorted((x.a.id, x.b.id))
+    assert written == {first: (*after[first], True), second: (*after[second], False)}
+    assert everything() == before and before[1] == 0
+    done = reply(api, x, x.b.rep, decision, headers=headers)
+    assert done["decision"] == decision and state(api, x) == ended
+    assert reply(api, x, x.b.rep, decision, headers=headers) == done
+    assert numbers(api, x.a, x.b) == [(3, 19), (1, 3)] and saved_keys(api, x.b.rep) == 1 and proposal_version(api, x) == 1
+    assert ([e[2] for e in events(api, x.a.id)], [e[2] for e in events(api, x.b.id)]) == ([1, 18, 19], [1, 2, 3])
+
+
+def test_closing_rolls_back_when_the_second_event_fails(api, pair, monkeypatch):
+    x = pair()
+    expire(api, x)
+    before = traces(api, x)
+    with monkeypatch.context() as patch:
+        written = fail_event(patch, 2)
+        with pytest.raises(RuntimeError, match="outbox"):
+            close(api, x)
+    first, second = sorted((x.a.id, x.b.id))
+    assert written == {first: (1, 2, True), second: (1, 2, False)}
+    assert traces(api, x) == before and state(api, x) == ("REP_PENDING", None)
+    assert close(api, x) == 1 and numbers(api, x.a, x.b) == [(1, 2), (1, 2)] and holds(api, x) == 0
+
+
+def test_preferences_roll_back_when_the_event_fails(api, spot, monkeypatch):
+    call, headers = pool_call(api, spot), key()
+    start_at(api, call, 5, 17)
+
+    def everything():
+        return (api.sql("select * from call_conditions where call_id = %s", call.id), api.sql("select wait_limit_at from calls where call_id = %s", call.id),
+                numbers(api, call), events(api, call.id), api.sql("select count(*) from call_events where call_id = %s", call.id), saved_keys(api, call.rep))
+    before, changes = everything(), {"walk_limit_minutes": 3, "wait_limit_minutes": 40}
+    with monkeypatch.context() as patch:
+        written = fail_event(patch, 1)
+        edit(api, call, 17, 500, "INTERNAL_SERVER_ERROR", headers=headers, **changes)
+    assert written == {call.id: (6, 18, False)}
+    assert everything() == before and before[-1] == 0
+    done = edit(api, call, 17, headers=headers, **changes)
+    assert (done["state_version"], done["preferences"]["walk_limit_minutes"], done["preferences"]["wait_limit_minutes"]) == (18, 3, 40)
+    assert edit(api, call, 17, headers=headers, **changes) == done
+    assert numbers(api, call) == [(6, 18)] and [(e[0], e[2]) for e in events(api, call.id)] == [("matching.updated", 18)]
+    assert saved_keys(api, call.rep) == 1

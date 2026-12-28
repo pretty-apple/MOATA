@@ -144,7 +144,7 @@ async def read_offers(conn: AsyncConnection, proposal_id: str, member_id: str | 
     member = "select 1 from party_members m where m.party_id = c.party_id and m.member_id = %(member)s and m.invite_status = 'ACCEPTED'"
     return await _all(
         conn, "select o.offer_party_id, o.call_id, o.solo_est, o.pooled_est, o.cap, o.detour, o.wait, o.replied_at,"
-              f" {DECISION} as decision, c.party_id, c.status as call_status, c.version as call_version, exists ({member}) as is_member,"
+              f" {DECISION} as decision, c.party_id, c.status as call_status, c.state_version, exists ({member}) as is_member,"
               " r.member_id as rep_member_id, coalesce(r.member_id = %(member)s, false) as is_representative"
               " from offer_parties o join proposals p on p.proposal_id = o.proposal_id join calls c on c.call_id = o.call_id"
               f" left join lateral ({CURRENT_REP}) r on true where o.proposal_id = %(proposal)s order by o.call_id",
@@ -194,8 +194,9 @@ async def set_status(conn: AsyncConnection, proposal_id: str, status: str, expir
                        (status, expires_at, close_reason, proposal_id))
 
 
-async def bump_call(conn: AsyncConnection, call_id: str) -> int:
-    return (await _one(conn, "update calls set version = version + 1 where call_id = %s returning version", (call_id,))).version
+async def bump_state(conn: AsyncConnection, call_id: str) -> int:
+    """앱이 이벤트와 조회의 순서를 가릴 번호만 올린다. calls.version은 후보를 다시 확인할 번호라 조건이 바뀔 때만 올린다."""
+    return (await _one(conn, "update calls set state_version = state_version + 1 where call_id = %s returning state_version", (call_id,))).state_version
 
 
 async def record(conn: AsyncConnection, proposal_id: str, call_id: str, kind: str, actor: str, version: int, reason: str | None = None,
@@ -235,7 +236,7 @@ async def complete_handoff(conn: AsyncConnection, dispatch_event_id: str) -> Non
 async def read_call(conn: AsyncConnection, call_id: str, member_id: str) -> Any | None:
     """is_representative가 None이면 이 호출의 일행이 아니다."""
     return await _one(
-        conn, f"select c.call_id, c.party_id, c.status, c.mode, c.version, c.requested_at, {WAIT_LIMIT_AT} as wait_limit_at,"
+        conn, f"select c.call_id, c.party_id, c.status, c.mode, c.state_version, c.requested_at, {WAIT_LIMIT_AT} as wait_limit_at,"
               " k.taxi_type, k.headcount, k.gender_rule, k.max_size, k.walk_limit, k.wait_limit, k.detour_limit, clock_timestamp() as now,"
               " m.role = 'REPRESENTATIVE' as is_representative,"
               " (select bool_and(x.mixed_consent_at is not null) from party_members x where x.party_id = c.party_id and x.invite_status = 'ACCEPTED')"
@@ -263,10 +264,11 @@ async def save_preferences(conn: AsyncConnection, call: Any, chosen: dict, wait_
     await conn.execute(
         "update call_conditions set gender_rule = %(gender_rule)s, max_size = %(max_size)s, walk_limit = %(walk_limit)s,"
         " wait_limit = %(wait_limit)s, detour_limit = %(detour_limit)s where call_id = %(call_id)s", {**chosen, "call_id": call.call_id})
-    await conn.execute("update calls set wait_limit_at = %s where call_id = %s", (wait_limit_at, call.call_id))
+    changed = await _one(conn, "update calls set wait_limit_at = %s, version = version + 1, state_version = state_version + 1 where call_id = %s"
+                               " returning state_version", (wait_limit_at, call.call_id))
     await conn.execute("insert into call_events (call_id, before_status, after_status, reason, actor) values (%s, %s, %s, 'PREFERENCES_CHANGED', 'CUSTOMER')",
                        (call.call_id, call.status, call.status))
-    return await bump_call(conn, call.call_id)
+    return changed.state_version
 
 
 async def read_trip(conn: AsyncConnection, call_id: str) -> Any | None:

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
-from test_boarding import person
+from test_boarding import add, person
 from test_dispatch_store import dsn, hold, pytestmark as needs_db, record, register, run, w  # noqa: F401
 
 from core.http import ApiError
@@ -240,6 +240,69 @@ def test_route_estimates_refuses(api, road, changes, status, error):
     assert not road.asked
 
 
+@pytest.fixture
+def pool(api, road):
+    token = person(api, "customer").token
+    api.sql("delete from forecasts")
+
+    def ask(status=200, error=None, **changes):
+        return api("GET", "/customer/pool-estimates", token, status, error, params={**WAY, "passenger_count": 1, **changes})
+    return ask
+
+
+@pytest.mark.parametrize("size, modes", [(1, ["EXTERNAL_POOL"]), (2, ["EXTERNAL_POOL", "PARTY_ONLY"]), (3, ["PARTY_ONLY"]), (4, ["PARTY_ONLY"])])
+def test_pool_estimates_per_person(pool, size, modes):
+    data = pool(passenger_count=size)
+    solo, options = data["solo_fare_estimate_krw"], {o["mode"]: o for o in data["options"]}
+    assert (list(options), data["delay_notice"]) == (modes, None)
+    for option in options.values():
+        assert option["min_fare_estimate_krw"] + option["max_saving_krw"] == solo
+        assert (option["duration_seconds"], option["wait_seconds"]) == (1152, None)
+    if "PARTY_ONLY" in options:
+        assert options["PARTY_ONLY"]["min_fare_estimate_krw"] == solo // size
+    if "EXTERNAL_POOL" in options:
+        assert solo // 2 // size < options["EXTERNAL_POOL"]["min_fare_estimate_krw"] <= solo * 9 // 10 // size
+
+
+@pytest.mark.parametrize("changes, status, error", [
+    ({"passenger_count": 5}, 422, "INVALID_PARTY_SIZE"), ({"taxi_type": "LARGE"}, 422, "INVALID_PARTY_SIZE"), ({"passenger_count": 0}, 400, "INVALID_REQUEST"),
+    ({"taxi_type": "DELUXE"}, 400, "INVALID_REQUEST"), ({"dest_lat": 37.5154, "dest_lng": 127.0731}, 422, "SAME_ORIGIN_DESTINATION")])
+def test_pool_estimates_refuses(pool, road, changes, status, error):
+    pool(status, error, **changes)
+    assert not road.asked
+
+
+@pytest.fixture
+def zone(api, pool):
+    venue = add(api, "event_venues", name="잠실종합운동장")
+    made = add(api, "zones", event_venue_id=venue, name="동문", location="SRID=4326;POINT(127.0731 37.6005)", status="OPEN")
+    yield made
+    api.sql("delete from forecasts where zone_id = %s", made)
+    api.sql("delete from zones where zone_id = %s", made)
+
+
+def predict(api, zone, minutes, wait, ago=0):
+    add(api, "forecasts", zone_id=zone, as_of=datetime.now(timezone.utc) - timedelta(minutes=ago), horizon_min=minutes, model_ver="t", waiting_est=1,
+        wait_min=wait, capacity_left_est=1)
+
+
+def test_pool_estimates_warn_about_a_long_wait(api, pool, zone):
+    predict(api, zone, 5, 20, ago=2)
+    predict(api, zone, 5, 8, ago=1)
+    predict(api, zone, 10, 12, ago=1)
+    data = pool(passenger_count=2, origin_lat=37.6)
+    assert {o["mode"]: o["wait_seconds"] for o in data["options"]} == {"EXTERNAL_POOL": None, "PARTY_ONLY": 480}
+    assert (data["delay_notice"]["is_delayed"], data["delay_notice"]["wait_min_seconds"], data["delay_notice"]["wait_max_seconds"]) == (True, 480, 720)
+    assert pool(origin_lat=37.61)["delay_notice"] is None
+
+
+@pytest.mark.parametrize("minutes, wait, ago, seconds", [(5, 5, 1, 300), (5, 20, 6, None), (10, 4, 1, None)])
+def test_pool_estimates_stay_quiet(api, pool, zone, minutes, wait, ago, seconds):
+    predict(api, zone, minutes, wait, ago)
+    data = pool(passenger_count=3, origin_lat=37.6)
+    assert (data["options"][0]["wait_seconds"], data["delay_notice"]) == (seconds, None)
+
+
 @pytest.mark.parametrize("found, status, error", [("NO_ROUTE", 422, "OUT_OF_SERVICE_AREA"), ("TIMEOUT", 503, "ROUTE_UNAVAILABLE"), ("ERROR", 503, "ROUTE_UNAVAILABLE")])
 def test_route_not_found(api, road, found, status, error):
     road.status = found
@@ -247,6 +310,6 @@ def test_route_not_found(api, road, found, status, error):
 
 
 def test_estimates_need_a_customer(api, road):
-    for path in ("/customer/route-estimates", "/customer/dispatch-proposals/prop_1/fare-estimates"):
+    for path in ("/customer/route-estimates", "/customer/pool-estimates", "/customer/dispatch-proposals/prop_1/fare-estimates"):
         api("GET", path, None, 401, "UNAUTHORIZED", params=WAY)
     api("GET", "/customer/dispatch-proposals/prop_1/fare-estimates", person(api, "customer").token, 404, "PROPOSAL_NOT_FOUND")

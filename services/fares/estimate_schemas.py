@@ -1,4 +1,4 @@
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
@@ -6,11 +6,19 @@ Lat = Annotated[float, Field(ge=-90, le=90)]
 Lng = Annotated[float, Field(ge=-180, le=180)]
 
 
-class RouteEstimateIn(BaseModel):
+class TripIn(BaseModel):
     origin_lat: Lat
     origin_lng: Lng
     dest_lat: Lat
     dest_lng: Lng
+
+
+class PoolEstimateIn(TripIn):
+    passenger_count: Annotated[int, Field(ge=1)]
+    taxi_type: Literal["MEDIUM", "LARGE"] = "MEDIUM"
+
+
+class RouteEstimateIn(TripIn):
     via_lat: Lat | None = None
     via_lng: Lng | None = None
     passenger_count: Annotated[int, Field(ge=1, le=4)] = 1

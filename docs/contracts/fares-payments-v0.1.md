@@ -13,7 +13,7 @@
 | 운행 종료 응답에 넣을 일행별 요금 | 금액 | **있음.** `calculate_party_fares`. `trips/service.py`에는 아직 연결하지 않아 `fare_krw`가 `null`이다 |
 | 먼저 내린 승객의 요금 | 금액 | 있지만 꺼 둠(`EARLY_EXIT_FARE`). FEE-03과 달라 팀 결정이 필요하다 |
 | 예상 요금, 배차 견적 | 금액 | 있음. `dev`에 합쳐진 #116의 `fares/estimates.py`, `fares/quotes.py`. `fare_rule` 형식도 `0015_seoul_fare`에 있다 |
-| 동승 예상(`GET /customer/pool-estimates`) | 금액 | 없음. PR #116에도 들어 있지 않다 |
+| 동승 예상(`GET /customer/pool-estimates`) | 금액 | 있음. `fares/quotes.py`의 `estimate_pool` |
 | 운행 중 목적지 변경 예상액 | 금액 | 없음. 운행 담당(C)과 만들기로 한 함수다 |
 | 취소·미탑승 수수료 | 금액 | 취소 수수료 계산은 PR #116의 `cancel_fee`. 예약 취소는 `fares/reservation_fees.py`가 저장한다. 즉시 호출의 취소와 미탑승 수수료는 저장하는 코드가 없음 |
 | 환불할 금액 | 금액 | 없음. 지금은 운영자가 금액을 직접 적는다 |

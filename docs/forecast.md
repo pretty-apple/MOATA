@@ -120,16 +120,19 @@ docker compose exec api python tools/forecast_score.py
 
 ### 조회 API
 
-[노션 API 명세](https://app.notion.com/p/API-65fcdce60fc7832891ba01a86191c3b6)의 세 가지다. 코드는 `prediction/router.py`, `prediction/views.py`.
+[노션 API 명세](https://app.notion.com/p/API-65fcdce60fc7832891ba01a86191c3b6)와 화면에 필요해 더한 것이다. 코드는 `prediction/router.py`, `prediction/views.py`, 운영자용은 `prediction/admin_views.py`.
 
 | 누가 | 주소 | 내용 |
 |---|---|---|
 | 승객 P03 | `GET /api/v1/customer/pickup-zones` | 구역별 지금 대기, 혼잡도, 5분·10분 뒤 예측 |
 | 승객 P03, P09-7 | `GET /api/v1/customer/pickup-zones/estimates` | 걷는 시간 + 기다리는 시간이 짧은 순서와 추천 구역 |
 | 기사 D05 | `GET /api/v1/driver/entrances/congestion` | 진입로별 대기 인원과 혼잡도 |
-| 운영자 | `GET /api/v1/admin/pickup-zones` | 원래 있던 것. 운영자 웹의 `운영 현황` |
+| 기사 D05 | `GET /api/v1/driver/event-venues` | 진입로가 있는 행사장 목록 |
+| 운영자 O01 | `GET /api/v1/admin/pickup-zones` | 원래 있던 것. 운영자 웹의 `운영 현황` |
+| 운영자 O01 | `GET /api/v1/admin/pickup-zones/trends` | 행사장별 지난 30분의 대기 인원과 5분·10분 뒤 예측. 한 구역이라도 값이 없는 분은 뺀다 |
+| 운영자 O01 | `GET /api/v1/admin/forecasts/accuracy?hours=24` | `model_ver`별 평균 오차. `unchanged_abs_error`는 인원이 그대로라고 볼 때의 오차이고, 모델이 이보다 작아야 쓸 이유가 있다 |
 
-혼잡도는 B와 정한 기준(대기 420초, 720초)을 쓴다. 걷는 시간은 직선 거리로 세고, 예상 요금은 목적지를 받지 않아 `null`이다. WebSocket `congestion.updated`와 앱 화면은 아직 없다.
+혼잡도는 B와 정한 기준(대기 420초, 720초)을 쓴다. 걷는 시간은 직선 거리로 세고, 예상 요금은 목적지를 받지 않아 `null`이다. 기사 앱 D05와 운영자 웹에 화면이 있고, WebSocket `congestion.updated`는 아직 없어 기사 앱은 1분마다 다시 부른다.
 
 ### 호출·배차 코드가 지킬 것
 

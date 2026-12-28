@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { useFetch } from './api/useFetch.ts'
+import { label } from './labels.ts'
 
 type Page<T> = { items: T[]; page: number; size: number; total_count: number }
 
@@ -73,4 +74,29 @@ export function Period() {
 
 export function Facts({ items }: { items: Record<string, ReactNode> }) {
   return <dl>{Object.entries(items).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value ?? '-'}</dd></div>)}</dl>
+}
+
+export function Choice({ name, title, codes }: { name: string; title: string; codes: string[] }) {
+  return (
+    <label>
+      {title}
+      <select name={name}>
+        <option value="">전체</option>
+        {codes.map((code) => <option key={code} value={code}>{label(code)}</option>)}
+      </select>
+    </label>
+  )
+}
+
+/** 쪽을 나누지 않는 표 */
+export function Table<T>({ name, items, columns }: { name: string; items: T[]; columns: Record<string, (item: T) => ReactNode> }) {
+  if (items.length === 0) return <p className="sub">없습니다.</p>
+  return (
+    <div className="scroll" tabIndex={0} role="region" aria-label={name}>
+      <table>
+        <thead><tr>{Object.keys(columns).map((title) => <th key={title} scope="col">{title}</th>)}</tr></thead>
+        <tbody>{items.map((item, i) => <tr key={i}>{Object.entries(columns).map(([title, cell]) => <td key={title}>{cell(item)}</td>)}</tr>)}</tbody>
+      </table>
+    </div>
+  )
 }

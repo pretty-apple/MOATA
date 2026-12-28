@@ -1,0 +1,183 @@
+import { useEffect, useRef, useState } from 'react'
+import { ApiError, request, type Operator } from '../api/client.ts'
+import { useFetch } from '../api/useFetch.ts'
+import { useSearch } from '../api/useSearch.ts'
+import { Choice, Facts, Failed, Filter, List, Period, Table } from '../components.tsx'
+import { label, payment, time, won } from '../labels.ts'
+
+type Summary = {
+  order_id: string; trip_id: string; representative_customer_id: string | null; final_fare_krw: number; discount_krw: number
+  approved_krw: number; refunded_krw: number; net_paid_krw: number; unpaid_krw: number; status: string; created_at: string
+}
+export type Share = {
+  share_id: string; customer_id: string; amount_krw: number; effective_amount_krw: number; discount_krw: number
+  net_paid_krw: number; status: string; is_billing_held: boolean
+}
+export type OrderDetail = Summary & { agreed_cap_krw: number | null; service_support_krw: number; shares: Share[] }
+export type Payment = {
+  payment_id: string; share_id: string; customer_id: string; attempt_no: number; payment_type: string; amount_krw: number
+  status: string; refundable_amount_krw: number; requested_at: string
+}
+export type Transaction = { transaction_id: string; payment_id: string; order_id: string; kind: string; amount_krw: number; status: string; provider_ref: string | null; occurred_at: string }
+type Breakdown = {
+  segments: { sequence: number; meter_fare_krw: number; rider_count: number; party_amount_krw: number }[]
+  subtotal_krw: number; booking_fee_krw: number; cap_adjustment_krw: number; final_fare_krw: number
+}
+
+export function Orders() {
+  const { query, turn, onSearch } = useSearch()
+  return (
+    <>
+      <h1>주문·결제 내역</h1>
+      <p className="sub">하나의 분담금에 여러 결제 시도가 연결됩니다. 승인된 금액만 합산합니다.</p>
+      <section className="card">
+        <Filter onSearch={onSearch}>
+          <label>주문·운행·호출·회원 ID<input name="keyword" maxLength={50} placeholder="운행 번호 T-0001도 됩니다" /></label>
+          <Choice name="status" title="상태" codes={['ESTIMATED', 'FINALIZED', 'BILLED', 'VOIDED']} />
+          <Period />
+          <label className="check"><input type="checkbox" name="is_check_required" value="true" />결과를 모르는 결제만</label>
+        </Filter>
+        <List<Summary>
+          key={turn}
+          path="/orders"
+          query={query}
+          columns={{
+            주문: (o) => <a href={`#orders/${o.order_id}`}>{o.order_id}</a>,
+            생성: (o) => time(o.created_at),
+            상태: (o) => label(o.status),
+            청구액: (o) => won(o.final_fare_krw),
+            할인: (o) => won(o.discount_krw),
+            승인: (o) => won(o.approved_krw),
+            환불: (o) => won(o.refunded_krw),
+            미납: (o) => <span className={o.unpaid_krw ? 'error' : undefined}>{won(o.unpaid_krw)}</span>,
+          }}
+        />
+      </section>
+    </>
+  )
+}
+
+function Recheck({ paymentId, onDone }: { paymentId: string; onDone: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const key = useRef(crypto.randomUUID())
+
+  async function send() {
+    setBusy(true)
+    setError('')
+    try {
+      await request('POST', `/payments/${encodeURIComponent(paymentId)}/rechecks`, { reason: '승인 결과 다시 조회' }, key.current)
+      key.current = crypto.randomUUID()
+      setMessage('접수했습니다')
+      onDone()
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <button className="link" disabled={busy} onClick={() => void send()}>승인 결과 다시 조회</button>
+      {message && <span role="status"> {message}</span>}
+      {error && <span role="alert" className="error"> {error}</span>}
+    </>
+  )
+}
+
+export function Order({ id, operator }: { id: string; operator: Operator }) {
+  const path = `/orders/${encodeURIComponent(id)}`
+  const order = useFetch<OrderDetail>(path)
+  const payments = useFetch<{ items: Payment[] }>(`${path}/payments`)
+  const breakdown = useFetch<Breakdown>(`${path}/fare-breakdown`)
+  const transactions = useFetch<{ items: Transaction[]; total_count: number }>(`/transactions?size=100&order_id=${encodeURIComponent(id)}`)
+  const all = [order, payments, breakdown, transactions]
+  const reload = () => all.forEach((one) => one.reload())
+  const isWaiting = payments.data?.items.some((p) => p.status === 'PENDING' || p.status === 'CHECKING')
+  const latest = useRef(reload)
+  useEffect(() => {
+    latest.current = reload
+  })
+  useEffect(() => {
+    if (!isWaiting) return
+    const timer = setInterval(() => latest.current(), 5000)
+    return () => clearInterval(timer)
+  }, [isWaiting])
+
+  const failed = all.find((one) => one.error)
+  if (failed) return <Failed message={failed.error!} retry={() => all.forEach((one) => one.retry())} />
+  if (!order.data || !payments.data || !breakdown.data || !transactions.data) return <p aria-busy="true">불러오고 있어요</p>
+  const o = order.data
+  const b = breakdown.data
+  const total = o.shares.reduce((sum, s) => sum + s.amount_krw, 0)
+  const held = o.shares.some((s) => s.is_billing_held)
+  return (
+    <>
+      <a href="#orders">주문 목록</a>
+      <h1>주문 {o.order_id}</h1>
+      <p className="sub">
+        {label(o.status)} · {time(o.created_at)}
+        {operator.permissions.includes('TRIP_READ') && <> · <a href={`#trips/${o.trip_id}`}>이 주문의 운행 보기</a></>}
+      </p>
+      <button className="soft" onClick={reload}>새로고침</button>
+      <div className="columns">
+        <section className="card">
+          <h2>금액</h2>
+          <Facts items={{
+            '최종 청구액': won(o.final_fare_krw), '쿠폰·포인트': won(o.discount_krw), 승인: won(o.approved_krw),
+            환불: won(o.refunded_krw), '납부한 금액': won(o.net_paid_krw),
+            '남은 금액': <span className={o.unpaid_krw ? 'error' : undefined}>{won(o.unpaid_krw)}</span>,
+          }} />
+          {held && <p className="warn">청구를 보류한 분담금이 있습니다. 남은 금액에는 넣지 않았습니다.</p>}
+        </section>
+        <section className="card">
+          <h2>요금 근거</h2>
+          <Facts items={{
+            ...Object.fromEntries(b.segments.map((s) => [`${s.sequence}구간 ${won(s.meter_fare_krw)} (탄 사람 ${s.rider_count}명)`, won(s.party_amount_krw)])),
+            '구간 합계': won(b.subtotal_krw), '예약료·동승 호출료': won(b.booking_fee_krw),
+            '일행 요금 상한': won(o.agreed_cap_krw), '상한을 넘어 서비스가 부담': won(b.cap_adjustment_krw), '최종 청구액': won(b.final_fare_krw),
+          }} />
+        </section>
+      </div>
+      <section className="card">
+        <h2>개인별 분담금</h2>
+        <Table<Share>
+          name="개인별 분담금" items={o.shares}
+          columns={{
+            회원: (s) => s.customer_id, 분담금: (s) => won(s.amount_krw), 할인: (s) => won(s.discount_krw), '납부한 금액': (s) => won(s.net_paid_krw),
+            상태: (s) => `${label(s.status)}${s.is_billing_held ? ' (청구 보류)' : ''}`,
+          }}
+        />
+        <p className={total === o.final_fare_krw ? 'ok' : 'error'}>
+          분담금 합계 {won(total)}{total === o.final_fare_krw ? '이 최종 청구액과 같습니다.' : `이 최종 청구액 ${won(o.final_fare_krw)}과 다릅니다.`}
+        </p>
+      </section>
+      <section className="card">
+        <h2>결제 시도</h2>
+        <Table<Payment>
+          name="결제 시도" items={payments.data.items}
+          columns={{
+            요청: (p) => time(p.requested_at), 회원: (p) => p.customer_id,
+            '결제 ID': (p) => <a href={`#refund/${p.payment_id}`}>{p.payment_id}</a>,
+            시도: (p) => `${p.attempt_no}번째 · ${label(p.payment_type)}`, 금액: (p) => won(p.amount_krw),
+            상태: (p) => payment(p.status), '환불 가능': (p) => won(p.refundable_amount_krw),
+            처리: (p) => (p.status === 'PENDING' || p.status === 'CHECKING') && operator.permissions.includes('PAYMENT_WRITE')
+              ? <Recheck paymentId={p.payment_id} onDone={reload} /> : '-',
+          }}
+        />
+      </section>
+      <section className="card">
+        <h2>결제사 거래</h2>
+        <Table<Transaction>
+          name="결제사 거래" items={transactions.data.items}
+          columns={{
+            시각: (t) => time(t.occurred_at), '결제 ID': (t) => t.payment_id, 종류: (t) => label(t.kind), 금액: (t) => won(t.amount_krw),
+            상태: (t) => label(t.status), '결제사 번호': (t) => t.provider_ref ?? '-',
+          }}
+        />
+        {transactions.data.total_count > transactions.data.items.length && <p className="sub">최근 100건만 보입니다.</p>}
+      </section>
+    </>
+  )
+}

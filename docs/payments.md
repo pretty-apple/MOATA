@@ -96,17 +96,16 @@ PENDING ─승인─▶ APPROVED
 | 카드 (P19-2) | `GET·POST /customer/payment-methods`, `PATCH·DELETE .../{method_id}`, `GET /customer/me/payment-settings`(명세에 없음. 카드 등록 창을 열 값) |
 | P13, P19-4 혜택 | `GET /customer/me/benefits`, `.../benefits/history`, `POST /customer/me/coupons` |
 | 일행 주문 | `GET /customer/orders/{order_id}`, `.../fare-breakdown`(구간별 일행 요금), `.../shares`(누가 냈는지) |
-| P15 이용 내역 | `GET /customer/trips` |
+| P15 이용 내역 | `GET /customer/trips`, 상세는 `GET /customer/trips/{trip_id}/receipt`(명세에 없음. 구간·혜택·결제 시도를 한 번에) |
 | P13, P13-1 분담금 | `GET /customer/orders/{order_id}/shares/me`, `GET /customer/order-shares/{share_id}/breakdown` |
 | P13, P14 결제 | `POST /customer/order-shares/{share_id}/payments`, `GET /customer/payments/{payment_id}` |
 | P15 영수증 | `GET /customer/payments/{payment_id}/receipt` (`?format=TXT`면 파일) |
 | P15-3 카드 변경 | `POST /customer/payments/{payment_id}/card-changes`, 결과는 `GET /customer/payment-tasks/{task_id}` |
 | 결제 정정 | `POST /customer/payments/{payment_id}/corrections`(현장에서도 냈다는 신고), `GET .../adjustments`(돌려준 돈과 혜택) |
-| D13 | `GET /driver/trips` |
+| D12, D13 | `GET /driver/trips`, `GET /driver/trips/{trip_id}/fares`(명세에 없음. 일행별 운임) |
 | O06 | `GET /admin/orders`, `GET /admin/orders/{order_id}`, `.../fare-breakdown`, `.../payments`, `GET /admin/payments/{payment_id}/transactions`, `GET /admin/transactions`, `GET /admin/transactions/{transaction_id}` |
-| O07, O14 | `POST /admin/payments/{payment_id}/refunds`, `.../rechecks`, `GET /admin/payment-tasks/{task_id}` |
-| O08 | `GET /admin/policies/{policy_id}` |
-| 명세에 없음 | `GET /customer/trips/{trip_id}/receipt`(구간·혜택·결제 시도를 한 번에), `GET /driver/trips/{trip_id}/fares`(일행별 운임), `GET /admin/refunds`(환불 목록), `GET /admin/calls/{call_id}/fare-policy`(호출의 정책) |
+| O07, O14 | `GET /admin/refunds`(명세에 없음. 환불 목록), `POST /admin/payments/{payment_id}/refunds`, `.../rechecks`, `GET /admin/payment-tasks/{task_id}` |
+| O08 | `GET /admin/policies/{policy_id}`, `GET /admin/calls/{call_id}/fare-policy`(명세에 없음. 호출의 정책과 신청 조건) |
 
 결제는 결과를 바로 돌려준다. **카드 변경, 환불, 재확인은 202로 접수만 하고 `worker-payments`가 처리한다.** 앞의 작업이 끝나기 전에는 같은 결제에 다시 요청할 수 없다(409).
 
@@ -317,8 +316,7 @@ C 담당이 저장할 값:
 ## 아직 없는 것
 
 - KG이니시스 테스트 결제가 밤에 자동 취소되는지, 휴대폰 확인 (두 테스트 채널의 카드 등록과 승인은 2026-12-28에 포트원 기록과 대조했다)
-- 운영자 웹의 환불 화면
+- 시안에 있지만 화면이 없는 것: 카드 변경(P15-3), 이중 결제 신고, 같은 경로로 다시 호출. 앞의 둘은 API만 있다
 - 기사에게 돈을 나눠 보내는 지급
 - 결제 결과 푸시와 실시간 이벤트
-- AWS 배포 설정(`k8s/`)의 `worker-payments`
 - 출발 전 예상 요금(P02). `fare_policies.fare_rule`의 형식이 정해져야 한다

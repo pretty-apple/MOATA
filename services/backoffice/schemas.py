@@ -41,6 +41,10 @@ class ZoneQuery(BaseModel):
     event_venue_id: text(50) | None = None
 
 
+class AccuracyQuery(BaseModel):
+    hours: Annotated[int, Field(ge=1, le=168)] = 24
+
+
 class PaymentTaskQuery(Page):
     keyword: text(50, 0) | None = None
     kind: Literal["REFUND", "RECHECK", "DUPLICATE_CORRECTION", "CARD_CHANGE"] | None = None

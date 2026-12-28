@@ -24,10 +24,17 @@ function Account() {
       await api.request('DELETE', '/driver/auth/sessions/current');
       await api.setTokens(null);
     });
+  const isRegistered = !!state?.vehicle;
   const account = (
     <>
       <Failure>{leaving.error}</Failure>
       {__DEV__ ? <Button title="길 안내 시연 (개발용)" onPress={() => router.push('/trip/demo')} /> : null}
+      {isRegistered ? (
+        <>
+          <Button kind="soft" title="승차장 현황" onPress={() => router.push('/congestion')} />
+          <Button kind="soft" title="운행 내역" onPress={() => router.push('/history')} />
+        </>
+      ) : null}
       <Button kind="soft" title="고객센터" onPress={() => router.push('/support')} />
       <Button kind="soft" title="로그아웃" busy={leaving.busy} onPress={logOut} />
       <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/withdraw')} />

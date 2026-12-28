@@ -98,6 +98,19 @@ async def list_zone_estimates(
     }
 
 
+async def list_venues() -> dict:
+    """진입로가 등록된 행사장. 기사가 혼잡도를 볼 곳을 고른다(D05)."""
+    async with db.connection() as conn:
+        rows = await (
+            await conn.execute(
+                "select event_venue_id, name from event_venues v where exists (select 1"
+                " from zones join entrances using (zone_id) where event_venue_id ="
+                " v.event_venue_id) order by name, event_venue_id"
+            )
+        ).fetchall()
+    return {"items": [{"event_venue_id": v, "name": name} for v, name in rows]}
+
+
 async def list_entrances(venue: str) -> dict:
     """진입로 센서가 없어 진입로가 이어진 승차 구역의 값을 준다."""
     async with db.connection() as conn:

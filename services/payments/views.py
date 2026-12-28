@@ -35,6 +35,24 @@ PAID = (
 TRIP_NO = (  # 운영자 화면의 운행 번호와 같다
     "'T-' || lpad(t.trip_no::text, greatest(4, length(t.trip_no::text)), '0')"
 )
+RIDDEN = {  # 기사에게 보여 주는 운행 한 줄
+    "trip_no": TRIP_NO,
+    "origin_name": (
+        "(select name from trip_stops where trip_id = t.trip_id order by sequence"
+        " limit 1)"
+    ),
+    "destination_name": (
+        "(select name from trip_stops where trip_id = t.trip_id order by sequence"
+        " desc limit 1)"
+    ),
+    "passenger_count": (
+        "(select count(*)::int from trip_passengers join trip_parties using"
+        " (trip_party_id) where trip_id = t.trip_id and status in ('BOARDED',"
+        " 'ALIGHTED'))"
+    ),
+    "started_at": "t.started_at",
+    "ended_at": "t.ended_at",
+}
 # 쿠폰과 포인트를 뺀 금액이 payable이다. effective는 정정한 뒤의 분담금이고 할인 전
 # 금액이다
 SHARE = """select s.share_id, s.order_id, s.ride_id, tp.trip_id, m.member_id as
@@ -438,7 +456,8 @@ async def get_trip_receipt(member_id: str, trip_id: str) -> dict:
     async with db.connection() as conn:
         rows = await fetch_all(
             conn,
-            "select s.share_id, t.trip_id, s.ride_id, s.status, s.amount as share_krw,"
+            "select s.share_id, s.order_id, t.trip_id, s.ride_id, s.status, s.amount as"
+            " share_krw,"
             " s.amount - s.effective_amount as discount_krw, s.effective_amount as"
             " payable_krw, s.billing_hold as is_billing_held, s.paid_at, o.base_fare"
             " as party_base_krw, o.agreed_cap as party_cap_krw, o.final_fare as"
@@ -557,16 +576,16 @@ def _get_midnight(day: date) -> datetime:
 async def get_driver_fares(driver_id: str, trip_id: str) -> dict:
     """총 운임과 일행별 운임(D12). 승객이 냈는지는 기사에게 보여 주지 않는다."""
     async with db.connection() as conn:
-        trip = await (
-            await conn.execute(
-                "select driver_id, trips.status from trips join shifts using (shift_id)"
-                " where trip_id = %s",
-                (trip_id,),
-            )
-        ).fetchone()
-        if not trip:
+        trips = await fetch_all(
+            conn,
+            "select s.driver_id, t.status,"
+            f" {', '.join(f'{sql} as {name}' for name, sql in RIDDEN.items())} from"
+            " trips t join shifts s using (shift_id) where t.trip_id = %s",
+            trip_id,
+        )
+        if not trips:
             raise ApiError(404, "TRIP_NOT_FOUND", "운행을 찾을 수 없습니다.")
-        if trip[0] != driver_id:
+        if trips[0]["driver_id"] != driver_id:
             raise ApiError(403, "NOT_ASSIGNED_DRIVER", "배정된 기사만 할 수 있습니다.")
         parties = await fetch_all(
             conn,
@@ -578,7 +597,8 @@ async def get_driver_fares(driver_id: str, trip_id: str) -> dict:
         )
     return {
         "trip_id": trip_id,
-        "trip_status": trip[1],
+        "trip_status": trips[0]["status"],
+        **pick(trips[0], *RIDDEN),
         "is_settled": bool(parties),
         "total_fare_krw": sum(p["fare_krw"] for p in parties),
         "parties": parties,
@@ -593,23 +613,8 @@ async def list_driver_trips(driver_id: str, query: DriverTripQuery) -> dict:
     day = query.date or datetime.now(KOREA).date()
     fields = {
         "trip_id": "t.trip_id",
-        "trip_no": TRIP_NO,
         "status": "t.status",
-        "origin_name": (
-            "(select name from trip_stops where trip_id = t.trip_id order by sequence"
-            " limit 1)"
-        ),
-        "destination_name": (
-            "(select name from trip_stops where trip_id = t.trip_id order by sequence"
-            " desc limit 1)"
-        ),
-        "passenger_count": (
-            "(select count(*)::int from trip_passengers join trip_parties using"
-            " (trip_party_id) where trip_id = t.trip_id and status in ('BOARDED',"
-            " 'ALIGHTED'))"
-        ),
-        "started_at": "t.started_at",
-        "ended_at": "t.ended_at",
+        **RIDDEN,
         "total_fare_krw": "f.fare",
     }
     source = (

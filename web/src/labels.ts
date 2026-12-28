@@ -16,8 +16,15 @@ const LABELS: Record<string, string> = {
   LOGIN: '로그인', LOGOUT: '로그아웃', APPLICATION_READ: '심사 신청 조회', APPLICATION_DECIDE: '심사 결정', DRIVER_READ: '기사 조회', DRIVER_CASES_READ: '기사 신고 조회', TRIP_READ: '운행 조회', TRIP: '운행',
   REFUND: '환불', RECHECK: '결과 재확인', DUPLICATE_CORRECTION: '중복 결제 정정', CARD_CHANGE: '카드 변경',
   QUEUED: '대기', PROCESSING: '처리 중', CHECKING: '확인 중', SYSTEM: '시스템',
+  ESTIMATED: '예상', FINALIZED: '확정', BILLED: '청구됨', VOIDED: '청구 취소', PAID: '납부 완료', UNPAID: '미납',
+  REQUESTED: '접수', REVIEWING: '검토 중', REFUNDED: '환불 완료', APPROVAL: '승인', CANCEL: '승인 취소',
+  INITIAL: '첫 결제', RETRY: '재결제', REPLACEMENT: '카드 변경',
+  SOLO: '혼자', PARTY_ONLY: '우리 일행만', EXTERNAL_POOL: '다른 팀과 함께', SAME_GENDER: '동성만', ANY: '상관없음',
   OPERATOR: '운영자', APPLICATION: '심사 신청', CASE: '문의', API: '요청 주소',
 }
 
 export const label = (code: string | null) => (code === null ? '-' : (LABELS[code] ?? code))
 export const time = (at: string | null) => (at ? new Date(at).toLocaleString('ko-KR') : '-')
+export const won = (amount: number | null) => (amount === null ? '-' : `${amount.toLocaleString('ko-KR')}원`)
+/** 결제의 PENDING은 심사 전이 아니라 결제사에 요청하는 중이다. */
+export const payment = (status: string) => (status === 'PENDING' ? '결제 요청 중' : label(status))

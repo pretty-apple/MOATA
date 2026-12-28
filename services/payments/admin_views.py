@@ -253,13 +253,29 @@ async def get_call_policy(call_id: str) -> dict:
             conn,
             "select c.call_id, c.requested_at, c.agreed_cap as cap_krw, p.policy_id,"
             " p.policy_name, p.version, p.region, p.valid_from, p.valid_to,"
-            " p.eligibility, p.fare_rule from calls c join fare_policies p using"
-            " (policy_id) where call_id = %s",
+            " p.eligibility, p.fare_rule, c.mode, k.headcount, k.taxi_type,"
+            " k.gender_rule, k.max_size as max_party_size, k.walk_limit as"
+            " walk_limit_minutes, k.wait_limit as wait_limit_minutes, k.detour_limit as"
+            " detour_limit_minutes from calls c join fare_policies p using (policy_id)"
+            " left join call_conditions k using (call_id) where call_id = %s",
             call_id,
         )
     if not rows:
         raise ApiError(404, "CALL_NOT_FOUND", "호출을 찾을 수 없습니다.")
-    return rows[0]
+    conditions = (
+        "mode",
+        "headcount",
+        "taxi_type",
+        "gender_rule",
+        "max_party_size",
+        "walk_limit_minutes",
+        "wait_limit_minutes",
+        "detour_limit_minutes",
+    )
+    return {
+        **{name: value for name, value in rows[0].items() if name not in conditions},
+        "conditions": pick(rows[0], *conditions),
+    }
 
 
 async def get_policy(policy_id: str) -> dict:

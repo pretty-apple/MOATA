@@ -12,3 +12,7 @@ class ArrivalIn(BaseModel):
     lat: Lat
     lng: Lng
     accuracy_meters: Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class StartIn(BaseModel):
+    state_version: int

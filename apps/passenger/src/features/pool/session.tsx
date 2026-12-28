@@ -7,7 +7,7 @@ import { AppState } from 'react-native';
 import { api, useSession } from '../auth/api';
 import { createPoolApi, type LimitChanges, type Limits } from './api';
 import {
-  changedFields, createLive, createPendingKey, isDenied, isRefused, sessionKey, type Failed, type Live, type Turn,
+  changedFields, createLive, createPendingKey, createPreferenceEditor, isDenied, isRefused, sessionKey, type Failed, type Live, type Turn,
 } from './state';
 
 export const pool = createPoolApi(api);
@@ -55,6 +55,23 @@ export function useLive<T>(read: (turn: Turn) => Promise<T>, isDroppedOnFailure 
 
   const { current, drop, isActive, isLoading } = live;
   return { ...state, isReady: !!state.seen && !state.busy && !state.failure, load, current, drop, isActive, isLoading };
+}
+
+// 기본 동승 조건 화면만 쓴다. 로그인이 바뀌면 PoolSession이 화면을 새로 만들어 편집값과 결과를 모르는 저장도 함께 버린다
+export function usePreferences() {
+  const [edits, setEdits] = useState<LimitChanges>({});
+  const [editor] = useState(() => createPreferenceEditor(pool, randomUUID, setEdits, edits));
+  const live = useLive(editor.read);
+  const { busy: isSaving, error, run } = useTask();
+  const screen = { ...live, edits, isSaving };
+  return {
+    ...screen, error,
+    edit: (next: LimitChanges) => editor.edit(screen, next),
+    // 보내지 않을 낡은 누름이 앞의 오류 안내를 지우지 않게 먼저 거른다
+    save: () => {
+      if (editor.canSave(screen)) void run(() => editor.save(screen));
+    },
+  };
 }
 
 // 새로 조회한 저장값과 같아진 편집값은 버린다. 조회가 거절되면 모두 버린다

@@ -17,10 +17,10 @@ export default function Withdraw() {
     });
   return (
     <Screen
-      title="회원 탈퇴" onBack={back}
+      title="회원 탈퇴" onBack={busy ? undefined : back}
       footer={
         <>
-          <Button kind="soft" title="계속 이용하기" onPress={back} />
+          <Button kind="soft" title="계속 이용하기" disabled={busy} onPress={back} />
           <Button title="탈퇴하기" busy={busy} disabled={!confirmed} onPress={withdraw} />
         </>
       }>

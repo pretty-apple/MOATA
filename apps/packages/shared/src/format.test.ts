@@ -8,6 +8,9 @@ test('휴대폰 번호는 숫자만 남기고 띄어 보여 준다', () => {
   assert.equal(phoneInput('010'), '010');
   assert.equal(phoneInput('0101234'), '010 1234');
   assert.equal(phoneInput('010-1234-56789'), '010 1234 5678');
+  assert.equal(phoneInput('+82 10-1234-5678'), '010 1234 5678');
+  assert.equal(phoneInput('+82 010-1234-5678'), '010 1234 5678');
+  assert.equal([...'+82 010-1234-5678'].reduce((typed, next) => phoneInput(typed + next), ''), '010 1234 5678');
 });
 
 test('생년월일은 있는 날짜만 받는다', () => {

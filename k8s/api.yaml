@@ -111,8 +111,8 @@ spec:
             exec:
               command:
               - sleep
-              - '10'
-      terminationGracePeriodSeconds: 30
+              - '30'
+      terminationGracePeriodSeconds: 60
       topologySpreadConstraints:
       - maxSkew: 1
         topologyKey: topology.kubernetes.io/zone

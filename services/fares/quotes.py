@@ -5,17 +5,22 @@ from uuid import uuid4
 
 from psycopg import AsyncConnection
 
+from boarding.guide import WALK_METERS_PER_SECOND
 from core.db import db
 from core.http import ApiError, utc_z
 from dispatch import repository as repo
 from dispatch.rules import check_driver
 from fares.estimates import FareRule, Leg, Party, allocate, meter_fare, pick_level, quote_alone, quote_pool
-from fares.estimate_schemas import RouteEstimateIn
+from fares.estimate_schemas import PoolEstimateIn, RouteEstimateIn, TripIn
+from matching.engine import MAX_PARTY, MAX_PEOPLE
 from navigation.graph import LatLng
 from navigation.schemas import RouteIn, RouteOut, RoutePoint
 from navigation.service import calculate_route
 
 QUOTE_LIFE = timedelta(minutes=3)
+TAXI_SEATS = 4
+ZONE_METERS = 10 * 60 * WALK_METERS_PER_SECOND
+DELAY_SECONDS = 5 * 60
 
 
 async def make_quote(conn: AsyncConnection, basis: dict) -> dict | None:
@@ -108,6 +113,42 @@ async def price_route(rule: FareRule, origin: LatLng, destination: LatLng, via: 
     if route.status != "OK":
         raise ApiError(503, "ROUTE_UNAVAILABLE", "지금은 경로를 계산할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
     return route, {taxi_type: meter_fare(meter, route.distance_meters, route.duration_seconds, at) for taxi_type, meter in rule.meters.items()}
+
+
+async def estimate_pool(q: PoolEstimateIn) -> dict:
+    size = q.passenger_count
+    async with db.connection() as conn:
+        (_, rule), now = await read_current_policy(conn), await repo.clock(conn)
+        if q.taxi_type not in rule.meters or size > TAXI_SEATS:
+            raise ApiError(422, "INVALID_PARTY_SIZE", "선택한 방식으로 탈 수 없는 인원입니다.")
+        level = pick_level(rule.pool, await _count_waiting(conn, now), await _count_taxis(conn, size + 1, now))
+        waits = await _read_waits(conn, q, now)
+    route, metered = await price_route(rule, (q.origin_lat, q.origin_lng), (q.dest_lat, q.dest_lng), None, now)
+    solo, fares = metered[q.taxi_type], {}
+    if size <= MAX_PARTY and size < MAX_PEOPLE:
+        groups = [f"P{i}" for i in range(size)], ["other"]
+        same_way = [Party(people[0], rule, [Leg(route.distance_meters, route.duration_seconds, tuple(people))], people, None) for people in groups]
+        quote = quote_pool(same_way, q.taxi_type, same_way[0].solo_legs, now, level)
+        if quote:
+            fares["EXTERNAL_POOL"] = min(share["estimate_krw"] for share in quote["parties"][0]["shares"])
+    if size > 1:
+        fares["PARTY_ONLY"] = solo // size
+    return {
+        "solo_fare_estimate_krw": solo,
+        "options": [{"mode": mode, "min_fare_estimate_krw": won, "max_saving_krw": solo - won, "wait_seconds": waits.get(5) if mode == "PARTY_ONLY" else None,
+                     "duration_seconds": route.duration_seconds} for mode, won in fares.items()],
+        "delay_notice": {"is_delayed": True, "reason": "기다리는 사람이 많아 택시가 늦게 잡힐 수 있어요.", "wait_min_seconds": min(waits.values()),
+                         "wait_max_seconds": max(waits.values())} if max(waits.values(), default=0) > DELAY_SECONDS else None}
+
+
+async def _read_waits(conn: AsyncConnection, q: TripIn, now: datetime) -> dict[int, int]:
+    found = await repo.rows(
+        conn, "with here as (select st_setsrid(st_makepoint(%s, %s), 4326)::geography as point),"
+        " near as (select zone_id from zones, here where status = 'OPEN' and st_dwithin(location, point, %s) order by st_distance(location, point), zone_id limit 1)"
+        " select distinct on (horizon_min) horizon_min, round(wait_min * 60)::int as seconds from forecasts join near using (zone_id)"
+        " where horizon_min in (5, 10) and as_of between %s - interval '5 minutes' and %s order by horizon_min, as_of desc",
+        q.origin_lng, q.origin_lat, ZONE_METERS, now, now)
+    return {f["horizon_min"]: f["seconds"] for f in found}
 
 
 def encode_polyline(points: list[tuple[float, float]]) -> str:

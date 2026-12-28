@@ -1,7 +1,7 @@
-import { Button, Check, Failure, Field, Note, Rows, color, useIdempotencyKey, useStream, useTask } from '@moata/shared';
+import { ApiError, Button, Check, Failure, Field, Note, Rows, color, useIdempotencyKey, useStream, useTask } from '@moata/shared';
 import * as Location from 'expo-location';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../auth/api';
 import { placeOf } from './place';
@@ -25,10 +25,14 @@ const RESULT: Record<Contact['status'], string> = {
   NO_ANSWER: '지금은 기사님의 답을 받지 못했어요',
   FAILED: '지금은 AI로 물어볼 수 없어요',
 };
-const [CHECK_MS, PLACE_MS, SAME_MS] = [10_000, 2000, 10_000];
+const REASON: Record<string, string> = {
+  CONTACT_IN_PROGRESS: '앞에 보낸 질문에 기사님이 아직 답하지 않았어요. 잠시 뒤 다시 눌러 주세요.',
+  MESSAGE_NOT_APPROVED: '전화번호나 이메일 같은 연락처는 빼고 다시 써 주세요.',
+};
+const [CHECK_MS, PLACE_MS, SAME_MS] = [10_000, 2000, 30_000];
 const asked = new Map<string, Promise<Contact>>();
 
-export function AiCall({ callId }: { callId: string }) {
+export function AiCall({ callId, ride }: { callId: string; ride: string }) {
   const [purpose, setPurpose] = useState<Purpose>('FIND_VEHICLE');
   const [message, setMessage] = useState('');
   const [isWriting, setWriting] = useState(false);
@@ -45,7 +49,7 @@ export function AiCall({ callId }: { callId: string }) {
   const calling = contact?.status === 'CONNECTING' || contact?.status === 'IN_CALL';
 
   useEffect(() => {
-    if (contact ? !calling : !asked.has(callId)) return;
+    if (contact ? !calling : !asked.has(ride)) return;
     let ended = false;
     let latest = 0;
     let timer: ReturnType<typeof setTimeout>;
@@ -53,7 +57,8 @@ export function AiCall({ callId }: { callId: string }) {
       const mine = ++latest;
       clearTimeout(timer);
       try {
-        const requestId = contact?.request_id ?? (await asked.get(callId))?.request_id;
+        const requestId = contact?.request_id ?? (await asked.get(ride))?.request_id;
+        if (!requestId) return;
         const next = await api.request<Contact>('GET', `/customer/contact-requests/${requestId}`);
         if (!ended && mine === latest) setContact(next);
       } catch {}
@@ -66,7 +71,7 @@ export function AiCall({ callId }: { callId: string }) {
       check.current = () => {};
       clearTimeout(timer);
     };
-  }, [callId, calling, contact?.request_id]);
+  }, [ride, calling, contact?.request_id]);
 
   useStream('customer', api, ({ type, data }) => {
     if (type === 'contact.updated' && data.request_id === contact?.request_id) check.current();
@@ -103,9 +108,9 @@ export function AiCall({ callId }: { callId: string }) {
         const body = { purpose: about, message: words, is_approved: true, confirmed_location: draft.current.place };
         return api.request<Contact>('POST', `/customer/calls/${callId}/contact-requests`, { body, idempotencyKey: keyFor({ body, round }) });
       };
-      const before = asked.get(callId);
+      const before = asked.get(ride);
       const sending = post();
-      asked.set(callId, sending);
+      asked.set(ride, sending);
       try {
         const next = await sending;
         if (contact && isAnswered) setEarlier([...earlier, contact]);
@@ -114,11 +119,11 @@ export function AiCall({ callId }: { callId: string }) {
         setPlaceless(!draft.current.place);
         setMessage('');
       } catch (e) {
-        if (asked.get(callId) === sending) {
-          if (before) asked.set(callId, before);
-          else asked.delete(callId);
+        if (asked.get(ride) === sending) {
+          if (before) asked.set(ride, before);
+          else asked.delete(ride);
         }
-        throw e;
+        throw e instanceof ApiError && REASON[e.code] ? new ApiError(e.status, e.code, REASON[e.code]) : e;
       }
       setRound(round + 1);
       setApproved(false);
@@ -148,7 +153,9 @@ export function AiCall({ callId }: { callId: string }) {
         />
       ) : null}
       {contact ? (
-        <Note title={RESULT[contact.status]}>{contact.result?.summary ? `${contact.result.summary}\nAI가 옮긴 말이라 틀릴 수 있어요.` : undefined}</Note>
+        <View accessibilityLiveRegion="polite">
+          <Note title={RESULT[contact.status]}>{contact.result?.summary ? `${contact.result.summary}\nAI가 옮긴 말이라 틀릴 수 있어요.` : undefined}</Note>
+        </View>
       ) : null}
       {contact && isPlaceless ? <Note title="위치는 함께 보내지 못했어요">아래에서 내 위치를 따로 보낼 수 있어요.</Note> : null}
       {isWriting ? (

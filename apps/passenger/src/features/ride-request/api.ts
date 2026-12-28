@@ -1,0 +1,58 @@
+import { ApiError } from '@moata/shared';
+
+import { api } from '../auth/api';
+import type { callBody } from './call';
+import type { Place, RideConditions, RideRoute } from './handoff';
+import type { Zone, ZoneEstimate } from './zones';
+
+export type FoundPlace = Place & { is_in_service_area: boolean };
+export type RouteEstimate = {
+  distance_meters: number;
+  duration_seconds: number;
+  options: { mode: 'SOLO'; taxi_type: 'MEDIUM' | 'LARGE' | 'DELUXE'; fare_estimate_krw: number | null; wait_seconds: number | null }[];
+};
+export type PoolEstimate = {
+  solo_fare_estimate_krw: number | null;
+  options: { mode: RideConditions['mode']; min_fare_estimate_krw: number | null; max_saving_krw: number | null; wait_seconds: number | null; duration_seconds: number | null }[];
+  delay_notice: { is_delayed: boolean; reason: string | null; wait_min_seconds: number; wait_max_seconds: number } | null;
+};
+export type Card = { method_id: string; card_company: string; last_four: string; is_default: boolean };
+
+/** 승차장을 볼 행사장. 앱이 행사장을 찾는 API가 명세에 없어서 빌드할 때 정한다. */
+const EVENT_VENUE_ID = process.env.EXPO_PUBLIC_EVENT_VENUE_ID ?? '';
+
+export const messageOf = (e: unknown) => (e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.');
+
+/** 아직 없는 주소는 서버가 영어로 "Not Found"라고 답한다. 화면에 그대로 보이지 않게 바꾼다. */
+const request: typeof api.request = async (...args) => {
+  try {
+    return await api.request(...args);
+  } catch (e) {
+    throw e instanceof ApiError && e.code === 'NOT_FOUND' ? new ApiError(e.status, e.code, '아직 준비 중인 기능이에요.') : e;
+  }
+};
+
+const query = (values: Record<string, string | number>) => Object.entries(values).map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join('&');
+const ends = ({ origin, destination }: RideRoute) => ({ origin_lat: origin.lat, origin_lng: origin.lng, dest_lat: destination.lat, dest_lng: destination.lng });
+
+function venue(): string {
+  if (!EVENT_VENUE_ID) throw new ApiError(0, 'NO_EVENT_VENUE', '행사장이 정해지지 않아 승차장을 볼 수 없어요.');
+  return EVENT_VENUE_ID;
+}
+
+export const listPlaces = async (by: { query: string } | { lat: number; lng: number }) => (await request<{ items: FoundPlace[] }>('GET', `/customer/places?${query(by)}`)).items;
+
+export const listPickupZones = async () => request<{ measured_at: string | null; zones: Zone[] }>('GET', `/customer/pickup-zones?${query({ event_venue_id: venue() })}`);
+
+export const listZoneEstimates = async ({ lat, lng }: Place) =>
+  request<{ recommended_zone_id: string | null; items: ZoneEstimate[] }>('GET', `/customer/pickup-zones/estimates?${query({ event_venue_id: venue(), lat, lng })}`);
+
+export const getRouteEstimate = (route: RideRoute) => request<RouteEstimate>('GET', `/customer/route-estimates?${query(ends(route))}`);
+
+export const getPoolEstimate = (route: RideRoute, passengerCount: number, taxiType?: RideConditions['taxiType']) =>
+  request<PoolEstimate>('GET', `/customer/pool-estimates?${query({ ...ends(route), passenger_count: passengerCount, ...(taxiType && { taxi_type: taxiType }) })}`);
+
+export const listCards = async () => (await request<{ items: Card[] }>('GET', '/customer/payment-methods')).items;
+
+export const createCall = (body: ReturnType<typeof callBody>, idempotencyKey: string) =>
+  request<{ call_id: string; state_version: number }>('POST', '/customer/calls', { body, idempotencyKey });

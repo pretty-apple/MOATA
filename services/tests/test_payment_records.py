@@ -15,7 +15,9 @@ from test_payments import (  # noqa: F401
     pay,
     receipt,
     refund,
+    party_fares,
     ride,
+    save_quote,
     together,
     work,
 )
@@ -97,6 +99,80 @@ def test_reserved_ride_adds_the_booking_fee(api, work):  # noqa: F811
         " orders using (order_id) where ride_id = %s",
         trip.people["가"].ride,
     ) == [(10000, 10000, 2000, 10000, 11000, 11000, 9000)]
+
+
+def quoted_trip(api, **kw):
+    trip = make_trip(
+        api.conn, [{"가": 1, "나": 1}, {"다": 2}], (10600, 4000), **kw
+    )
+    calls = list(dict.fromkeys(p.call for p in trip.people.values()))
+    parties = [
+        {"call_id": call, "solo_estimate_krw": solo}
+        for call, solo in zip(calls, (10600, 14100))
+    ]
+    quote = {"quote_id": uuid.uuid4().hex, "pool_fee_krw": 3030, "parties": parties}
+    save_quote(api, trip, quote)
+    return trip
+
+
+def fee_records(api, trip):
+    names = {p.ride: n for n, p in trip.people.items()}
+    return {
+        names[ride]: won
+        for ride, *won in api.sql(
+            "select ride_id, amount, effective_amount, booking_fee,"
+            " (basis->>'before_cap')::int, (select sum(base_amount +"
+            " remainder_won)::int from segment_shares where share_id = s.share_id)"
+            " from order_shares s join orders using (order_id) join trip_parties"
+            " using (trip_party_id) where trip_id = %s",
+            trip.id,
+        )
+    }
+
+
+def order_totals(api, trip):
+    return api.sql(
+        "select base_fare, final_fare from orders join trip_parties p using"
+        " (trip_party_id) join calls using (call_id) where p.trip_id = %s order by"
+        " requested_at",
+        trip.id,
+    )
+
+
+def test_pool_fee_of_the_quote_is_charged(api, work):  # noqa: F811
+    trip = quoted_trip(api)
+    fares = party_fares(api, trip)
+    work()
+    assert fee_records(api, trip) == {
+        "가": [4185, 4185, 651, 4185, 3534],
+        "나": [4183, 4183, 650, 4183, 3533],
+        "다": [9262, 9262, 1729, 9262, 7533],
+    }
+    assert order_totals(api, trip) == [(8368, 8368), (9262, 9262)]
+    assert list(fares.values()) == [8368, 9262] and sum(fares.values()) == 17630
+
+
+def test_pool_fee_stays_within_the_cap(api, work):  # noqa: F811
+    trip = quoted_trip(api, caps=(8000, 9000))
+    fares = party_fares(api, trip)
+    work()
+    assert order_totals(api, trip) == [(8368, 8000), (9262, 9000)]
+    assert list(fares.values()) == [8000, 9000]
+    assert fee_records(api, trip)["다"] == [9000, 9000, 1729, 9262, 7533]
+
+
+def test_no_pool_fee_when_one_party_rode_alone(api, work):  # noqa: F811
+    trip = quoted_trip(api, absent=("다",))
+    api.sql(
+        "update trip_segments set meter_fare = 0 where trip_id = %s and rider_count ="
+        " 0",
+        trip.id,
+    )
+    work()
+    assert fee_records(api, trip) == {
+        "가": [5300, 5300, 0, 5300, 5300],
+        "나": [5300, 5300, 0, 5300, 5300],
+    }
 
 
 @pytest.mark.parametrize(

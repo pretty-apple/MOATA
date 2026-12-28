@@ -55,7 +55,7 @@ class FakeDispatch:
         if self.is_broken:
             raise RuntimeError("release")
 
-    async def request_driver(self, conn, proposal_id, version):
+    async def request_driver(self, conn, proposal_id, version, *, supply):
         await conn.execute("insert into test_driver_rounds (proposal_id, version, round) values (%s, %s, 1)", (proposal_id, version))
         if self.before_commit:
             await self.before_commit()
@@ -922,9 +922,9 @@ def test_one_failed_hand_over_does_not_block_the_rest(api, pair, dispatch, monke
             if proposal_id in (None, x.id) and (job := await peek(conn, seen, x.id)):
                 return job
 
-    async def request_driver(conn, proposal_id, version):
+    async def request_driver(conn, proposal_id, version, *, supply):
         tried.append(proposal_id)
-        await request(conn, proposal_id, version)
+        await request(conn, proposal_id, version, supply=supply)
         if proposal_id in broken:
             raise RuntimeError("request_driver")
     monkeypatch.setattr(repository, "peek_handoff", peek_mine)

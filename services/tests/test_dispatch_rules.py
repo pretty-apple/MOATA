@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 import pytest
 from dispatch_world import J17
 
-from dispatch import rules
+from dispatch import rules, service
+from dispatch.repository import area_of
 
 
 def at(clock):
@@ -98,6 +99,25 @@ def test_match_size_equals_trying_every_assignment():
         assert rules.match_size(edges) == best, edges
 
 
+def test_spare_car_never_hurts_another_group_whatever_the_unknown_turns_out():
+    rng, seen = random.Random(11), set()
+    for _ in range(400):
+        edges, unknown = {}, {}
+        for g in "ABC":
+            kinds = {s: rng.choice(["", "", "OK", "모름"]) for s in ("S1", "S2", "S3")}
+            edges[g], unknown[g] = ({s for s, k in kinds.items() if k == kind} for kind in ("OK", "모름"))
+        hidden = [(g, s) for g in unknown for s in unknown[g]]
+        is_safe = True
+        for turned in itertools.product([True, False], repeat=len(hidden)):
+            found = {g: edges[g] | {s for (h, s), ok in zip(hidden, turned) if ok and h == g} for g in edges}
+            is_safe = is_safe and rules.match_size({g: cars - {"S1"} for g, cars in found.items()}) == rules.match_size(found)
+        can = rules.can_spare(edges, unknown, "S1")
+        assert is_safe or not can, (edges, unknown)
+        assert can == is_safe or hidden, (edges, unknown)  # 모르는 차가 없으면 정확히 같다
+        seen.add((can, bool(hidden)))
+    assert len(seen) == 4
+
+
 def car(vehicle, phase="WAITING", zone="B", arrived="13:00:00", **changes):
     return {"shift_id": f"S-{vehicle}", "driver_id": f"D-{vehicle}", "vehicle_id": vehicle, "approval_status": "APPROVED", "driver_status": "ACTIVE",
             "is_pool_dispatch_enabled": True, "duty_status": "ONLINE", "vehicle_status": "ACTIVE", "taxi_type": "MEDIUM", "capacity": 3,
@@ -168,6 +188,37 @@ def test_own_request_is_not_a_conflict():
 
 def test_party_only_ignores_pool_setting():
     assert rank([car("V1", is_pool_dispatch_enabled=False)], need=NEED | {"is_pool": False}) == (["V1"], {})
+
+
+OTHER = NEED | {"proposal_id": "PR-6", "zone_id": "C"}
+NO_POOL = {"is_pool_dispatch_enabled": False}  # 다른 조(동승)는 태울 수 없는 차
+
+
+@pytest.mark.parametrize("cars, etas, picked", [
+    ([car("V1"), car("V2", arrived="13:01:00", **NO_POOL)], {}, ("V2", None)),
+    ([car("V1")], {}, (None, "ETA_UNKNOWN")),
+    ([car("V1")], {"V1": eta("13:09:00")}, (None, "DRIVER_RESERVED")),
+    ([car("V1")], {"V1": eta("13:09:00", status="NO_ROUTE")}, ("V1", None)),
+    ([car("V1"), car("V3", zone="C")], {}, ("V1", None)),
+    ([car("V1"), car("V3", "NEARBY", None)], {"V1": eta("13:09:00", status="NO_ROUTE")}, ("V1", None))],
+    ids=["막지 않는 차", "모름", "유일한 차", "못 가는 차", "다른 조는 이미 충분", "무관한 모름"])
+def test_car_that_another_group_may_need_is_not_taken(cars, etas, picked):
+    """혼자 타는 PR-5가 B에서 차를 고른다. C에서 타는 PR-6도 차가 필요하다."""
+    p = {"proposal_id": "PR-5", "zone_id": "B", "pickup_at": PICKUP, "reservation": {"seat_count": 3}, "rep_by": None, "attempts": []}
+    supply = {"route_cost_version": "MAP-2", "etas": {(f"S-{v}", "C"): e for v, e in etas.items()}}
+    driver, error = service._pick_driver(p, [OTHER], cars, supply, at("13:04:26"))
+    assert (driver and driver["vehicle_id"], error) == picked
+
+
+@pytest.mark.parametrize("address, area", [
+    ("서울 강남구 역삼동 123-4 모아아파트 101동", "강남구 역삼동"), ("서울특별시 강남구 역삼동", "강남구 역삼동"), ("경기 성남시 분당구 정자동 178-1", "분당구 정자동"),
+    ("서울 성동구 성수동2가 300-1", "성동구 성수동2가"), ("서울 종로구 종로1가 24", "종로구 종로1가"), ("경기도 양평군 양서면 양수리 1", "양서면 양수리"), ("세종특별자치시 조치원읍 신흥리 산 1", "조치원읍"),
+    ("서울 강남구 테헤란로 152 101동", "강남구"), ("서울 강남구 강남대로 지하396", "강남구"), ("서울 송파구 올림픽로 300 가동", "송파구"),
+    ("서울 송파구 가동", "송파구"), ("서울 송파구 모아아파트 나동", "송파구"), ("서울 송파구 모아빌라동 3", "송파구"),
+    ("서울 강남구 모아아파트101동", "강남구"), ("서울 강남구 모아아파트가동", "강남구"), ("서울 강남구 모아오피스텔나동 3", "강남구"), ("서울 강남구 모아빌라1동 502", "강남구"), ("서울 강남구 래미안101동 1203", "강남구"), ("서울 강남구 역삼1동 737", "강남구"), ("송파구 1", "송파구"),
+    ("서울", None), ("모아아파트 101동", None), ("북측출입구 앞", None), ("", None), (None, None)])
+def test_area_stops_before_the_detailed_address(address, area):
+    assert area_of(address) == area
 
 
 @pytest.mark.parametrize("now, error", [("13:11:00", None), ("13:11:01", "PICKUP_UNREACHABLE")])

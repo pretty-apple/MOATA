@@ -11,6 +11,18 @@ def test_api_metrics_endpoint():
     assert 'nmm_http_requests_total{path="/api/requests",status="422"}' in res.text
 
 
+def test_crashed_request_is_counted_as_500(monkeypatch):
+    import api
+
+    async def down():
+        raise ConnectionError
+    monkeypatch.setattr(api.r, "ping", down)
+    labels = {"path": "/api/health", "status": "500"}
+    before = REGISTRY.get_sample_value("nmm_http_requests_total", labels) or 0
+    assert TestClient(api.app, raise_server_exceptions=False).get("/api/health").status_code == 500
+    assert REGISTRY.get_sample_value("nmm_http_requests_total", labels) == before + 1
+
+
 def test_realtime_metrics_endpoint():
     import realtime
     res = TestClient(realtime.app).get("/metrics", follow_redirects=False)

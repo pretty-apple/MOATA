@@ -18,7 +18,8 @@ export function Signup({ kakao }: { kakao?: Kakao }) {
   const [confirm, setConfirm] = useState('');
   const [agreed, setAgreed] = useState({ SERVICE: false, PRIVACY: false });
   const phone = usePhoneCheck(api, 'SIGNUP');
-  const weak = passwordHint(password, digits(phone.phone));
+  const number = digits(phone.phone);
+  const weak = passwordHint(password, number.length === 11 ? number : '');
   const keyFor = useIdempotencyKey();
   const { busy, error, run } = useTask();
 

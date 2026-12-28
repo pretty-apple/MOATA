@@ -11,7 +11,8 @@ export default function MyInfo() {
   const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
   const [logins, setLogins] = useState<Login[]>([]);
-  const [name, setName] = useState('');
+  const [typed, setTyped] = useState<string | null>(null);
+  const name = typed ?? me?.name ?? '';
   const loading = useTask();
   const saving = useTask();
   const leaving = useTask();
@@ -23,12 +24,15 @@ export default function MyInfo() {
         api.request<{ items: Login[] }>('GET', '/customer/accounts/me/login-history'),
       ]);
       setMe(mine);
-      setName(mine.name);
       setLogins(history.items);
     });
   useFocusEffect(useCallback(() => void load(), []));
 
-  const rename = () => saving.run(async () => setMe(await api.request<Me>('PATCH', '/customer/accounts/me', { body: { name: name.trim() } })));
+  const rename = () =>
+    saving.run(async () => {
+      setMe(await api.request<Me>('PATCH', '/customer/accounts/me', { body: { name: name.trim() } }));
+      setTyped(null);
+    });
   const logOut = () =>
     leaving.run(async () => {
       await api.request('DELETE', '/customer/auth/sessions/current');
@@ -54,7 +58,7 @@ export default function MyInfo() {
       {me ? (
         <>
           <Field
-            label="이름" value={name} onChangeText={setName} maxLength={50}
+            label="이름" value={name} onChangeText={setTyped} maxLength={50}
             right={<Button small kind="soft" title="저장" busy={saving.busy} disabled={!name.trim() || name.trim() === me.name} onPress={rename} />}
           />
           <Failure>{saving.error}</Failure>

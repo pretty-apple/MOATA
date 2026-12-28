@@ -61,7 +61,7 @@ export function ApplicationDetail({ id }: { id: string }) {
       {error ? <Failed message={error} retry={retry} /> : !data ? <p aria-busy="true">불러오고 있어요</p> : (
         <>
           <section className="card narrow">
-            <h2>{data.driver_name} · {label(data.status)}</h2>
+            <h2>{data.driver_name} · <span role="status">{label(data.status)}</span></h2>
             <Facts items={{
               종류: label(data.type),
               '기사 ID': data.driver_id,

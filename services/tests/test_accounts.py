@@ -310,6 +310,17 @@ def test_refresh_after_lost_answer_then_reuse(api, join):
     api("GET", "/customer/auth/me", again["access_token"], 401, "UNAUTHORIZED")
 
 
+def test_repeated_refresh_keeps_every_answer_usable(api, join, join_driver):
+    for app, me in (("customer", join()), ("driver", join_driver())):
+        def refresh(token):
+            return api("POST", f"/{app}/auth/tokens", json={"refresh_token": token})["refresh_token"]
+        with ThreadPoolExecutor(3) as pool:
+            answers = list(pool.map(lambda _: refresh(me["refresh_token"]), range(3)))
+        api.sql("update sessions set rotated_at = now() - interval '2 minutes' where %s in (member_id, driver_id)", me.get("member_id") or me["driver_id"])
+        for token in answers:
+            refresh(token)
+
+
 def test_logout(api, join):
     me = join()
     other = login(api, me)

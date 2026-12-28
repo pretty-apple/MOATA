@@ -353,6 +353,33 @@ def test_party_fares_is_empty_when_records_disagree(api):
     api.sql("update trips set status = 'CANCELED' where trip_id = %s", trip.id)
 
 
+def save_quote(api, trip, body):
+    tag = body["quote_id"]
+    api.sql(
+        "insert into dispatch_jobs (job_id, request_body) values (%s, '{}')", tag
+    )
+    api.sql(
+        "insert into dispatch_quotes (quote_request_id, job_id, candidate_id,"
+        " basis, requested_at, quote_id, quote_body, received_at) values (%s, %s,"
+        " 'S1', '{}', now(), %s, %s, now())",
+        tag,
+        tag,
+        tag,
+        Jsonb(body),
+    )
+    # 견적과 이어지는지만 보므로 승차 구역은 만들지 않는다
+    with api.conn.transaction():
+        api.conn.execute("set local session_replication_role = replica")
+        api.conn.execute(
+            "insert into dispatch_context (proposal_id, job_id, candidate_id,"
+            " zone_id, held_at, secure_by, quote_id, quote_until, snapshot) select"
+            " final_proposal_id, %s, 'S1', 'none', now(), now() + interval '1"
+            " minute', %s, now() + interval '1 minute', '{}' from trips where"
+            " trip_id = %s",
+            (tag, tag, trip.id),
+        )
+
+
 def early_trip(api, estimate=6000, reason=None, **kw):
     """민지가 원래 하차 지점보다 먼저 내렸고 차는 그곳에 들르지 않았다.
 
@@ -399,29 +426,7 @@ def early_trip(api, estimate=6000, reason=None, **kw):
                 for n, p in trip.people.items()
             ],
         }
-        api.sql(
-            "insert into dispatch_jobs (job_id, request_body) values (%s, '{}')", tag
-        )
-        api.sql(
-            "insert into dispatch_quotes (quote_request_id, job_id, candidate_id,"
-            " basis, requested_at, quote_id, quote_body, received_at) values (%s, %s,"
-            " 'S1', '{}', now(), %s, %s, now())",
-            tag,
-            tag,
-            tag,
-            Jsonb(body),
-        )
-        # 견적과 이어지는지만 보므로 승차 구역은 만들지 않는다
-        with api.conn.transaction():
-            api.conn.execute("set local session_replication_role = replica")
-            api.conn.execute(
-                "insert into dispatch_context (proposal_id, job_id, candidate_id,"
-                " zone_id, held_at, secure_by, quote_id, quote_until, snapshot) select"
-                " final_proposal_id, %s, 'S1', 'none', now(), now() + interval '1"
-                " minute', %s, now() + interval '1 minute', '{}' from trips where"
-                " trip_id = %s",
-                (tag, tag, trip.id),
-            )
+        save_quote(api, trip, body)
     return trip
 
 
@@ -1525,6 +1530,7 @@ def test_what_drivers_and_operators_see(api, ride, operator):  # noqa: F811
                 "net_paid_krw": 6000,
                 "status": "PAID",
                 "is_billing_held": False,
+                "non_boarding_case_id": None,
             }
         ],
     }

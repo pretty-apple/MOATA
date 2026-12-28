@@ -84,6 +84,11 @@ class RefundIn(BaseModel):
     case_id: text(50) | None = None
 
 
+class HoldDecisionIn(BaseModel):
+    decision: Literal["CHARGE", "VOID"]
+    reason: text(500)
+
+
 class ReceiptQuery(BaseModel):
     format: Literal["JSON", "TXT"] = "JSON"
 

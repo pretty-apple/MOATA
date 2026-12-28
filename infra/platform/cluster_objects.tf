@@ -27,6 +27,7 @@ resource "kubectl_manifest" "config" {
       DOCUMENTS_BUCKET = local.env.documents_bucket
       OSRM_HOST        = var.osrm_host
       VOICE_MODEL_ID   = local.voice_profile
+      SHARE_PAGE_URL   = "${local.env.api_url}/admin/share.html"
     }
   })
   depends_on = [kubectl_manifest.namespace]

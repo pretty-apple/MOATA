@@ -32,6 +32,7 @@ override_data {
       db_host          = "nmm-db.abc.ap-northeast-2.rds.amazonaws.com"
       redis_url        = "rediss://nmm-redis.abc.cache.amazonaws.com:6379/0"
       documents_bucket = "nmm-documents-test"
+      api_url          = "https://api.example.com"
     }
   }
 }
@@ -150,6 +151,10 @@ run "objects" {
       yamldecode(kubectl_manifest.config.yaml_body).data.DB_NAME == "nmm" && yamldecode(kubectl_manifest.config.yaml_body).metadata.name == "nmm-config"
     )
     error_message = "ConfigMap nmm-config: env 출력의 DB·Redis 주소"
+  }
+  assert {
+    condition     = yamldecode(kubectl_manifest.config.yaml_body).data.SHARE_PAGE_URL == "https://api.example.com/admin/share.html"
+    error_message = "보호자 공유 페이지는 api 주소의 /admin/share.html"
   }
   assert {
     condition = (
@@ -277,6 +282,19 @@ run "observability" {
       yamldecode(helm_release.monitoring.values[0])["kube-state-metrics"].metricLabelsAllowlist == ["nodes=[nmm/pool]"]
     )
     error_message = "부하 발생기 노드가 2시간 넘게 남으면 알림 (앱 노드는 평소에도 있으므로 제외)"
+  }
+  assert {
+    condition = anytrue([for r in yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules :
+      r.alert == "NmmMapDownload" && r.for == "5m" &&
+      r.expr == "kube_pod_init_container_status_ready{namespace=\"nmm\",container=\"map\"} == 0"
+    ])
+    error_message = "api 파드가 지도 파일을 5분 넘게 받지 못하면 알림"
+  }
+  assert {
+    condition = yamldecode(helm_release.monitoring.values[0]).alertmanager.config.route.routes[0].matchers == [
+      "alertname =~ \"${join("|", [for r in yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules : r.alert])}\""
+    ]
+    error_message = "nmm 규칙만 모두 메일로 간다"
   }
   assert {
     condition     = strcontains(join("", helm_release.monitoring.values), "CriticalAddonsOnly")

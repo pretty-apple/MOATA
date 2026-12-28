@@ -290,7 +290,11 @@ def test_longest_answer_is_accepted(api, ride, ai):  # noqa: F811
     ("제 연락처는 공일공 일 이 삼 사 오 육 칠 팔", True), ("010 구역 이쪽 일층 사거리 오른쪽 이층이에요", False),
     ("010번 출구 앞이에요. 이쪽 사거리에서 오른쪽으로 오시면 돼요", False), ("영일공원 사거리에서 오른쪽으로 오시면 2번 출구가 보여요", False),
     ("영일공원 1번 출구와 2번 출구 사이에 오세요", False),
-    ("공원 이쪽 사거리에서 오른쪽 이층 일번 출구 사이 오 분이요", False)])
+    ("공원 이쪽 사거리에서 오른쪽 이층 일번 출구 사이 오 분이요", False),
+    ("제 번호는 일이삼사 오육칠팔이요", True), ("뒷자리 일 이 삼 사 오 육 칠 팔이에요", True), ("이육이사 하나둘셋넷이요", True),
+    ("일이삼사-오육칠팔이요", True), ("일 이 삼 사 오육칠팔이요", True), ("일이삼사 오 육 칠 팔이요", True), ("일이 삼사-오육 칠팔이요", True), ("1234 오육칠팔이요", True), ("주소는 1234-567이에요", False), ("1234 567이요", False),
+    ("3417, 3318번 버스 정류장 앞이요", False), ("10 20 30 40번 기둥 가운데 30번이요", False), ("2026.12.27 행사장 앞이요", False),
+    ("차 번호 4829 사이드미러 접힌 차요", False)])
 def test_spoken_phone_number(text, found):
     from boarding.privacy import has_contact
     assert has_contact(text) is found
@@ -750,6 +754,100 @@ def test_badly_heard_answer_is_dropped(transcribe, words, heard):
     from boarding import voice
     transcribe(*words)
     assert asyncio.run(voice._hear(voice.cut(SOUND, 16000), 16000)) == heard
+
+
+class Transcribe:
+    def __init__(self, events=(), stays=True):
+        self.events, self.stays, self.got, self.done = events, stays, [], asyncio.Event()
+        self.input_stream = self
+
+    async def start_stream_transcription(self, **_):
+        return self
+
+    async def send(self, event):
+        self.got.append(event.value.audio_chunk)
+
+    async def close(self):
+        self.done.set()
+
+    async def await_output(self):
+        return None, self.read()
+
+    async def read(self):
+        for event in self.events:
+            if isinstance(event, Exception):
+                raise event
+            yield event
+        if self.stays:
+            await self.done.wait()
+
+
+@pytest.fixture
+def stream(monkeypatch):
+    import aws_sdk_transcribe_streaming as sdk
+    from contextlib import nullcontext
+
+    from boarding import voice
+    keys = SimpleNamespace(get_frozen_credentials=lambda: SimpleNamespace(access_key="a", secret_key="b", token=None))
+    monkeypatch.setattr(voice, "FAKE", False)
+    monkeypatch.setattr(voice, "_session", lambda: SimpleNamespace(get_credentials=lambda: keys))
+    monkeypatch.setattr(voice, "_transport", nullcontext)
+
+    def use(**how):
+        made = Transcribe(**how)
+        monkeypatch.setattr(sdk, "AsyncTranscribeStreamingClient", lambda **_: made)
+        return made
+    return use
+
+
+def heard_event(words, is_partial=False):
+    from aws_sdk_transcribe_streaming import models as m
+    return m.TranscriptResultStreamTranscriptEvent(value=m.TranscriptEvent(transcript=m.Transcript(results=[
+        m.Result(is_partial=is_partial, alternatives=[m.Alternative(transcript=words)])])))
+
+
+async def sound(*pieces, pause=0.0, end=None):
+    for piece in pieces:
+        await asyncio.sleep(pause)
+        yield piece
+    if end:
+        raise end
+
+
+def test_whole_answer_is_heard(stream):
+    from boarding import voice
+    made = stream(events=[heard_event("은행"), heard_event("앞이요")])
+    assert asyncio.run(voice.hear(sound(b"\x01\x00", b"\x02\x00"), 16000)) == "은행 앞이요"
+    assert made.got == [b"\x01\x00", b"\x02\x00"]
+
+
+def test_answer_cut_by_transcribe_is_not_used(stream):
+    from boarding import voice
+    stream(events=[heard_event("기다리기")], stays=False)
+
+    async def run():
+        async with asyncio.timeout(2):
+            await voice.hear(sound(*[b"\x01\x00"] * 100, pause=0.1), 16000)
+    with pytest.raises(voice.Unavailable):
+        asyncio.run(run())
+
+
+def test_log_tells_why_hearing_failed_without_the_words(stream, caplog):
+    from starlette.websockets import WebSocketDisconnect
+
+    from boarding import voice
+    broken = OSError("은행 앞")
+    broken.__cause__ = ValueError("은행 앞")
+
+    def why(events, end):
+        caplog.clear()
+        stream(events=events)
+        with pytest.raises(voice.Unavailable):
+            asyncio.run(voice.hear(sound(b"\x01\x00", end=end), 16000))
+        assert "은행" not in caplog.text
+        return caplog.messages
+    assert why([heard_event("은행 앞")], WebSocketDisconnect(1001)) == ["AI 음성 처리 실패: ExceptionGroup(WebSocketDisconnect)"]
+    assert why([broken], None) == ["AI 음성 처리 실패: ExceptionGroup(OSError(ValueError))"]
 
 
 LOUD, QUIET = b"\xff\x7f" * 1600, bytes(3200)

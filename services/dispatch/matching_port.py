@@ -1,6 +1,6 @@
 """매칭(A)과 배차(B)를 잇는 곳. 매칭이 부르는 함수(DispatchPort)와, B가 고른 후보를 매칭의 제안으로 만드는 propose가 있다.
 
-기사가 수락해 운행을 만드는 일은 아직 없다(#91). 그때까지 API와 워커에서 connect_dispatch로 연결하지 않는다.
+취소(#92)와 이를 부르는 API·워커가 아직 없다. 그때까지 connect_dispatch로 연결하지 않는다.
 """
 import asyncio
 import time

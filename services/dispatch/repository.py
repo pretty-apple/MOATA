@@ -394,6 +394,10 @@ async def lock_drivers(conn: AsyncConnection, shift_ids: list[str], is_all: bool
         await conn.execute(f"select 1 from {table} where {key} in (select {key} from shifts where shift_id = any(%s)) order by {key} for update", (shift_ids,))
 
 
+async def load_driver(conn: AsyncConnection, shift_id: str) -> dict:
+    return await row(conn, f"{DRIVERS} where s.shift_id = %s", shift_id)
+
+
 async def load_needs(conn: AsyncConnection, now: datetime, except_id: str | None = None, late: Collection[str] = ()) -> list[dict]:
     """차가 필요하지만 아직 요청을 열지 않은 다른 조. 요청 중인 차는 load_drivers의 asked_by로 이미 빠진다. late는 요청이 끝난 것으로 볼 제안이다."""
     return await rows(

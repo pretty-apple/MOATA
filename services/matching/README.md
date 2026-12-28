@@ -111,7 +111,7 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 
 ## B(배차)와 나누는 일
 
-구현은 `dispatch/matching_port.py`의 `DispatchPort`다. 기사의 수락으로 운행을 만드는 일은 **아직 없다**(#91). 그래서 앱과 일꾼에서 `connect_dispatch(DispatchPort())`를 부르지 않는다.
+구현은 `dispatch/matching_port.py`의 `DispatchPort`다. 기사가 수락하면 `dispatch.service.reply_driver`가 운행까지 만든다. 취소(#92)와 이 함수들을 부르는 API·일꾼은 **아직 없다**. 그래서 앱과 일꾼에서 `connect_dispatch(DispatchPort())`를 부르지 않는다.
 연결하지 않으면 제안을 만들거나 응답하거나 닫을 때 503 `DISPATCH_UNAVAILABLE`이 난다. 네 함수는 받은 연결로만 저장하고 커밋하지 않는다.
 
 | 함수 | 매칭이 부르는 때 (같은 트랜잭션) |

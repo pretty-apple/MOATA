@@ -239,6 +239,8 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 
 **`release_benefits(conn, participant_id)`**: 호출이 취소되거나 매칭 없이 끝날 때 부른다. 여러 번 불러도 한 번만 돌려준다. 매칭 없이 끝나는 곳은 `dispatch/repository.py`의 `end_call`(`UNMATCHED`)이고, **아직 연결하지 않았다.** 운행이 끝난 뒤 타지 않은 사람의 혜택은 정산이 돌려준다.
 
+**`POST /customer/calls/{call_id}/benefits`**: 승객이 호출한 뒤 혜택을 바꾼다. 일행마다 자기 혜택만 바꾸고, 쿠폰 `null`·포인트 0이면 예약을 푼다. 끝난 호출은 정산이 예약을 분담금으로 옮기므로 409 `BENEFIT_LOCKED`, 취소되거나 매칭 없이 끝난 호출은 422 `BENEFIT_NOT_APPLICABLE`이다.
+
 ## 운행 종료와 맞물리는 곳 (C 담당에게)
 
 정산 워커가 2초마다 DB에서 끝난 운행을 찾는다. 이벤트를 받지 않으므로 `trip.ended`가 유실돼도 정산은 된다. 아래를 운행 종료와 같은 트랜잭션에서 저장한다.

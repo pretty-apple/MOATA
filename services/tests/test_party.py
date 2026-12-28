@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 
@@ -116,6 +116,43 @@ def test_same_key_at_the_same_time_is_applied_once():
         first, second = pool.map(lambda _: service.respond("guest", invitation_id, "ACCEPTED", "k", accept()), range(2))
     assert first == second
     assert service.snapshot("g1").version == 2
+
+
+@pytest.mark.parametrize("operation", ["invite", "respond"])
+@pytest.mark.parametrize("same_input", [True, False])
+def test_late_verification_failure_rechecks_same_key(operation, same_input):
+    verifying, saved = Event(), Event()
+
+    def check(*_):
+        if verifying.is_set():
+            return True
+        verifying.set()
+        assert saved.wait(timeout=10)
+        return False
+
+    checks = Passing()
+    checks.may_invite = checks.is_payment_ready = check
+    service = make(group(invitations=(INVITED,) if operation == "respond" else ()), checks=checks)
+
+    def request(changed=False):
+        if operation == "invite":
+            return service.invite("rep", "g1", "y" if changed else "x", "k")
+        return service.respond("x", "i1", "ACCEPTED", "k", accept(method_id="pay-2" if changed else "pay-1"))
+
+    with ThreadPoolExecutor(1) as pool:
+        slow = pool.submit(request, not same_input)
+        assert verifying.wait(timeout=10)
+        first = request()
+        saved.set()  # 성공 결과를 저장한 뒤에만 느린 검증이 실패한다
+        if same_input:
+            assert slow.result(timeout=10) == first
+        else:
+            with refused("IDEMPOTENCY_KEY_REUSED"):
+                slow.result(timeout=10)
+    assert request() == first
+    party = service.snapshot("g1")
+    assert len(party.invitations) == 1
+    assert (party.version, len(party.members)) == ((1, 1) if operation == "invite" else (2, 2))
 
 
 def test_pending_invitations_do_not_take_seats():

@@ -370,7 +370,14 @@ class PartyService:
                     return done
                 seen = self._parties[group_id]
                 work(seen)
-            verify(seen)
+            try:
+                verify(seen)
+            except ApiError:
+                # 잠금 밖에서 검증하는 동안 같은 요청이 이미 성공했을 수 있다.
+                with self._locks[group_id]:
+                    if done := self._replay(attempt):
+                        return done
+                raise
         with self._locks[group_id]:
             if done := self._replay(attempt):
                 return done

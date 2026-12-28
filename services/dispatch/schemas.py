@@ -11,3 +11,9 @@ class CancelIn(BaseModel):
     confirmed_fee_krw: Annotated[StrictInt, Field(ge=0)]
     state_version: StrictInt | None = None
     trip_id: text(50) | None = None
+
+
+class TripCancelIn(BaseModel):
+    state_version: StrictInt
+    reason: Literal["CANNOT_ARRIVE_ON_TIME", "ETC", "VEHICLE_BREAKDOWN"]
+    detail: text(500, 0) | None = None

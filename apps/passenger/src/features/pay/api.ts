@@ -23,7 +23,11 @@ export type Card = {
 };
 export type Trip = {
     call_id: string;
-    started_at: string;
+    trip_id: string | null; // 배차되기 전에 취소한 호출에는 없다
+    trip_no: string | null;
+    call_status: 'COMPLETED' | 'CANCELED' | 'UNMATCHED' | 'NO_SHOW';
+    started_at: string | null;
+    origin_name: string | null;
     destination_name: string | null;
     my_paid_amount_krw: number;
     share_status: 'UNPAID' | 'PAID' | 'VOIDED' | null;
@@ -43,8 +47,77 @@ export type Payment = {
     fail_reason: string | null;
 };
 
+export type Attempt = Payment & {
+    payment_id: string;
+    method_label: string | null;
+    approved_at: string | null;
+    refunded_krw: number;
+};
+export type TripReceipt = {
+    share_id: string;
+    order_id: string;
+    status: 'UNPAID' | 'PAID' | 'VOIDED';
+    payable_krw: number;
+    is_billing_held: boolean;
+    party_base_krw: number;
+    party_cap_krw: number | null;
+    party_final_krw: number;
+    total_fare_krw: number;
+    plate_number: string;
+    started_at: string | null;
+    ended_at: string | null;
+    segments: {
+        sequence: number;
+        from_name: string;
+        to_name: string;
+        fare_krw: number;
+        rider_count: number;
+        my_krw: number | null; // 내가 타지 않은 구간은 null
+    }[];
+    payments: Attempt[];
+};
+export type Breakdown = {
+    mode: Share['mode'];
+    subtotal_krw: number;
+    booking_fee_krw: number;
+    cap_adjustment_krw: number;
+    coupon_discount_krw: number;
+    point_discount_krw: number;
+    payable_amount_krw: number;
+};
+export type PaymentReceipt = {
+    trip_no: string;
+    origin_name: string;
+    destination_name: string | null;
+    boarded_at: string | null;
+    alighted_at: string | null;
+    plate_number: string;
+    driver_name: string;
+};
+export type PartyShare = {
+    participant_id: string;
+    display_name: string;
+    payment_state: 'PAID' | 'CHECKING' | 'RETRY_REQUIRED' | 'UNPAID';
+};
+export type Adjustment = {
+    kind: string;
+    amount_krw: number;
+    status: string;
+    occurred_at: string;
+};
+export type TripFilter = 'ALL' | 'COMPLETED' | 'CANCELED';
+export type TripPage = {
+    items: Trip[];
+    page: number;
+    size: number;
+    total_count: number;
+};
+
 type CardCreateRequest = { billing_auth_key: string };
-type PaymentCreateRequest = { method_id: string; confirmed_amount_krw: number };
+type PaymentCreateRequest = {
+    method_id: string | null;
+    confirmed_amount_krw: number;
+};
 
 export async function listCards(): Promise<Card[]> {
     return (
@@ -57,6 +130,56 @@ export async function listFinishedTrips(): Promise<Trip[]> {
         await api.request<{ items: Trip[] }>(
             'GET',
             '/customer/trips?filter=COMPLETED',
+        )
+    ).items;
+}
+
+export function listTrips(filter: TripFilter, page: number): Promise<TripPage> {
+    return api.request<TripPage>(
+        'GET',
+        `/customer/trips?filter=${filter}&page=${page}`,
+    );
+}
+
+/** 내 분담금, 구간, 결제 시도. 정산되기 전에는 404다. */
+export function getTripReceipt(tripId: string): Promise<TripReceipt> {
+    return api.request<TripReceipt>(
+        'GET',
+        `/customer/trips/${encodeURIComponent(tripId)}/receipt`,
+    );
+}
+
+export function getBreakdown(shareId: string): Promise<Breakdown> {
+    return api.request<Breakdown>(
+        'GET',
+        `/customer/order-shares/${shareId}/breakdown`,
+    );
+}
+
+/** 승인된 결제에만 있다. 기사 이름은 서버가 성만 보여 준다. */
+export function getPaymentReceipt(paymentId: string): Promise<PaymentReceipt> {
+    return api.request<PaymentReceipt>(
+        'GET',
+        `/customer/payments/${paymentId}/receipt`,
+    );
+}
+
+export async function listPartyShares(orderId: string): Promise<PartyShare[]> {
+    return (
+        await api.request<{ items: PartyShare[] }>(
+            'GET',
+            `/customer/orders/${orderId}/shares`,
+        )
+    ).items;
+}
+
+export async function listAdjustments(
+    paymentId: string,
+): Promise<Adjustment[]> {
+    return (
+        await api.request<{ items: Adjustment[] }>(
+            'GET',
+            `/customer/payments/${paymentId}/adjustments`,
         )
     ).items;
 }

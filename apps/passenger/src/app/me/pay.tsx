@@ -1,5 +1,4 @@
 import {
-    ApiError,
     Button,
     Check,
     color,
@@ -10,15 +9,13 @@ import {
     Screen,
     useTask,
 } from '@moata/shared';
-import { randomUUID } from 'expo-crypto';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import {
     type Card,
     createCard,
-    createPayment,
     deleteCard,
     type Fare,
     getMyShare,
@@ -29,9 +26,9 @@ import {
     type Share,
 } from '../../features/pay/api';
 import { readContact } from '../../features/pay/contact';
+import { won } from '../../features/pay/fare';
 import { IssueCard } from '../../features/pay/IssueCard';
-
-const won = (amount: number) => `${amount.toLocaleString('ko-KR')}원`;
+import { usePayment } from '../../features/pay/usePayment';
 
 export default function Pay() {
     const router = useRouter();
@@ -46,8 +43,7 @@ export default function Pay() {
     const [failure, setFailure] = useState('');
     const loading = useTask();
     const working = useTask();
-    // 응답을 못 받은 결제. 다시 누르면 같은 키로 보내 두 번 결제되지 않는다
-    const asked = useRef<{ what: string; key: string } | null>(null);
+    const pay = usePayment();
 
     const read = async () => {
         const [mine, trips] = await Promise.all([
@@ -102,30 +98,13 @@ export default function Pay() {
         });
     const handlePay = (share: Share) =>
         act(async () => {
-            const what = `${share.share_id} ${chosen}`;
-            if (asked.current?.what !== what)
-                asked.current = { what, key: randomUUID() };
-            try {
-                const paid = await createPayment(
-                    share.share_id,
-                    {
-                        method_id: chosen,
-                        confirmed_amount_krw: share.payable_amount_krw,
-                    },
-                    asked.current.key,
-                );
-                asked.current = null;
-                if (paid.status === 'APPROVED')
-                    return `${won(paid.amount_krw)}을 결제했어요.`;
-                if (paid.status !== 'FAILED')
-                    return '카드사에 결제 결과를 확인하고 있어요. 다시 결제하지 말고 잠시 후 확인해 주세요.';
-                setFailure(`결제하지 못했어요. ${paid.fail_reason ?? ''}`);
-                return '';
-            } catch (e) {
-                if (e instanceof ApiError && e.status >= 400 && e.status < 500)
-                    asked.current = null;
-                throw e;
-            }
+            const result = await pay(
+                share.share_id,
+                chosen,
+                share.payable_amount_krw,
+            );
+            setFailure(result.failure);
+            return result.message;
         });
 
     const contact = readContact(phone, email);
@@ -274,6 +253,7 @@ export default function Pay() {
                     {fares.map(
                         ({
                             call_id,
+                            trip_id,
                             started_at,
                             destination_name,
                             my_paid_amount_krw,
@@ -284,7 +264,7 @@ export default function Pay() {
                                 <Rows
                                     items={[
                                         [
-                                            `${new Date(started_at).toLocaleDateString('ko-KR')} ${destination_name ?? ''}`,
+                                            `${started_at ? new Date(started_at).toLocaleDateString('ko-KR') : ''} ${destination_name ?? ''}`,
                                             share
                                                 ? `${won(share.payable_amount_krw)}${share.is_billing_held ? ' (청구 보류)' : ''}`
                                                 : share_status === 'PAID'
@@ -293,6 +273,19 @@ export default function Pay() {
                                         ],
                                     ]}
                                 />
+                                {trip_id && share_status ? (
+                                    <Button
+                                        small
+                                        kind="soft"
+                                        title="요금 자세히 보기"
+                                        onPress={() =>
+                                            router.push({
+                                                pathname: '/me/trips/[tripId]',
+                                                params: { tripId: trip_id },
+                                            })
+                                        }
+                                    />
+                                ) : null}
                                 {share?.booking_fee_krw ? (
                                     <Text style={styles.note}>
                                         {`${share.mode === 'EXTERNAL_POOL' ? '동승 호출료' : '예약료'} ${won(share.booking_fee_krw)} 포함`}

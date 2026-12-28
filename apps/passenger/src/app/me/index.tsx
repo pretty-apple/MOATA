@@ -68,6 +68,7 @@ export default function MyInfo() {
               ['미결제 금액', `${me.unpaid_amount_krw.toLocaleString('ko-KR')}원`],
             ]}
           />
+          <Button kind="soft" title="이용 내역" onPress={() => router.push('/me/trips')} />
           <Button kind="soft" title="요금 결제" onPress={() => router.push('/me/pay')} />
           <Button kind="soft" title={me.phone ? '휴대폰 번호 바꾸기' : '휴대폰 번호 등록하기'} onPress={() => router.push('/me/phone')} />
           <Button kind="soft" title="알림" onPress={() => router.push('/me/notifications')} />

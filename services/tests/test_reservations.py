@@ -362,7 +362,7 @@ def test_cancel_while_a_driver_is_asked(api, me):
         secure_by=until,
         quote_id="q",
         quote_until=until,
-        snapshot=Jsonb({}),
+        snapshot=Jsonb({"route_plan": {}, "bay_id": bay}),
     )
     add(
         api,

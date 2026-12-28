@@ -345,6 +345,10 @@ def early(api, x):
     return api.sql("select ride_id, reason from trip_events where trip_id = %s and event_type = 'EARLY_ALIGHTED' order by event_no", x.id)
 
 
+def history(api, x):
+    return api.sql("select event_type, ride_id, reason, actor from trip_events where trip_id = %s and event_type <> 'BOARDED' order by event_no", x.id)
+
+
 def completed_stops(api, x, *ids):
     return [e for e in events(api, *ids) if e[0] == "trip.stop_completed"]
 
@@ -516,3 +520,240 @@ def test_alighting_is_repeated_safely(api):
     assert [r.status_code for r in done] == [200] * 4 and all(r.json()["data"] == done[0].json()["data"] for r in done)
     assert fares(api, x) == [(9000, 2, "CLOSED"), (3000, 1, "CLOSED")]
     assert_versions_match_events(api, x)
+
+
+def complete(api, x, meter, status=200, error=None, token=None, headers=None, **kw):
+    return api("POST", f"/driver/trips/{x.id}/completion", token or x.driver.token, status, error, headers=headers or key(),
+               json={"state_version": version(api, x), "meter_total_krw": meter, **kw})
+
+
+def interrupt(api, x, meter, status=200, error=None, token=None, headers=None, **kw):
+    return api("POST", f"/driver/trips/{x.id}/interruption", token or x.driver.token, status, error, headers=headers or key(),
+               json={"state_version": version(api, x), "reason": "ACCIDENT", "lat": 37.5101, "lng": 127.0634, "meter_total_krw": meter, **kw})
+
+
+def ended(api, x):
+    return api.sql("select entity_kind, state_version, payload from outbox where event_type = 'trip.ended' and entity_key = %s", x.id)
+
+
+def test_completion(api):
+    x = riding(api, [2, 3], [3], [4])
+    a, b = x.calls[0].people
+    c, d = x.people[2:]
+    alight(api, x, [a], 2, 9000)
+    alight(api, x, [b], 3, 13000)
+    before = snapshot(api, x)
+    complete(api, x, 13000, 409, "PASSENGER_STILL_ON_BOARD")
+    assert snapshot(api, x) == before
+    alight(api, x, [c], 3, 13000)
+    alight(api, x, [d], 3, 13000)
+    before = snapshot(api, x)
+    complete(api, x, 13100, 422, "INVALID_METER_TOTAL")
+    complete(api, x, 12900, 422, "INVALID_METER_TOTAL")
+    complete(api, x, 13000, 409, "STATE_VERSION_CONFLICT", state_version=VERSION)
+    complete(api, x, 13000, 403, "NOT_ASSIGNED_DRIVER", token=make_shift(api).token)
+    api("POST", "/driver/trips/trip_x/completion", x.driver.token, 404, "TRIP_NOT_FOUND", headers=key(), json={"state_version": 1, "meter_total_krw": 1})
+    complete(api, x, 13000, 400, "INVALID_REQUEST", headers={"X": "1"})
+    assert snapshot(api, x) == before
+
+    same, seen = key(), version(api, x)
+    data = complete(api, x, 13000, headers=same)
+    status, at = api.sql("select status, ended_at from trips where trip_id = %s", x.id)[0]
+    assert status == "COMPLETED" and api.sql("select duty_status, offline_at from shifts where shift_id = %s", x.driver.shift) == [("ONLINE", None)]
+    assert data == {"trip_id": x.id, "status": "COMPLETED", "duty_status": "ONLINE", "ended_at": utc(at), "total_fare_krw": 13000, "state_version": seen + 1,
+                    "parties": sorted(({"call_id": k.id, "passenger_count": len(k.people), "fare_krw": None} for k in x.calls), key=lambda p: p["call_id"])}
+    assert ended(api, x) == [("TRIP", None, {
+        "trip_id": x.id, "status": "COMPLETED", "ended_at": utc(at), "meter_total_krw": 13000, "interruption_reason": None, "interrupted_participant_ids": [],
+        "segments": [{"sequence": 1, "meter_fare_krw": 9000, "rider_count": 4, "participant_ids": sorted(p.participant for p in x.people)},
+                     {"sequence": 2, "meter_fare_krw": 4000, "rider_count": 3, "participant_ids": sorted(p.participant for p in [b, c, d])}]})]
+    told = [e for e in events(api, *[k.id for k in x.calls], x.driver.shift) if e[0] == "trip.completed"]
+    assert [e[3] for e in told if e[1] == "CALL"] == [{"trip_id": x.id, "status": "COMPLETED", "ended_at": utc(at)}] * 3
+    assert len(told) == 4
+    assert_versions_match_events(api, x)
+    assert history(api, x) == [
+        ("ARRIVED", None, None, "DRIVER"), ("STARTED", None, None, "DRIVER"), ("ALIGHTED", a.ride, None, "DRIVER"), ("ALIGHTED", b.ride, None, "DRIVER"),
+        ("ALIGHTED", c.ride, None, "DRIVER"), ("EARLY_ALIGHTED", d.ride, x.stops[4], "DRIVER"), ("COMPLETED", None, None, "DRIVER")]
+    before = snapshot(api, x)
+    assert complete(api, x, 13000, headers=same, state_version=seen) == data
+    complete(api, x, 13000, 409, "STATE_VERSION_CONFLICT")
+    interrupt(api, x, 13000, 409, "INVALID_TRIP_STATUS")
+    assert snapshot(api, x) == before
+
+
+def test_completion_tells_only_the_last_party(api):
+    x = riding(api, [2], [3])
+    alight(api, x, x.calls[0].people, 2, 9000)
+    alight(api, x, x.calls[1].people, 3, 12000)
+    complete(api, x, 12000)
+    assert [e[0] for e in events(api, x.calls[0].id)][-1] == "trip.stop_completed"
+    assert [e[0] for e in events(api, x.calls[1].id)][-1] == "trip.completed"
+
+
+def test_completion_skips_a_party_that_did_not_ride(api):
+    x = make_trip(api, [2], [3])
+    arrive(api, x)
+    absent(api, x, x.calls[0], x.calls[0].people)
+    board(api, x, x.calls[1])
+    start(api, x)
+    alight(api, x, x.calls[1].people, 3, 12000)
+    assert complete(api, x, 12000)["parties"] == [{"call_id": x.calls[1].id, "passenger_count": 1, "fare_krw": None}]
+    assert api.sql("select status from calls where call_id = %s", x.calls[0].id) == [("NO_SHOW",)]
+
+
+def test_interruption(api):
+    x = riding(api, [2, 3], [4])
+    a, b = x.calls[0].people
+    c = x.people[2]
+    links = [share(api, p) for p in x.people]
+    alight(api, x, [a], 2, 9000)
+    first = api.sql("select p::text from trip_passengers p where ride_id = %s", a.ride)
+    before = snapshot(api, x)
+    interrupt(api, x, 8999, 422, "INVALID_METER_TOTAL")
+    interrupt(api, x, 9500, 409, "STATE_VERSION_CONFLICT", state_version=VERSION)
+    interrupt(api, x, 9500, 400, "INVALID_REQUEST", reason="TIRED")
+    interrupt(api, x, 9500, 400, "INVALID_REQUEST", lat=91)
+    interrupt(api, x, 9500, 403, "NOT_ASSIGNED_DRIVER", token=make_shift(api).token)
+    assert snapshot(api, x) == before
+
+    same, seen = key(), version(api, x)
+    data = interrupt(api, x, 9500, headers=same, detail="타이어가 터졌어요")
+    status, at, reason, detail = api.sql("select status, ended_at, interruption_reason, reason_detail from trips where trip_id = %s", x.id)[0]
+    assert (status, reason, detail) == ("INTERRUPTED", "ACCIDENT", "타이어가 터졌어요")
+    assert data == {"trip_id": x.id, "status": "INTERRUPTED", "duty_status": "OFFLINE", "reason": "ACCIDENT", "interrupted_at": utc(at),
+                    "alighted_participant_ids": sorted([b.participant, c.participant])}
+    assert api.sql("select duty_status, offline_at from shifts where shift_id = %s", x.driver.shift) == [("OFFLINE", at)]
+    stop = api.sql("select stop_id, sequence, kind, status, meter_total, arrived_at, st_y(location::geometry), st_x(location::geometry)"
+                   " from trip_stops where trip_id = %s order by sequence desc limit 1", x.id)[0]
+    assert stop[1:] == (5, "DROPOFF", "INTERRUPTED", 9500, at, 37.5101, 127.0634)
+    assert api.sql("select p::text from trip_passengers p where ride_id = %s", a.ride) == first
+    assert api.sql("select status, alighted_at, dropoff_stop_id from trip_passengers where ride_id = any(%s)", [b.ride, c.ride]) == [("ALIGHTED", at, stop[0])] * 2
+    assert segments(api, x)[1:] == [(2, x.stops[2], stop[0], 500, 2, "CLOSED")]
+    assert [s for s, in api.sql("select status from calls where call_id = any(%s)", [k.id for k in x.calls])] == ["COMPLETED"] * 2
+    assert api.sql("select count(*) from share_links where revoked_at is null and link_id = any(%s)", links) == [(0,)]
+    done = history(api, x)
+    assert done[2] == ("ALIGHTED", a.ride, None, "DRIVER") and done[5:] == [("INTERRUPTED", None, "ACCIDENT", "DRIVER")]
+    assert sorted(done[3:5]) == sorted(("ALIGHTED", p.ride, "INTERRUPTED", "DRIVER") for p in (b, c))
+    assert ended(api, x) == [("TRIP", None, {
+        "trip_id": x.id, "status": "INTERRUPTED", "ended_at": utc(at), "meter_total_krw": 9500, "interruption_reason": "ACCIDENT",
+        "interrupted_participant_ids": data["alighted_participant_ids"],
+        "segments": [{"sequence": 1, "meter_fare_krw": 9000, "rider_count": 3, "participant_ids": sorted(p.participant for p in x.people)},
+                     {"sequence": 2, "meter_fare_krw": 500, "rider_count": 2, "participant_ids": sorted([b.participant, c.participant])}]})]
+    told = {e[1]: [] for e in events(api, x.calls[0].id, x.driver.shift)}
+    for e in events(api, *[k.id for k in x.calls], x.driver.shift):
+        if e[0] == "trip.interrupted":
+            told[e[1]].append(e[3])
+    public = {"trip_id": x.id, "status": "INTERRUPTED", "reason": "ACCIDENT", "interrupted_at": utc(at)}
+    assert sorted(p.pop("participant_ids")[0] for p in told["CALL"]) == data["alighted_participant_ids"] and told["CALL"] == [public] * 2
+    assert len(told["SHIFT"]) == 1
+    assert_versions_match_events(api, x)
+    before = snapshot(api, x)
+    assert interrupt(api, x, 9500, headers=same, detail="타이어가 터졌어요", state_version=seen) == data
+    interrupt(api, x, 9500, 409, "INVALID_TRIP_STATUS")
+    assert snapshot(api, x) == before
+
+
+def test_interruption_after_everyone_got_off(api):
+    x = riding(api, [2])
+    alight(api, x, x.people, 2, 9000)
+    interrupt(api, x, 9500, 422, "INVALID_METER_TOTAL")
+    assert interrupt(api, x, 9000, reason="ETC")["alighted_participant_ids"] == []
+    assert fares(api, x) == [(9000, 1, "CLOSED")] and len(ended(api, x)) == 1
+    assert_versions_match_events(api, x)
+
+
+def test_completion_and_interruption_at_the_same_time(api):
+    for _ in range(5):
+        x = riding(api, [2])
+        alight(api, x, x.people, 2, 9000)
+        seen = {"state_version": version(api, x), "meter_total_krw": 9000}
+        done = together(api, (f"/driver/trips/{x.id}/completion", x.driver.token, seen),
+                        (f"/driver/trips/{x.id}/interruption", x.driver.token, {**seen, "reason": "ETC", "lat": 37.5, "lng": 127}))
+        assert sorted(s for s, _ in done) == [200, 409]
+        assert len(ended(api, x)) == 1
+        assert_versions_match_events(api, x)
+
+
+@pytest.mark.parametrize("status", ["ASSIGNED", "IN_PROGRESS", "COMPLETED", "CANCELED", "INTERRUPTED"])
+def test_wrong_status_changes_nothing(api, status):
+    x = riding(api, [2])
+    api.sql("update trips set status = %s where trip_id = %s", status, x.id)
+    api.sql("update trip_stops set arrived_at = null where stop_id = %s", x.stops[1])
+    before = snapshot(api, x)
+    if status != "ASSIGNED":
+        arrive(api, x, 409, "STATE_VERSION_CONFLICT")
+        start(api, x, 409, "STATE_VERSION_CONFLICT")
+    if status != "IN_PROGRESS":
+        alight(api, x, x.people, 2, 9000, 409, "INVALID_STOP_SEQUENCE")
+        complete(api, x, 9000, 409, "STATE_VERSION_CONFLICT")
+        interrupt(api, x, 9000, 409, "INVALID_TRIP_STATUS")
+    assert snapshot(api, x) == before
+
+
+def test_driver_is_free_only_after_the_trip(api):
+    from psycopg.rows import dict_row
+
+    from dispatch import repository
+
+    def driver(x):
+        with api.conn.cursor(row_factory=dict_row) as cur:
+            row = cur.execute(f"{repository.DRIVERS} where s.shift_id = %s", (x.driver.shift,)).fetchone()
+        return row["duty_status"], row["has_trip"]
+    x = riding(api, [2])
+    alight(api, x, x.people, 2, 9000)
+    assert driver(x) == ("ON_TRIP", True)
+    complete(api, x, 9000)
+    assert driver(x) == ("ONLINE", False)
+
+
+@pytest.mark.parametrize("finish", [complete, interrupt])
+def test_apps_never_receive_trip_ended(api, redis_, monkeypatch, finish):
+    import asyncio
+    import json
+    import time
+
+    import psycopg
+    from fastapi.testclient import TestClient
+    from psycopg_pool import AsyncConnectionPool
+
+    import realtime
+    from core.db import db
+    from core.outbox import publish_pending
+    from core.redis import STREAM_EVENTS
+    x = riding(api, [2])
+    if finish is complete:
+        alight(api, x, x.people, 2, 9000)
+
+    async def check(*_):
+        pass
+    monkeypatch.setattr(realtime, "check_session", check)
+    monkeypatch.setattr(realtime, "db", AsyncConnectionPool(db.conninfo, min_size=1, open=False))
+
+    async def publish():
+        sent = []
+
+        class Redis:
+            async def publish(self, channel, text):
+                redis_.publish(channel, text)
+                sent.append(json.loads(text)["type"])
+        async with await psycopg.AsyncConnection.connect(db.conninfo, autocommit=True) as conn:
+            while await publish_pending(conn, Redis()):
+                pass
+        return sent
+    asyncio.run(publish())
+
+    with TestClient(realtime.app) as client:
+        for _ in range(50):
+            if client.get("/ws-health").status_code == 200:
+                break
+            time.sleep(0.1)
+        with client.websocket_connect("/api/v1/customer/stream") as rider, client.websocket_connect("/api/v1/driver/stream") as driver:
+            for ws, who in ((rider, x.people[0]), (driver, x.driver)):
+                ws.send_json({"type": "auth", "data": {"access_token": who.token}})
+                assert ws.receive_json()["type"] == "auth.ok"
+            finish(api, x, 9000)
+            assert "trip.ended" in asyncio.run(publish())
+            for scope, scope_id in (("CALL", x.calls[0].id), ("SHIFT", x.driver.shift)):
+                redis_.publish(STREAM_EVENTS, json.dumps({"type": "last", "scope": scope, "scope_id": scope_id}))
+            want = "trip.completed" if finish is complete else "trip.interrupted"
+            for ws in (rider, driver):
+                assert [ws.receive_json()["type"] for _ in range(2)] == [want, "last"]

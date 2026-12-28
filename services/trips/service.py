@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -7,8 +8,9 @@ from boarding.current import WAITING, call_not_found
 from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
+from core.outbox import add_event
 from dispatch import repository as repo
-from trips.schemas import AlightingIn, ArrivalIn, StartIn
+from trips.schemas import AlightingIn, ArrivalIn, CompletionIn, InterruptionIn, StartIn
 
 ARRIVAL_METERS, ACCURACY_METERS = 100, 50
 BOARDING_TIME = timedelta(minutes=3)
@@ -204,3 +206,85 @@ async def _alight(conn: AsyncConnection, driver_id: str, call_id: str, body: Ali
     await repo.emit(conn, "trip.stop_completed", "SHIFT", trip["shift_id"], {"trip_id": trip_id, **result, "participant_ids": left}, trip_id, left[0])
     return {**result, "passengers": [{"participant_id": i, "status": "ALIGHTED", "alighted_at": utc_z(now)} for i in left],
             "state_version": await _version(conn, trip)}
+
+
+async def _tell_settlement(conn: AsyncConnection, trip_id: str, status: str, now: datetime, meter: int, reason: str | None, interrupted: list[str]) -> None:
+    segments = await repo.rows(
+        conn, "select g.sequence, g.meter_fare as meter_fare_krw, g.rider_count, array_agg(p.participant_id order by p.participant_id) as participant_ids"
+              " from trip_segments g join trip_segments last on last.trip_id = g.trip_id and last.sequence >= g.sequence"
+              " join trip_passengers p on p.dropoff_stop_id = last.to_stop_id and p.status = 'ALIGHTED'"
+              " where g.trip_id = %s group by g.segment_id order by g.sequence", trip_id)
+    await add_event(conn, "trip.ended", "TRIP", trip_id, {
+        "trip_id": trip_id, "status": status, "ended_at": utc_z(now), "meter_total_krw": meter, "segments": segments,
+        "interruption_reason": reason, "interrupted_participant_ids": interrupted}, dedupe_key=f"trip.ended:{trip_id}")
+
+
+async def complete(driver_id: str, trip_id: str, body: CompletionIn, key: UUID, request_hash: str) -> dict:
+    async with db.connection() as conn:
+        return await once(conn, driver_id, key, request_hash, lambda: _complete(conn, driver_id, trip_id, body))
+
+
+async def _complete(conn: AsyncConnection, driver_id: str, trip_id: str, body: CompletionIn) -> dict:
+    trip = await _lock_trip(conn, driver_id, trip_id)
+    if trip["status"] != "IN_PROGRESS" or trip["state_version"] != body.state_version:
+        raise _state_changed()
+    passengers, last = await _passengers(conn, trip_id), await _last_closed(conn, trip_id)
+    if _on_board(passengers):
+        raise ApiError(409, "PASSENGER_STILL_ON_BOARD", "아직 내리지 않은 승객이 있습니다.")
+    if body.meter_total_krw != last["meter_total"]:
+        raise _wrong_meter()
+
+    now = await repo.clock(conn)
+    await conn.execute("update trips set status = 'COMPLETED', ended_at = %s where trip_id = %s", (now, trip_id))
+    await conn.execute("update shifts set duty_status = 'ONLINE' where shift_id = %s", (trip["shift_id"],))
+    await _note(conn, trip_id, "COMPLETED", now)
+    rode = [p for p in passengers if p["status"] == "ALIGHTED"]
+    data = {"trip_id": trip_id, "status": "COMPLETED", "ended_at": utc_z(now)}
+    for call_id in sorted({p["call_id"] for p in rode if p["stop_id"] == last["stop_id"]}):
+        await repo.emit(conn, "trip.completed", "CALL", call_id, data, trip_id)
+    data |= {"duty_status": "ONLINE", "total_fare_krw": body.meter_total_krw}
+    await repo.emit(conn, "trip.completed", "SHIFT", trip["shift_id"], data, trip_id)
+    await _tell_settlement(conn, trip_id, "COMPLETED", now, body.meter_total_krw, None, [])
+    counts = Counter(p["call_id"] for p in rode)
+    return {**data, "parties": [{"call_id": i, "passenger_count": counts[i], "fare_krw": None} for i in sorted(counts)],
+            "state_version": await _version(conn, trip)}
+
+
+async def interrupt(driver_id: str, trip_id: str, body: InterruptionIn, key: UUID, request_hash: str) -> dict:
+    async with db.connection() as conn:
+        return await once(conn, driver_id, key, request_hash, lambda: _interrupt(conn, driver_id, trip_id, body))
+
+
+async def _interrupt(conn: AsyncConnection, driver_id: str, trip_id: str, body: InterruptionIn) -> dict:
+    trip = await _lock_trip(conn, driver_id, trip_id)
+    if trip["status"] != "IN_PROGRESS":
+        raise ApiError(409, "INVALID_TRIP_STATUS", "운행 중일 때만 중단할 수 있습니다.")
+    if trip["state_version"] != body.state_version:
+        raise _state_changed()
+    riders, last = _on_board(await _passengers(conn, trip_id)), await _last_closed(conn, trip_id)
+    paid = last["meter_total"] if last else 0
+    if body.meter_total_krw < paid or not riders and body.meter_total_krw != paid:
+        raise _wrong_meter()
+
+    now = await repo.clock(conn)
+    stop = await repo.row(
+        conn, "insert into trip_stops (trip_id, sequence, kind, name, location, status, arrived_at, meter_total)"
+              " select %s, max(sequence) + 1, 'DROPOFF', '운행 중단 위치', st_setsrid(st_makepoint(%s, %s), 4326)::geography, 'INTERRUPTED', %s, %s"
+              " from trip_stops where trip_id = %s returning stop_id", trip_id, body.lng, body.lat, now, body.meter_total_krw, trip_id)
+    await _close_segment(conn, trip_id, stop["stop_id"], body.meter_total_krw - paid)
+    await _get_off(conn, trip, riders, [], stop["stop_id"], now)
+    for p in riders:
+        await _note(conn, trip_id, "ALIGHTED", now, p["ride_id"], "INTERRUPTED")
+    await conn.execute("update trips set status = 'INTERRUPTED', ended_at = %s, interruption_reason = %s, reason_detail = %s where trip_id = %s",
+                       (now, body.reason, body.detail, trip_id))
+    await conn.execute("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = %s", (now, trip["shift_id"]))
+    await _note(conn, trip_id, "INTERRUPTED", now, reason=body.reason)
+
+    left = [p["participant_id"] for p in riders]
+    data = {"trip_id": trip_id, "status": "INTERRUPTED", "reason": body.reason, "interrupted_at": utc_z(now)}
+    for call_id in sorted({p["call_id"] for p in riders}):
+        own = [p["participant_id"] for p in riders if p["call_id"] == call_id]
+        await repo.emit(conn, "trip.interrupted", "CALL", call_id, {**data, "participant_ids": own}, trip_id)
+    await repo.emit(conn, "trip.interrupted", "SHIFT", trip["shift_id"], {**data, "duty_status": "OFFLINE", "participant_ids": left}, trip_id)
+    await _tell_settlement(conn, trip_id, "INTERRUPTED", now, body.meter_total_krw, body.reason, left)
+    return {**data, "duty_status": "OFFLINE", "alighted_participant_ids": left}

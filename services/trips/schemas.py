@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -25,3 +25,15 @@ class AlightingIn(BaseModel):
     stop_sequence: int
     participant_ids: ParticipantIds
     meter_total_krw: Meter
+
+
+class CompletionIn(BaseModel):
+    state_version: int
+    meter_total_krw: Meter
+
+
+class InterruptionIn(CompletionIn):
+    reason: Literal["VEHICLE_BREAKDOWN", "ACCIDENT", "ETC"]
+    detail: text(500, 0) | None = None
+    lat: Lat
+    lng: Lng

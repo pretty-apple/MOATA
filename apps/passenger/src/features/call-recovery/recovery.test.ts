@@ -447,6 +447,65 @@ test('더 높은 번호를 본 뒤 조회가 교체되면 보던 옛 화면을 �
   }
 });
 
+test('자동 복원은 상세를 기다린 시간까지 합쳐 제안 마감 정각부터 재확인한다', async (t) => {
+  let elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  for (const delay of [999, 1000, 1300]) {
+    const { recovery, sent, clock, take, view } = setup();
+    const pending = current({}, { ...offer(), server_time: '2026-12-28T00:10:44Z' });
+    recovery.restore();
+    await take(CURRENT).ok(pending);
+    elapsed += delay;
+    clock.at += delay === 999 ? 86400000 : -86400000; // 단말 시각 변경은 경과 시간과 무관하다
+    await take(PATH).ok(detail());
+    assert.deepEqual(sent, [CURRENT, PATH]);
+    if (delay < 1000) {
+      assert.equal(view().stage, 'PROPOSAL');
+      continue;
+    }
+    assert.deepEqual(recovery.getState(), { view: { stage: 'RECHECK', callId: 'call_1' }, detail: null, isLoading: false });
+    recovery.refresh();
+    await take(CURRENT).ok(current({}, offer()));
+    await take(PATH).ok(detail());
+    assert.equal(view().stage, 'SEARCHING', '과거 서버 시각으로 만료된 제안을 다시 열지 않는다');
+  }
+});
+
+test('명시한 호출의 상세가 바뀌면 current를 기다리는 동안 이전 제안과 상세를 지우고 알린다', async () => {
+  const { recovery, take, view, show } = setup();
+  recovery.open('call_1');
+  await show({ state_version: 2 }, offer());
+  assert.equal(view().stage, 'PROPOSAL');
+  recovery.refresh();
+  const seen: string[] = [];
+  recovery.subscribe(() => seen.push(view().stage));
+  await take(PATH).ok(detail({ state_version: 3 }));
+  assert.deepEqual(recovery.getState(), { view: { stage: 'LOADING', callId: 'call_1' }, detail: null, isLoading: true });
+  assert.deepEqual(seen, ['LOADING']);
+  await take(CURRENT).ok(current({ state_version: 3 }));
+  assert.equal(view().stage, 'SEARCHING');
+  assert.equal(recovery.getState().detail?.state_version, 3);
+});
+
+test('명시한 호출의 상세 변경 알림에서 로그아웃하거나 새로고침하면 이전 current를 요청하지 않는다', async () => {
+  for (const logout of [true, false]) {
+    const { recovery, sent, take, show, view } = setup();
+    recovery.open('call_1');
+    await show({ state_version: 2 }, offer());
+    recovery.refresh();
+    const stop = recovery.subscribe(() => {
+      if (view().stage !== 'LOADING') return;
+      stop();
+      if (logout) recovery.setSession(null);
+      else recovery.refresh();
+    });
+    await take(PATH).ok(detail({ status: 'PROVISIONAL', state_version: 2 }));
+    assert.deepEqual(sent, logout ? [PATH, CURRENT, PATH] : [PATH, CURRENT, PATH, PATH]);
+    if (!logout) await take(PATH).ok(detail({ status: 'CANCELED', state_version: 3 }));
+    assert.equal(view().stage, logout ? 'IDLE' : 'ENDED');
+  }
+});
+
 test('자동 복원의 current가 보던 화면을 무효로 하면 바로 지우고, 조회가 교체돼도 되살리지 않는다', async () => {
   const boarded = { status: 'BOARDED', state_version: 2 };
   const requested = { status: 'REQUESTED', state_version: 2 };

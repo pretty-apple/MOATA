@@ -130,7 +130,10 @@ export function createRecovery({ request, now = Date.now }: { request: Request; 
   let order = 0; // 마지막 조회의 번호. 이보다 앞선 조회의 답은 성공이든 오류든 버린다
   let running: Promise<void> = Promise.resolve();
   let active: string | null = null; // current가 마지막으로 알려 준 진행 중인 호출. 자동 복원이 실패했을 때만 보인다
-  let latest = -Infinity; // 이 로그인에서 본 가장 늦은 서버 시각. 제안 만료를 판단할 때만 쓴다
+  let latest = -Infinity; // 마지막 current 수신 시점의 서버 시각 하한
+  let receivedAt = 0;
+  const serverNow = () => latest + (performance.now() - receivedAt);
+  const expired = (view: View) => view.stage === 'PROPOSAL' && Date.parse(view.expiresAt) <= serverNow();
   const highest = new Map<string, number>(); // 호출마다 본 가장 높은 state_version. 화면이 실패로 바뀌어도 남긴다
   const checkedAt = new Map<string | null, number>(); // 마지막으로 확인한 시각. null은 진행 중인 호출이 없다고 확인한 때다
   const listeners = new Set<() => void>();
@@ -163,7 +166,16 @@ export function createRecovery({ request, now = Date.now }: { request: Request; 
   /** 번호가 낮은 답이어도 서버 시각은 믿을 수 있어 따로 기억한다. 읽을 수 없는 시각은 버린다. */
   function rememberTime(current: Current | null) {
     const time = readTime(current?.server_time);
-    if (time > latest) latest = time;
+    if (!Number.isFinite(time)) return;
+    // 단말 시계 변경과 과거 응답이 제안 기한을 연장하지 않도록 수신 후 경과 시간만 더한다.
+    const at = performance.now();
+    latest = Math.max(time, latest + (at - receivedAt));
+    receivedAt = at;
+  }
+
+  function clearWhileLoading(callId: string | null) {
+    state = { view: { stage: 'LOADING', callId }, detail: null, isLoading: true };
+    notify();
   }
 
   /**
@@ -172,13 +184,10 @@ export function createRecovery({ request, now = Date.now }: { request: Request; 
    */
   function dropOutdated(current: Current | null, isAdopted: boolean) {
     const { view, detail } = state;
-    const isExpired = view.stage === 'PROPOSAL' && Date.parse(view.expiresAt) <= latest;
     const isInactive = view.stage === 'FAILED' && view.callId !== active;
     const isChanged = isAdopted && detail !== null
       && (detail.call_id !== current?.call.call_id || JSON.stringify(decide(detail, current, latest)) !== JSON.stringify(view));
-    if (!isExpired && !isInactive && !isChanged) return;
-    state = { view: { stage: 'LOADING', callId: null }, detail: null, isLoading: true };
-    notify();
+    if (expired(view) || isInactive || isChanged) clearWhileLoading(null);
   }
 
   /** seen은 이번 조회 전까지 본 가장 높은 번호다. */
@@ -189,8 +198,9 @@ export function createRecovery({ request, now = Date.now }: { request: Request; 
     const view = decide(detail, current, latest);
     if (view.stage === 'RECHECK') return settle(view);
     if (Math.max(...versions) < seen) {
-      return canKeep(state, callId, view, current, seen, latest) ? settle(state.view, state.detail) : settle({ stage: 'RECHECK', callId });
+      return canKeep(state, callId, view, current, seen, serverNow()) ? settle(state.view, state.detail) : settle({ stage: 'RECHECK', callId });
     }
+    if (expired(view)) return settle({ stage: 'RECHECK', callId });
     if (view.stage === 'ENDED' && active === callId) active = null;
     checkedAt.set(callId, now());
     settle(view, detail);
@@ -236,6 +246,12 @@ export function createRecovery({ request, now = Date.now }: { request: Request; 
       if (mine !== order) return;
       if (detail?.call_id === callId) remember(detail);
       if (wanted !== null && detail?.call_id === wanted && ACTIVE.includes(detail.status)) {
+        const previous = state.detail;
+        const changed = previous && detail.state_version >= previous.state_version
+          && (detail.state_version !== previous.state_version || detail.status !== previous.status
+            || detail.mode !== previous.mode || detail.trip_id !== previous.trip_id);
+        if (changed || expired(state.view)) clearWhileLoading(wanted);
+        if (mine !== order) return;
         current = await request<Current | null>('GET', CURRENT);
         if (mine !== order) return;
         rememberTime(current);
@@ -249,7 +265,7 @@ export function createRecovery({ request, now = Date.now }: { request: Request; 
 
   function load(wanted: string | null): Promise<void> {
     if (session === null) return Promise.resolve();
-    state = target === wanted ? { ...state, isLoading: true } : { view: { stage: 'LOADING', callId: wanted }, detail: null, isLoading: true };
+    state = target === wanted && !expired(state.view) ? { ...state, isLoading: true } : { view: { stage: 'LOADING', callId: wanted }, detail: null, isLoading: true };
     target = wanted;
     running = check(wanted, ++order);
     notify();
@@ -272,6 +288,7 @@ export function createRecovery({ request, now = Date.now }: { request: Request; 
       target = undefined;
       active = null;
       latest = -Infinity;
+      receivedAt = 0;
       highest.clear();
       checkedAt.clear();
       state = IDLE;

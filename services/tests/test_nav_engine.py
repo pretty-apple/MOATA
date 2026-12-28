@@ -1,5 +1,8 @@
 import math
+import os
 import random
+import subprocess
+import sys
 import time
 
 import pytest
@@ -551,3 +554,29 @@ def test_waypoint_does_not_reset_uturn_penalty(build):
     graph = build(DIVIDED, divided() | {2: ("xpby", back), 6: AROUND})
     first = find_path(graph, at(-100, 0), at(0, 10))
     assert way_ids(graph, find_path(graph, first.end, at(-100, 20))) == [3, 6, 2]
+
+
+VERSION_NODES = {"a": (0, 0), "m": (200, 50), "b": (400, 0), "c": (800, 0)}
+VERSION_WAYS = {1: ("amb", {"highway": "primary"}), 2: ("bc", {})}
+
+
+def test_version_follows_every_point_and_order(build, tmp_path):
+    graph = build(VERSION_NODES, VERSION_WAYS)
+    assert build(VERSION_NODES, VERSION_WAYS).version == graph.version
+    code = ("import sys; from navigation.graph import load_graph; "
+            "print(load_graph(sys.argv[1]).version)")
+    other = subprocess.run([sys.executable, "-c", code, str(tmp_path / "roads.osm")],
+                           capture_output=True, text=True, check=True,
+                           env={**os.environ, "PYTHONHASHSEED": "7"})
+    assert other.stdout.strip() == graph.version
+    moved = build({**VERSION_NODES, "m": (200, 51)}, VERSION_WAYS)
+    swapped = build(VERSION_NODES, dict(reversed(VERSION_WAYS.items())))
+    assert len({graph.version, moved.version, swapped.version}) == 3
+
+
+def test_edges_keep_road_kind_and_signal_time(build):
+    graph = build({"a": (0, 0), "m": (200, 0), "n": (300, 0), "b": (400, 0)},
+                  {1: ("amnb", {"highway": "primary", "oneway": "yes"})}, signals="mn")
+    edge, = graph.edges
+    assert (edge.highway, edge.signal_seconds) == ("primary", 4)
+    assert edge.seconds == pytest.approx(400 / (50 * .8 / 3.6) + 4, abs=.1)

@@ -109,6 +109,21 @@ docker compose run --rm -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_ch
 - 길찾기는 OSRM 없이 동작한다. OSRM은 결과를 비교할 때만 쓴다. 비교가 끝나면 `docker compose --profile osrm stop osrm`으로 끈다.
 - 기사 앱에서 보는 방법은 [apps/README.md](apps/README.md)의 "길 안내 시연"에 있다.
 
+### 실시간 교통 짝짓기 (선택)
+
+ITS 교통 정보의 도로 번호(`linkId`)를 우리 도로와 잇는 `osrm/traffic_links.csv`, `osrm/traffic_links.json`을 만든다. ITS 국가교통정보센터(its.go.kr)에서 표준노드링크를 받아 `osrm/nodelink/`에 푼다. 아래 폴더 이름은 받은 날짜에 맞춘다. 원본은 읽기만 하고, 결과는 커밋되지 않는다.
+
+```bash
+docker run --rm -v "$PWD/osrm/nodelink/[2026-12-17]NODELINKDATA:/in:ro" -v "$PWD/osrm/nodelink:/out" \
+  ghcr.io/osgeo/gdal:alpine-small-latest ogr2ogr -f GeoJSONSeq -oo ENCODING=CP949 -t_srs EPSG:4326 \
+  -lco COORDINATE_PRECISION=7 -spat 126.755 37.415 127.195 37.705 -spat_srs EPSG:4326 \
+  -select LINK_ID,F_NODE,T_NODE,ROAD_RANK,ROAD_NAME /out/seoul_links.geojsonl /in/MOCT_LINK.shp
+docker compose run --rm --build --no-deps -v "$PWD/osrm:/out" api python -m tools.match_traffic /map/roads.osm \
+  /map/nodelink/seoul_links.geojsonl "/map/nodelink/[2026-12-17]NODELINKDATA" 2026-12-17 /out/traffic_links
+```
+
+`roads.osm`을 새로 받으면 도로 번호가 바뀌므로 두 번째 명령을 다시 실행한다(약 35초). 이 도구는 ITS를 부르지 않는다.
+
 ## OSRM (선택)
 
 1. Geofabrik에서 `south-korea-latest.osm.pbf`를 받는다.

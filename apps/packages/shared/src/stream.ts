@@ -9,7 +9,7 @@ const REFRESH = { customer: '/customer/auth/me', driver: '/driver/cases?size=1' 
 
 type App = 'customer' | 'driver';
 type Listener = (event: StreamEvent) => void;
-export type StreamEvent = { type: string; data: any };
+export type StreamEvent = { type: string; scope_id?: string; data: any };
 
 const streams = new Map<App, { listeners: Set<Listener>; close: () => void }>();
 

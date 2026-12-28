@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-DEPLOYS = {"api", "realtime", "worker-predict", "worker-match", "worker-outbox"}
+DEPLOYS = {"api", "realtime", "worker-predict", "worker-match", "worker-outbox", "worker-payments"}
 
 
 @pytest.fixture(scope="module")
@@ -80,6 +80,13 @@ def test_worker_match(objs):
 def test_worker_outbox(objs):
     d = by_kind(objs, "Deployment")["worker-outbox"]
     assert (d["spec"]["strategy"]["type"], d["spec"]["replicas"]) == ("Recreate", 1)  # 두 대가 나눠 보내면 순서가 섞인다
+
+
+def test_worker_payments(objs):
+    d = by_kind(objs, "Deployment")["worker-payments"]
+    assert (d["spec"]["strategy"]["type"], d["spec"]["replicas"]) == ("Recreate", 1)  # 같은 환불을 두 대가 보내지 않는다
+    # api와 같은 결제사 설정을 읽는다
+    assert {"secretRef": {"name": "nmm-app"}} in d["spec"]["template"]["spec"]["containers"][0]["envFrom"]
 
 
 def test_api_service_account(objs):

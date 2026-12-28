@@ -10,6 +10,7 @@ from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
 from dispatch import repository as repo
+from fares.service import calculate_party_fares
 from saved_places.service import remember_trip
 from trips.schemas import AlightingIn, ArrivalIn, CompletionIn, InterruptionIn, StartIn
 
@@ -265,8 +266,8 @@ async def _complete(conn: AsyncConnection, driver_id: str, trip_id: str, body: C
     data |= {"duty_status": "ONLINE", "total_fare_krw": body.meter_total_krw}
     await repo.emit(conn, "trip.completed", "SHIFT", trip["shift_id"], data, trip_id)
     await _tell_settlement(conn, trip_id, "COMPLETED", now, body.meter_total_krw, None, [])
-    counts = Counter(p["call_id"] for p in rode)
-    return {**data, "parties": [{"call_id": i, "passenger_count": counts[i], "fare_krw": None} for i in sorted(counts)],
+    counts, fares = Counter(p["call_id"] for p in rode), await calculate_party_fares(conn, trip_id)
+    return {**data, "parties": [{"call_id": i, "passenger_count": counts[i], "fare_krw": fares.get(i)} for i in sorted(counts)],
             "state_version": await _version(conn, trip)}
 
 

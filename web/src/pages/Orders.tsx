@@ -11,12 +11,13 @@ type Summary = {
 }
 export type Share = {
   share_id: string; customer_id: string; amount_krw: number; effective_amount_krw: number; discount_krw: number
-  net_paid_krw: number; status: string; is_billing_held: boolean; non_boarding_case_id: string | null
+  net_paid_krw: number; status: string; is_billing_held: boolean; non_boarding_case_id: string | null; is_interrupted: boolean
 }
 export type OrderDetail = Summary & { agreed_cap_krw: number | null; service_support_krw: number; shares: Share[] }
 export type Payment = {
   payment_id: string; share_id: string; customer_id: string; attempt_no: number; payment_type: string; amount_krw: number
   status: string; refundable_amount_krw: number; requested_at: string
+  suggested_refund: { amount_krw: number; returns_benefits: boolean }
 }
 export type Transaction = { transaction_id: string; payment_id: string; order_id: string; kind: string; amount_krw: number; status: string; provider_ref: string | null; occurred_at: string }
 type Breakdown = {
@@ -112,7 +113,7 @@ function HoldDecision({ share, onDone }: { share: Share; onDone: () => void }) {
 
   return (
     <form className="card narrow decision" onSubmit={(event) => void send(event)}>
-      <h2>{share.is_billing_held ? '청구 보류 처리' : '미탑승 신고 처리'}</h2>
+      <h2>{share.is_billing_held ? '청구 보류 처리' : share.non_boarding_case_id ? '미탑승 신고 처리' : '중단된 운행 처리'}</h2>
       <Facts items={{ 회원: share.customer_id, 분담금: won(share.amount_krw), '납부한 금액': won(share.net_paid_krw), '미탑승 신고 ID': share.non_boarding_case_id }} />
       <fieldset disabled={busy}>
         <legend>결정</legend>
@@ -197,7 +198,7 @@ export function Order({ id, operator }: { id: string; operator: Operator }) {
         </p>
       </section>
       {operator.permissions.includes('PAYMENT_WRITE') && o.shares
-        .filter((s) => s.status !== 'VOIDED' && (s.is_billing_held || s.non_boarding_case_id))
+        .filter((s) => s.status !== 'VOIDED' && (s.is_billing_held || s.non_boarding_case_id || s.is_interrupted))
         .map((s) => <HoldDecision key={`${s.share_id}-${s.is_billing_held}`} share={s} onDone={reload} />)}
       <section className="card">
         <h2>결제 시도</h2>
@@ -207,7 +208,7 @@ export function Order({ id, operator }: { id: string; operator: Operator }) {
             요청: (p) => time(p.requested_at), 회원: (p) => p.customer_id,
             '결제 ID': (p) => <a href={`#refund/${p.payment_id}`}>{p.payment_id}</a>,
             시도: (p) => `${p.attempt_no}번째 · ${label(p.payment_type)}`, 금액: (p) => won(p.amount_krw),
-            상태: (p) => payment(p.status), '환불 가능': (p) => won(p.refundable_amount_krw),
+            상태: (p) => payment(p.status), '환불 가능': (p) => won(p.refundable_amount_krw), '계산한 환불': (p) => won(p.suggested_refund.amount_krw),
             처리: (p) => (p.status === 'PENDING' || p.status === 'CHECKING') && operator.permissions.includes('PAYMENT_WRITE')
               ? <Recheck paymentId={p.payment_id} onDone={reload} /> : '-',
           }}

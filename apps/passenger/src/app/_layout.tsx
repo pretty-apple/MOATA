@@ -28,6 +28,7 @@ export default function Layout() {
           <Stack.Screen name="me/index" />
           <Stack.Screen name="me/notifications" />
           <Stack.Screen name="me/notification-settings" />
+          <Stack.Screen name="me/pay" />
           <Stack.Screen name="me/phone" />
           <Stack.Screen name="me/withdraw" />
           <Stack.Screen name="calls/[callId]/pickup" />

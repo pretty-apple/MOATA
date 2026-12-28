@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { ApiError } from '../../../../packages/shared/src/api.ts';
+import { ApiError, createApi } from '../../../../packages/shared/src/api.ts';
 import { blockReason, createDuty, watchOf, type Current, type Me } from './duty.ts';
 
 const CAR = { vehicle_id: 'V1', plate_number: '서울 32바 4821', model: '쏘나타', color: '은색', taxi_type: 'MEDIUM' as const, capacity: 4 };
 const SHIFT = { shift_id: 'S1', vehicle_id: 'V1', duty_status: 'ONLINE' as const, online_at: '2026-12-24T12:00:00Z' };
 const ME: Me = { driver_id: 'D1', name: '김도현', account_status: 'ACTIVE', approval_status: 'APPROVED', is_pool_dispatch_enabled: true, vehicle: CAR, shift: null };
 const PLACE = { lat: 37.5154, lng: 127.0731, accuracy_meters: 8 };
-const measure = async () => PLACE;
+const measured = (isFresh = () => true) => ({ place: PLACE, isFresh });
+const measure = async () => measured();
 const lost = () => new ApiError(0, 'NETWORK', '인터넷 연결을 확인해 주세요.');
 const event = (type: string, state_version: number, scope_id = 'S1') => ({ event_id: `${type}/${state_version}`, type, occurred_at: '2026-12-24T13:04:30Z', scope: 'SHIFT', scope_id, state_version, data: {} });
 
@@ -16,7 +17,7 @@ function setup({ isOnline = true } = {}) {
   const server = {
     me: { ...ME, shift: isOnline ? SHIFT : null } as Me,
     current: { server_time: '2026-12-24T13:04:30Z', duty_status: isOnline ? 'ONLINE' : 'OFFLINE', state_version: isOnline ? 5 : null, pending_request: null, trip: null } as Current,
-    sent: [] as { path: string; options: unknown }[],
+    sent: [] as { path: string; body: unknown }[],
     reads: 0,
     onPost: (async () => ({})) as () => Promise<unknown>,
     onGet: (async () => {}) as (path: string) => Promise<void>,
@@ -25,9 +26,9 @@ function setup({ isOnline = true } = {}) {
       server.current = { ...server.current, duty_status: 'ONLINE', state_version: 0 };
     },
   };
-  const duty = createDuty((async (method: string, path: string, options?: unknown) => {
+  const duty = createDuty((async (method: string, path: string, options?: { body?: unknown }) => {
     if (method === 'POST') {
-      server.sent.push({ path, options });
+      server.sent.push({ path, body: options?.body });
       return server.onPost();
     }
     if (path === '/driver/dispatch/current') server.reads++;
@@ -61,7 +62,7 @@ test('연달아 눌러도 근무 요청은 한 번이고, 영업 중이면 보�
   server.onPost = async () => server.goOnline();
   await Promise.all([duty.start(measure), duty.start(measure)]);
   await duty.start(measure);
-  assert.deepEqual(server.sent, [{ path: '/driver/shifts', options: { body: PLACE } }]);
+  assert.deepEqual(server.sent, [{ path: '/driver/shifts', body: PLACE }]);
   assert.equal(duty.get().me?.shift?.shift_id, 'S1');
   assert.equal(duty.get().current?.duty_status, 'ONLINE');
 });
@@ -73,12 +74,12 @@ test('위치를 재지 못하면 근무를 만들지 않고 이유를 알리며,
   assert.equal(server.sent.length, 0);
   server.onPost = async () => server.goOnline();
   await duty.start(measure);
-  assert.deepEqual(server.sent, [{ path: '/driver/shifts', options: { body: PLACE } }]);
+  assert.deepEqual(server.sent, [{ path: '/driver/shifts', body: PLACE }]);
 });
 
 test('자격이 없거나 이미 영업 중이면 위치를 재지 않는다', async () => {
   let count = 0;
-  const counted = async () => (count++, PLACE);
+  const counted = async () => (count++, measured());
   const { server, duty } = setup({ isOnline: false });
   server.me.vehicle = null;
   await duty.load();
@@ -99,10 +100,55 @@ test('위치를 재는 동안 로그아웃하거나 자격을 잃거나 근무�
   for (const [change, reason] of changes) {
     const { server, duty } = setup({ isOnline: false });
     await duty.load();
-    const starting = duty.start(async () => (await change(server, duty), PLACE));
+    const starting = duty.start(async () => (await change(server, duty), measured()));
     if (reason) await assert.rejects(starting, reason);
     else await starting;
     assert.equal(server.sent.length, 0);
+  }
+});
+
+test('로그인을 갱신하는 동안 위치가 오래되거나 자격을 잃거나 근무가 생기면 다시 보내지 않고, 그대로면 한 번 더 보낸다', async () => {
+  type Server = ReturnType<typeof setup>['server'];
+  const cases: { change: (server: Server) => void; passed: number; posts: number; reason: RegExp | null }[] = [
+    { change: () => {}, passed: 9000, posts: 2, reason: null },
+    { change: () => {}, passed: 10_800, posts: 1, reason: /위치를 다시 확인해야/ },
+    { change: (server) => (server.me.account_status = 'SUSPENDED'), passed: 0, posts: 1, reason: /정지/ },
+    { change: (server) => server.goOnline(), passed: 0, posts: 1, reason: null },
+  ];
+  for (const { change, passed, posts, reason } of cases) {
+    const { server } = setup({ isOnline: false });
+    let sent = 0;
+    let waited = 0;
+    let isRefreshed = false;
+    const api = createApi({
+      app: 'driver', baseUrl: '', store: { read: async () => ({ access_token: 'old', refresh_token: 'r' }), write: async () => {} },
+      fetch: async (url, init) => {
+        const path = String(url).replace('/api/v1', '');
+        const answer = (status: number, data: unknown) => new Response(JSON.stringify({ data, error: status === 200 ? null : 'UNAUTHORIZED' }), { status });
+        if (path.endsWith('/auth/tokens')) {
+          change(server);
+          await duty.load();
+          waited = passed;
+          isRefreshed = true;
+          return answer(200, { access_token: 'new', refresh_token: 'r' });
+        }
+        if (init!.method === 'GET') return answer(200, path === '/driver/auth/me' ? server.me : server.current);
+        sent++;
+        assert.deepEqual(JSON.parse(String(init!.body)), PLACE);
+        if (!isRefreshed) return answer(401, null);
+        server.goOnline();
+        return answer(200, {});
+      },
+    });
+    await api.load();
+    const duty = createDuty(api.inSession(api.getSession()));
+    duty.open();
+    await duty.load();
+    const starting = duty.start(async () => measured(() => waited <= 10_000));
+    if (reason) await assert.rejects(starting, reason);
+    else await starting;
+    assert.equal(sent, posts);
+    assert.equal(!!duty.get().me?.shift, !reason);
   }
 });
 

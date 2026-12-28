@@ -6,6 +6,9 @@ import { AuditLog, AuditLogs } from './pages/Audit.tsx'
 import { DriverDetail, Drivers } from './pages/Drivers.tsx'
 import Login from './pages/Login.tsx'
 import PaymentTasks from './pages/PaymentTasks.tsx'
+import { Order, Orders } from './pages/Orders.tsx'
+import Policy from './pages/Policy.tsx'
+import Refund from './pages/Refund.tsx'
 import Trip from './pages/Trip.tsx'
 import Zones from './pages/Zones.tsx'
 
@@ -19,7 +22,10 @@ const MENUS: Menu[] = [
   { hash: 'drivers', name: '기사·차량', permission: 'DRIVER_READ', view: (id, operator) => (id ? <DriverDetail id={id} operator={operator} /> : <Drivers />) },
   { hash: 'trips', name: '운행', permission: 'TRIP_READ', hidden: true, view: (id, operator) => id && <Trip id={id} operator={operator} /> },
   { hash: 'zones', name: '운영 현황', permission: 'TRIP_READ', view: () => <Zones /> },
-  { hash: 'payments', name: '환불·재확인', permission: 'PAYMENT_READ', view: () => <PaymentTasks /> },
+  { hash: 'orders', name: '주문·결제', permission: 'PAYMENT_READ', view: (id, operator) => (id ? <Order id={id} operator={operator} /> : <Orders />) },
+  { hash: 'payments', name: '환불 관리', permission: 'PAYMENT_READ', view: () => <PaymentTasks /> },
+  { hash: 'refund', name: '환불 요청', permission: 'PAYMENT_READ', view: (id, operator) => <Refund id={id} operator={operator} /> },
+  { hash: 'policies', name: '운영 정책', permission: 'PAYMENT_READ', view: (id) => <Policy id={id} /> },
   { hash: 'audit', name: '작업 이력', permission: 'AUDIT_READ', view: (id) => (id ? <AuditLog id={id} /> : <AuditLogs />) },
   { hash: 'account', name: '운영자 권한', view: (_, operator) => <Account operator={operator} /> },
 ]

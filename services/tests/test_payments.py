@@ -1647,8 +1647,19 @@ def test_policy_is_the_one_at_the_call(api, ride, operator):  # noqa: F811
         " eligibility, fare_rule) values (%s, 2, '서울', now(), '{}', '{}')",
         name,
     )
+    api.sql(
+        "insert into call_conditions (call_id, ready_at, headcount, taxi_type,"
+        " wait_limit) values (%s, now(), 1, 'MEDIUM', 15)",
+        call,
+    )
     used = api("GET", f"/admin/calls/{call}/fare-policy", op)
     assert used["version"] == 1
+    assert (
+        used["conditions"]["mode"],
+        used["conditions"]["taxi_type"],
+        used["conditions"]["wait_limit_minutes"],
+        used["conditions"]["walk_limit_minutes"],
+    ) == ("EXTERNAL_POOL", "MEDIUM", 15, None)
     api.sql(
         "update fare_policies set discount_rate = 0.1 where policy_id = %s",
         used["policy_id"],

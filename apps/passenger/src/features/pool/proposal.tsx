@@ -5,7 +5,8 @@ import type { Decision } from './api';
 import { LoadFailure } from './controls';
 import { CallSession, acceptFor, pool, useLive, useNow, useRecheck, useReloadAt, useWrite } from './session';
 import {
-  canRespond, dropoffText, isOngoing, minutesText, phaseOf, proposalDeadline, readConfirmed, routeId, savingText, timeText, won, type Entry, type Phase,
+  checkAnswer, dropoffText, isOngoing, minutesText, phaseOf, proposalDeadline, readBoth, readConfirmed, routeId, savingText, timeText, won, type Entry,
+  type Phase,
 } from './state';
 
 const PHASE: Record<Phase, [string, string?]> = {
@@ -45,10 +46,10 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
   const entry: Entry = { callId, proposalId };
   const now = useNow();
   // 조회에 실패하면 앞의 제안을 버린다. 끝난 제안인지는 알 수 없으므로 실패만 알린다
-  const live = useLive(
-    (turn) => readConfirmed(() => Promise.all([pool.readProposal(proposalId), pool.readDispatch(callId)]), entry, acceptFor(callId), turn),
-    true,
-  );
+  const live = useLive((turn) => {
+    const accept = acceptFor(callId); // 답이 늦게 와도 조회를 시작한 로그인의 번호로 기억한다
+    return readConfirmed(() => readBoth(accept, pool.readProposal(proposalId), pool.readDispatch(callId)), entry, accept, turn);
+  }, true);
   const { seen, failure, busy, isReady, load, current, drop } = live;
   const { notify, refresh } = useRecheck(onChange, live);
   const answering = useWrite(load, drop, undefined, notify);
@@ -57,11 +58,11 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
   const phase = seen ? phaseOf(seen.value, entry, now) : null;
 
   const answer = (decision: Decision) => {
-    const fresh = current();
-    if (!fresh) return;
-    const { proposal, dispatch, isMatched } = fresh.value;
-    if (!isMatched || !canRespond(entry, proposal, dispatch, Date.now())) return;
-    void answering.write([proposal.version, decision], (key) => pool.respond(proposalId, proposal.version, decision, key));
+    const check = checkAnswer(entry, seen, current(), acceptFor(callId), Date.now());
+    if (check === 'reload') void refresh();
+    if (check !== 'send' || !seen) return;
+    const { version } = seen.value.proposal;
+    void answering.write([version, decision], (key) => pool.respond(proposalId, version, decision, key));
   };
 
   const proposal = seen?.value.isMatched ? seen.value.proposal : null;

@@ -238,6 +238,16 @@ async function readTwice<T>(read: () => Promise<T>, isRight: (value: T) => boole
   }
 }
 
+// 답이 오는 대로 번호를 기억한다. 짝이 늦거나 실패해도, 밀려난 조회여도 본 번호는 남아 낡은 제안에 답하지 않게 한다. 보여 줄지는 readConfirmed가 정한다
+export function readBoth(accept: Accept, proposal: Promise<Proposal>, dispatch: Promise<Dispatch>): Promise<[Proposal, Dispatch]> {
+  const observe = async <T extends Versioned>(reading: Promise<T>): Promise<T> => {
+    const value = await reading;
+    accept(value);
+    return value;
+  };
+  return Promise.all([observe(proposal), observe(dispatch)]);
+}
+
 export async function readConfirmed(read: () => Promise<[Proposal, Dispatch]>, entry: Entry, accept: Accept, turn: Turn): Promise<Confirmed> {
   const { value, isMatched } = await readTwice(read, ([p, d]) => accept(p, d) && isAgreed(entry, p, d), turn);
   return { proposal: value[0], dispatch: value[1], isMatched };
@@ -257,8 +267,8 @@ function isPossible(entry: Entry, p: Proposal, d: Dispatch): boolean {
   switch (p.status) {
     case 'HELD':
       return d.dispatch_status === 'SEARCHING' && OPEN_CALLS.includes(d.call_status);
-    case 'REP_PENDING': // 서버는 REQUESTED인 호출의 답만 저장한다. 임시 점유 중의 답은 #105가 정한 뒤에 연다
-      return d.dispatch_status === 'WAITING_REPRESENTATIVES' && d.call_status === 'REQUESTED' && p.decision !== 'DECLINED';
+    case 'REP_PENDING': // 임시 확보한 호출은 PROVISIONAL이다. 답할 수 있는지는 서버가 점유를 확인해 is_response_required로 알린다
+      return d.dispatch_status === 'WAITING_REPRESENTATIVES' && OPEN_CALLS.includes(d.call_status) && p.decision !== 'DECLINED';
     case 'DRIVER_PENDING':
       return d.dispatch_status === 'WAITING_DRIVER' && OPEN_CALLS.includes(d.call_status) && p.decision === 'ACCEPTED';
     case 'CLOSED':
@@ -275,9 +285,18 @@ export const isAgreed = (entry: Entry, p: Proposal, d: Dispatch): boolean => isS
 
 export function canRespond(entry: Entry, p: Proposal, d: Dispatch, now: number): boolean {
   return (
-    isAgreed(entry, p, d) && p.status === 'REP_PENDING' && p.is_representative && p.is_response_required && p.decision === null &&
+    isAgreed(entry, p, d) && p.status === 'REP_PENDING' && p.is_representative === true && p.is_response_required === true && p.decision === null &&
     Number.isInteger(p.version) && p.version > 0 && now < Date.parse(p.expires_at)
   );
+}
+
+// 답을 보내기 직전에 본다. shown은 누른 버튼과 함께 보여 준 자료, fresh는 지금 쓸 수 있는 자료다. 둘이 다르면 사용자가 보지 않은 제안이라 보내지 않는다
+// 다른 화면이 더 높은 번호를 보았으면 보여 준 제안이 낡은 것이라 다시 조회한다
+export function checkAnswer(entry: Entry, shown: Seen<Confirmed> | null, fresh: Seen<Confirmed> | null, accept: Accept, now: number): 'send' | 'reload' | null {
+  if (!shown || shown !== fresh) return null;
+  const { proposal, dispatch, isMatched } = shown.value;
+  if (!isMatched || !canRespond(entry, proposal, dispatch, now)) return null;
+  return accept(proposal, dispatch) ? 'send' : 'reload';
 }
 
 export function isAssigned(entry: Entry, p: Proposal, d: Dispatch): boolean {

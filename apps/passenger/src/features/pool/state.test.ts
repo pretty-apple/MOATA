@@ -3,9 +3,10 @@ import { test } from 'node:test';
 
 import { createPoolApi, type Dispatch, type LimitChanges, type LimitName, type Limits, type Matching, type Proposal } from './api.ts';
 import {
-  canEditMatching, canRespond, changedFields, chooseLimit, createLatest, createLive, createNotify, createOnce, createPendingKey, createVersions, dropoffText,
+  canEditMatching, canRespond, changedFields, checkAnswer, chooseLimit, createLatest, createLive, createNotify, createOnce, createPendingKey, createVersions, dropoffText,
   failureOf, isAgreed, isAssigned, isDenied, isMatchingOver, isOngoing, isRefused, isSameProposal, isSupported, isUnsure, isWaitOpen, matchingChanges,
-  matchingDeadline, matchingStatusOf, minutesText, phaseOf, proposalDeadline, readConfirmed, readLatestMatching, routeId, savingText, secondsLeft, secondsSince, sessionKey, type Live,
+  matchingDeadline, matchingStatusOf, minutesText, phaseOf, proposalDeadline, readBoth, readConfirmed, readLatestMatching, routeId, savingText, secondsLeft, secondsSince,
+  sessionKey, type Confirmed, type Live, type Seen,
 } from './state.ts';
 
 const NOW = Date.parse('2026-12-28T10:00:00Z');
@@ -411,8 +412,9 @@ test('두 조회가 같아도 상태 조합이 모순이면 버리고 한 번만
     return [reads, discards, phaseOf(seen, ENTRY, NOW)];
   };
   assert.deepEqual(await run(['REQUESTED']), [1, 0, 'respond']);
-  assert.deepEqual(await run(['PROVISIONAL', 'REQUESTED']), [2, 1, 'respond']);
-  assert.deepEqual(await run(['PROVISIONAL', 'PROVISIONAL', 'REQUESTED']), [2, 2, 'mismatch']);
+  assert.deepEqual(await run(['PROVISIONAL']), [1, 0, 'respond']);
+  assert.deepEqual(await run(['CONFIRMED', 'PROVISIONAL']), [2, 1, 'respond']);
+  assert.deepEqual(await run(['CONFIRMED', 'CONFIRMED', 'PROVISIONAL']), [2, 2, 'mismatch']);
 });
 
 test('매칭 상태도 낮은 번호나 다른 호출이면 한 번만 다시 읽는다', async () => {
@@ -523,14 +525,184 @@ test('화면을 떠나거나 로그인이 바뀌면 진행 중이던 조회를 �
   assert.deepEqual(now(), ['뒤', false, null]);
 });
 
-test('호출이 임시 상태면 기사 찾기만 알리고, 서버가 저장하지 않는 대표의 답은 받지 않는다', () => {
+test('임시 확보한 두 호출의 대표는 한 번의 조회로 답할 수 있다', async () => {
+  for (const callId of ['call_1', 'call_2']) {
+    const entry = { callId, proposalId: 'prop_1' };
+    let [reads, discards] = [0, 0];
+    const read = async (): Promise<[Proposal, Dispatch]> => {
+      reads++;
+      return [proposal({ call_id: callId, version: 1, state_version: 1 }), dispatch({ call_id: callId, call_status: 'PROVISIONAL', state_version: 1 })];
+    };
+    const seen = await readConfirmed(read, entry, createVersions()('ses_1', callId), { isCurrent: () => true, discard: () => void discards++ });
+    assert.deepEqual([reads, discards, seen.isMatched, phaseOf(seen, entry, NOW)], [1, 0, true, 'respond'], callId);
+  }
+});
+
+test('임시 확보여도 서버가 답을 요청한 대표만 답하고, 배정으로 보이지 않는다', () => {
   const provisional = { call_status: 'PROVISIONAL' };
-  assert.equal(canRespond(ENTRY, proposal(), dispatch(provisional), NOW), false);
-  assert.equal(phase({}, provisional), 'mismatch');
-  assert.equal(phase({ decision: 'ACCEPTED', is_response_required: false }, provisional), 'mismatch');
+  assert.equal(canRespond(ENTRY, proposal(), dispatch(provisional), NOW), true);
+  assert.equal(canRespond(ENTRY, proposal({ state_version: 0 }), dispatch({ ...provisional, state_version: 0 }), NOW), true, '순번은 0부터다');
+  assert.equal(phase({}, provisional, Date.parse(LATER)), 'overdue');
+  assert.equal(phase({ is_response_required: false }, provisional), 'checking', '점유를 잃으면 서버가 답을 요청하지 않는다');
+  assert.equal(phase({ is_representative: false, is_response_required: false }, provisional), 'member');
+  assert.equal(phase({ is_representative: false }, provisional), 'member');
+  assert.equal(phase({ decision: 'ACCEPTED', is_response_required: false }, provisional), 'waiting');
   assert.equal(phase({ status: 'DRIVER_PENDING', decision: 'ACCEPTED' }, { ...provisional, dispatch_status: 'WAITING_DRIVER' }), 'searching');
   assert.equal(phase({ status: 'HELD' }, { ...provisional, dispatch_status: 'SEARCHING' }), 'checking');
-  assert.equal(canRespond(ENTRY, proposal(), dispatch({ call_status: 'CONFIRMED' }), NOW), false);
+  for (const call_status of ['CONFIRMED', 'BOARDED', 'CANCELED', 'UNMATCHED', 'NO_SHOW', 'COMPLETED', 'NEW_STATUS']) {
+    assert.equal(canRespond(ENTRY, proposal(), dispatch({ call_status }), NOW), false, call_status);
+    assert.equal(phase({}, { call_status }), 'mismatch', call_status);
+  }
+});
+
+test('답하기 직전에 보여 준 자료인지와 같은 로그인과 호출에서 본 최신 번호인지 다시 확인한다', () => {
+  const versions = createVersions();
+  const seenOf = (p: Partial<Proposal> = {}, isMatched = true): Seen<Confirmed> => {
+    const mine = proposal(p);
+    return { value: { proposal: mine, dispatch: dispatch({ call_status: 'PROVISIONAL', state_version: mine.state_version }), isMatched }, at: NOW, receivedAt: NOW };
+  };
+  const check = (shown: Seen<Confirmed> | null, fresh = shown, now = NOW) => checkAnswer(ENTRY, shown, fresh, versions('ses_1', 'call_1'), now);
+  const shown = seenOf();
+  assert.equal(check(shown), 'send');
+  assert.deepEqual([check(null), check(shown, null), check(null, shown), check(shown, seenOf())], [null, null, null, null], '보여 준 자료가 아니면 보내지 않는다');
+  assert.equal(check(shown, shown, Date.parse(LATER)), null);
+  for (const one of [seenOf({}, false), seenOf({ is_response_required: false }), seenOf({ is_representative: false }), seenOf({ call_id: 'call_2' }), seenOf({ proposal_id: 'prop_2' })]) {
+    assert.equal(check(one), null);
+  }
+
+  versions('ses_2', 'call_1')({ call_id: 'call_1', state_version: 9 });
+  versions('ses_1', 'call_2')({ call_id: 'call_2', state_version: 9 });
+  assert.equal(check(shown), 'send', '다른 로그인이나 다른 호출의 번호는 막지 않는다');
+  versions('ses_1', 'call_1')({ call_id: 'call_1', state_version: 5 });
+  assert.deepEqual([check(shown), check(shown)], ['reload', 'reload']);
+  assert.equal(check(seenOf({ state_version: 5 })), 'send');
+});
+
+test('다시 조회하는 중이거나 조회한 뒤에는 앞서 보여 준 버튼으로 답을 보내지 않는다', async () => {
+  const view: Live<Confirmed> = { seen: null, failure: null, busy: false };
+  const live = createLive<Confirmed>(() => true, (change) => void Object.assign(view, change), true);
+  const accept = createVersions()('ses_1', 'call_1');
+  const load = (state_version: number) =>
+    live.load((turn) => readConfirmed(async () => [proposal({ state_version }), dispatch({ call_status: 'PROVISIONAL', state_version })], ENTRY, accept, turn));
+  const check = (shown: Seen<Confirmed> | null) => checkAnswer(ENTRY, shown, live.current(), accept, NOW);
+  await load(4);
+  const old = view.seen;
+  assert.equal(check(old), 'send');
+  const again = load(5);
+  assert.equal(check(old), null);
+  await again;
+  assert.deepEqual([check(old), check(view.seen)], [null, 'send']);
+});
+
+const tick = () => new Promise((done) => setTimeout(done, 5));
+
+// 제안 화면처럼 두 GET을 함께 조회하되, 각 GET의 답을 시험에서 따로 준다
+function proposalScreenOf(versions = createVersions(), session = 'ses_1', callId = 'call_1') {
+  const entry = { callId, proposalId: 'prop_1' };
+  const accept = versions(session, callId);
+  const view: Live<Confirmed> = { seen: null, failure: null, busy: false };
+  const live = createLive<Confirmed>(() => true, (change) => void Object.assign(view, change), true);
+  type Answer = { done: (state_version: number) => void; fail: (e: unknown) => void };
+  const gets: Record<'proposal' | 'dispatch', Answer[]> = { proposal: [], dispatch: [] };
+  const get = <T>(name: 'proposal' | 'dispatch', valueOf: (state_version: number) => T) =>
+    new Promise<T>((done, fail) => void gets[name].push({ done: (state_version) => done(valueOf(state_version)), fail }));
+  const readProposal = () => get('proposal', (state_version) => proposal({ call_id: callId, state_version }));
+  const readDispatch = () => get('dispatch', (state_version) => dispatch({ call_id: callId, call_status: 'PROVISIONAL', state_version }));
+  const load = () => live.load((turn) => readConfirmed(() => readBoth(accept, readProposal(), readDispatch()), entry, accept, turn));
+  const answerBoth = (turn: number, state_version: number) => {
+    gets.proposal[turn].done(state_version);
+    gets.dispatch[turn].done(state_version);
+  };
+  const check = () => checkAnswer(entry, view.seen, live.current(), accept, NOW);
+  const shown = () => view.seen?.value.proposal.state_version ?? null;
+  return { view, gets, accept, load, answerBoth, check, shown, isLoading: live.isLoading };
+}
+
+const PAIRS = [['proposal', 'dispatch'], ['dispatch', 'proposal']] as const;
+
+test('겹친 앞선 조회의 한쪽만 더 높은 번호로 답해도, 짝이 늦거나 실패한 것과 상관없이 낡은 제안에는 답하지 않는다', async () => {
+  for (const [higher, pair] of PAIRS) {
+    for (const pairIs of ['늦음', '나중에 실패', '먼저 실패']) {
+      const name = `${higher} ${pairIs}`;
+      const { view, gets, load, answerBoth, check, shown, isLoading } = proposalScreenOf();
+      const old = load();
+      const latest = load();
+      answerBoth(1, 1);
+      await latest;
+      if (pairIs === '먼저 실패') gets[pair][0].fail(failed(503));
+      await tick();
+      assert.equal(check(), 'send', name);
+
+      gets[higher][0].done(2);
+      await tick();
+      assert.equal(check(), 'reload', name);
+      if (pairIs === '나중에 실패') gets[pair][0].fail(failed(503));
+      await tick();
+      assert.deepEqual([check(), shown(), view.failure], ['reload', 1, null], name);
+
+      // 제안 화면의 answer와 refresh가 하는 순서
+      let posts = 0;
+      const notices: unknown[][] = [];
+      const notify = createNotify(() => true, (...args: unknown[]) => notices.push(args));
+      const answer = async () => {
+        const result = check();
+        if (result === 'send') posts++;
+        if (result !== 'reload' || isLoading()) return;
+        notify();
+        await load();
+      };
+      const answers = [answer(), answer()];
+      answerBoth(2, 2);
+      await Promise.all(answers);
+      assert.deepEqual([posts, notices, shown(), check()], [0, [[]], 2, 'send'], name);
+
+      gets[pair][0].done(1);
+      await old;
+      assert.deepEqual([shown(), check(), gets.proposal.length, gets.dispatch.length], [2, 'send', 3, 3], `${name}: 밀려난 조회는 화면을 바꾸거나 다시 읽지 않는다`);
+    }
+  }
+});
+
+test('앞선 조회의 한쪽이 먼저 더 높은 번호로 답하면, 뒤이은 낮은 번호는 보여 주지 않고 한 번만 다시 읽는다', async () => {
+  for (const [higher, pair] of PAIRS) {
+    const { gets, load, answerBoth, check, shown } = proposalScreenOf();
+    const old = load();
+    const latest = load();
+    gets[higher][0].done(2);
+    gets[pair][0].fail(failed(503));
+    await tick();
+    answerBoth(1, 1);
+    await tick();
+    assert.deepEqual([shown(), check(), gets.proposal.length, gets.dispatch.length], [null, null, 3, 3], higher);
+    answerBoth(2, 2);
+    await Promise.all([old, latest]);
+    assert.deepEqual([shown(), check(), gets.proposal.length], [2, 'send', 3], higher);
+  }
+});
+
+test('한쪽만 답한 번호도 조회를 시작한 로그인과 호출에만 남고, 다른 호출의 답이나 잘못된 번호는 남지 않는다', async () => {
+  for (const [higher] of PAIRS) {
+    const versions = createVersions();
+    const mine = proposalScreenOf(versions);
+    const others = [proposalScreenOf(versions, 'ses_2'), proposalScreenOf(versions, 'ses_1', 'call_2')];
+    const old = mine.load();
+    for (const screen of [mine, ...others]) {
+      const latest = screen.load();
+      screen.answerBoth(screen === mine ? 1 : 0, 1);
+      await latest;
+    }
+    for (const wrong of [{ call_id: 'call_2', state_version: 9 }, { state_version: -1 }, { state_version: 2.5 }]) {
+      await assert.rejects(readBoth(mine.accept, Promise.resolve(proposal(wrong)), Promise.reject(failed(503))));
+      await assert.rejects(readBoth(mine.accept, Promise.reject(failed(503)), Promise.resolve(dispatch(wrong))));
+    }
+    await tick();
+    assert.deepEqual([mine, ...others].map((screen) => screen.check()), ['send', 'send', 'send'], higher);
+    mine.gets[higher][0].done(2);
+    await tick();
+    assert.deepEqual([mine, ...others].map((screen) => screen.check()), ['reload', 'send', 'send'], higher);
+    mine.answerBoth(0, 2);
+    await old;
+  }
 });
 
 test('함께 나올 수 없는 상태 조합은 모두 맞지 않는 것으로 본다', () => {
@@ -551,9 +723,12 @@ test('함께 나올 수 없는 상태 조합은 모두 맞지 않는 것으로 �
 
 test('답은 대표가 만료 전에 한 번만 보낸다', () => {
   assert.equal(canRespond(ENTRY, proposal(), dispatch(), NOW), true);
-  for (const change of [{ is_representative: false }, { is_response_required: false }, { version: 0 }, { version: 1.5 }]) {
-    assert.equal(canRespond(ENTRY, proposal(change), dispatch(), NOW), false, JSON.stringify(change));
-  }
+  const refused: unknown[] = [
+    { is_representative: false }, { is_response_required: false }, { is_representative: undefined }, { is_response_required: undefined }, { is_representative: 'true' },
+    { is_response_required: 1 }, { decision: undefined }, { version: 0 }, { version: -1 }, { version: 1.5 }, { version: '1' }, { version: undefined },
+  ];
+  for (const change of refused) assert.equal(canRespond(ENTRY, proposal(change as Partial<Proposal>), dispatch(), NOW), false, JSON.stringify(change));
+  for (const state_version of [-1, 1.5, NaN]) assert.equal(canRespond(ENTRY, proposal({ state_version }), dispatch({ state_version }), NOW), false, String(state_version));
   assert.equal(canRespond(ENTRY, proposal({ decision: 'ACCEPTED' }), dispatch({}, { decision: 'ACCEPTED' }), NOW), false);
   assert.equal(canRespond(ENTRY, proposal({ status: 'DRIVER_PENDING' }), dispatch({}, { status: 'DRIVER_PENDING' }), NOW), false);
   assert.equal(canRespond(ENTRY, proposal(), dispatch({ dispatch_status: 'WAITING_DRIVER' }), NOW), false);

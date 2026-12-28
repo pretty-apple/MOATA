@@ -92,13 +92,14 @@ async def settle_trip(conn: AsyncConnection, trip_id: str) -> bool:
         ).fetchone():
             return False
         split, extras, parties = await _calculate_shares(conn, trip_id)
-        held = await _list_interrupted_rides(conn, trip_id)
+        reports = await _list_non_boarding_reports(conn, trip_id)
+        held = await _list_interrupted_rides(conn, trip_id) | reports.keys()
         # 외부 동승은 승객이 본 견적과 이 정산의 계산 방식이 아직 다르다. 둘을 맞추기
         # 전에는 진짜 돈을 청구하지 않는다. 맞춘 뒤 이 두 줄을 지운다
         if not pg.FAKE:
             held |= {r for p in parties if p.mode == "EXTERNAL_POOL" for r in p.before}
         for party in parties:
-            await _insert_order(conn, party, trip[1], split, extras, held)
+            await _insert_order(conn, party, trip[1], split, extras, held, reports)
         await apply_call_benefits(conn, trip_id)
     return True
 
@@ -184,6 +185,21 @@ async def _list_interrupted_rides(conn: AsyncConnection, trip_id: str) -> set[st
     return {ride_id for (ride_id,) in await cur.fetchall()}
 
 
+async def _list_non_boarding_reports(
+    conn: AsyncConnection, trip_id: str
+) -> dict[str, str]:
+    cur = await conn.execute(
+        "select distinct on (l.ride_id) l.ride_id, c.case_id from cases c join"
+        " case_links l using (case_id) join trip_passengers r on r.ride_id = l.ride_id"
+        " join trip_parties p on p.trip_party_id = r.trip_party_id join"
+        " party_members m on m.participant_id = r.participant_id and m.member_id ="
+        " c.member_id where p.trip_id = %s and c.kind = 'REPORT' and c.category ="
+        " 'NO_SHOW' and c.status <> 'RESOLVED' order by l.ride_id, c.case_no",
+        (trip_id,),
+    )
+    return dict(await cur.fetchall())
+
+
 async def _list_segments(conn: AsyncConnection, trip_id: str) -> list[Segment]:
     rows = await (
         await conn.execute(
@@ -226,7 +242,13 @@ async def _list_passengers(
 
 
 async def _insert_order(
-    conn, party: Party, ended_at, split, extras, held: set[str]
+    conn,
+    party: Party,
+    ended_at,
+    split,
+    extras,
+    held: set[str],
+    reports: dict[str, str],
 ) -> None:
     before, cap, payment_type = party.before, party.cap, party.payment_type
     after = apply_cap(before, cap)
@@ -276,8 +298,8 @@ async def _insert_order(
                 await conn.execute(
                     "insert into order_shares (order_id, ride_id, amount,"
                     " effective_amount, basis, status, paid_at, settlement_status,"
-                    " billing_hold, booking_fee) values (%s, %s, %s, %s, %s, %s, %s,"
-                    " %s, %s, %s)"
+                    " billing_hold, booking_fee, hold_case_id) values (%s, %s, %s,"
+                    " %s, %s, %s, %s, %s, %s, %s, %s)"
                     " returning share_id",
                     (
                         order_id,
@@ -290,6 +312,7 @@ async def _insert_order(
                         "ESTIMATED" if is_held else "BILLED",
                         is_held,
                         fees[ride_id],
+                        reports.get(ride_id) if is_held else None,
                     ),
                 )
             ).fetchone()

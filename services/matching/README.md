@@ -102,15 +102,16 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 | `CALL_CANCELED` | `CALL_CANCELED` | 호출이 취소됨 | 아니요 |
 | `RECHECK_FAILED` | `DEADLINE_PASSED` | 대기, 점유, 정차가 45초보다 먼저 끝났거나 기사에게 넘기기 전에 전체 마감이 지남 | 아니요 |
 | `RECHECK_FAILED` | `OFFER_INVALID` | 대표가 바뀌는 등 취소 말고 다른 까닭으로 제안이 맞지 않음 | 아니요 |
+| `NO_DRIVER` | `NO_DRIVER` | 넘기려는데 요청할 수 있는 기사가 없음 | 아니요 |
 | `RECHECK_FAILED` | `HOLD_LOST` | 칸 점유가 사라지거나 확보할 때와 달라짐, 지금 걷기 시작해도 승차 시각에 닿지 못함 | 아니요 |
 
-- `close_reason`은 DB 제약(0005)이 받는 다섯 값만 쓴다. 나머지 하나인 `NO_DRIVER`는 매칭이 쓰지 않는다.
+- `close_reason`은 DB 제약(0005)이 받는 다섯 값만 쓴다.
 - 상세 사유는 `HOLD_RELEASE_REQUESTED` 줄에 있다. 상세 사유가 `REP_TIMEOUT`이나 `DEADLINE_PASSED`면 응답은 `PROPOSAL_EXPIRED`, 나머지는 `PROPOSAL_CLOSED`다.
 - 닫을 때 이미 마감이 지났으면 호출이 취소됐어도 마감 사유를 적는다.
 
 ## B(배차)와 나누는 일
 
-구현은 `dispatch/matching_port.py`의 `DispatchPort`다. `hold`, `is_held`, `release`까지 있고 **`request_driver`는 아직 없다**(#106). 그래서 앱과 일꾼에서 `connect_dispatch(DispatchPort())`를 부르지 않는다.
+구현은 `dispatch/matching_port.py`의 `DispatchPort`다. 기사의 수락으로 운행을 만드는 일은 **아직 없다**(#91). 그래서 앱과 일꾼에서 `connect_dispatch(DispatchPort())`를 부르지 않는다.
 연결하지 않으면 제안을 만들거나 응답하거나 닫을 때 503 `DISPATCH_UNAVAILABLE`이 난다. 네 함수는 받은 연결로만 저장하고 커밋하지 않는다.
 
 | 함수 | 매칭이 부르는 때 (같은 트랜잭션) |
@@ -118,7 +119,7 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 | `hold` | 제안과 두 일행의 줄을 넣은 직후. `selected`는 `create`에 준 값 그대로다 |
 | `is_held` | 응답, 만료, 기사 요청 직전. 점유 줄을 잠그고 답한다 |
 | `release` | 거절, 만료, 취소로 제안을 닫을 때. `reason`은 상세 사유다 |
-| `request_driver` | 전원이 동의한 제안을 넘길 때. 첫 기사 요청 회차를 저장한다 |
+| `request_driver` | 전원이 동의한 제안을 넘길 때. 첫 기사 요청 회차를 저장한다. 도착 시각을 몰라 정할 수 없으면 `HandoffDeferred`(할 일을 남기고 다음 건으로), 요청할 수 없다고 확인되면 `HandoffClosed`(매칭이 제안을 닫음)를 낸다 |
 
 B가 확보한 동승 제안은 이렇게 다르다. 구분은 `dispatch_context.rep_by`가 있는지로 한다. API와 이벤트의 이름은 같다.
 
@@ -127,10 +128,10 @@ B가 확보한 동승 제안은 이렇게 다르다. 구분은 `dispatch_context
 - 처음 응답할 때 영수증(`offer_parties.reply_receipt`)을 남긴다. 이 제안·version·대표의 것이 아니면 동의로 세지 않고 제안을 닫는다.
 - 보여 준 경로나 요금이 확보할 때 남긴 것과 다르면 응답을 받지 않고 닫는다.
 
-연결을 끊거나 이 연결이 없던 판으로 되돌리면 남은 제안을 닫을 주체가 없다. 배차의 만료 처리는 대표 마감이 있는 동승 제안을 건너뛴다. 그래서 먼저 이렇게 비운다.
+연결을 끊거나 이 연결이 없던 판으로 되돌리면 남은 제안을 닫을 주체가 없다. 배차의 만료 처리는 아직 넘기지 않은 동승 제안을 건너뛴다. 그래서 먼저 이렇게 비운다.
 
 1. 새 제안(`matching_port.propose`)과 `consume_next`를 멈추고, 이미 돌고 있던 것도 끝났는지 확인한다. 연결은 그대로 둔다.
-2. 아래 조회가 0이 될 때까지 `close_expired`를 되풀이한다. 끝나지 않은 제안과 그 제안이 쥔 칸·회원·호출을 센다. 아직 유효한 제안은 한 번 불러서 닫히지 않는다. 대표를 기다리거나 아직 넘기지 않은 제안은 길어야 90초 안에 마감이 지난다. 이미 기사에게 넘긴 제안은 B가 끝내야 한다.
+2. 아래 조회가 0이 될 때까지 `close_expired`를 되풀이한다. 끝나지 않은 제안과 그 제안이 쥔 칸·회원·호출을 센다. 아직 유효한 제안은 한 번 불러서 닫히지 않는다. 대표를 기다리거나 아직 넘기지 않은 제안은 길어야 90초 안에 마감이 지난다. 이미 기사에게 넘긴 제안은 `dispatch.expiry.settle`이 닫으므로 함께 되풀이한다.
 3. **0이 아니면 연결을 끊거나 되돌리지 않는다.**
 
 ```sql
@@ -145,7 +146,7 @@ B의 일꾼은 다음 순서로 부른다. 요금 견적은 부르는 쪽이 준
 
 1. `proposals.close_expired(conn)`. 부르지 않으면 앱이 조회하거나 응답할 때만 만료를 처리한다.
 2. 고른 후보로 `proposals.create(...)`. 승차 지점, 호출 version, 견적(유효 시간, 같은 경로, 절감)을 다시 확인한다. 칸을 잡은 뒤에는 그때의 DB 시각에 두 일행이 걷기 시작해도 승차 시각에 닿는지 본다. 맞지 않으면 `StaleCandidate`를 내고 제안과 점유를 모두 되돌린다. 그러면 다시 계산한다. `pickup_at`은 제안을 저장하는 데 걸리는 시간만큼 여유를 두고 정한다.
-3. `proposals.consume_next(conn)`. 넘긴 제안의 ID를 주고, 없으면 `None`이다. 두 대표의 동의, 취소, 마감, 점유를 다시 확인한 뒤 `request_driver`를 부른다. 한 건에서 오류가 나면 로그에 적고 그 건만 되돌린 뒤 다음 일로 넘어간다. 남은 건은 다음에 부를 때 다시 시도한다. 하나도 넘기지 못했으면 처음 난 오류를 낸다. `proposal_id`를 주면 오류를 바로 낸다.
+3. `proposals.consume_next(conn, supply=...)`. `supply`는 `dispatch.supply.load`로 미리 조회한 도착 시각이다. 넘긴 제안의 ID를 주고, 없으면 `None`이다. 두 대표의 동의, 취소, 마감, 점유를 다시 확인한 뒤 `request_driver`를 부른다. 한 건에서 오류가 나면 로그에 적고 그 건만 되돌린 뒤 다음 일로 넘어간다. 남은 건은 다음에 부를 때 다시 시도한다. 하나도 넘기지 못했으면 처음 난 오류를 낸다. `proposal_id`를 주면 오류를 바로 낸다.
 
 - 마지막 수락과 `DRIVER_SEARCH_REQUESTED`는 같은 트랜잭션에 한 번 저장된다. `notified_at`이 비어 있으면 아직 넘기지 않은 일이다. 도중에 죽으면 다음 소비자가 다시 받는다.
 - `HOLD_RELEASE_REQUESTED`는 이미 푼 점유의 기록이다. 처리할 일이 아니다.

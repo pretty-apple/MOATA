@@ -237,7 +237,7 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 - 같이 타기인지는 `parties.mode`가 `EXTERNAL_POOL`인지로 본다. 부르기 전에 이번 호출의 방식으로 저장해 둔다.
 - `ON_SITE`에 카드가 함께 오면 저장하지 않고 `method_id`를 `null`로 돌려준다.
 
-**`release_benefits(conn, participant_id)`**: 호출이 취소되거나 매칭 없이 끝날 때 부른다. 여러 번 불러도 한 번만 돌려준다. 매칭 없이 끝나는 곳은 `dispatch/repository.py`의 `end_call`(`UNMATCHED`)이고, **아직 연결하지 않았다.** 운행이 끝난 뒤 타지 않은 사람의 혜택은 정산이 돌려준다.
+**`release_benefits(conn, participant_id)`**: 호출이 취소되거나 매칭 없이 끝날 때 부른다. 여러 번 불러도 한 번만 돌려준다. 매칭 없이 끝나는 곳은 `dispatch/repository.py`의 `end_call`(`UNMATCHED`)이고, 여기서 일행 전원의 혜택을 돌려준다. 호출 취소는 **아직 연결하지 않았다.** 운행이 끝난 뒤 타지 않은 사람의 혜택은 정산이 돌려준다.
 
 ## 운행 종료와 맞물리는 곳 (C 담당에게)
 

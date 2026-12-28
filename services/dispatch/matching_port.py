@@ -1,6 +1,6 @@
 """매칭(A)과 배차(B)를 잇는 곳. 매칭이 부르는 함수(DispatchPort)와, B가 고른 후보를 매칭의 제안으로 만드는 propose가 있다.
 
-기사 요청(request_driver)은 #106에서 채운다. 그때까지 API와 워커에서 connect_dispatch로 연결하지 않는다.
+기사가 수락해 운행을 만드는 일은 아직 없다(#91). 그때까지 API와 워커에서 connect_dispatch로 연결하지 않는다.
 """
 import asyncio
 import time
@@ -25,6 +25,8 @@ from matching.engine import (
     Window,
     match_contract,
 )
+
+NO_SUPPLY = {"route_cost_version": None, "etas": {}}  # 도착 시각을 조회하지 못했다. 기사를 고르지 않고 미룬다
 
 
 @dataclass(frozen=True)
@@ -69,9 +71,12 @@ class DispatchPort:
     async def release(self, conn: AsyncConnection, proposal_id: str, reason: str) -> None:
         await service.release(conn, proposal_id, reason)
 
-    async def request_driver(self, conn: AsyncConnection, proposal_id: str, version: int) -> None:
-        """오류를 내면 매칭이 인계 작업을 처리하지 않은 채로 남긴다. 요청하지 않고 넘긴 것으로 표시되는 일이 없다."""
-        raise NotImplementedError("기사 요청은 #106에서 연결한다")
+    async def request_driver(self, conn: AsyncConnection, proposal_id: str, version: int, *, supply: dict | None) -> None:
+        reply = await service.request_first(conn, proposal_id, version, supply or NO_SUPPLY)
+        if reply["outcome"] == "DEFERRED":
+            raise proposals.HandoffDeferred(reply["error"])
+        if reply["outcome"] == "REJECTED":
+            raise proposals.HandoffClosed((reply["data"] or {}).get("detail", reply["error"]))
 
 
 async def find_matches(conn: AsyncConnection, request: dict, load_state: Callable[[], Awaitable[dict]]) -> dict:

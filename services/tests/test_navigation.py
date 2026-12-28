@@ -631,35 +631,76 @@ def test_long_routes_are_calculated_one_at_a_time(use_map, monkeypatch, stops, m
     assert at_the_same_time(monkeypatch, "_calculate_route", *routes)[1] == most
 
 
-def test_etas_are_calculated_one_at_a_time(use_map, monkeypatch):
-    use_map(BLOCK, block())
-    body = PickupEtasIn(
-        depart_at=DEPART, pickup={"pickup_point_id": "p", "lat": at(500, 0)[0],
-                                  "lng": at(500, 0)[1]},
+def pickup_etas():
+    lat, lng = at(500, 0)
+    start_lat, start_lng = at(-100, 0)
+    return PickupEtasIn(
+        depart_at=DEPART, pickup={"pickup_point_id": "p", "lat": lat, "lng": lng},
         candidates=[{"driver_id": "d", "vehicle_id": "v", "recorded_at": DEPART,
-                     "lat": at(-100, 0)[0], "lng": at(-100, 0)[1]}])
-    out, most = at_the_same_time(monkeypatch, "_estimate_pickup_etas",
-                                 *(service.estimate_pickup_etas(body) for _ in range(3)))
-    assert most == 1
-    assert {o.results[0].status for o in out} == {"OK"}
+                     "lat": start_lat, "lng": start_lng}])
 
 
-def test_waiting_counts_toward_the_time_limit(use_map, monkeypatch):
+def test_etas_wait_for_long_routes_but_short_routes_do_not(use_map, monkeypatch):
     use_map(BLOCK, block())
-    service._graph()
-    monkeypatch.setattr(service, "TIME_LIMIT_SECONDS", .3)
+    gate, started = threading.Event(), []
+    real = service._estimate_pickup_etas
+    monkeypatch.setattr(service, "_estimate_pickup_etas",
+                        lambda *args: started.append(1) or real(*args))
+
+    async def together():
+        service._long.submit(gate.wait, 5)
+        eta = asyncio.create_task(service.estimate_pickup_etas(pickup_etas()))
+        short = await asyncio.gather(*(service.calculate_route(trip(-100, 500))
+                                       for _ in range(2)))
+        before = list(started)
+        gate.set()
+        return before, [out.status for out in short], (await eta).results[0].status
+
+    assert asyncio.run(together()) == ([], ["OK", "OK"], "OK")
+
+
+@pytest.mark.parametrize("pool, east", [
+    ("_short", 500), ("_long", service.LONG_METERS + 100), ("_long", None)])
+def test_answers_in_time_even_if_the_turn_never_comes(use_map, monkeypatch, pool, east):
+    use_map(BLOCK, block())
+    monkeypatch.setattr(service, "TIME_LIMIT_SECONDS", .2)
     gate = threading.Event()
 
     async def wait_behind():
         for _ in range(service.SHORT_AT_ONCE):
-            service._short.submit(gate.wait, 5)
-        late = asyncio.create_task(service.calculate_route(trip(-100, 500)))
-        await asyncio.sleep(.4)
-        gate.set()
-        out = await late
-        return out.status, (await service.calculate_route(trip(-100, 500))).status
+            getattr(service, pool).submit(gate.wait, 5)
+        try:
+            if east is None:
+                return (await service.estimate_pickup_etas(pickup_etas())).results[0].status
+            return (await service.calculate_route(trip(0, east))).status
+        finally:
+            assert not gate.is_set()
+            gate.set()
 
-    assert asyncio.run(wait_behind()) == ("TIMEOUT", "OK")
+    began = time.monotonic()
+    assert asyncio.run(wait_behind()) == "TIMEOUT"
+    assert time.monotonic() - began < 2
+
+
+def test_started_etas_keep_what_they_found(use_map, monkeypatch):
+    use_map(BLOCK, block())
+    monkeypatch.setattr(service, "TIME_LIMIT_SECONDS", .2)
+    real = service._estimate_pickup_etas
+
+    def slow(*args):
+        out = real(*args)
+        time.sleep(.4)
+        return out
+
+    service._graph()
+    monkeypatch.setattr(service, "_estimate_pickup_etas", slow)
+    out = asyncio.run(service.estimate_pickup_etas(pickup_etas()))
+    assert out.results[0].status == "OK"
+
+
+def test_many_waypoints_are_long_without_measuring(monkeypatch):
+    monkeypatch.setattr(service, "distance_meters", None)
+    assert service._is_long(trip(*range(service.MANY_WAYPOINTS + 3)))
 
 
 def test_cancelled_request_never_starts(use_map, monkeypatch):

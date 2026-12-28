@@ -1,0 +1,182 @@
+[
+  {
+    "contract_version": "be-forecast.v0.1",
+    "forecast_id": "BASELINE-01-SHOW-01-A-2026-12-24T13:00:00Z",
+    "show_id": "SHOW-01",
+    "zone_id": "A",
+    "as_of": "2026-12-24T13:00:00Z",
+    "valid_until": "2026-12-24T13:02:00Z",
+    "source": "SIMULATION",
+    "model_version": "BASELINE-01",
+    "entrance_observations": [
+      {
+        "entrance_id": "A-IN-1",
+        "free_flow_seconds": 60,
+        "entering_vehicle_count": 4,
+        "observed_travel_seconds": 100
+      }
+    ],
+    "forecasts": [
+      {
+        "horizon_min": 5,
+        "target_at": "2026-12-24T13:05:00Z",
+        "new_request_people": 24,
+        "waiting_people": 54,
+        "capacity_people_per_min": 4,
+        "wait_seconds": 840,
+        "remaining_capacity_people": 0,
+        "congestion_level": "HIGH",
+        "inbound_vehicles": 7,
+        "free_bays": 1,
+        "entrances": [
+          {
+            "entrance_id": "A-IN-1",
+            "travel_seconds": 100,
+            "delay_seconds": 40,
+            "congestion_level": "MEDIUM"
+          }
+        ]
+      },
+      {
+        "horizon_min": 10,
+        "target_at": "2026-12-24T13:10:00Z",
+        "new_request_people": 48,
+        "waiting_people": 54,
+        "capacity_people_per_min": 4,
+        "wait_seconds": 840,
+        "remaining_capacity_people": 0,
+        "congestion_level": "HIGH",
+        "inbound_vehicles": 7,
+        "free_bays": 1,
+        "entrances": [
+          {
+            "entrance_id": "A-IN-1",
+            "travel_seconds": 100,
+            "delay_seconds": 40,
+            "congestion_level": "MEDIUM"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "contract_version": "be-forecast.v0.1",
+    "forecast_id": "BASELINE-01-SHOW-01-B-2026-12-24T13:00:00Z",
+    "show_id": "SHOW-01",
+    "zone_id": "B",
+    "as_of": "2026-12-24T13:00:00Z",
+    "valid_until": "2026-12-24T13:02:00Z",
+    "source": "SIMULATION",
+    "model_version": "BASELINE-01",
+    "entrance_observations": [
+      {
+        "entrance_id": "B-IN-1",
+        "free_flow_seconds": 60,
+        "entering_vehicle_count": 3,
+        "observed_travel_seconds": 70
+      }
+    ],
+    "forecasts": [
+      {
+        "horizon_min": 5,
+        "target_at": "2026-12-24T13:05:00Z",
+        "new_request_people": 8,
+        "waiting_people": 12,
+        "capacity_people_per_min": 2,
+        "wait_seconds": 360,
+        "remaining_capacity_people": 0,
+        "congestion_level": "LOW",
+        "inbound_vehicles": 8,
+        "free_bays": 4,
+        "entrances": [
+          {
+            "entrance_id": "B-IN-1",
+            "travel_seconds": 70,
+            "delay_seconds": 10,
+            "congestion_level": "LOW"
+          }
+        ]
+      },
+      {
+        "horizon_min": 10,
+        "target_at": "2026-12-24T13:10:00Z",
+        "new_request_people": 16,
+        "waiting_people": 12,
+        "capacity_people_per_min": 2,
+        "wait_seconds": 360,
+        "remaining_capacity_people": 0,
+        "congestion_level": "LOW",
+        "inbound_vehicles": 8,
+        "free_bays": 4,
+        "entrances": [
+          {
+            "entrance_id": "B-IN-1",
+            "travel_seconds": 70,
+            "delay_seconds": 10,
+            "congestion_level": "LOW"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "contract_version": "be-forecast.v0.1",
+    "forecast_id": "BASELINE-01-SHOW-01-C-2026-12-24T13:00:00Z",
+    "show_id": "SHOW-01",
+    "zone_id": "C",
+    "as_of": "2026-12-24T13:00:00Z",
+    "valid_until": "2026-12-24T13:02:00Z",
+    "source": "SIMULATION",
+    "model_version": "BASELINE-01",
+    "entrance_observations": [
+      {
+        "entrance_id": "C-IN-1",
+        "free_flow_seconds": 60,
+        "entering_vehicle_count": null,
+        "observed_travel_seconds": null
+      }
+    ],
+    "forecasts": [
+      {
+        "horizon_min": 5,
+        "target_at": "2026-12-24T13:05:00Z",
+        "new_request_people": 12,
+        "waiting_people": 27,
+        "capacity_people_per_min": 3,
+        "wait_seconds": 540,
+        "remaining_capacity_people": 0,
+        "congestion_level": "MEDIUM",
+        "inbound_vehicles": 6,
+        "free_bays": 2,
+        "entrances": [
+          {
+            "entrance_id": "C-IN-1",
+            "travel_seconds": null,
+            "delay_seconds": null,
+            "congestion_level": null
+          }
+        ]
+      },
+      {
+        "horizon_min": 10,
+        "target_at": "2026-12-24T13:10:00Z",
+        "new_request_people": 24,
+        "waiting_people": 27,
+        "capacity_people_per_min": 3,
+        "wait_seconds": 540,
+        "remaining_capacity_people": 0,
+        "congestion_level": "MEDIUM",
+        "inbound_vehicles": 6,
+        "free_bays": 2,
+        "entrances": [
+          {
+            "entrance_id": "C-IN-1",
+            "travel_seconds": null,
+            "delay_seconds": null,
+            "congestion_level": null
+          }
+        ]
+      }
+    ]
+  }
+]

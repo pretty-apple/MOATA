@@ -73,3 +73,7 @@ osrm/*
 
 # ===== 계획 실행 작업 공간 =====
 .superpowers/
+
+# ===== 수요 예측 (받은 학습 자료, 학습한 모델, 결과) =====
+.venv/
+services/prediction/runs/

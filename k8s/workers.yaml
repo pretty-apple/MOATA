@@ -23,6 +23,23 @@ spec:
         envFrom:
         - configMapRef:
             name: nmm-config
+        env:
+        - name: DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_USER
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_PASSWORD
+        - name: SEOUL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: nmm-app
+              key: SEOUL_API_KEY
+              optional: true
         resources:
           requests:
             cpu: 100m

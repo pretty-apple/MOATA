@@ -1,0 +1,393 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "E → B · 구역별 5분·10분 예측",
+  "type": "array",
+  "minItems": 1,
+  "maxItems": 3,
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "contract_version",
+      "show_id",
+      "zone_id",
+      "forecast_id",
+      "as_of",
+      "valid_until",
+      "source",
+      "model_version",
+      "entrance_observations",
+      "forecasts"
+    ],
+    "properties": {
+      "contract_version": {
+        "const": "be-forecast.v0.1"
+      },
+      "show_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "zone_id": {
+        "enum": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      "forecast_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "as_of": {
+        "$ref": "#/$defs/minute"
+      },
+      "valid_until": {
+        "$ref": "#/$defs/minute"
+      },
+      "source": {
+        "enum": [
+          "SIMULATION",
+          "OBSERVED"
+        ]
+      },
+      "model_version": {
+        "type": "string",
+        "minLength": 1
+      },
+      "entrance_observations": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/observation"
+        }
+      },
+      "forecasts": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {
+          "$ref": "#/$defs/prediction"
+        },
+        "prefixItems": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/$defs/prediction"
+              },
+              {
+                "properties": {
+                  "horizon_min": {
+                    "const": 5
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/$defs/prediction"
+              },
+              {
+                "properties": {
+                  "horizon_min": {
+                    "const": 10
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "allOf": [
+    {
+      "contains": {
+        "required": [
+          "zone_id"
+        ],
+        "properties": {
+          "zone_id": {
+            "const": "A"
+          }
+        }
+      },
+      "minContains": 0,
+      "maxContains": 1
+    },
+    {
+      "contains": {
+        "required": [
+          "zone_id"
+        ],
+        "properties": {
+          "zone_id": {
+            "const": "B"
+          }
+        }
+      },
+      "minContains": 0,
+      "maxContains": 1
+    },
+    {
+      "contains": {
+        "required": [
+          "zone_id"
+        ],
+        "properties": {
+          "zone_id": {
+            "const": "C"
+          }
+        }
+      },
+      "minContains": 0,
+      "maxContains": 1
+    }
+  ],
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "minute": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z$"
+    },
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entrance_id",
+        "free_flow_seconds",
+        "entering_vehicle_count",
+        "observed_travel_seconds"
+      ],
+      "properties": {
+        "entrance_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "free_flow_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "entering_vehicle_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "observed_travel_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "entrance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entrance_id",
+        "travel_seconds",
+        "delay_seconds",
+        "congestion_level"
+      ],
+      "properties": {
+        "entrance_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "travel_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "delay_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "congestion_level": {
+          "enum": [
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            null
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "travel_seconds": {
+                "const": null
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "delay_seconds": {
+                "type": "null"
+              },
+              "congestion_level": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "prediction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "horizon_min",
+        "target_at",
+        "new_request_people",
+        "waiting_people",
+        "capacity_people_per_min",
+        "wait_seconds",
+        "remaining_capacity_people",
+        "congestion_level",
+        "inbound_vehicles",
+        "free_bays",
+        "entrances"
+      ],
+      "properties": {
+        "horizon_min": {
+          "enum": [
+            5,
+            10
+          ]
+        },
+        "target_at": {
+          "$ref": "#/$defs/minute"
+        },
+        "new_request_people": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "waiting_people": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "capacity_people_per_min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "wait_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "multipleOf": 60
+        },
+        "remaining_capacity_people": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "congestion_level": {
+          "enum": [
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            null
+          ]
+        },
+        "inbound_vehicles": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "free_bays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "entrances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entrance"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "waiting_people": {
+                "const": null
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "wait_seconds": {
+                "type": "null"
+              },
+              "remaining_capacity_people": {
+                "type": "null"
+              },
+              "congestion_level": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capacity_people_per_min": {
+                "enum": [
+                  0,
+                  null
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "wait_seconds": {
+                "type": "null"
+              },
+              "remaining_capacity_people": {
+                "type": "null"
+              },
+              "congestion_level": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

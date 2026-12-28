@@ -56,6 +56,8 @@ services:
   worker-predict:
     <<: *app
     command: python worker_predict.py
+    depends_on:
+      migrate: { condition: service_completed_successfully }
 
   worker-match:
     <<: *app

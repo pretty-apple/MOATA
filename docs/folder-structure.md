@@ -14,7 +14,7 @@ services/
 ├─ api.py                 ✅ 실행 파일: 앱 생성, 라우터 연결
 ├─ realtime.py            ✅ 실행 파일: WebSocket 서버
 ├─ worker_match.py        ✅ 실행 파일: 30초마다 매칭 호출
-├─ worker_predict.py      ✅ 실행 파일: 1분마다 예측 호출
+├─ worker_predict.py      ✅ 실행 파일: 1분마다 DB를 읽어 예측하고 저장
 ├─ worker_outbox.py       ✅ 실행 파일: 저장된 이벤트를 Redis로 발행
 │
 ├─ core/                  공통 코드
@@ -38,7 +38,10 @@ services/
 │  ├─ rules.py            ✅ 편성 규칙
 │  └─ service.py          ✅ 임시 확보, 조 제안
 ├─ prediction/            혼잡 예측
-│  └─ service.py          ✅ predict()
+│  ├─ live.py             ✅ DB의 호출 → 분 자료 → 예측 (워커가 부른다)
+│  ├─ city.py             ✅ 서울시 실시간 도시데이터
+│  ├─ router.py, views.py ✅ 승객·기사가 보는 승차장 현황과 예측
+│  └─ 나머지              ✅ 구역별 5분·10분 예측. docs/forecast.md 참고
 │
 ├─ accounts/              계정과 로그인
 │  ├─ router.py           ✅ 승객·기사·운영자 주소

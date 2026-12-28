@@ -102,10 +102,11 @@ def test_secret_env(objs):
     # nmm-db: DB 계정, nmm-app: JWT 서명 키·카카오 REST 키·Expo 토큰 (둘 다 platform 층 ExternalSecret)
     app = [{"configMapRef": {"name": "nmm-config"}}, {"secretRef": {"name": "nmm-app"}}]
     for name, uses_db, env_from in [("api", True, app), ("realtime", True, app),
-                                     ("worker-match", False, app[:1]), ("worker-predict", False, app[:1]), ("worker-outbox", True, app[:1])]:
+                                     ("worker-match", False, app[:1]), ("worker-predict", True, app[:1]), ("worker-outbox", True, app[:1])]:
         c = pods(objs)[name]["containers"][0]
         refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", [])}
-        assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}), name
+        assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}) | (
+            {"SEOUL_API_KEY": "nmm-app"} if name == "worker-predict" else {}), name  # 이 워커에는 필요한 키 하나만 준다
         assert c["envFrom"] == env_from, name
 
 

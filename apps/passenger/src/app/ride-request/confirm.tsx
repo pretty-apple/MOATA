@@ -4,9 +4,9 @@ import { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text } from 'react-native';
 
 import { createCall, getPoolEstimate, listCards, listZoneEstimates, type Card, type PoolEstimate } from '../../features/ride-request/api';
-import { callBody, createdCall } from '../../features/ride-request/call';
-import { koreanTime, minuteRange, minutes, won } from '../../features/ride-request/format';
-import { matchingHref, PATHS, readRideConditions, readRidePlan, type RideConditions, type RidePlan } from '../../features/ride-request/handoff';
+import { createApply, createdCall, isRouteConflict } from '../../features/ride-request/call';
+import { minuteRange, minutes, won } from '../../features/ride-request/format';
+import { matchingHref, partyRouteHref, PATHS, readRideConditions, readRidePlan, type RideConditions, type RidePlan } from '../../features/ride-request/handoff';
 import { RestartRide } from '../../features/ride-request/restart';
 
 const TAXI = { MEDIUM: '중형', LARGE: '대형' };
@@ -25,10 +25,12 @@ function ConfirmRide({ plan, conditions }: { plan: RidePlan; conditions: RideCon
   const [walkSeconds, setWalkSeconds] = useState<number | null>(null);
   const [cards, setCards] = useState<Card[] | null>(null);
   const [methodId, setMethodId] = useState('');
+  const [isRouteChanged, setIsRouteChanged] = useState(false);
   const estimating = useTask();
   const loadingCards = useTask();
   const applying = useTask();
   const keyOf = useIdempotencyKey();
+  const [send] = useState(() => createApply((body) => createCall(body, keyOf(body))));
   const { origin, destination, pickupZone } = plan;
 
   const loadEstimate = () => estimating.run(async () => setEstimate(await getPoolEstimate(plan, conditions.headcount, conditions.taxiType)));
@@ -52,8 +54,12 @@ function ConfirmRide({ plan, conditions }: { plan: RidePlan; conditions: RideCon
 
   const apply = () =>
     applying.run(async () => {
-      const body = callBody(plan, conditions, methodId);
-      const next = matchingHref(createdCall(await createCall(body, keyOf(body))));
+      const call = await send(plan, conditions, methodId).catch((e: unknown) => {
+        if (!conditions.groupId || !isRouteConflict(e)) throw e;
+        return null;
+      });
+      if (!call) return setIsRouteChanged(true);
+      const next = matchingHref(createdCall(call));
       // 신청이 끝나면 뒤로 가도 신청 화면으로 돌아오지 않게 앞의 화면을 모두 닫는다
       if (!router.canDismiss()) return router.replace(next);
       router.dismissAll();
@@ -75,15 +81,21 @@ function ConfirmRide({ plan, conditions }: { plan: RidePlan; conditions: RideCon
         <>
           <Failure>{applying.error}</Failure>
           <Button kind="plain" title="승차장·조건 변경" disabled={applying.busy} onPress={() => (router.canGoBack() ? router.back() : router.replace(PATHS.route))} />
-          <Button title={delay?.is_delayed ? '계속 신청하기' : '신청하기'} busy={applying.busy} disabled={!methodId} onPress={apply} />
+          {isRouteChanged ? (
+            // 이 화면을 닫고 연다. 뒤로 가기로 옛 경로를 다시 신청하지 않게 한다
+            <Button title="일행 경로 다시 확인하기" onPress={() => router.dismissTo(partyRouteHref(plan, conditions))} />
+          ) : (
+            <Button title={delay?.is_delayed ? '계속 신청하기' : '신청하기'} busy={applying.busy} disabled={!methodId} onPress={apply} />
+          )}
         </>
       }>
+      {isRouteChanged ? <Note title="경로가 바뀌었어요">일행 모두 새 경로를 확인한 뒤 다시 신청해 주세요.</Note> : null}
       <Rows
         items={[
           ['출발지', origin.name],
           ['목적지', destination.name],
           ['희망 승차장', pickupZone ? pickupZone.pickupZoneName : '정하지 않음'],
-          ['출발 가능 시각', koreanTime(conditions.readyAt)],
+          ['출발 가능 시각', conditions.readyInMinutes ? `신청하고 ${conditions.readyInMinutes}분 뒤` : '지금'],
           ['탑승 조건', terms],
           ['예상 대기', waiting],
           ...(walkSeconds === null ? [] : [['도보', `${minutes(walkSeconds)}분`] as [string, string]]),

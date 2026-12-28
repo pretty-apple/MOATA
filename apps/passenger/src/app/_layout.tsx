@@ -38,6 +38,7 @@ export default function Layout() {
           <Stack.Screen name="ride-request/index" />
           <Stack.Screen name="ride-request/pickup-zone" />
           <Stack.Screen name="ride-request/conditions" />
+          <Stack.Screen name="ride-request/party-route" />
           <Stack.Screen name="ride-request/confirm" />
         </Stack.Protected>
         <Stack.Protected guard={!loggedIn}>

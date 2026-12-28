@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  conditionsHref, confirmHref, matchingHref, pickupZoneHref, readCreatedCall, readRideConditions, readRidePlan, readRideRoute,
+  conditionsHref, confirmHref, matchingHref, partyRouteHref, pickupZoneHref, readCreatedCall, readRideConditions, readRidePlan, readRideRoute,
   type RideConditions, type RidePlan,
 } from './handoff.ts';
 
@@ -10,7 +10,7 @@ const origin = { name: '잠실종합운동장', address: '서울 송파구 올�
 const destination = { name: '강남역 11번 출구', address: '서울 강남구 강남대로 지하396', lat: 37.4979, lng: 127.0276 };
 const plan: RidePlan = { origin, destination, pickupZone: { pickupZoneId: 'zone_b', pickupZoneName: 'B구역 · 동문' } };
 const conditions: RideConditions = {
-  mode: 'EXTERNAL_POOL', taxiType: 'MEDIUM', headcount: 1, readyAt: '2026-12-28T13:05:00Z', waitLimitMinutes: 15,
+  mode: 'EXTERNAL_POOL', taxiType: 'MEDIUM', headcount: 1, readyInMinutes: 5, waitLimitMinutes: 15,
   walkLimitMinutes: 8, detourLimitMinutes: 0, maxSize: 3, genderRule: 'SAME_GENDER', groupId: undefined, routePlanId: undefined,
 };
 
@@ -45,10 +45,27 @@ test('P04의 조건이 P07로 그대로 넘어간다. 우회 0분도 남는다',
 
 test('꼭 필요한 조건이 없거나 틀리면 P07이 신청하지 않게 null이다', () => {
   const { params } = confirmHref(plan, conditions);
-  for (const [name, value] of [['mode', 'SOLO'], ['taxiType', undefined], ['headcount', '0'], ['headcount', '1.5'], ['readyAt', '지금'], ['waitLimitMinutes', undefined], ['genderRule', undefined]] as const) {
+  for (const [name, value] of [['mode', 'SOLO'], ['taxiType', undefined], ['headcount', '0'], ['headcount', '1.5'], ['readyInMinutes', undefined], ['readyInMinutes', '7'], ['waitLimitMinutes', undefined], ['genderRule', undefined]] as const) {
     assert.equal(readRideConditions({ ...params, [name]: value }), null, name);
   }
   assert.ok(readRideConditions({ ...params, mode: 'PARTY_ONLY', genderRule: undefined }));
+});
+
+test('준비 시각은 고른 값만 넘어간다. 0은 지금이다', () => {
+  for (const readyInMinutes of [0, 5, 10] as const) {
+    const { params } = confirmHref(plan, { ...conditions, readyInMinutes });
+    assert.equal(params.readyInMinutes, String(readyInMinutes));
+    assert.equal(readRideConditions(params)?.readyInMinutes, readyInMinutes);
+  }
+});
+
+test('P07 → P06: 일행과 조건은 넘기고, 바뀌기 전 경로 번호는 넘기지 않는다', () => {
+  const party = { ...conditions, headcount: 2, groupId: 'pty_10', routePlanId: 'rtp_8' };
+  const { pathname, params } = partyRouteHref(plan, party);
+  assert.equal(pathname, '/ride-request/party-route');
+  assert.equal('routePlanId' in params, false);
+  assert.deepEqual(readRidePlan(params), plan);
+  assert.deepEqual(readRideConditions(params), { ...party, routePlanId: undefined });
 });
 
 test('P07 → P18: state_version 0은 0으로 넘어가고, 없을 때만 null이다', () => {

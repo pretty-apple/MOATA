@@ -682,9 +682,11 @@ async def _received_at(conn: AsyncConnection, started: float | None) -> datetime
 
     started는 요청이 서버에 닿았을 때의 time.monotonic()이다. 그 뒤 인증·연결 대기·길찾기 조회에 쓴 시간을 빼서 도착한 시각을 DB 시계로 구한다.
     """
+    # DB 시계를 읽기 직전에 잰다. 읽은 뒤에 재면 DB 답이나 트랜잭션 종료가 늦은 만큼 일찍 온 답으로 잘못 본다
     async with conn.transaction():
+        waited = time.monotonic() - started if started is not None else 0
         now = await repo.clock(conn)
-    return now - timedelta(seconds=time.monotonic() - started) if started is not None else now
+    return now - timedelta(seconds=waited)
 
 
 async def _check_reply(conn, p, driver_id, version, attempt_no, decision, now, arrived) -> tuple[dict | None, dict | None]:

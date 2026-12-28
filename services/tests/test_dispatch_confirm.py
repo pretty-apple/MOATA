@@ -4,6 +4,7 @@ import copy
 import os
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from test_dispatch_proposal import (  # noqa: F401
@@ -15,6 +16,7 @@ from test_dispatch_proposal import (  # noqa: F401
 )
 from test_dispatch_requests import (
     UNSENT,
+    agree,
     answer,
     ask,
     attempts,
@@ -162,6 +164,26 @@ def test_answer_sent_before_this_turn_does_not_count(w):  # noqa: F811
     assert attempts(w) == [(1, "D-V1", None, None)] and answer(w, "V1")["outcome"] == "APPLIED"
 
 
+@pytest.mark.parametrize("decision", ["ACCEPTED", "REJECTED"])
+@pytest.mark.parametrize("seconds_ago, is_counted", [(1, True), (3, False)], ids=["차례가 열린 뒤 도착", "열리기 전 도착"])
+def test_slow_clock_reading_does_not_move_the_arrival(w, monkeypatch, decision, seconds_ago, is_counted):  # noqa: F811
+    """13:04:26에 열린 차례의 답을 13:04:28에 처리한다. DB 시계를 읽고 돌아오는 데 2초가 걸려도 도착한 시각은 그대로다."""
+    to_requested(w)
+    w.set("13:04:28")
+    clock, late = repo.clock, [0]
+
+    async def slow(conn):
+        now = await clock(conn)
+        late[0] += 2
+        return now
+    monkeypatch.setattr(repo, "clock", slow)
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + late[0]))
+    done = answer(w, "V1", decision=decision, started=time.monotonic() - seconds_ago)
+    assert (done["outcome"], done["error"]) == (("APPLIED", None) if is_counted else ("REJECTED", "STALE_ATTEMPT"))
+    assert w.count("trips") == int(is_counted and decision == "ACCEPTED")
+    assert w.count("driver_requests", "decision is null") == int(not is_counted)
+
+
 def test_hold_that_ends_while_saving_leaves_no_trip(w, monkeypatch):  # noqa: F811
     """운행을 저장하는 사이 전체 마감이 됐다. 저장한 것을 모두 되돌리고 확보를 푼다."""
     to_requested(w)
@@ -196,6 +218,32 @@ def test_trip_that_can_no_longer_be_walked_to_is_not_saved(w, monkeypatch, clock
     assert done["error"] == "RECHECK_FAILED" and state(w) == ("CLOSED", "RECHECK_FAILED")
     assert attempts(w) == [(1, "D-V1", "ACCEPTED", "ACCEPTED")] and w.events("dispatch.assigned") == []
     assert w.sql("select reason from dispatch_events where kind = 'CLOSED'") == [("PICKUP_UNREACHABLE",)] * 2
+    assert_no_trip(w)
+
+
+@pytest.mark.parametrize("phase, clock, is_saved", [
+    ("NEARBY", "13:04:30", True), ("NEARBY", "13:04:31", False), ("INBOUND", "13:04:31", True), ("WAITING", "13:04:31", True)],
+    ids=["딱 그 시각", "1초 뒤", "오는 중", "지점 대기"])
+def test_car_that_can_no_longer_arrive_is_not_saved(w, monkeypatch, phase, clock, is_saved):  # noqa: F811
+    """13:04:25에 계산한 도착이 승차 시각 5초 전이다. 아직 출발하지 않은 차만 저장이 늦어진 만큼 늦게 닿는다."""
+    agree(w)
+    if phase != "WAITING":
+        w.sql("update dispatch_presence set phase = %s, zone_id = %s, arrived_at = null where shift_id = 'S-V1'", phase, "B" if phase == "INBOUND" else None)
+    supply = w.supply({("V1", "B"): "13:14:55"})
+    assert consume(w, supply) == w.pid()
+    note = repo.note
+
+    async def slow(conn, p, kind, *args, **kwargs):
+        await note(conn, p, kind, *args, **kwargs)
+        if kind == "CONFIRMED":
+            w.set(clock)
+    monkeypatch.setattr(repo, "note", slow)
+    done = answer(w, "V1", supply=supply)
+    if is_saved:
+        assert done["outcome"] == "APPLIED" and w.count("trips") == 1
+        return
+    assert done["error"] == "RECHECK_FAILED" and state(w) == ("CLOSED", "RECHECK_FAILED")
+    assert w.sql("select reason from dispatch_events where kind = 'CLOSED'") == [("ETA_LATE",)] * 2
     assert_no_trip(w)
 
 

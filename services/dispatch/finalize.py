@@ -43,15 +43,16 @@ async def finalize_locked(conn: AsyncConnection, p: dict, attempt: dict, supply:
         raise EvidenceStale(reason) if reason == "ETA_UNKNOWN" else RecheckFailed(reason)
     if (driver["driver_id"], driver["vehicle_id"]) != (attempt["driver_id"], attempt["vehicle_id"]):
         raise RecheckFailed("SHIFT_CHANGED")
+    basis = (repo.need_of(p), driver, supply, now)
     try:
-        return await _save(conn, p, attempt, driver, rules.eta_of(repo.need_of(p), driver, supply, now), now)
+        return await _save(conn, p, attempt, driver, rules.eta_of(*basis), rules.confirm_by_of(*basis), now)
     except UniqueViolation as e:
         if e.diag.constraint_name not in RACED:
             raise
         raise RecheckFailed(RACED[e.diag.constraint_name]) from None
 
 
-async def _save(conn, p, attempt, driver, eta, now) -> dict:
+async def _save(conn, p, attempt, driver, eta, confirm_by, now) -> dict:
     pid, shift_id, plan = p["proposal_id"], attempt["shift_id"], p["route_plan"]
     trip_id = (await repo.row(conn, "insert into trips (shift_id, final_proposal_id, plate_shown, assigned_at) values (%s, %s, %s, %s) returning trip_id",
                               shift_id, pid, driver["plate"], now))["trip_id"]
@@ -93,11 +94,12 @@ async def _save(conn, p, attempt, driver, eta, now) -> dict:
     for call_id in p["offers"]:  # 승객에게는 정차 목록을 주지 않는다. 다른 일행의 하차 지점이 들어 있다
         await repo.emit(conn, "dispatch.assigned", "CALL", call_id, {**shared, **car}, pid, p["version"], trip_id)
     await repo.emit(conn, "dispatch.assigned", "SHIFT", shift_id, {**shared, "stops": [{**s, "eta": utc_z(s["eta"])} for s in stops]}, pid, p["version"], trip_id)
-    # 앞의 저장이 늦어져 마감에 닿았거나 걸어서 닿을 수 없게 됐어도 확정하지 않도록 기한 조건을 마지막에 건다
+    # 앞의 저장이 늦어져 마감에 닿았거나 승객이나 차가 제때 닿을 수 없게 됐어도 확정하지 않도록 기한 조건을 마지막에 건다
     if await repo.change(conn, "update reservations set status = 'RESERVED' where proposal_id = %s and status = 'HELD' and expires_at > clock_timestamp()", pid) != 1:
         raise RecheckFailed("HOLD_EXPIRED")
     if await repo.change(conn, "update proposals set status = 'CONFIRMED', shift_id = %s where proposal_id = %s and version = %s"
-                               " and status = 'DRIVER_PENDING' and expires_at > clock_timestamp() and clock_timestamp() <= %s",
-                         shift_id, pid, p["version"], repo.leave_by_of(p)) != 1:
-        raise RecheckFailed("HOLD_EXPIRED" if await repo.clock(conn) >= p["expires_at"] else "PICKUP_UNREACHABLE")
+                               " and status = 'DRIVER_PENDING' and expires_at > clock_timestamp() and clock_timestamp() <= %s and clock_timestamp() <= %s",
+                         shift_id, pid, p["version"], repo.leave_by_of(p), confirm_by) != 1:
+        late = await repo.clock(conn)
+        raise RecheckFailed("HOLD_EXPIRED" if late >= p["expires_at"] else "PICKUP_UNREACHABLE" if late > repo.leave_by_of(p) else "ETA_LATE")
     return {"proposal_status": "CONFIRMED", "trip_id": trip_id}

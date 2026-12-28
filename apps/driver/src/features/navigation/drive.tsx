@@ -5,24 +5,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { loadRoute, type Directions, type Trip } from './api';
 import { useGps } from './gps';
-import { carAt, distanceText, hasArrived, instructionText, legEnd, nextManeuver, type Maneuver } from './guide';
-import { NavigationMap } from './map';
-import { OVERVIEW_HEIGHT, SHEET_OVERLAP } from './map-props';
-import { Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, TabBar, Tip, TopBar } from './parts';
+import { carAt, distanceText, hasArrived, legEnd, nextManeuver } from './guide';
+import { Banner, GuideMap } from './guide-map';
+import { SHEET_OVERLAP } from './map-props';
+import { clock, Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, TabBar, Tip, TopBar } from './parts';
 import { createRerouter } from './reroute';
-import { arrivalTime, SEARCHING, startTrip, tripLine, tripReducer } from './trip';
+import { arrivalTime, startTrip, tripLine, tripReducer } from './trip';
 import { useForeground, useVoice } from './voice';
-
-const KOREA_MS = 9 * 3600_000;
-const clock = (ms: number) => new Date(ms + KOREA_MS).toISOString().slice(11, 16);
-
-const SYMBOLS = { left: '←', right: '→', uturn: '↩\uFE0E' };
-const FORKS = { left: '↖\uFE0E', right: '↗\uFE0E', uturn: '↩\uFE0E' };
-
-function symbol({ type, modifier }: Maneuver) {
-  if (type === 'arrive') return '●';
-  return (type === 'fork' ? FORKS : SYMBOLS)[modifier ?? 'right'];
-}
 
 export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route: Directions; onLeave: () => void }) {
   const [state, dispatch] = useReducer(tripReducer<Directions>, null, () => startTrip(firstRoute, trip.stops.length, {
@@ -98,19 +87,9 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
         tool={stage ? require('../../../assets/navigation/headset.png') : require('../../../assets/navigation/phone.png')}
         toolLabel={stage ? '고객센터' : '전화'}
       />
-      <View style={wide ? styles.wideMap : styles.smallMap}>
-        <NavigationMap line={line} stops={pins} car={car} follow={guiding && wide} moveMs={speed ? 1000 / speed : 1000} />
-        {guiding && next && (wide || !arrived) ? (
-          <View accessibilityLiveRegion="polite" style={styles.banner}>
-            <Text accessible={false} style={styles.symbol}>{searching ? '↻' : symbol(next.maneuver)}</Text>
-            <View style={styles.fill}>
-              <Text style={styles.instruction}>{searching ? SEARCHING : arrived ? `${place}에 도착했어요` : instructionText(next.maneuver, next.metersLeft, next.then)}</Text>
-              {!searching && next.maneuver.type !== 'arrive' && next.maneuver.name ? <Text style={styles.road}>{next.maneuver.name}</Text> : null}
-            </View>
-          </View>
-        ) : null}
-        <Text style={styles.credit}>© OpenStreetMap contributors · 실제 표지판과 신호 우선</Text>
-      </View>
+      <GuideMap wide={wide} line={line} stops={pins} car={car} follow={guiding && wide} moveMs={speed ? 1000 / speed : 1000}>
+        {guiding && next && (wide || !arrived) ? <Banner next={next} searching={searching} arrivedAt={arrived ? place : null} /> : null}
+      </GuideMap>
       <Sheet>
         {guiding ? <Handle open={!wide} onPress={() => setWide(!wide)} /> : <View style={styles.gap} />}
         {gps.problem ? (
@@ -212,14 +191,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#ffffff' },
   fill: { flex: 1 },
   third: { flex: 0.48 },
-  smallMap: { height: OVERVIEW_HEIGHT },
-  wideMap: { flex: 1 },
   gap: { height: SHEET_OVERLAP },
-  banner: { position: 'absolute', top: 12, left: 12, right: 12, minHeight: 72, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 16, backgroundColor: '#007d70', flexDirection: 'row', alignItems: 'center', gap: 14 },
-  symbol: { minWidth: 32, fontSize: 30, fontWeight: '800', color: '#ffffff', textAlign: 'center' },
-  instruction: { fontSize: 19, lineHeight: 26, fontWeight: '800', color: '#ffffff' },
-  road: { marginTop: 2, fontSize: 14, fontWeight: '600', color: '#d3f3ea' },
-  credit: { position: 'absolute', right: 8, bottom: 24, overflow: 'hidden', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: '#ffffffe6', fontSize: 10, color: '#526680' },
   problem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingBottom: 12 },
   compact: { paddingHorizontal: 20, paddingBottom: 12, gap: 12 },
   body: { paddingHorizontal: 21, paddingTop: 4, paddingBottom: 12, gap: 13 },

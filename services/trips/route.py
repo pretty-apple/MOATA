@@ -1,0 +1,45 @@
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Request
+
+from core.auth import Driver
+from core.db import db
+from core.http import ApiError, ok
+from dispatch import repository as repo
+from navigation import service
+from navigation.schemas import Coordinate, Heading, RouteIn, RoutePoint
+
+router = APIRouter(prefix="/api/v1/driver")
+
+
+class PositionIn(Coordinate):
+    heading_degrees: Heading | None = None
+
+
+async def _goals(driver_id: str, trip_id: str) -> list[RoutePoint]:
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute("set transaction isolation level repeatable read, read only")
+        trip = await repo.row(conn, "select t.status, s.driver_id, t.boarding_deadline_at is not null as is_arrived"
+                                    " from trips t join shifts s using (shift_id) where t.trip_id = %s", trip_id)
+        if not trip:
+            raise ApiError(404, "TRIP_NOT_FOUND", "운행을 찾을 수 없습니다.")
+        if trip["driver_id"] != driver_id:
+            raise ApiError(403, "NOT_ASSIGNED_DRIVER", "배정된 기사만 할 수 있습니다.")
+        stops = []
+        if trip["status"] in ("ASSIGNED", "IN_PROGRESS"):
+            stops = await repo.rows(
+                conn, "select s.stop_id as point_id, st_y(s.location::geometry) as lat, st_x(s.location::geometry) as lng from trip_stops s"
+                      " where s.trip_id = %s and (s.kind = 'PICKUP' and not %s or s.kind = 'DROPOFF' and exists ("
+                      "select 1 from trip_passengers p join trip_parties y using (trip_party_id) where y.trip_id = s.trip_id and y.left_at is null"
+                      " and p.dropoff_stop_id = s.stop_id and p.status not in ('NO_SHOW', 'ALIGHTED'))) order by s.sequence", trip_id, trip["is_arrived"])
+    if not stops:
+        raise ApiError(409, "INVALID_TRIP_STATUS", "안내할 목적지가 없습니다.")
+    return [RoutePoint(**stop) for stop in stops]
+
+
+@router.post("/trips/{trip_id}/route")
+async def read_route(request: Request, user: Driver, trip_id: str, body: PositionIn):
+    *waypoints, destination = await _goals(user, trip_id)
+    origin = RoutePoint(point_id="start", **body.model_dump())
+    route = RouteIn(depart_at=datetime.now(timezone.utc), origin=origin, waypoints=waypoints, destination=destination)
+    return ok(request, await service.calculate_route(route), "운행 경로 계산을 완료했습니다.")

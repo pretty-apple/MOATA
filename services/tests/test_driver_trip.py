@@ -60,7 +60,7 @@ def test_stops_and_reconnect(api):
     assert {p["participant_id"] for p in stops[1]["passengers"]} == {p.participant for p in trip.calls[0].people}
     assert len(stops[0]["passengers"]) == 3 and len(stops[2]["passengers"]) == 1
     for p in stops[0]["passengers"]:
-        assert set(p) == {"participant_id", "call_id", "display_name", "status"}
+        assert set(p) == {"participant_id", "call_id", "display_name", "status", "alighted_at"}
         assert p["display_name"] == "김*" and p["status"] == "WAITING"
     assert "김윤서" not in str(data) and all(c.pin_ref not in str(data) for c in trip.calls)
     arrive(api, trip)

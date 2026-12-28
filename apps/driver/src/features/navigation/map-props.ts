@@ -1,7 +1,7 @@
 import type { LatLng } from './guide';
 
 export type MapStop = LatLng & { name: string; order?: number; active: boolean };
-export type MapProps = { line: LatLng[]; stops: MapStop[]; car: LatLng & { heading: number }; follow: boolean; moveMs: number };
+export type MapProps = { line: LatLng[]; stops: MapStop[]; car: (LatLng & { heading: number }) | null; follow: boolean; moveMs: number };
 
 export const OVERVIEW_HEIGHT = 204;
 export const SHEET_OVERLAP = 18;

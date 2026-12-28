@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  canArrive, closedMeter, concerns, currentStop, dropoffs, goalsOf, isDone, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, type Trip,
+} from './rules.ts';
+
+type Rider = [id: string, call: string, status: string, stop: number];
+
+function trip(riders: Rider[], more: Partial<Trip> = {}): Trip {
+  const passengers = riders.map(([id, call_id, status]) => ({ participant_id: id, call_id, display_name: `${id}*`, status, alighted_at: null }));
+  const stop = (sequence: number, own: Trip['stops'][0]['passengers']) =>
+    ({ stop_id: `s${sequence}`, sequence, kind: sequence === 1 ? 'PICKUP' : 'DROPOFF', name: `곳${sequence}`, lat: 37.5, lng: 127, arrive_at: null, passengers: own }) as Trip['stops'][0];
+  const places = [...new Set(riders.map(([, , , at]) => at))].sort((a, b) => a - b);
+  return {
+    trip_id: 't1', status: 'ASSIGNED', state_version: 5, pickup: null, entrance_name: '동문', pickup_at: null,
+    boarding_deadline_at: '2026-12-28T13:18:00Z', started_at: null, meter_total_krw: null,
+    stops: [stop(1, passengers), ...places.map((at) => stop(at, passengers.filter((_, i) => riders[i][3] === at)))], ...more,
+  } as Trip;
+}
+const riding = (...riders: Rider[]) => trip(riders, { status: 'IN_PROGRESS' });
+
+test('운행 상세만 보고 화면을 고른다', () => {
+  assert.equal(screenOf(trip([['a', 'c1', 'WAITING', 2]], { boarding_deadline_at: null })), 'ARRIVE');
+  for (const status of ['WAITING', 'CHECKED_IN', 'PIN_VERIFIED', 'RECHECK']) {
+    assert.equal(screenOf(trip([['a', 'c1', 'BOARDED', 2], ['b', 'c1', status, 3]])), 'BOARD');
+  }
+  assert.equal(screenOf(trip([['a', 'c1', 'BOARDED', 2]])), 'DEPART');
+  assert.equal(screenOf(riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c1', 'BOARDED', 3])), 'DROP');
+  assert.equal(screenOf(riding(['a', 'c1', 'ALIGHTED', 2])), 'FINISH');
+  for (const status of ['COMPLETED', 'INTERRUPTED', 'CANCELED'] as const) assert.equal(screenOf(trip([], { status, stops: [] })), 'ENDED');
+});
+
+test('전원 미탑승이면 출발할 수 없다', () => {
+  assert.equal(screenOf(trip([])), 'EMPTY');
+});
+
+test('승차 지점과 하차지에 모두 나와도 한 사람은 한 번만 센다', () => {
+  const now = trip([['a', 'c1', 'WAITING', 2], ['b', 'c1', 'WAITING', 3], ['c', 'c2', 'WAITING', 3]]);
+  assert.deepEqual(people(now).map((p) => p.participant_id), ['a', 'b', 'c']);
+  assert.deepEqual(parties(now).map(({ callId, order, members }) => [callId, order, members.length]), [['c1', 1, 2], ['c2', 2, 1]]);
+});
+
+test('지금 하차지는 타고 있는 승객이 있는 가장 앞 하차지다', () => {
+  const now = riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c1', 'BOARDED', 4], ['c', 'c2', 'BOARDED', 3]);
+  assert.equal(currentStop(now)?.sequence, 3);
+  assert.equal(currentStop({ ...now, stops: [...now.stops].reverse() })?.sequence, 3);
+  assert.equal(currentStop(riding(['a', 'c1', 'ALIGHTED', 2])), undefined);
+});
+
+test('하차는 한 일행씩, 그곳에 내리는 탄 승객만 보낸다', () => {
+  const before = riding(['a', 'c1', 'BOARDED', 2], ['b', 'c1', 'BOARDED', 3], ['c', 'c2', 'BOARDED', 2], ['d', 'c2', 'BOARDED', 2]);
+  assert.deepEqual(nextParty(before)?.members.map((p) => p.participant_id), ['a']);
+  const after = riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c1', 'BOARDED', 3], ['c', 'c2', 'BOARDED', 2], ['d', 'c2', 'BOARDED', 2]);
+  assert.deepEqual([nextParty(after)?.callId, nextParty(after)?.members.map((p) => p.participant_id)], ['c2', ['c', 'd']]);
+});
+
+test('같은 곳에서 한 일행만 내렸으면 안내할 곳이 그대로다', () => {
+  assert.equal(nextGoal(riding(['a', 'c1', 'BOARDED', 2], ['b', 'c2', 'BOARDED', 2], ['c', 'c2', 'BOARDED', 3])), 's2');
+  assert.equal(nextGoal(riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'BOARDED', 2], ['c', 'c2', 'BOARDED', 3])), 's2');
+  assert.equal(nextGoal(riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'ALIGHTED', 2], ['c', 'c2', 'BOARDED', 3])), 's3');
+});
+
+test('도착 전에는 승차 지점, 출발 확인부터는 첫 하차지로 안내하고 그 밖에는 안내하지 않는다', () => {
+  assert.equal(nextGoal(trip([['a', 'c1', 'WAITING', 2]], { boarding_deadline_at: null })), 's1');
+  assert.equal(nextGoal(trip([['a', 'c1', 'WAITING', 2]])), null);
+  assert.equal(nextGoal(trip([['a', 'c1', 'BOARDED', 2]])), 's2');
+  assert.equal(nextGoal(riding(['a', 'c1', 'ALIGHTED', 2])), null);
+});
+
+test('승객이 있는 하차지를 순서대로 보여 준다', () => {
+  assert.deepEqual(dropoffs(trip([['a', 'c1', 'BOARDED', 4], ['b', 'c1', 'BOARDED', 2]])).map((s) => s.sequence), [2, 4]);
+});
+
+test('그곳에서 이미 내린 승객이 있으면 앞 금액을 그대로 쓴다', () => {
+  const first = { ...riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'BOARDED', 2]), meter_total_krw: 9000 };
+  assert.equal(closedMeter(first), 9000);
+  assert.equal(closedMeter({ ...riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'BOARDED', 3]), meter_total_krw: 9000 }), null);
+  assert.equal(closedMeter(riding(['a', 'c1', 'BOARDED', 2])), null);
+});
+
+test('미터 금액은 비었거나 앞 금액보다 작으면 보내지 않는다', () => {
+  assert.ok(meterProblem('', null));
+  assert.ok(meterProblem('8999', 9000));
+  assert.ok(meterProblem('2147483648', null));
+  assert.equal(meterProblem('9000', 9000), '');
+  assert.equal(meterProblem('12000', 9000), '');
+  assert.equal(meterProblem('4800', null), '');
+});
+
+test('5초 안의 위치이고 오차가 50m 이하일 때만 도착할 수 있다', () => {
+  const position = { lat: 37.5, lng: 127, heading: null, accuracy: 50, time: 100_000 };
+  assert.equal(canArrive(position, 100_000), true);
+  assert.equal(canArrive({ ...position, accuracy: 50.1 }, 100_000), false);
+  assert.equal(canArrive(null, 100_000), false);
+  assert.equal(canArrive({ ...position, time: 200_000 }, 100_000), false);
+});
+
+test('새 위치 없이 5초가 지나면 도착 버튼이 꺼진다', () => {
+  const position = { lat: 37.5, lng: 127, heading: null, accuracy: 8, time: 100_000 };
+  assert.equal(canArrive(position, 105_000), true);
+  assert.equal(canArrive(position, 105_001), false);
+});
+
+test('이 운행의 알림만 고른다', () => {
+  const now = trip([['a', 'c1', 'WAITING', 2]]);
+  assert.equal(concerns({ type: 'driver.arrived', data: { trip_id: 't1' } }, now), true);
+  assert.equal(concerns({ type: 'driver.arrived', data: { trip_id: 't2', call_id: 'c1' } }, now), false);
+  assert.equal(concerns({ type: 'boarding.updated', data: { call_id: 'c1' } }, now), true);
+  assert.equal(concerns({ type: 'boarding.updated', data: { call_id: 'c9' } }, now), false);
+  assert.equal(concerns({ type: 'notification', data: null }, now), false);
+});
+
+test('늦게 온 옛 응답은 버린다', () => {
+  const [old, now] = [trip([], { state_version: 4 }), trip([], { state_version: 5 })];
+  assert.equal(newer(null, old), old);
+  assert.equal(newer(now, old), now);
+  const same = trip([], { state_version: 5 });
+  assert.equal(newer(now, same), same);
+});
+
+test('저장이 실패해도 다시 읽은 상세에 이미 처리돼 있으면 이어 간다', () => {
+  const waiting = trip([['a', 'c1', 'BOARDED', 2]], { boarding_deadline_at: null });
+  const ready = trip([['a', 'c1', 'BOARDED', 2]]);
+  const on = riding(['a', 'c1', 'BOARDED', 2], ['b', 'c1', 'BOARDED', 3]);
+  const off = riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c1', 'BOARDED', 3]);
+  assert.deepEqual([isDone({ type: 'arrive' }, waiting), isDone({ type: 'arrive' }, ready)], [false, true]);
+  assert.deepEqual([isDone({ type: 'start' }, ready), isDone({ type: 'start' }, on)], [false, true]);
+  assert.deepEqual([isDone({ type: 'alight', ids: ['a'] }, on), isDone({ type: 'alight', ids: ['a'] }, off)], [false, true]);
+  assert.deepEqual([isDone({ type: 'complete' }, off), isDone({ type: 'complete' }, trip([], { status: 'COMPLETED' }))], [false, true]);
+  for (const type of ['arrive', 'start'] as const) assert.equal(isDone({ type }, trip([], { status: 'CANCELED', boarding_deadline_at: null })), false);
+  assert.equal(isDone({ type: 'alight', ids: ['a'] }, trip([], { status: 'CANCELED' })), false);
+});
+
+test('실시간 연결이 다시 되면 운행을 다시 읽는다', () => {
+  assert.equal(concerns({ type: 'auth.ok', data: { connection_id: 'conn_1' } }, trip([['a', 'c1', 'WAITING', 2]])), true);
+});
+
+test('하차 저장 직후 끊겨 옛 상세가 남아도 다시 읽으면 다음 하차지로 넘어간다', () => {
+  const before = riding(['a', 'c1', 'BOARDED', 2], ['b', 'c2', 'BOARDED', 3]);
+  const after = riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'BOARDED', 3]);
+  assert.equal(concerns({ type: 'auth.ok', data: {} }, before), true);
+  const now = newer(before, after);
+  assert.deepEqual([nextGoal(now), nextParty(now)?.callId, isDone({ type: 'alight', ids: ['a'] }, now)], ['s3', 'c2', true]);
+});
+
+test('남은 목적지는 도착 전에는 승차 지점부터, 그 뒤에는 내릴 승객이 있는 곳만이다', () => {
+  const riders: Rider[] = [['a', 'c1', 'WAITING', 2], ['b', 'c2', 'WAITING', 3]];
+  assert.deepEqual(goalsOf(trip(riders, { boarding_deadline_at: null })), ['s1', 's2', 's3']);
+  assert.deepEqual(goalsOf(trip(riders)), []);
+  assert.deepEqual(goalsOf(trip([['a', 'c1', 'BOARDED', 2], ['b', 'c2', 'BOARDED', 4]])), ['s2', 's4']);
+  assert.deepEqual(goalsOf(riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'BOARDED', 4])), ['s4']);
+  assert.deepEqual(goalsOf(riding(['a', 'c1', 'ALIGHTED', 2])), []);
+});
+
+test('하차지나 승객 정보가 비어 있어도 멈추거나 끝난 운행으로 보지 않는다', () => {
+  const noStops = (now: Trip) => ({ ...now, stops: now.stops.filter((s) => s.kind === 'PICKUP') });
+  const ready = noStops(trip([['a', 'c1', 'BOARDED', 2]]));
+  assert.deepEqual([screenOf(ready), dropoffs(ready), nextGoal(ready), goalsOf(ready)], ['DEPART', [], null, []]);
+  const on = noStops(riding(['a', 'c1', 'BOARDED', 2]));
+  assert.deepEqual([screenOf(on), nextGoal(on), nextParty(on), goalsOf(on)], ['MISSING', null, undefined, []]);
+  const nobody = riding();
+  assert.deepEqual([screenOf(nobody), lastAlightedAt(nobody)], ['FINISH', null]);
+  assert.equal(lastAlightedAt(riding(['a', 'c1', 'ALIGHTED', 2])), null);
+});

@@ -115,9 +115,21 @@ test('새 안내가 있을 때만 말할 내용이 바뀌고 같은 안내를 �
     state = tripReducer(state, { type: 'tick' });
     if (state.say !== before) said.push(state.say!.text);
   }
-  assert.deepEqual(said, ['290m 앞에서 좌회전하세요', '90m 앞에서 좌회전하세요', '목적지에 도착했습니다']);
+  assert.deepEqual(said, ['300m 앞에서 좌회전하세요', '90m 앞에서 좌회전하세요', '좌회전하세요', '목적지에 도착했습니다']);
   assert.equal(run(state, confirm(0, 10_000)).say, null);
   assert.equal(run(state, confirm(2, 10_000)).say, state.say);
+});
+
+test('재탐색해 구간 번호가 바뀐 뒤에도 도착 장소 이름이 맞고, 새 경로에서 직진 안내를 다시 한다', () => {
+  const places = { p1000: 'B구역 3번 칸', p2000: '잠실새내역', p3000: '잠실역', p4000: '석촌역' };
+  let state = run(startTrip(route, 3, places), confirm(0, 10_000), confirm(1, 20_000));
+  state = changeRoute(state, remaining(2100, 3000, 4000));
+  assert.deepEqual([state.stage, state.guide.legIndex], [2, 0]);
+  assert.equal(drive(state, 100).say!.text, '잠실역에 도착했습니다');
+  const last = changeRoute({ ...run(state, confirm(2, 30_000)), reroutedAt: -Infinity }, remaining(1500, 4000));
+  assert.equal(last.say, null);
+  assert.equal(drive(last, 1).say!.text, '약 2.5km 계속 직진하세요');
+  assert.equal(drive(last, 300).say!.text, '석촌역에 도착했습니다');
 });
 
 test('거리 단위를 우리말로 읽는다', () => {

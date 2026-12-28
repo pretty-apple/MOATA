@@ -25,7 +25,9 @@ function symbol({ type, modifier }: Maneuver) {
 }
 
 export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route: Directions; onLeave: () => void }) {
-  const [state, dispatch] = useReducer(tripReducer<Directions>, null, () => startTrip(firstRoute, trip.stops.length));
+  const [state, dispatch] = useReducer(tripReducer<Directions>, null, () => startTrip(firstRoute, trip.stops.length, {
+    pickup: `${trip.pickup.name} ${trip.pickup.bay_name}`, ...Object.fromEntries(trip.stops.map((stop) => [stop.stop_id, stop.name])),
+  }));
   const [guiding, setGuiding] = useState(false);
   const [wide, setWide] = useState(false);
   const [speed, setSpeed] = useState<number | null>(null);
@@ -102,7 +104,7 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
           <View accessibilityLiveRegion="polite" style={styles.banner}>
             <Text accessible={false} style={styles.symbol}>{searching ? '↻' : symbol(next.maneuver)}</Text>
             <View style={styles.fill}>
-              <Text style={styles.instruction}>{searching ? SEARCHING : arrived ? `${place}에 도착했어요` : instructionText(next.maneuver, next.metersLeft)}</Text>
+              <Text style={styles.instruction}>{searching ? SEARCHING : arrived ? `${place}에 도착했어요` : instructionText(next.maneuver, next.metersLeft, next.then)}</Text>
               {!searching && next.maneuver.type !== 'arrive' && next.maneuver.name ? <Text style={styles.road}>{next.maneuver.name}</Text> : null}
             </View>
           </View>

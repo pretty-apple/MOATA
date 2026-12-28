@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from fares.estimates import allocate
 from fares.reservation_fees import BOOKING_FEE_KRW
 from fares.rules import (
     EarlyExit,
@@ -51,6 +52,21 @@ class Party:
     before: dict[str, int]  # {사람: 상한을 적용하기 전 몫}
     # {사람: 실제로 탄 구간만 냈을 때의 몫}. 먼저 내린 규칙을 쓰지 않으면 before와 같다
     ridden: dict[str, int]
+    pool_fee: int
+
+
+def _price(party: Party) -> tuple[dict, dict, dict]:
+    riders = list(party.before)
+    weights = list(party.before.values())
+    pool = allocate(party.pool_fee, weights if any(weights) else [1] * len(riders))
+    fees = dict(zip(riders, pool))
+    before = {ride: won + fees[ride] for ride, won in party.before.items()}
+    after = apply_cap(before, party.cap)
+    # 예약료는 미터 요금이 아니라서 상한과 상관없이 맨 앞 사람(대표)이 낸다. 분담금과 주문
+    # 금액에 넣고 구간 몫에는 넣지 않는다(docs/contracts/fares-payments-v0.1.md)
+    for table in (fees, before, after):
+        table[riders[0]] += party.booking_fee
+    return before, after, fees
 
 
 async def calculate_party_fares(conn: AsyncConnection, trip_id: str) -> dict[str, int]:
@@ -67,7 +83,7 @@ async def calculate_party_fares(conn: AsyncConnection, trip_id: str) -> dict[str
         *_, parties = await _calculate_shares(conn, trip_id)
     except SettlementError:
         return {}
-    return {p.call_id: sum(apply_cap(p.before, p.cap).values()) for p in parties}
+    return {p.call_id: sum(_price(p)[1].values()) for p in parties}
 
 
 async def settle_trip(conn: AsyncConnection, trip_id: str) -> bool:
@@ -112,6 +128,9 @@ async def _calculate_shares(
     segments = await _list_segments(conn, trip_id)
     riders, parties = await _list_passengers(conn, trip_id)
     exits = await _list_early_exits(conn, trip_id) if EARLY_EXIT_FARE else {}
+    pool_fees = await _list_pool_fees(conn, trip_id)
+    if not pool_fees.keys() <= {terms[0] for terms in parties.values()}:
+        pool_fees = {}
     try:
         ridden = split_trip(segments, riders)
         split, extras = (
@@ -140,10 +159,29 @@ async def _calculate_shares(
                 *terms,
                 total(party_id, split, extras),
                 total(party_id, ridden),
+                pool_fees.get(terms[0], 0),
             )
             for party_id, terms in parties.items()
         ],
     )
+
+
+async def _list_pool_fees(conn: AsyncConnection, trip_id: str) -> dict[str, int]:
+    rows = await (
+        await conn.execute(
+            "select p->>'call_id', (p->>'solo_estimate_krw')::int,"
+            " (q.quote_body->>'pool_fee_krw')::int from trips t join dispatch_context"
+            " x on x.proposal_id = t.final_proposal_id join dispatch_quotes q using"
+            " (quote_id) cross join jsonb_array_elements(q.quote_body->'parties') with"
+            " ordinality as e(p, n) where t.trip_id = %s and"
+            " (q.quote_body->>'pool_fee_krw')::int > 0 order by n",
+            (trip_id,),
+        )
+    ).fetchall()
+    if not rows:
+        return {}
+    calls, solos, fees = zip(*rows)
+    return dict(zip(calls, allocate(fees[0], solos)))
 
 
 async def _list_early_exits(
@@ -228,14 +266,8 @@ async def _list_passengers(
 async def _insert_order(
     conn, party: Party, ended_at, split, extras, held: set[str]
 ) -> None:
-    before, cap, payment_type = party.before, party.cap, party.payment_type
-    after = apply_cap(before, cap)
-    # 예약료는 미터 요금이 아니라서 상한과 상관없이 맨 앞 사람(대표)이 낸다. 분담금과 주문
-    # 금액에 넣고 구간 몫에는 넣지 않는다(docs/contracts/fares-payments-v0.1.md)
-    fees = dict.fromkeys(after, 0)
-    fees[next(iter(after))] = party.booking_fee
-    before = {ride: amount + fees[ride] for ride, amount in before.items()}
-    after = {ride: amount + fees[ride] for ride, amount in after.items()}
+    cap, payment_type = party.cap, party.payment_type
+    before, after, fees = _price(party)
     # 0원은 보류할 것이 없다
     on_hold = {ride for ride, amount in after.items() if ride in held and amount}
     # 모두 보류면 아직 청구한 것이 없다

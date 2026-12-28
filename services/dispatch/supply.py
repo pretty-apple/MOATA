@@ -19,8 +19,11 @@ log = logging.getLogger("uvicorn.error")
 source = None
 
 
-async def load(conn: AsyncConnection, zone_ids: Collection[str] = ()) -> dict:
-    """진행 중인 제안의 승차 지점과 zone_ids까지 가는 시각을 모은다."""
+async def load(conn: AsyncConnection, zone_ids: Collection[str] = (), proposal_id: str | None = None, driver_id: str | None = None) -> dict:
+    """진행 중인 제안의 승차 지점과 zone_ids까지 가는 시각을 모은다.
+
+    proposal_id를 주면 그 제안의 지점만 묻는다. 응답 마감(15초) 안에 다른 제안의 조회를 기다리지 않게 한다. driver_id를 주면 그 기사만.
+    """
     if source is None:
         return {"route_cost_version": None, "etas": {}}
     estimate, cost_version = source
@@ -29,8 +32,11 @@ async def load(conn: AsyncConnection, zone_ids: Collection[str] = ()) -> dict:
         zones = await repo.rows(
             conn, "select zone_id, pickup_point_id, st_y(location::geometry) as lat, st_x(location::geometry) as lng from zones join dispatch_pickup_policy"
             " using (zone_id) where zone_id = any(%s) or zone_id in (select zone_id from dispatch_context join proposals using (proposal_id)"
-            " where status = any(%s)) order by zone_id", list(zone_ids), list(repo.ACTIVE))
+            " where status = any(%s) and (%s::text is null or proposal_id = %s)) order by zone_id",
+            list(zone_ids), list(repo.ACTIVE), proposal_id, proposal_id)
         drivers = await repo.load_drivers(conn) if zones else []
+        if driver_id:
+            drivers = [d for d in drivers if d["driver_id"] == driver_id]
     etas = {}
     for zone in zones:
         cars = {d["vehicle_id"]: d for d in drivers if d["recorded_at"] and now - d["recorded_at"] <= rules.LOCATION_AGE

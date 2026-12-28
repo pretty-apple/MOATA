@@ -189,6 +189,20 @@ def can_cover(edges: dict[str, set[str]]) -> bool:
     return match_size(edges) == len(edges)
 
 
+def can_spare(edges: dict[str, set[str]], unknown: dict[str, set[str]], shift: str) -> bool:
+    """이 차를 써도 다른 조가 탈 차가 줄지 않는지. unknown은 도착 시각을 몰라 아직 태울 수 있는지 모르는 차다.
+
+    이 차와 이어진 조만 본다. 그 조들이 확인된 다른 차로 모두 탈 수 있으면 모르는 차가 있어도 된다.
+    그렇지 않은데 모르는 차가 있으면, 나중에 이 차가 꼭 필요했던 것으로 밝혀질 수 있어 쓰지 않는다.
+    """
+    near, cars = set(), {shift}
+    while more := {i for i in edges if i not in near and (edges[i] | unknown[i]) & cars}:
+        near |= more
+        cars |= {s for i in more for s in edges[i] | unknown[i]}
+    rest = {i: edges[i] - {shift} for i in near}
+    return can_cover(rest) or not any(unknown[i] for i in near) and match_size(rest) == match_size({i: edges[i] for i in near})
+
+
 def rank_drivers(need: dict, drivers: list[dict], supply: dict, tried: set[str], now: datetime) -> tuple[list[dict], dict[str, str]]:
     """요청할 순서대로 정렬한 기사와, 제외한 근무별 사유. need = {proposal_id, zone_id, pickup_at, seat_count, is_pool}"""
     found, reasons = [], {}

@@ -103,6 +103,16 @@ def test_first_request_and_the_hand_over_are_saved_together(w):  # noqa: F811
     assert not any(address in str(seen) for address, in w.sql("select dropoff_address from party_members"))  # 하차지는 동까지만 보인다
 
 
+def test_driver_sees_only_the_district_and_town(w):  # noqa: F811
+    cars(w, "V2")
+    w.sql("update party_members set dropoff_address = '서울 강남구 역삼동 123-4 모아아파트 101동'")
+    to_requested(w)
+    decline(w, "V1")
+    ask(w, 1)
+    shown = [e[4]["dropoff_areas"] for e in w.events("dispatch.requested")]
+    assert len(shown) == 2 and {area for areas in shown for area in areas} == {"강남구 역삼동"}
+
+
 def test_unknown_supply_keeps_the_work_for_later(w):  # noqa: F811
     agree(w)
     before = w.events()
@@ -253,7 +263,8 @@ def test_decline_and_timeout_at_once_leave_one_result(w, is_reply_first):  # noq
     cars(w, "V2")
     to_requested(w)
     steps = [decline(w, "V1", step=True), ask(w, 1, step=True)]
-    race(w, *(steps if is_reply_first else steps[::-1]), meanwhile=lambda: w.set("13:04:41"))
+    done = race(w, *(steps if is_reply_first else steps[::-1]), meanwhile=lambda: w.set("13:04:41"))
+    assert not [d for d in done if d is None or isinstance(d, Exception)], done
     assert attempts(w)[0] == (1, "D-V1", None, "TIMEOUT") and w.count("driver_requests", "closed_at is null") <= 1
     ask(w, 1)
     assert [a[1] for a in attempts(w)] == ["D-V1", "D-V2"] and len(w.events("dispatch.request_closed")) == 1

@@ -82,7 +82,7 @@ async def calculate_refund(conn, payment_id: str) -> dict
 | 전액 환불 | 돌려준다. 기한이 지난 쿠폰은 돌려받아도 쓸 수 없다 |
 | 부분 환불 | 돌려주지 않는다 |
 | 현장에서도 내서 앱 결제를 환불(이중 결제) | 전액 환불이어도 돌려주지 않는다. 운영자가 환불할 때 그 신고의 문의 번호(`case_id`)를 적어야 이중 결제로 본다 |
-| 호출 취소, 매칭 없이 종료 | `payments/calls.py`의 `release_benefits(conn, participant_id)`가 돌려준다. 매칭 없이 끝나면 배차의 `end_call`이 부른다. 호출 취소에서 부르는 연결은 아직 없다 |
+| 호출 취소, 매칭 없이 종료 | `payments/calls.py`의 `release_benefits(conn, participant_id)`가 돌려준다. 매칭 없이 끝나면 배차의 `end_call`이, 시간 예약을 취소하면 `reservations/cancellation.py`가 부른다. 지금 부른 호출의 취소에서 부르는 연결은 아직 없다 |
 
 ## 4. 배차 견적
 

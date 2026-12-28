@@ -245,15 +245,15 @@ async def _member_busy(conn: AsyncConnection, calls: dict) -> dict:
 async def _check_cars(conn: AsyncConnection, need: dict, supply: dict, now: datetime) -> dict | None:
     """이미 확보한 조까지 모두 다른 차를 탈 수 있으면 None. 만료 제안만 정리하면 탈 수 있을 때는 결론을 미룬다."""
     needs, drivers = await repo.load_needs(conn, now), await repo.load_drivers(conn)
-    edges, is_unknown = repo.find_edges([need, *needs], drivers, supply, now)
+    edges, unknown = repo.find_edges([need, *needs], drivers, supply, now)
     if rules.can_cover(edges):
         return None
-    if is_unknown:
+    if any(unknown.values()):
         return result("DEFERRED", error="ETA_UNKNOWN")
     if cars := await _load_cars_after_cleanup(conn, now):
         needs, drivers = cars
-        edges, is_unknown = repo.find_edges([need, *needs], drivers, supply, now)
-        if is_unknown or rules.can_cover(edges):
+        edges, unknown = repo.find_edges([need, *needs], drivers, supply, now)
+        if any(unknown.values()) or rules.can_cover(edges):
             return result("DEFERRED", error="CLEANUP_PENDING")
     return rejected("RESELECT_RESOURCE")
 
@@ -635,13 +635,11 @@ def request_view(p: dict, attempt: dict) -> dict:
 def _pick_driver(p: dict, needs: list[dict], drivers: list[dict], supply: dict, now: datetime) -> tuple[dict | None, str | None]:
     """needs는 차가 필요한 다른 조다."""
     ranked, reasons = rules.rank_drivers(repo.need_of(p), drivers, supply, {a["driver_id"] for a in p["attempts"]}, now)
-    others, _ = repo.find_edges(needs, drivers, supply, now)
-    possible = rules.match_size(others)
+    others, unknown = repo.find_edges(needs, drivers, supply, now)
     for driver in ranked:
-        # 이 차를 쓰면 다른 조가 탈 차가 없어지는지 본다. 건너뛴 차는 차례로 세지 않는다
-        if rules.match_size({i: shifts - {driver["shift_id"]} for i, shifts in others.items()}) == possible:
+        if rules.can_spare(others, unknown, driver["shift_id"]):  # 건너뛴 차는 차례로 세지 않는다
             return driver, None
-    if "ETA_UNKNOWN" in reasons.values():
+    if "ETA_UNKNOWN" in reasons.values() or ranked and any(unknown.values()):
         return None, "ETA_UNKNOWN"
     return None, "DRIVER_RESERVED" if ranked else "NO_DRIVER"
 

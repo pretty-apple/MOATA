@@ -238,7 +238,7 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 - 같이 타기인지는 `parties.mode`가 `EXTERNAL_POOL`인지로 본다. 부르기 전에 이번 호출의 방식으로 저장해 둔다.
 - `ON_SITE`에 카드가 함께 오면 저장하지 않고 `method_id`를 `null`로 돌려준다.
 
-**`release_benefits(conn, participant_id)`**: 호출이 취소되거나 매칭 없이 끝날 때 부른다. 여러 번 불러도 한 번만 돌려준다. 매칭 없이 끝나는 곳은 `dispatch/repository.py`의 `end_call`(`UNMATCHED`)이고, 여기서 일행 전원의 혜택을 돌려준다. 호출 취소는 **아직 연결하지 않았다.** 운행이 끝난 뒤 타지 않은 사람의 혜택은 정산이 돌려준다.
+**`release_benefits(conn, participant_id)`**: 호출이 취소되거나 매칭 없이 끝날 때 부른다. 여러 번 불러도 한 번만 돌려준다. 매칭 없이 끝나는 곳은 `dispatch/repository.py`의 `end_call`(`UNMATCHED`)이고, 여기서 일행 전원의 혜택을 돌려준다. 시간 예약 취소는 `reservations/cancellation.py`가 대표의 혜택을 돌려준다. 지금 부른 호출의 취소는 **아직 연결하지 않았다.** 운행이 끝난 뒤 타지 않은 사람의 혜택은 정산이 돌려준다.
 
 **`POST /customer/calls/{call_id}/benefits`**: 승객이 호출한 뒤 혜택을 바꾼다. 일행마다 자기 혜택만 바꾸고, 쿠폰 `null`·포인트 0이면 예약을 푼다. 끝난 호출은 정산이 예약을 분담금으로 옮기므로 409 `BENEFIT_LOCKED`, 취소되거나 매칭 없이 끝난 호출은 422 `BENEFIT_NOT_APPLICABLE`이다.
 

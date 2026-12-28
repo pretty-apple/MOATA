@@ -23,7 +23,13 @@ ACTIVE = ("REP_PENDING", "DRIVER_PENDING")
 CONTROL_ENDED = ("ENDED", "CANCELED", "RELEASED")
 HANDOFF = "DRIVER_SEARCH_REQUESTED"  # 매칭이 두 대표의 동의를 배차에 넘기는 일. 넘기면 notified_at이 찬다
 REP_REASONS = ("REP_REJECTED", "REP_TIMEOUT")
-AREA = re.compile(r"[가-힣0-9]+(?:시|군|구|읍|면|동|가|리)")
+PROVINCE = re.compile(r"(?:서울|부산|대구|인천|광주|대전|울산|세종)(?:시|특별시|광역시|특별자치시)?"
+                      r"|(?:경기|강원|전북|제주)(?:도|특별자치도)?|충북|충남|전남|경북|경남|(?:충청|전라|경상)[남북]도")
+DISTRICT = re.compile(r"(?!.*(?:입구|출구)$)[가-힣]+(?:시|군|구)")
+# 가동·상가동은 건물 이름일 수 있어 동으로 보지 않는다
+TOWN = re.compile(r"(?![가나다라마바사아자차카타파하]동|.*(?:아파트|빌라|상가|관리)동)[가-힣]+\d*(?:읍|면|동)|[가-힣]+\d+가")
+VILLAGE = re.compile(r"[가-힣]+\d*리")
+LOT = re.compile(r"산?\d+(?:-\d+)?(?:번지)?,?")
 
 
 class DispatchLost(RuntimeError):
@@ -399,14 +405,14 @@ async def load_needs(conn: AsyncConnection, now: datetime, except_id: str | None
         list(ACTIVE), now, except_id, list(late))
 
 
-def find_edges(needs: list[dict], drivers: list[dict], supply: dict, now: datetime) -> tuple[dict[str, set[str]], bool]:
-    """조별로 태울 수 있는 근무와, 도착 시각을 몰라 판단하지 못한 차가 있는지."""
-    edges, is_unknown = {}, False
+def find_edges(needs: list[dict], drivers: list[dict], supply: dict, now: datetime) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """조별로 태울 수 있는 근무와, 도착 시각을 몰라 판단하지 못한 근무."""
+    edges, unknown = {}, {}
     for need in needs:
         found, reasons = rules.rank_drivers(need, drivers, supply, set(need.get("tried", ())), now)
         edges[need["proposal_id"]] = {d["shift_id"] for d in found}
-        is_unknown = is_unknown or "ETA_UNKNOWN" in reasons.values()
-    return edges, is_unknown
+        unknown[need["proposal_id"]] = {shift for shift, reason in reasons.items() if reason == "ETA_UNKNOWN"}
+    return edges, unknown
 
 
 async def emit(conn: AsyncConnection, type: str, scope: str, scope_id: str, data: dict, *key) -> None:
@@ -506,8 +512,18 @@ async def close_proposal(conn: AsyncConnection, p: dict, reason: str, now: datet
 
 
 def area_of(address: str | None) -> str | None:
-    """다른 일행과 기사에게는 동까지만 보인다. 번지와 건물 이름은 뺀다."""
-    found = [part for part in (address or "").split() if AREA.fullmatch(part)]
+    """다른 일행과 기사에게는 동까지만 보인다. 주소 앞에서부터 이어지는 행정구역만 읽고, 도로 이름·번지·건물 이름이 나오면 멈춘다."""
+    parts, found = (address or "").split(), []
+    province = parts.pop(0) if parts and PROVINCE.fullmatch(parts[0]) else ""
+    while parts and len(found) < 2 and DISTRICT.fullmatch(parts[0]):
+        found.append(parts.pop(0))
+    if found or province.startswith("세종"):  # 세종에는 시·군·구가 없다
+        for level in (TOWN, VILLAGE):
+            # 바로 뒤가 번지나 리가 아니면 건물 이름일 수 있어 넣지 않는다
+            if parts and level.fullmatch(parts[0]) and (len(parts) == 1 or LOT.fullmatch(parts[1]) or level is TOWN and VILLAGE.fullmatch(parts[1])):
+                found.append(parts.pop(0))
+            else:
+                break
     return " ".join(found[-2:]) or None
 
 

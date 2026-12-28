@@ -11,6 +11,7 @@ import pytest
 from navigation import engine
 from navigation.engine import find_path
 from navigation.graph import SPEED_RATIO, load_graph
+from navigation.roads import save_graph
 from navigation.traffic import Traffic
 
 LAT, LNG = 37.5, 127.0
@@ -49,7 +50,9 @@ def build(tmp_path):
                        f'{rules}</relation>')
         path = tmp_path / "roads.osm"
         path.write_text("".join(xml) + "</osm>")
-        return load_graph(str(path))
+        # 운영처럼 지도 파일을 거친 도로망으로 모든 경로를 확인한다
+        save_graph(load_graph(str(path)), str(tmp_path / "roads.graph"))
+        return load_graph(str(tmp_path / "roads.graph"))
     return _build
 
 
@@ -657,7 +660,7 @@ def test_traffic_costs_agree_everywhere(build, monkeypatch, seed):
 
 def driven(graph, traffic, origin, path):
     ids = path.edge_ids
-    begins = [engine._project(graph.edges[ids[0]], origin)[1]] + [0] * (len(ids) - 1)
+    begins = [engine._project(graph.edges[ids[0]].points, origin)[1]] + [0] * (len(ids) - 1)
     ends = [1] * (len(ids) - 1) + [path.end.fraction]
     return sum(map(traffic.between, ids, begins, ends))
 

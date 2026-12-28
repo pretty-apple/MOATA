@@ -39,7 +39,7 @@ services:
     command: uvicorn api:app --host 0.0.0.0 --port 8000 --timeout-keep-alive 310
     environment:
       <<: *app-env
-      NAV_GRAPH_FILE: /map/roads.osm
+      NAV_GRAPH_FILE: /map/roads.graph
       NAV_DEMO: ${NAV_DEMO:-}
       NAV_TRAFFIC: ${NAV_TRAFFIC:-}
     volumes: ["./osrm:/map:ro", "documents:/tmp/documents"]

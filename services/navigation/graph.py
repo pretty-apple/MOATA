@@ -7,7 +7,8 @@ from array import array
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
-LatLng = tuple[float, float]
+from navigation.roads import Edge, Graph, LatLng, pack_edges, pack_rows, read_graph
+
 log = logging.getLogger("uvicorn.error")
 
 DEFAULT_SPEED_KMH = {
@@ -30,44 +31,12 @@ WEST, EAST = 126.76, 127.19
 
 
 @dataclass(frozen=True, slots=True)
-class Edge:
-    id: int
-    way_id: int
-    name: str
-    start: int
-    end: int
-    points: tuple[LatLng, ...]
-    meters: float
-    seconds: float
-    service_area: int | None
-    highway: str
-    signal_seconds: float
-
-
-@dataclass(frozen=True, slots=True)
 class Restriction:
     kind: str
     from_ways: set[int]
     via_nodes: list[int]
     via_ways: set[int]
     to_ways: set[int]
-
-
-@dataclass
-class Graph:
-    edges: list[Edge]
-    next_edges: list[list[int]]
-    prev_edges: list[list[int]]
-    main: set[int]
-    leads_in: set[int]
-    leads_out: set[int]
-    cells: dict[tuple[int, int], list[int]]
-    turn_states: list[int]
-    turns: dict[int, list[int]]
-    uturns: set[tuple[int, int]]
-    top_speed: float
-    min_lng_scale: float
-    version: str
 
 
 def distance_meters(a: LatLng, b: LatLng) -> float:
@@ -80,6 +49,9 @@ def cell_of(point: LatLng) -> tuple[int, int]:
 
 
 def load_graph(path: str) -> Graph:
+    """.osm이면 도로망을 새로 만들고, 아니면 tools.pack_graph가 만든 파일을 읽는다"""
+    if not path.endswith(".osm"):
+        return read_graph(path)
     nodes, signals, ways, restrictions = _read_osm(path)
     edges, next_edges, reverse_of = _make_edges(nodes, signals, ways)
     banned = _apply_restrictions(edges, next_edges, reverse_of, restrictions)
@@ -97,12 +69,16 @@ def load_graph(path: str) -> Graph:
     leads_in = _reachable(main, prev_edges) - main
     leads_out = _reachable(main, next_edges) - main
     cells = _make_cells(edges, main | leads_in | leads_out)
-    return Graph(edges, next_edges, prev_edges, main, leads_in, leads_out, cells,
+    with open(path, "rb") as file:
+        osm_sha256 = hashlib.file_digest(file, "sha256").hexdigest()
+    return Graph(pack_edges(edges), pack_rows(next_edges),
+                 array("B", (i in main for i in range(len(edges)))), leads_in, leads_out,
+                 {cell: array("i", ids) for cell, ids in cells.items()},
                  *_turn_states(len(edges), next_edges, patterns, banned),
                  max((e.meters / e.seconds for e in edges if e.seconds), default=1.0),
                  min((math.cos(math.radians(lat)) for lat, _ in nodes.values()),
                      default=1.0),
-                 _version(edges))
+                 _version(edges), osm_sha256)
 
 
 def _version(edges: list[Edge]) -> str:

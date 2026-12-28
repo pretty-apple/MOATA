@@ -279,6 +279,19 @@ run "observability" {
     error_message = "부하 발생기 노드가 2시간 넘게 남으면 알림 (앱 노드는 평소에도 있으므로 제외)"
   }
   assert {
+    condition = anytrue([for r in yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules :
+      r.alert == "NmmMapDownload" && r.for == "5m" &&
+      r.expr == "kube_pod_init_container_status_ready{namespace=\"nmm\",container=\"map\"} == 0"
+    ])
+    error_message = "api 파드가 지도 파일을 5분 넘게 받지 못하면 알림"
+  }
+  assert {
+    condition = yamldecode(helm_release.monitoring.values[0]).alertmanager.config.route.routes[0].matchers == [
+      "alertname =~ \"${join("|", [for r in yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules : r.alert])}\""
+    ]
+    error_message = "nmm 규칙만 모두 메일로 간다"
+  }
+  assert {
     condition     = strcontains(join("", helm_release.monitoring.values), "CriticalAddonsOnly")
     error_message = "관측 도구도 시스템 노드에"
   }

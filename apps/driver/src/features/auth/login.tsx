@@ -1,4 +1,4 @@
-import { Button, Failure, Field, Note, Screen, deviceName, useTask, type Tokens } from '@moata/shared';
+import { Button, Failure, Field, Note, Screen, deviceName, digits, phoneInput, useTask, type Tokens } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 
@@ -9,7 +9,7 @@ export function Login() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const { busy, error, run } = useTask();
-  const number = phone.replace(/[^0-9]/g, '');
+  const number = digits(phone);
 
   const logIn = () =>
     run(async () => {
@@ -29,8 +29,8 @@ export function Login() {
         </>
       }>
       <Note title="기사님, 반가워요">등록된 기사 계정이나 카카오로 로그인하세요. 처음이라면 카카오로 시작하거나 기사 회원가입을 선택하세요.</Note>
-      <Field label="휴대폰 번호" value={phone} onChangeText={setPhone} maxLength={13} keyboardType="phone-pad" autoComplete="username" />
-      <Field label="비밀번호" value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" onSubmitEditing={logIn} />
+      <Field label="휴대폰 번호" value={phone} onChangeText={(text) => setPhone(phoneInput(text))} keyboardType="phone-pad" autoComplete="username" />
+      <Field label="비밀번호" value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" onSubmitEditing={() => number && password && logIn()} />
       <Failure>{error}</Failure>
     </Screen>
   );

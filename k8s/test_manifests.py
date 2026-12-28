@@ -72,6 +72,16 @@ def test_realtime(objs):
     assert spec["containers"][0]["readinessProbe"]["httpGet"]["path"] == "/ws-health"
 
 
+def test_api_finishes_voice_answers_before_stopping(objs):
+    alb = (Path(__file__).parents[1] / "infra/env/alb.tf").read_text(encoding="utf-8")
+    drain = int(re.search(r'"nmm-tg-api".*?deregistration_delay\s*=\s*(\d+)', alb, re.S)[1])
+    contacts = (Path(__file__).parents[1] / "services/boarding/contacts.py").read_text(encoding="utf-8")
+    ai = int(re.search(r"AI_SECONDS, LATE_SECONDS = \d+, (\d+)", contacts)[1])
+    spec = pods(objs)["api"]
+    wait = int(spec["containers"][0]["lifecycle"]["preStop"]["exec"]["command"][1])
+    assert wait >= drain and spec["terminationGracePeriodSeconds"] >= wait + ai
+
+
 def test_worker_match(objs):
     d = by_kind(objs, "Deployment")["worker-match"]
     assert d["spec"]["strategy"]["type"] == "Recreate"
@@ -176,7 +186,8 @@ def test_migrate_job():
     c = spec["containers"][0]
     assert (c["name"], c["image"], c["command"]) == ("app", "nmm-services", ["alembic", "upgrade", "head"])
     assert spec["restartPolicy"] == "Never" and spec["nodeSelector"] == {"nmm/pool": "app"}
-    assert {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c["env"]} == {"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"}
+    assert {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c["env"] if "valueFrom" in e} == {"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"}
+    assert {"name": "PGOPTIONS", "value": "-c lock_timeout=5s"} in c["env"]
     assert c["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]
 
 

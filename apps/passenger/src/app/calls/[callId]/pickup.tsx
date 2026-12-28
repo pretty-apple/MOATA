@@ -17,11 +17,12 @@ type Guide = {
   vehicle_location: { is_delayed: boolean } | null;
   is_path_blocked: boolean;
 };
+const REFRESH_MS = 30_000;
 const TAXI = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
 
 export default function Pickup() {
   const { callId } = useLocalSearchParams<{ callId: string }>();
-  return <PickupGuide key={callId} callId={callId} />;
+  return <PickupGuide key={callId} callId={encodeURIComponent(callId)} />;
 }
 
 function PickupGuide({ callId }: { callId: string }) {
@@ -31,13 +32,22 @@ function PickupGuide({ callId }: { callId: string }) {
   const load = () =>
     run(async () => {
       try {
-        setGuide(await api.request<Guide>('GET', `/customer/calls/${callId}/pickup-guide`));
+        const next = await api.request<Guide>('GET', `/customer/calls/${callId}/pickup-guide`);
+        setGuide((old) => (old?.driver.photo_url && next.driver.photo_url && old.driver.name === next.driver.name && old.vehicle.plate_number === next.vehicle.plate_number ? { ...next, driver: old.driver } : next));
       } catch (e) {
         if (e instanceof ApiError && [403, 404, 409].includes(e.status)) setGuide(null);
+        if (e instanceof ApiError && e.status === 409) throw new ApiError(e.status, e.code, '지금은 승차 안내를 볼 수 없어요. 배차가 아직 확정되지 않았거나, 취소됐거나, 운행이 끝났을 수 있어요.');
         throw e;
       }
     });
-  useFocusEffect(useCallback(() => void load(), [callId]));
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+      const timer = setInterval(load, REFRESH_MS);
+      return () => clearInterval(timer);
+    }, [callId]),
+  );
+  const ride = `${callId} ${guide?.vehicle.plate_number}`;
 
   return (
     <Screen title="승차 안내" subtitle="차량 번호를 확인하고 타세요." onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
@@ -49,7 +59,7 @@ function PickupGuide({ callId }: { callId: string }) {
       ) : null}
       {guide ? (
         <>
-          <DriverMessages callId={callId} />
+          <DriverMessages key={ride} callId={callId} ride={ride} />
           <Rows
             items={[
               ['승차 지점', `${guide.pickup.name} ${guide.pickup.bay_name}`],
@@ -72,7 +82,7 @@ function PickupGuide({ callId }: { callId: string }) {
           />
           {guide.is_path_blocked ? <Note title="걷는 길이 막혀 있어요">현장 안내를 따라 주세요.</Note> : null}
           {guide.vehicle_location ? null : <Note title="차량 위치는 아직 볼 수 없어요">승차 지점에서 차량 번호를 확인해 주세요.</Note>}
-          <AiCall callId={callId} />
+          <AiCall key={ride} callId={callId} ride={ride} />
           <ShareLocation callId={callId} />
         </>
       ) : busy ? (

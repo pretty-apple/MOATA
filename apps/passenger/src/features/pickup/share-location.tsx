@@ -1,4 +1,4 @@
-import { Button, Failure, Field, Note, useTask } from '@moata/shared';
+import { ApiError, Button, Failure, Field, Note, useTask } from '@moata/shared';
 import * as Location from 'expo-location';
 import { useState } from 'react';
 import { View } from 'react-native';
@@ -17,7 +17,9 @@ export function ShareLocation({ callId }: { callId: string }) {
       const here = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }).catch(() => null);
       if (!here) return setResult('지금 위치를 찾지 못했어요. 휴대폰의 위치 기능이 켜져 있는지 보고 다시 눌러 주세요.');
       const body = { lat: here.coords.latitude, lng: here.coords.longitude, note: note.trim() || null };
-      const { shared_at } = await api.request<{ shared_at: string }>('POST', `/customer/calls/${callId}/location-shares`, { body });
+      const { shared_at } = await api.request<{ shared_at: string }>('POST', `/customer/calls/${callId}/location-shares`, { body }).catch((e) => {
+        throw e instanceof ApiError && e.code === 'INVALID_REQUEST' ? new ApiError(e.status, e.code, '위치 설명에서 전화번호나 이메일 같은 연락처를 빼고 다시 보내 주세요.') : e;
+      });
       setResult(`${new Date(shared_at).toLocaleTimeString('ko-KR', { timeStyle: 'short' })}에 위치를 보냈어요.`);
     });
 

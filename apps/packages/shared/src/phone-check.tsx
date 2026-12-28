@@ -90,7 +90,7 @@ export function PhoneFields({ form, busy, blocked }: { form: ReturnType<typeof u
           </View>
           <View style={[styles.between, styles.resend]}>
             <Text style={styles.sub}>문자가 오지 않았나요?</Text>
-            <Button small kind="soft" title={wait ? `${wait}초 뒤 다시 받기` : '다시 받기'} busy={sending.busy} disabled={wait > 0} onPress={form.send} />
+            <Button small kind="soft" title={wait ? `${wait}초 뒤 다시 받기` : '다시 받기'} busy={sending.busy} disabled={busy || wait > 0} onPress={form.send} />
           </View>
         </View>
       ) : null}

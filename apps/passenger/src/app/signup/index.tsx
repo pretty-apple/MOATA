@@ -22,7 +22,7 @@ export default function Account() {
     setChecked({ id: loginId, free: is_available });
     return is_available;
   }
-  const next = () => run(async () => (known?.free || (await isFree())) && router.push('/signup/profile'));
+  const next = () => run(async () => (await isFree()) && router.push('/signup/profile'));
 
   return (
     <Screen

@@ -86,6 +86,7 @@ export function Passengers({ callId, tripId, participantIds }: { callId: string;
             <Button kind="soft" title="고른 승객 미탑승 처리" disabled={busy || !chosen.length} onPress={() => setConfirming(true)} />
           )}
           <Failure>{error}</Failure>
+          {error && !Object.keys(status).length ? <Button kind="soft" title="다시 불러오기" onPress={() => run(refresh)} /> : null}
         </>
       )}
     </>

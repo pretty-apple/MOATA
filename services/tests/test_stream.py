@@ -15,6 +15,7 @@ from core.http import ApiError
 def client(monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "test-secret-test-secret-test-secret")
     monkeypatch.setattr(realtime, "AUTH_SECONDS", 0.3)
+    monkeypatch.setattr(realtime, "subscribed", True)
 
     async def check(app, user_id, sid):
         if sid == "ses_closed":
@@ -138,3 +139,59 @@ def test_short_database_error_keeps_the_event(monkeypatch):
     monkeypatch.setattr(realtime, "DELIVER_RETRY_SECONDS", 0, raising=False)
     asyncio.run(realtime.deliver_with_retry("event"))
     assert tries == ["event"] * 3
+
+
+def test_no_auth_ok_while_redis_is_down(client, monkeypatch):
+    monkeypatch.setattr(realtime, "subscribed", False)
+    with client.websocket_connect("/api/v1/customer/stream") as ws:
+        ws.send_json(auth("customer"))
+        assert close_code(ws) == 1012
+    assert not realtime.streams
+
+
+def test_stuck_old_client_does_not_block_streams(monkeypatch):
+    import asyncio
+    sent, delivered = [], []
+
+    class Stuck:
+        async def send_text(self, text): await asyncio.sleep(60)
+        async def close(self, code): await asyncio.sleep(60)
+
+    class Healthy:
+        async def send_text(self, text): sent.append(text)
+
+    class PubSub:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def subscribe(self, *_): pass
+
+        async def listen(self):
+            yield {"type": "message", "channel": realtime.EVENTS, "data": "old"}
+            yield {"type": "message", "channel": realtime.STREAM_EVENTS, "data": "new"}
+
+    class Redis:
+        def pubsub(self): return PubSub()
+
+    async def deliver(text): delivered.append(text)
+    stuck, healthy = Stuck(), Healthy()
+    monkeypatch.setattr(realtime, "clients", {stuck, healthy})
+    monkeypatch.setattr(realtime, "get_redis", Redis)
+    monkeypatch.setattr(realtime, "deliver", deliver)
+    monkeypatch.setattr(realtime, "subscribed", False)
+    monkeypatch.setattr(realtime, "SEND_SECONDS", 0.05)
+    asyncio.run(asyncio.wait_for(realtime._relay(), 3))
+    assert (sent, delivered, realtime.clients) == (["old"], ["new"], {healthy})
+
+
+def test_stuck_clients_do_not_hold_up_closing(monkeypatch):
+    import asyncio
+    closed = []
+
+    class Stuck:
+        async def close(self, code): await asyncio.sleep(60)
+
+    class Healthy:
+        async def close(self, code): closed.append(code)
+    monkeypatch.setattr(realtime, "streams", {**{Stuck(): "ses_a" for _ in range(5)}, Healthy(): "ses_a"})
+    asyncio.run(asyncio.wait_for(realtime.close_session("ses_a"), 3))
+    assert (closed, realtime.streams) == ([4401], {})

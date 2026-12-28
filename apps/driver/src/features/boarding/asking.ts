@@ -22,11 +22,20 @@ export type Ways = {
 export const LOOK_MS = 300;
 const CALM_LOOKS = 2;
 
-export async function waitForCalm({ isWanted, isReady, isSpeaking, sleep }: Pick<Ways, 'isWanted' | 'isReady' | 'isSpeaking' | 'sleep'>) {
+type Waiting = Pick<Ways, 'isWanted' | 'isReady' | 'isSpeaking' | 'sleep'>;
+
+async function waitForCalm({ isWanted, isReady, isSpeaking, sleep }: Waiting) {
   let calm = 0;
   while (isWanted() && calm < CALM_LOOKS) {
     await sleep(LOOK_MS);
     calm = isReady() && !(await isSpeaking()) ? calm + 1 : 0;
+  }
+}
+
+export async function tell(ways: Waiting, speak: () => ReturnType<Ways['speak']>) {
+  while (ways.isWanted()) {
+    await waitForCalm(ways);
+    if (ways.isWanted() && (await speak()) !== 'cut') return;
   }
 }
 

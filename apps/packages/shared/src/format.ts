@@ -1,7 +1,7 @@
 export const digits = (text: string) => text.replace(/[^0-9]/g, '');
 
 export function phoneInput(text: string): string {
-  const d = digits(text).slice(0, 11);
+  const d = digits(text).replace(/^(820?|00)/, '0').slice(0, 11);
   return [d.slice(0, 3), d.slice(3, 7), d.slice(7)].filter(Boolean).join(' ');
 }
 

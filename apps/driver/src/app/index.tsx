@@ -40,17 +40,18 @@ function Account() {
       <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/withdraw')} />
     </>
   );
-  if (state && !state.application && !error) return <ApplicationForm {...state} onSent={load} extra={account} />;
+  const failure = error ? (
+    <>
+      <Failure>{error}</Failure>
+      <Button kind="soft" title="다시 시도" onPress={load} />
+    </>
+  ) : null;
+  if (state && !state.application) return <ApplicationForm {...state} onSent={load} extra={<>{failure}{account}</>} />;
   return (
     <Screen
       label={state?.vehicle ? '기사 계정' : '등록 심사'} title={state?.application ? statusTitle(state) : '심사 상태'}
       footer={account}>
-      {error ? (
-        <>
-          <Failure>{error}</Failure>
-          <Button kind="soft" title="다시 시도" onPress={load} />
-        </>
-      ) : null}
+      {failure}
       {state?.vehicle ? <><HandsFree /><VoiceChoice /></> : null}
       {state?.application ? <ApplicationStatus {...state} onRefresh={load} /> : error ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
     </Screen>

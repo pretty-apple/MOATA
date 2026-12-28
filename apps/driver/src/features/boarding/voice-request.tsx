@@ -7,7 +7,7 @@ import { AppState, Platform, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { api } from '../auth/api';
-import { LOOK_MS, type Purpose, type Question, ask, waitForCalm } from './asking';
+import { LOOK_MS, type Purpose, type Question, ask, tell } from './asking';
 import { forgetHandsFree, isHandsFree } from './hands-free';
 import { type Answered, type Live, openLive } from './live';
 import { openMap } from './passenger-locations';
@@ -33,6 +33,7 @@ const silence = (): Sound => ({ on: false, pieces: [], voice: null, live: null }
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const isReady = () => AppState.currentState === 'active';
 const noMic = () => new ApiError(0, 'NO_MIC', '마이크를 쓸 수 없어요. 버튼으로 답해 주세요.');
+const overlapped = () => new ApiError(0, 'CUT', '다른 소리와 겹쳐서 보내지 않았어요. 다시 말해 주세요.');
 
 export function VoiceRequest() {
   const [question, setQuestion] = useState<Question | null>(null);
@@ -69,6 +70,11 @@ export function VoiceRequest() {
     await file.write(audio, { encoding: 'base64' });
     return file.uri;
   };
+
+  const forget = (voice: Promise<string | null>) =>
+    voice.then((uri) => {
+      if (uri) new File(uri).delete();
+    }).catch(() => {});
 
   const play = (uri: string) =>
     new Promise<'done' | 'cut' | 'broken'>((resolve) => {
@@ -120,14 +126,23 @@ export function VoiceRequest() {
     if (ANDROID) await Speech.getAvailableVoicesAsync();
     if (!isWanted() || !isReady()) return 'cut';
     return new Promise<'done' | 'cut' | 'broken'>((resolve) => {
+      let quiet = 0;
       const end = (how: 'done' | 'cut' | 'broken') => () => {
+        clearInterval(watching);
         speaking.current = false;
         resolve(how);
       };
+      const watching = setInterval(async () => {
+        quiet = (await Speech.isSpeakingAsync().catch(() => false)) ? 0 : quiet + 1;
+        if (quiet * LOOK_MS > 3_000) end('broken')();
+      }, LOOK_MS);
       speaking.current = true;
       Speech.speak(words, { language: ANDROID ? 'ko' : 'ko-KR', onDone: end('done'), onStopped: end('cut'), onError: end('broken') });
     });
   };
+
+  const tellCalmly = (words: string, isWanted: () => boolean, voice?: Promise<string | null>) =>
+    tell({ isWanted, isReady, isSpeaking: Speech.isSpeakingAsync, sleep }, () => speak(words, isWanted, voice).catch(() => 'broken'));
 
   const take = () => {
     clearTimeout(timer.current);
@@ -219,8 +234,7 @@ export function VoiceRequest() {
       const until = Date.now() + TELL_MS;
       const mine = round.current;
       const isWanted = () => mine === round.current && Date.now() < until;
-      await waitForCalm({ isWanted, isReady, isSpeaking: Speech.isSpeakingAsync, sleep });
-      await speak(words, isWanted, voice);
+      await tellCalmly(words, isWanted, voice).finally(() => forget(voice));
     } catch (e) {
       if (e instanceof ApiError && e.code === 'CONTACT_ALREADY_ENDED' && !gone.current) {
         leave();
@@ -278,6 +292,8 @@ export function VoiceRequest() {
 
   const begin = async (next: Question | null) => {
     leave();
+    setStage('idle');
+    void run(async () => {});
     const mine = round.current;
     const isWanted = () => mine === round.current;
     current.current = next;
@@ -291,10 +307,10 @@ export function VoiceRequest() {
     const isAuto = await isHandsFree();
     const result = await ask(next, isAuto, {
       isWanted, isReady, isSpeaking: Speech.isSpeakingAsync, sleep, speak: (words) => speak(words, isWanted, voice).catch(() => 'broken'), listen: () => listen(next, isWanted),
-    });
+    }).finally(() => forget(voice));
     if (result !== 'failed' || !isWanted()) return;
     setOpen(true);
-    if (isAuto) await speak('답을 전하지 못했어요. 차를 세운 뒤에 버튼으로 답해 주세요.', isWanted);
+    if (isAuto) await tellCalmly('답을 전하지 못했어요. 차를 세운 뒤에 버튼으로 답해 주세요.', isWanted);
   };
 
   const load = async () => {
@@ -379,7 +395,7 @@ export function VoiceRequest() {
       if (!on || !live) return;
       if (await isCut(live)) {
         dropMine(live);
-        throw new ApiError(0, 'CUT', '다른 소리와 겹쳐서 보내지 않았어요. 다시 말해 주세요.');
+        throw overlapped();
       }
       await sendVoice(asked);
     });
@@ -392,13 +408,20 @@ export function VoiceRequest() {
       if (!live) return;
       setTalking(true);
       timer.current = setTimeout(() => void finish(asked), MAX_SECONDS * 1000);
-      void watch(live).catch(() => {}).then(() => dropMine(live));
+      void watch(live).catch(() => {}).then(() => {
+        if (sound.current.live !== live) return;
+        drop();
+        void run(async () => {
+          throw overlapped();
+        });
+      });
     });
 
   const readAgain = (asked: Question) =>
     run(async () => {
       const isWanted = await takeOver();
-      void speak(asked.speech_text, isWanted, getVoice(asked.request_id)).catch(() => {});
+      const voice = getVoice(asked.request_id);
+      void speak(asked.speech_text, isWanted, voice).catch(() => {}).then(() => forget(voice));
     });
 
   if (!question && !told) return null;

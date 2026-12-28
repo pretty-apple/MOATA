@@ -34,6 +34,10 @@ export default function Layout() {
           <Stack.Screen name="me/benefits/history" />
           <Stack.Screen name="me/trips/index" />
           <Stack.Screen name="me/trips/[tripId]" />
+          <Stack.Screen name="me/orders/[orderId]" />
+          <Stack.Screen name="me/payments/[paymentId]/card" />
+          <Stack.Screen name="me/payments/[paymentId]/correction" />
+          <Stack.Screen name="me/payment-tasks/[taskId]" />
           <Stack.Screen name="me/phone" />
           <Stack.Screen name="me/withdraw" />
           <Stack.Screen name="calls/[callId]/pickup" />

@@ -1,0 +1,93 @@
+import { ApiError, type Api } from '@moata/shared/src/api.ts';
+import type { Watch } from '@moata/shared/src/deadline.ts';
+import { createSequence, isStateEvent, type StreamEvent } from '@moata/shared/src/sequence.ts';
+import { createSynced } from '@moata/shared/src/synced.ts';
+
+import type { Vehicle } from '../application/documents.ts';
+
+export type DutyStatus = 'OFFLINE' | 'ONLINE' | 'ASSIGNED' | 'ON_TRIP';
+export type Me = {
+  driver_id: string;
+  name: string;
+  account_status: string;
+  approval_status: string;
+  is_pool_dispatch_enabled: boolean;
+  vehicle: (Vehicle & { vehicle_id: string; model: string | null; color: string | null }) | null;
+  shift: { shift_id: string; vehicle_id: string; duty_status: DutyStatus; online_at: string } | null;
+};
+/** 배정 요청과 운행의 내용은 배차 화면이 읽는다. 근무는 있는지만 본다. */
+export type Current = { server_time: string; duty_status: DutyStatus; state_version: number | null; pending_request: object | null; trip: object | null };
+type DutyState = { me: Me | null; current: Current | null; error: string; locationProblem: string };
+export type Duty = ReturnType<typeof createDuty>;
+
+const ERROR_RETRY_MS = 5000;
+const EVERY_MS: Record<DutyStatus, number | null> = { OFFLINE: null, ONLINE: 5000, ASSIGNED: 10_000, ON_TRIP: 10_000 };
+
+/** 알림을 놓쳐도 근무 상태가 맞도록 다시 조회할 간격. */
+export const watchOf = ({ current, error }: Pick<DutyState, 'current' | 'error'>): Watch => ({ every: error ? ERROR_RETRY_MS : EVERY_MS[current?.duty_status ?? 'OFFLINE'], deadline: null });
+
+export function blockReason({ account_status, approval_status, vehicle }: Me): string {
+  if (account_status === 'SUSPENDED') return '이용이 정지된 계정이에요. 고객센터에 문의해 주세요.';
+  if (account_status !== 'ACTIVE' || approval_status !== 'APPROVED') return '심사를 통과한 뒤에 영업을 시작할 수 있어요.';
+  return vehicle ? '' : '등록된 차량이 없어요. 차량을 먼저 등록해 주세요.';
+}
+
+/** 기사의 근무. 이벤트는 다시 조회할 계기로만 쓴다. */
+export function createDuty(request: Api['request']) {
+  const sequence = createSequence();
+  let starting: Promise<void> | null = null;
+
+  async function read(isCurrent: () => boolean) {
+    const get = async <T>(path: string) => {
+      try {
+        return await request<T>('GET', path);
+      } catch (e) {
+        if (e instanceof ApiError && [403, 404].includes(e.status) && isCurrent()) store.set({ me: null, current: null });
+        throw e;
+      }
+    };
+    for (let left = 2; ; left--) {
+      const me = await get<Me>('/driver/auth/me');
+      const before = store.get().me?.shift;
+      if (before && before.shift_id !== me.shift?.shift_id && isCurrent()) store.set({ me, current: null });
+      const current = await get<Current>('/driver/dispatch/current');
+      const isBehind = !!me.shift && (current.state_version ?? 0) < sequence.latest('SHIFT', me.shift.shift_id);
+      if (!!me.shift === (current.duty_status !== 'OFFLINE') && !isBehind) return { me, current };
+      if (current.duty_status === 'OFFLINE' && isCurrent()) store.set({ me: { ...me, shift: null }, current }); // 뒤에 읽은 쪽이 새것이다
+      if (!left) throw new ApiError(0, 'UNSTABLE', '영업 상태를 확인하지 못했어요. 잠시 후 다시 확인할게요.');
+    }
+  }
+
+  const store = createSynced({ me: null, current: null, error: '', locationProblem: '' } as DutyState, read, ({ me, current }) => {
+    if (me.shift && current.state_version !== null) sequence.read('SHIFT', me.shift.shift_id, current.state_version);
+    store.set({ me, current });
+  });
+  const { get, load, settled } = store;
+
+  async function startShift() {
+    const { me } = get();
+    const reason = me ? blockReason(me) : '기사 정보를 불러온 뒤에 시작할 수 있어요.';
+    if (reason) throw new ApiError(0, 'NOT_READY', reason);
+    const failure = await request('POST', '/driver/shifts').then(() => null, (e: unknown) => e);
+    await load();
+    await settled();
+    if (failure && !get().me?.shift) throw failure;
+  }
+
+  return {
+    ...store,
+    start: async () => {
+      if (get().me?.shift) return;
+      await (starting ??= startShift().finally(() => (starting = null)));
+    },
+    onEvent(event: StreamEvent) {
+      const shiftId = get().me?.shift?.shift_id;
+      if (event.type === 'sys.ping') {
+        if (shiftId && Number.isInteger(event.state_version) && event.state_version! > sequence.latest('SHIFT', shiftId)) void load();
+        return;
+      }
+      if (event.type !== 'auth.ok' && !/^(dispatch|group|boarding)\./.test(event.type)) return;
+      if (!isStateEvent(event) || sequence.isNew(event)) void load();
+    },
+  };
+}

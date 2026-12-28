@@ -9,15 +9,18 @@ import { api, useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
 import { HandsFree } from '../features/boarding/hands-free';
 import { VoiceChoice } from '../features/boarding/voice-choice';
+import { DutyCard } from '../features/shift/card';
+import { useDuty } from '../features/shift/provider';
 
 export default function Home() {
-  const { tokens } = useSession();
-  return tokens ? <Account /> : <Login />;
+  const { tokens, session } = useSession();
+  return tokens ? <Account key={session} /> : <Login />;
 }
 
 function Account() {
   const router = useRouter();
   const { state, error, load } = useApplication();
+  const { me } = useDuty().state;
   const leaving = useTask();
   const logOut = () =>
     leaving.run(async () => {
@@ -46,12 +49,13 @@ function Account() {
       <Button kind="soft" title="다시 시도" onPress={load} />
     </>
   ) : null;
-  if (state && !state.application) return <ApplicationForm {...state} onSent={load} extra={<>{failure}{account}</>} />;
+  if (state && !state.application && !me?.shift) return <ApplicationForm {...state} onSent={load} extra={<>{failure}{account}</>} />;
   return (
     <Screen
       label={state?.vehicle ? '기사 계정' : '등록 심사'} title={state?.application ? statusTitle(state) : '심사 상태'}
       footer={account}>
       {failure}
+      {state?.vehicle || me?.vehicle || me?.shift ? <DutyCard /> : null}
       {state?.vehicle ? <><HandsFree /><VoiceChoice /></> : null}
       {state?.application ? <ApplicationStatus {...state} onRefresh={load} /> : error ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
     </Screen>

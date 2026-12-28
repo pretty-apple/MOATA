@@ -11,6 +11,7 @@ from backoffice.router import router as backoffice_router
 from boarding.router import router as boarding_router
 from calls.router import router as calls_router
 from party.groups import router as groups_router
+from party.plan_router import router as party_plan_router
 from core import http, metrics
 from core.db import db
 from core.redis import r
@@ -56,6 +57,7 @@ app.include_router(drivers_router)
 app.include_router(backoffice_router)
 app.include_router(notifications_router)
 app.include_router(groups_router)
+app.include_router(party_plan_router)
 app.include_router(boarding_router)
 app.include_router(places_router)
 app.include_router(calls_router)

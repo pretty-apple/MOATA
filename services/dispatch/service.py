@@ -1,6 +1,6 @@
 """배차 명령: 매칭 작업 등록 → 견적 → 임시 확보와 해제.
 
-명령마다 트랜잭션 하나를 쓰고 결과를 {outcome, data, error}로 돌려준다. hold와 release만 부르는 쪽의 트랜잭션 안에서 돈다.
+명령마다 트랜잭션 하나를 쓰고 결과를 {outcome, data, error}로 돌려준다. hold, is_held, release는 매칭의 트랜잭션 안에서 돈다.
 
 부르는 쪽이 넘긴 자료는 첫 await 전에 한 번 복사해 그것만 쓴다. 기다리는 동안 원본이 바뀌어도 검사한 것과 저장하는 것이 같다.
 """
@@ -129,13 +129,13 @@ def _find_recorded(job: dict | None, match: dict) -> dict | None:
 
 # --- 2단계 임시 확보
 
-def _held(p: dict) -> dict:
+def held(p: dict) -> dict:
     return {"proposal_id": p["proposal_id"], "version": p["version"], "proposal_status": p["status"], "quote_id": p["quote_id"],
             "bay_id": p["snapshot"]["bay_id"], "seat_count": p["snapshot"]["seat_count"], "respond_by": p["rep_by"] and utc_z(p["rep_by"]),
             "held_at": utc_z(p["held_at"]), "hold_expires_at": utc_z(p["reservation"]["expires_at"])}
 
 
-def _find_selected(job: dict, candidate_id: str) -> tuple[dict, str] | None:
+def find_selected(job: dict, candidate_id: str) -> tuple[dict, str] | None:
     """저장해 둔 선택에서 후보와 칸을 찾는다."""
     selection = job["selection_body"]
     if not selection or selection["action"] != PREPARE_PROPOSAL:
@@ -178,7 +178,7 @@ async def request_quote(conn: AsyncConnection, job_id: str, candidate_id: str, a
         job = await repo.row(conn, "select * from dispatch_jobs where job_id = %s for update", job_id)
         if not job:
             return rejected("JOB_NOT_FOUND")
-        found = _find_selected(job, candidate_id)
+        found = find_selected(job, candidate_id)
         candidate = (alone if _is_alone(job, alone) else None) if alone else found and found[0]
         if not candidate or candidate["candidate_id"] != candidate_id:
             return rejected("NOT_SELECTED")
@@ -214,14 +214,15 @@ async def record_quote(conn: AsyncConnection, quote_request_id: str, quote: dict
         return result("APPLIED", {"quote_id": quote["quote_id"]})
 
 
-async def hold(conn: AsyncConnection, proposal_id: str, job_id: str, candidate_id: str, quote: dict | None, supply: dict) -> dict:
+async def hold(conn: AsyncConnection, proposal_id: str, job_id: str, candidate_id: str, quote: dict | None, supply: dict,
+               shown: dict | None = None) -> dict:
     """매칭이 만든 동승 제안에 호출·사람·칸을 묶는다. 특정 기사는 잡지 않는다. quote는 record_quote로 남긴 것이어야 한다.
 
     부르는 쪽이 같은 트랜잭션에서 repo.lock을 먼저 얻고 제안과 두 일행의 행을 넣은 뒤 부른다. APPLIED가 아니면 그 트랜잭션을 되돌려야 한다.
-    제안의 마감과 알림은 부르는 쪽이 쓴다. 같은 작업과 후보로 이미 확보했으면 REPLAY로 먼저 만든 제안을 준다.
+    shown은 두 대표에게 보일 경로다. 그대로 남겨 두고 응답을 받을 때마다 제안에 적힌 것과 대조한다. 제안의 마감과 알림은 부르는 쪽이 쓴다. 같은 작업과 후보로 이미 확보했으면 REPLAY로 먼저 만든 제안을 준다.
     """
-    quote, supply = _copy_quote(quote), deepcopy(supply)
-    return await _try_hold(conn, job_id, candidate_id, lambda job: _find_selected(job, candidate_id), quote, supply, True, proposal_id)
+    quote, (supply, shown) = _copy_quote(quote), deepcopy((supply, shown))
+    return await _try_hold(conn, job_id, candidate_id, lambda job: find_selected(job, candidate_id), quote, supply, True, proposal_id, shown)
 
 
 async def hold_alone(conn: AsyncConnection, job_id: str, candidate: dict, bay_id: str, quote: dict | None, supply: dict) -> dict:
@@ -264,26 +265,15 @@ async def _hold(conn, job_id, candidate_id, pick, quote, supply) -> dict:
     return await _try_hold(conn, job_id, candidate_id, pick, quote, supply, True)
 
 
-OFFER = ("solo_est", "pooled_est", "cap", "rep_id", "detour", "wait")
-
-
-def _offers_of(calls: dict, quote: dict, plan: dict, pickup_at: datetime) -> dict[str, tuple]:
-    """일행마다 대표에게 보일 값. 순서는 OFFER와 같다."""
-    detours = {x["participant_id"]: x["detour_seconds"] for x in plan["passenger_times"]}
-    return {f["call_id"]: (f["solo_estimate_krw"], f["pooled_estimate_krw"], f["offered_cap_krw"], call["rep_id"],
-                           max(detours[x["participant_id"]] for x in call["people"]), int((pickup_at - call["requested_at"]).total_seconds()))
-            for f in quote["parties"] for call in [calls[f["call_id"]]]}
-
-
 def _is_same_offer(p: dict | None, offers: dict[str, tuple], pickup_at: datetime, now: datetime) -> bool:
     """매칭이 만든 제안이 지금 확보하려는 후보·견적과 같고, 아직 아무도 답하지 않은 살아 있는 제안인지."""
     if not p or (p["status"], p["pickup_at"]) != ("REP_PENDING", pickup_at) or now >= p["expires_at"]:
         return False
     is_new = all(o["decision"] is None and o["replied_at"] is None for o in p["offers"].values())
-    return is_new and {i: tuple(o[k] for k in OFFER) for i, o in p["offers"].items()} == offers
+    return is_new and {i: tuple(o[k] for k in rules.OFFER) for i, o in p["offers"].items()} == offers
 
 
-async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, proposal_id=None) -> dict | None:
+async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, proposal_id=None, shown=None) -> dict | None:
     async with conn.transaction():
         await repo.lock(conn)
         job = await repo.row(conn, "select * from dispatch_jobs where job_id = %s for update", job_id)
@@ -291,7 +281,7 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
             return rejected("JOB_NOT_FOUND")
         saved = await repo.row(conn, "select proposal_id from dispatch_context where job_id = %s and candidate_id = %s", job_id, candidate_id)
         if saved:
-            return result("REPLAY", _held(await repo.load_proposal(conn, saved["proposal_id"])))
+            return result("REPLAY", held(await repo.load_proposal(conn, saved["proposal_id"])))
         picked = pick(job)
         if not picked:
             return rejected("NOT_SELECTED")
@@ -322,7 +312,7 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
             return rejected(error)
 
         pickup_at, seats = datetime.fromisoformat(candidate["route_plan"]["pickup_at"]), candidate["seat_count"]
-        if proposal_id and not _is_same_offer(offered, _offers_of(calls, quote, candidate["route_plan"], pickup_at), pickup_at, now):
+        if proposal_id and not _is_same_offer(offered, rules.offers_of(calls, quote, candidate["route_plan"], pickup_at), pickup_at, now):
             return rejected("OFFER_MISMATCH")
         if not place or not place["policy"] or place["policy"]["pickup_point_id"] != candidate["pickup_point_id"]:
             return rejected("POLICY_MISSING")
@@ -340,13 +330,18 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
         if now >= until:
             return rejected("HOLD_EXPIRED")
 
+        # 살아 있는 제안이 쥔 칸은 정리를 기다려도 나지 않는다. 차를 따지며 결론을 미루기 전에 답한다
+        holders = await repo.find_bay_holders(conn, bay_id, pickup_at, end_at)
+        if holders and not holders <= await expiry.find_due(conn):
+            return rejected("RESELECT_RESOURCE")
+
         is_pool = proposal_id is not None
         need = {"proposal_id": proposal_id or "", "zone_id": place["zone_id"], "pickup_at": pickup_at, "seat_count": seats, "is_pool": is_pool}
         if reply := await _check_cars(conn, need, supply, now):
             return reply
 
         plan = {"candidate_id": candidate_id, "route_plan_id": candidate["route_plan_id"], "version": candidate["route_plan_version"], **candidate["route_plan"]}
-        snapshot = {"quote": quote, "quote_request_id": linked["quote_request_id"], "route_plan": plan, "route_cost_version": supply["route_cost_version"],
+        snapshot = {"shown": shown, "quote": quote, "quote_request_id": linked["quote_request_id"], "route_plan": plan, "route_cost_version": supply["route_cost_version"],
                     "policy_revision": place["policy"]["revision"], "stop_seconds": place["policy"]["stop_seconds"], "location": place["location"],
                     "pickup_point_id": candidate["pickup_point_id"], "bay_id": bay_id, "seat_count": seats, "as_of": _as_of(job, calls),
                     "calls": {i: {"version": c["version"], "party_id": c["party_id"], "party_route_version": c["route_version"], "policy_id": c["policy_id"],
@@ -372,7 +367,7 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
             if CONFLICTS[e.diag.constraint_name] == "MEMBER_BUSY":
                 return await _member_busy(conn, calls)
             return await _blocked(conn, "RESELECT_RESOURCE", await repo.find_bay_holders(conn, bay_id, pickup_at, end_at))
-        return result("APPLIED", _held(p))
+        return result("APPLIED", held(p))
 
 
 async def _check_calls(conn, job, candidate, calls, now) -> str | None:
@@ -436,9 +431,9 @@ async def _save_alone(conn, p, quote) -> None:
     pid = p["proposal_id"] = (await repo.row(
         conn, "insert into proposals (pickup_at, expires_at, status, route_plan, entrance) values (%s, %s, %s, %s, %s) returning proposal_id",
         p["pickup_at"], p["reservation"]["expires_at"], p["status"], Jsonb(p["route_plan"]), p["place"]["entrance"]))["proposal_id"]
-    [(call_id, offer)] = _offers_of(p["calls"], quote, p["route_plan"], p["pickup_at"]).items()
+    [(call_id, offer)] = rules.offers_of(p["calls"], quote, p["route_plan"], p["pickup_at"]).items()
     p["offers"] = {call_id: await repo.row(
-        conn, f"insert into offer_parties (proposal_id, call_id, {', '.join(OFFER)}) values (%s, %s, %s, %s, %s, %s, %s, %s) returning *", pid, call_id, *offer)}
+        conn, f"insert into offer_parties (proposal_id, call_id, {', '.join(rules.OFFER)}) values (%s, %s, %s, %s, %s, %s, %s, %s) returning *", pid, call_id, *offer)}
 
 
 async def release(conn: AsyncConnection, proposal_id: str, reason: str) -> dict[str, str]:
@@ -446,3 +441,15 @@ async def release(conn: AsyncConnection, proposal_id: str, reason: str) -> dict[
     await repo.lock(conn)
     p, now = await repo.load_proposal(conn, proposal_id), await repo.clock(conn)
     return await repo.release(conn, p, reason, now) if p else {}
+
+
+async def is_held(conn: AsyncConnection, proposal_id: str) -> bool:
+    """확보한 회원·칸·조건이 지금도 그대로이고 기한 안인지. 매칭이 닫을 제안이라 앞당겨진 한도에 맞춰 마감도 줄인다. 다른 것은 풀지 않는다."""
+    await repo.lock(conn)
+    p, now = await repo.load_proposal(conn, proposal_id), await repo.clock(conn)
+    if not p or p["status"] not in repo.ACTIVE:
+        return False
+    await repo.shorten(conn, p, now)
+    if now >= p["expires_at"] or p["status"] == "DRIVER_PENDING" and not repo.has_consent(p):
+        return False
+    return await repo.find_change(conn, p, now) is None

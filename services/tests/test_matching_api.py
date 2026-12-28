@@ -32,7 +32,7 @@ class FakeDispatch:
     before_commit = None  # 기사 요청을 저장한 직후에 할 일
     while_locked = None  # 점유를 잡거나 확인한 직후, 매칭이 호출과 구성원을 잠근 동안에 할 일
 
-    async def hold(self, conn, proposal_id, candidate, pickup_at):
+    async def hold(self, conn, proposal_id, candidate, pickup_at, *, selected):
         from matching.proposals import Hold
         cur = await conn.execute("insert into bays (zone_id, bay_no, status) values (%s, %s, 'OPEN') returning bay_id, clock_timestamp()",
                                  (candidate.pickup_point_id, str(next(bays))))
@@ -1152,7 +1152,7 @@ def test_saved_key_does_not_excuse_a_wrong_version_type(api, spot):
     path = f"/customer/calls/{call.id}/preferences"
 
     def body(version):
-        return f'{{"version":{version},"walk_limit_minutes":3}}'.encode()
+        return f'{{"version":{version},"walk_limit_minutes":4}}'.encode()
 
     def hashed(raw):
         return keyed_hash(f"PATCH /api/v1{path}?\n".encode() + raw)

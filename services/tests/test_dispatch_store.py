@@ -350,6 +350,21 @@ def test_unrelated_expired_hold_does_not_delay_the_answer(w):
     assert ask_quote(same_member, same_member.quote())["error"] == "CLEANUP_PENDING"
 
 
+def test_live_bay_answers_before_the_cars_are_counted(w):
+    """칸을 쥔 제안이 살아 있으면, 만료된 다른 제안을 정리해야 차가 나는 때에도 바로 답한다."""
+    w.driver("V2", zone="B", phase="WAITING", arrived="13:01:00")
+    alive, same_bay = w.another("-two", bay="B-4"), w.another("-three", bay="B-4")
+    for one in (w, alive, same_bay):
+        select_j17(one)
+    assert hold(w)["outcome"] == "APPLIED"
+    w.set("13:04:30")
+    assert hold(alive)["outcome"] == "APPLIED"
+    w.set("13:04:47")
+    w.seen("V1", "13:04:47")
+    w.sql("update shifts set offline_at = %s, duty_status = 'OFFLINE' where shift_id = 'S-V2'", w.at("13:04:47"))
+    assert hold(same_bay)["error"] == "RESELECT_RESOURCE"
+
+
 def test_expired_pool_is_released_once_by_matching(w):
     other = w.another("-two")
     select_j17(w)

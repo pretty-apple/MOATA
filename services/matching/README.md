@@ -110,15 +110,22 @@ docker compose run --rm -e NAV_GRAPH_FILE=/map/roads.osm api python -m tools.mat
 
 ## B(배차)와 나누는 일
 
-**실제 구현은 아직 없다.** B가 `proposals.Dispatch`의 네 가지를 구현해 앱을 시작할 때 `connect_dispatch(...)`로 알려 줘야 제안이 생긴다.
+구현은 `dispatch/matching_port.py`의 `DispatchPort`다. `hold`, `is_held`, `release`까지 있고 **`request_driver`는 아직 없다**(#106). 그래서 앱과 일꾼에서 `connect_dispatch(DispatchPort())`를 부르지 않는다.
 연결하지 않으면 제안을 만들거나 응답하거나 닫을 때 503 `DISPATCH_UNAVAILABLE`이 난다. 네 함수는 받은 연결로만 저장하고 커밋하지 않는다.
 
 | 함수 | 매칭이 부르는 때 (같은 트랜잭션) |
 |---|---|
-| `hold` | 제안을 만들 때 |
+| `hold` | 제안과 두 일행의 줄을 넣은 직후. `selected`는 `create`에 준 값 그대로다 |
 | `is_held` | 응답, 만료, 기사 요청 직전. 점유 줄을 잠그고 답한다 |
 | `release` | 거절, 만료, 취소로 제안을 닫을 때. `reason`은 상세 사유다 |
 | `request_driver` | 전원이 동의한 제안을 넘길 때. 첫 기사 요청 회차를 저장한다 |
+
+B가 확보한 동승 제안은 이렇게 다르다. 구분은 `dispatch_context.rep_by`가 있는지로 한다. API와 이벤트의 이름은 같다.
+
+- 두 호출은 `PROVISIONAL`이고 `active_proposal_id`가 이 제안이어야 한다. 하나라도 다르면 `OFFER_INVALID`다.
+- 전체 마감은 `reservations.expires_at`, 대표 마감은 `dispatch_context.rep_by`다. `proposals.expires_at`에는 대표를 기다리는 동안 대표 마감이, 그 뒤에는 전체 마감이 들어 있다. `route_plan.total_expires_at`은 화면용 사본이다. 둘이 같은 시각이면 대표의 탓으로 보지 않는다.
+- 처음 응답할 때 영수증(`offer_parties.reply_receipt`)을 남긴다. 이 제안·version·대표의 것이 아니면 동의로 세지 않고 제안을 닫는다.
+- 보여 준 경로나 요금이 확보할 때 남긴 것과 다르면 응답을 받지 않고 닫는다.
 
 B의 일꾼은 다음 순서로 부른다. 요금 견적은 부르는 쪽이 준다.
 
@@ -128,7 +135,7 @@ B의 일꾼은 다음 순서로 부른다. 요금 견적은 부르는 쪽이 준
 
 - 마지막 수락과 `DRIVER_SEARCH_REQUESTED`는 같은 트랜잭션에 한 번 저장된다. `notified_at`이 비어 있으면 아직 넘기지 않은 일이다. 도중에 죽으면 다음 소비자가 다시 받는다.
 - `HOLD_RELEASE_REQUESTED`는 이미 푼 점유의 기록이다. 처리할 일이 아니다.
-- 잠금은 제안 → 두 호출(`call_id` 순) → 두 일행의 구성원(`party_id`, `participant_id` 순) → 점유 → 할 일 순서로 잡는다. 대표와 참여 상태는 구성원을 잠근 뒤에 읽는다. 제안을 새로 만들 때는 잠글 제안이 없어 호출부터 잠근다.
+- 잠금은 배차 공통 잠금 → 두 호출(`call_id` 순) → 일행 → 구성원(`participant_id` 순) → 회원 → 조건 → 제안과 응답 → 점유 → 할 일 순서로 잡는다. 대표와 참여 상태는 구성원을 잠근 뒤에 읽는다. `consume_next`는 기다리지 않고, 다른 배차 쓰기가 진행 중이면 다음에 처리한다.
 - 전원이 동의했지만 넘기지 못한 채 마감이 지난 제안은 `consume_next`나 `close_expired`(조회 때도 부른다) 가운데 먼저 잠근 쪽이 닫고, 남은 일도 함께 끝낸다.
 - 기사에게 넘긴 뒤의 마감과 취소는 B가 처리한다. 매칭은 `calls.status`, `trips`, `driver_requests`를 바꾸지 않는다.
 

@@ -13,18 +13,37 @@ from dispatch.basis import JobBasis
 GROUPS = {"FEMALE": "G1", "MALE": "G2"}  # A에는 성별 대신 같은 편끼리 묶는 이름만 보낸다
 
 
-async def waiting_calls(conn: AsyncConnection) -> list[str]:
-    """새로 조합할 호출. 답이 오는 중이거나 한도가 비어 있는 호출은 뺀다.
+async def waiting_groups(conn: AsyncConnection, job_id: str | None = None) -> dict:
+    """open은 자유롭게 조합할 호출, kept는 기사가 취소해 조를 그대로 유지할 호출들이다. 답이 오는 중이거나 한도가 비어 있는 호출은 뺀다.
 
+    조를 먼저 찾고 조 단위로 가린다. 한쪽만 지금 쓸 수 없으면 둘 다 빼고, 한쪽이 끝났거나 대기 한도가 지났으면 남은 호출은 open이다.
+    job_id를 주면 그 작업이 맡은 호출은 답이 오는 중이어도 넣는다. 고른 후보를 제안하기 직전에 아직 조합해도 되는지 볼 때 쓴다.
     작업의 as_of는 초까지만 적으므로 준비 시각도 초로 버린 지금과 비교한다. 그래야 확보에서 NOT_READY로 되돌아오지 않는다.
     """
     async with conn.transaction():
         found = await repo.rows(
-            conn, "select c.call_id from calls c join call_conditions using (call_id) left join dispatch_jobs j on j.job_id = c.dispatch_job_id"
-            " where c.status = 'REQUESTED' and c.mode = 'EXTERNAL_POOL' and ready_at <= date_trunc('second', clock_timestamp()) and c.wait_limit_at > clock_timestamp()"
-            " and num_nulls(gender_rule, max_size, walk_limit, wait_limit, detour_limit) = 0"
-            " and (j.job_id is null or (j.request_body->>'deadline')::timestamptz <= clock_timestamp()) order by c.requested_at, c.call_id")
-    return [c["call_id"] for c in found]
+            conn, "select c.call_id, t.trip_id, coalesce(c.status = 'REQUESTED' and c.wait_limit_at is not null"
+            "   and k.ready_at <= date_trunc('second', clock_timestamp())"
+            "   and num_nulls(k.gender_rule, k.max_size, k.walk_limit, k.wait_limit, k.detour_limit) = 0"
+            "   and (j.job_id is null or j.job_id = %s::text or (j.request_body->>'deadline')::timestamptz <= clock_timestamp()), false) as is_usable"
+            " from calls c left join call_conditions k using (call_id) left join dispatch_jobs j on j.job_id = c.dispatch_job_id"
+            " left join lateral (select trip_id, cancel_reason from trip_parties join trips using (trip_id) where call_id = c.call_id"
+            "   order by assigned_at desc, trip_no desc limit 1) t on t.cancel_reason = 'DRIVER_CANCELED'"
+            " where c.status in ('REQUESTED', 'PROVISIONAL') and c.mode = 'EXTERNAL_POOL' and (c.wait_limit_at is null or c.wait_limit_at > clock_timestamp())"
+            " order by c.requested_at, c.call_id", job_id)
+        excluded = {(x["call_lo"], x["call_hi"]) for x in await repo.rows(conn, "select call_lo, call_hi from dispatch_exclusions")}
+    trips: dict[str, list[str]] = {}
+    for call in found:
+        if call["trip_id"]:
+            trips.setdefault(call["trip_id"], []).append(call["call_id"])
+    pairs = [sorted(ids) for ids in trips.values() if len(ids) == 2 and tuple(sorted(ids)) not in excluded]
+    taken, usable = {i for ids in pairs for i in ids}, [c["call_id"] for c in found if c["is_usable"]]
+    return {"open": [i for i in usable if i not in taken], "kept": [ids for ids in pairs if set(ids) <= set(usable)]}
+
+
+async def waiting_calls(conn: AsyncConnection) -> list[str]:
+    """새로 조합할 호출."""
+    return (await waiting_groups(conn))["open"]
 
 
 class MatchRequest(dict):

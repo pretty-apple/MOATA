@@ -4,7 +4,7 @@
 시각은 필요한 행을 모두 잠근 뒤에 읽는다. 먼저 읽으면 잠금을 기다린 시간만큼 마감을 늘려 주게 된다.
 """
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -12,6 +12,7 @@ from psycopg.rows import dict_row
 from core.http import utc_z
 from core.outbox import add_event
 from dispatch import rules
+from matching.engine import Candidate
 
 log = logging.getLogger("uvicorn.error")
 
@@ -44,6 +45,11 @@ async def lock(conn: AsyncConnection) -> None:
     await conn.execute("select pg_advisory_xact_lock(2, 1)")
 
 
+async def try_lock(conn: AsyncConnection) -> bool:
+    """기다리지 않는 lock. 다른 배차 쓰기가 진행 중이면 False."""
+    return (await row(conn, "select pg_try_advisory_xact_lock(2, 1) as is_locked"))["is_locked"]
+
+
 async def clock(conn: AsyncConnection) -> datetime:
     """잠금을 기다린 뒤의 시각. now()는 트랜잭션 시작에 멈춰 있어 쓰지 않는다."""
     return (await (await conn.execute("select clock_timestamp()")).fetchone())[0]
@@ -71,7 +77,11 @@ async def load_calls(conn: AsyncConnection, call_ids: list[str]) -> dict[str, di
 
 
 async def load_proposal(conn: AsyncConnection, proposal_id: str) -> dict | None:
-    """확보한 제안 하나와 여기에 딸린 행을 모두 잠그고 읽는다. 배차가 확보하지 않은 제안이면 None."""
+    """확보한 제안 하나와 여기에 딸린 행을 모두 잠그고 읽는다. 배차가 확보하지 않은 제안이면 None.
+
+    expires_at은 전체 확보 마감이다. 대표 응답을 기다리는 동안 제안 행에는 대표 마감이 들어 있어 예약에서 읽는다.
+    route_plan은 확보할 때 남긴 경로이고, 매칭이 화면에 보이려고 제안에 적은 경로는 shown_plan이다.
+    """
     offered = await rows(conn, "select call_id from offer_parties join dispatch_context using (proposal_id) where proposal_id = %s", proposal_id)
     if not offered:
         return None
@@ -79,8 +89,13 @@ async def load_proposal(conn: AsyncConnection, proposal_id: str) -> dict | None:
     p = await load_offers(conn, proposal_id)
     p |= await row(conn, "select job_id, candidate_id, zone_id, held_at, rep_by, secure_by, quote_id, quote_until, snapshot"
                          " from dispatch_context where proposal_id = %s", proposal_id)
-    p["calls"] = calls
+    p |= {"calls": calls, "shown_plan": p["route_plan"], "route_plan": p["snapshot"]["route_plan"]}
+    p["agreed"] = {e["call_id"] for e in await rows(
+        conn, "select call_id from dispatch_events where proposal_id = %s and version = %s and kind = 'REP_ACCEPTED'", proposal_id, p["version"])}
+    p["place"] = await load_place(conn, p["zone_id"], p["snapshot"]["bay_id"])
     p["reservation"] = await row(conn, "select * from reservations where proposal_id = %s for update", proposal_id)
+    if p["reservation"]:
+        p["expires_at"] = p["reservation"]["expires_at"]
     return p
 
 
@@ -92,17 +107,36 @@ async def load_offers(conn: AsyncConnection, proposal_id: str) -> dict | None:
 
 
 async def shorten(conn: AsyncConnection, p: dict, now: datetime) -> None:
-    """확보한 뒤 앞당겨진 한도가 있으면 제안과 예약의 마감을 함께 줄인다. 늘리지 않고, 이미 지났으면 부르는 쪽이 닫는다."""
+    """확보한 뒤 앞당겨진 한도가 있으면 예약과 대표 마감을 함께 줄인다. 늘리지 않는다.
+
+    배차가 닫을 제안(단독·일행 전용)이 이미 지났으면 쓰지 않고 부르는 쪽이 닫는다.
+    매칭이 닫을 제안은 지났어도 예약과 대표 마감을 써 두고, 제안 행의 마감은 매칭이 그것을 읽어 맞춘다.
+    """
+    pid = p["proposal_id"]
     until = min(p["expires_at"], p["secure_by"], p["quote_until"], p["pickup_at"], *(c["wait_limit_at"] for c in p["calls"].values() if c["wait_limit_at"]))
     if until >= p["expires_at"]:
         return
-    p["expires_at"] = until
-    if now >= until:
-        return
-    if await change(conn, "update proposals set expires_at = %s where proposal_id = %s and version = %s and status = %s and expires_at > %s",
-                    until, p["proposal_id"], p["version"], p["status"], until) != 1:
-        raise DispatchLost(p["proposal_id"])
-    await conn.execute("update reservations set expires_at = %s where proposal_id = %s and status = 'HELD' and expires_at > %s", (until, p["proposal_id"], until))
+    if p["rep_by"] is None:
+        p["expires_at"] = until
+        if now >= until:
+            return
+        if await change(conn, "update proposals set expires_at = %s where proposal_id = %s and version = %s and status = %s and expires_at > %s",
+                        until, pid, p["version"], p["status"], until) != 1:
+            raise DispatchLost(pid)
+    else:  # 한도가 확보하기 전으로 옮겨져도 대표 마감은 확보 시각보다 뒤여야 저장된다
+        p["expires_at"] = until = max(until, p["held_at"] + timedelta(microseconds=1))
+    await conn.execute("update reservations set expires_at = %s where proposal_id = %s and status = 'HELD' and expires_at > %s", (until, pid, until))
+    if p["status"] == "REP_PENDING" and p["rep_by"] > until:
+        await conn.execute("update dispatch_context set rep_by = %s where proposal_id = %s", (until, pid))
+        p["rep_by"] = until
+
+
+def has_consent(p: dict) -> bool:
+    """지금 대표가 지금 version에 직접 수락한 기록이 일행마다 있는지. 대표 동의가 필요 없는 제안이면 참."""
+    def is_agreed(call_id: str, offer: dict) -> bool:
+        return (offer["decision"] == "ACCEPTED" and call_id in p["agreed"] and offer["rep_id"] == p["calls"][call_id]["rep_id"]
+                and rules.is_receipt(offer["reply_receipt"], p["proposal_id"], call_id, p["version"], offer["rep_id"], "ACCEPTED"))
+    return p["rep_by"] is None or all(is_agreed(i, o) for i, o in p["offers"].items())
 
 
 async def load_place(conn: AsyncConnection, zone_id: str, bay_id: str) -> dict | None:
@@ -170,6 +204,87 @@ async def is_double_booked(conn: AsyncConnection, calls: dict[str, dict]) -> boo
         conn, "select 1 from trip_passengers x join trip_parties y using (trip_party_id) join trips t using (trip_id) join party_members m using (participant_id)"
         " where m.member_id = any(%s) and y.left_at is null and t.status in ('ASSIGNED', 'IN_PROGRESS') and x.status not in ('ALIGHTED', 'NO_SHOW') limit 1",
         members) is not None
+
+
+async def is_member_lost(conn: AsyncConnection, p: dict) -> bool:
+    """이 제안이 자기 회원만 빠짐없이 쥐고 있지 않은지."""
+    pid = p["proposal_id"]
+    mine = {(x["member_id"], call_id, pid) for call_id, c in p["calls"].items() for x in c["people"]}
+    held = await rows(conn, "select member_id, call_id, proposal_id from dispatch_member_holds where member_id = any(%s) or proposal_id = %s",
+                      _member_ids(p["calls"]), pid)
+    return {(h["member_id"], h["call_id"], h["proposal_id"]) for h in held} != mine
+
+
+def is_shown_changed(p: dict) -> bool:
+    """대표에게 보여 준 경로가 확보한 후보의 것과 다른지. 동승 제안은 매칭의 형식이라 같은 형식으로 읽어 정차·시각·인원·대기·우회를 모두 비교한다."""
+    if p["rep_by"] is None:
+        return p["shown_plan"] != p["route_plan"]
+    saved = p["snapshot"].get("shown")
+    try:
+        return not saved or Candidate.model_validate({k: p["shown_plan"][k] for k in saved}) != Candidate.model_validate(saved)
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
+def is_offer_changed(p: dict, now: datetime) -> bool:
+    """대표에게 보여 준 경로·요금·상한이 확보할 때 검사한 견적과 같고, 그 견적이 지금도 규칙에 맞는지."""
+    quote, plan = p["snapshot"]["quote"], p["route_plan"]
+    if {i: tuple(o[k] for k in rules.OFFER) for i, o in p["offers"].items()} != rules.offers_of(p["calls"], quote, plan, p["pickup_at"]):
+        return True
+    if is_shown_changed(p) or datetime.fromisoformat(plan["pickup_at"]) != p["pickup_at"] or p["quote_id"] != quote["quote_id"]:
+        return True
+    candidate = {"candidate_id": plan["candidate_id"], "route_plan_id": plan["route_plan_id"], "route_plan_version": plan["version"], "route_plan": plan}
+    return rules.check_quote(candidate, rules.fare_parties(p["calls"]), quote, now) is not None
+
+
+def _is_comparable(saved: dict) -> bool:
+    """확보 때 남긴 대조 기록이 다 있는지. 예전 판이 저장한 진행 중 제안에는 없을 수 있고, 지금 값으로 채우면 바뀐 것을 놓친다."""
+    return ({"as_of", "location"} <= saved.keys() and (saved["as_of"] is not None or len(saved["calls"]) == 1)
+            and all({"members", "requested_at", "wait_limit", "dropoffs"} <= was.keys() for was in saved["calls"].values()))
+
+
+async def find_change(conn: AsyncConnection, p: dict, now: datetime) -> str | None:
+    """확보할 때와 달라진 조건. 없으면 None이다."""
+    saved = p["snapshot"]
+    if not _is_comparable(saved):
+        return "SNAPSHOT_OUTDATED"
+    for call_id, was in saved["calls"].items():
+        call = p["calls"][call_id]
+        if (call["status"] != "PROVISIONAL" or call["active_proposal_id"] != p["proposal_id"]
+                or (call["version"], call["policy_id"]) != (was["version"], was["policy_id"])):
+            return "CALL_CHANGED"
+        if (call["route_version"] != was["party_route_version"] or call["rep_id"] != was["rep_id"]
+                or [x["participant_id"] for x in call["people"]] != was["participants"] or members_of(call) != was["members"]
+                or any(x["status"] != "ACTIVE" for x in call["people"])):
+            return "PARTY_CHANGED"
+        if call["wait_limit_at"] is None or not call["limits"] or (call["requested_at"], call["limits"]["wait_limit"]) != (
+                datetime.fromisoformat(was["requested_at"]), was["wait_limit"]):
+            return "MISSING_LIMIT"  # 최초 대기 한도를 설명할 수 없다. 앞당겨진 wait_limit_at은 마감을 줄여 따로 지킨다
+        if now >= call["wait_limit_at"]:
+            return "WAIT_EXPIRED"
+        if dropoffs_of(call) != was["dropoffs"]:
+            return "ROUTE_CHANGED"
+    if error := rules.check_group(p["calls"], saved["seat_count"]):
+        return error
+    if not rules.is_ready(p["calls"], saved["as_of"], now):
+        return "NOT_READY"
+    if error := rules.check_limits(p["calls"], {i: c["walk_seconds"] for i, c in saved["calls"].items()}, saved["route_plan"], now):
+        return error
+    if await is_member_lost(conn, p) or await is_double_booked(conn, p["calls"]):
+        return "MEMBER_BUSY"
+    if is_offer_changed(p, now):
+        return "OFFER_CHANGED"
+    r = p["reservation"]
+    end_at = p["pickup_at"] + timedelta(seconds=saved["stop_seconds"])
+    if not r or (r["status"], r["bay_id"], r["seat_count"], r["start_at"], r["end_at"]) != (
+            "HELD", saved["bay_id"], saved["seat_count"], p["pickup_at"], end_at):
+        return "RESERVATION_LOST"
+    policy = p["place"]["policy"]
+    if (not policy or (policy["revision"], policy["pickup_point_id"], policy["stop_seconds"], p["place"]["location"]) != (
+            saved["policy_revision"], saved["pickup_point_id"], saved["stop_seconds"], saved["location"])
+            or p["pickup_at"] - timedelta(seconds=policy["cutoff_lead_seconds"]) != p["secure_by"]):
+        return "POLICY_CHANGED"
+    return await find_block(conn, p["place"], r["start_at"], r["end_at"], now)
 
 
 DRIVERS = """

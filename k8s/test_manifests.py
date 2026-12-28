@@ -1,8 +1,11 @@
 """k8s/를 kustomize로 펼쳐서 CI/CD 계약(docs/cicd-handoff.md)과 설계 §5.6을 지키는지 본다.
 실행: python -I -m pytest -q k8s  (kubectl 필요)"""
+import hashlib
 import re
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -111,10 +114,58 @@ def test_secret_env(objs):
     for name, uses_db, env_from in [("api", True, app), ("realtime", True, app),
                                      ("worker-match", False, app[:1]), ("worker-predict", True, app[:1]), ("worker-outbox", True, app[:1])]:
         c = pods(objs)[name]["containers"][0]
-        refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", [])}
+        refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", []) if "valueFrom" in e}
         assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}) | (
             {"SEOUL_API_KEY": "nmm-app"} if name == "worker-predict" else {}), name  # 이 워커에는 필요한 키 하나만 준다
         assert c["envFrom"] == env_from, name
+
+
+def test_api_map(objs):
+    [api] = [o for o in objs if o["kind"] == "Deployment" and o["metadata"]["name"] == "api"]
+    assert api["spec"]["strategy"] == {"rollingUpdate": {"maxUnavailable": 0}}
+    spec = pods(objs)["api"]
+    [init], app = spec["initContainers"], spec["containers"][0]
+    assert init["image"] == app["image"]
+    assert init["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]
+    assert spec["volumes"] == [{"name": "map", "emptyDir": {}}]
+    assert init["volumeMounts"] == [{"name": "map", "mountPath": "/map"}]
+    assert app["volumeMounts"] == [{"name": "map", "mountPath": "/map", "readOnly": True}]
+    env = {e["name"]: e.get("value") for e in app["env"]}
+    assert env["NAV_GRAPH_FILE"] == "/map/roads.graph"
+    assert not {"NAV_TRAFFIC", "NAV_DEMO"} & set(env)
+
+
+@pytest.mark.parametrize("problem", [None, "download", "sha256"])
+def test_map_download_stops_api_on_failure(objs, monkeypatch, tmp_path, problem):
+    data = b"roads"
+    calls = []
+
+    def download_file(bucket, key, path):
+        calls.append((bucket, key, path))
+        if problem == "download":
+            raise RuntimeError("no map")
+        (tmp_path / "roads.graph").write_bytes(data)
+
+    s3 = SimpleNamespace(download_file=download_file)
+    monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=lambda *_, **__: s3))
+    monkeypatch.setitem(sys.modules, "botocore", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "botocore.config", SimpleNamespace(Config=dict))
+    [init] = pods(objs)["api"]["initContainers"]
+    env = {e["name"]: e["value"] for e in init["env"]}
+    assert re.fullmatch(r"maps/\d{4}-\d{2}-\d{2}(-\d+)?/roads\.graph", env["MAP_KEY"])
+    assert re.fullmatch(r"[0-9a-f]{64}", env["MAP_SHA256"])
+    monkeypatch.setenv("DOCUMENTS_BUCKET", "bucket")
+    monkeypatch.setenv("MAP_KEY", env["MAP_KEY"])
+    monkeypatch.setenv("MAP_SHA256", hashlib.sha256(b"other" if problem == "sha256" else data).hexdigest())
+    monkeypatch.setattr("builtins.open", lambda path, mode: (tmp_path / Path(path).name).open(mode))
+    assert init["command"][:2] == ["python", "-c"]
+    if problem:
+        with pytest.raises((RuntimeError, SystemExit)) as error:
+            exec(init["command"][2], {})
+        assert error.value.args[0]
+    else:
+        exec(init["command"][2], {})
+    assert calls == [("bucket", env["MAP_KEY"], "/map/roads.graph")]
 
 
 def test_migrate_job():

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from fares.reservation_fees import BOOKING_FEE_KRW
 from fares.rules import (
     EarlyExit,
     Passenger,
@@ -46,6 +47,7 @@ class Party:
     cap: int | None
     payment_type: str
     mode: str
+    booking_fee: int
     before: dict[str, int]  # {사람: 상한을 적용하기 전 몫}
     # {사람: 실제로 탄 구간만 냈을 때의 몫}. 먼저 내린 규칙을 쓰지 않으면 before와 같다
     ridden: dict[str, int]
@@ -206,7 +208,8 @@ async def _list_passengers(
     rows = await (
         await conn.execute(
             "select r.ride_id, trip_party_id, a.sequence, b.sequence, call_id,"
-            " c.policy_id, c.agreed_cap, c.payment_type, c.mode from trip_passengers r"
+            " c.policy_id, c.agreed_cap, c.payment_type, c.mode, case when"
+            " c.scheduled_at is null then 0 else %s end from trip_passengers r"
             " join trip_parties p using (trip_party_id) join trips t on t.trip_id ="
             " p.trip_id join calls c using (call_id) join party_members m on"
             " m.participant_id = r.participant_id left join trip_stops a on a.stop_id ="
@@ -214,7 +217,7 @@ async def _list_passengers(
             " where p.trip_id = %s and r.status in ('BOARDED', 'ALIGHTED') and"
             " (p.left_at is null or p.left_at >= t.started_at) order by"
             " c.requested_at, c.call_no, m.invite_seq",
-            (trip_id,),
+            (BOOKING_FEE_KRW, trip_id),
         )
     ).fetchall()
     if any(row[2] is None or row[3] is None for row in rows):
@@ -227,6 +230,12 @@ async def _insert_order(
 ) -> None:
     before, cap, payment_type = party.before, party.cap, party.payment_type
     after = apply_cap(before, cap)
+    # 예약료는 미터 요금이 아니라서 상한과 상관없이 맨 앞 사람(대표)이 낸다. 분담금과 주문
+    # 금액에 넣고 구간 몫에는 넣지 않는다(docs/contracts/fares-payments-v0.1.md)
+    fees = dict.fromkeys(after, 0)
+    fees[next(iter(after))] = party.booking_fee
+    before = {ride: amount + fees[ride] for ride, amount in before.items()}
+    after = {ride: amount + fees[ride] for ride, amount in after.items()}
     # 0원은 보류할 것이 없다
     on_hold = {ride for ride, amount in after.items() if ride in held and amount}
     # 모두 보류면 아직 청구한 것이 없다
@@ -260,14 +269,15 @@ async def _insert_order(
             "payment_type": payment_type,
         }
         # 먼저 내린 규칙으로 달라진 금액. 문의가 오면 두 금액을 견준다
-        if before != party.ridden:
+        if party.before != party.ridden:
             basis["ridden_only"] = party.ridden[ride_id]
         share_id = (
             await (
                 await conn.execute(
                     "insert into order_shares (order_id, ride_id, amount,"
                     " effective_amount, basis, status, paid_at, settlement_status,"
-                    " billing_hold) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " billing_hold, booking_fee) values (%s, %s, %s, %s, %s, %s, %s,"
+                    " %s, %s, %s)"
                     " returning share_id",
                     (
                         order_id,
@@ -279,6 +289,7 @@ async def _insert_order(
                         ended_at if is_paid else None,
                         "ESTIMATED" if is_held else "BILLED",
                         is_held,
+                        fees[ride_id],
                     ),
                 )
             ).fetchone()

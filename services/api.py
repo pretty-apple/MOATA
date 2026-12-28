@@ -22,6 +22,7 @@ from navigation.router import router as navigation_router
 from notifications.router import router as notifications_router
 from payments.router import router as payments_router
 from prediction.router import router as prediction_router
+from reservations.router import router as reservations_router
 from rides.router import router as rides_router
 from support.router import router as support_router
 from trips.router import router as trips_router
@@ -46,6 +47,7 @@ app.include_router(backoffice_router)
 app.include_router(notifications_router)
 app.include_router(boarding_router)
 app.include_router(calls_router)
+app.include_router(reservations_router)
 app.include_router(support_router)
 app.include_router(payments_router)
 app.include_router(prediction_router)

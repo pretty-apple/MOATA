@@ -1,6 +1,6 @@
 from typing import Annotated, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 Lat = Annotated[float, Field(ge=-90, le=90)]
 Lng = Annotated[float, Field(ge=-180, le=180)]
@@ -14,6 +14,7 @@ class RouteEstimateIn(BaseModel):
     via_lat: Lat | None = None
     via_lng: Lng | None = None
     passenger_count: Annotated[int, Field(ge=1, le=4)] = 1
+    depart_at: AwareDatetime | None = None  # 예약이면 탈 시각. 비우면 지금이다
 
     @model_validator(mode="after")
     def has_whole_via(self) -> Self:

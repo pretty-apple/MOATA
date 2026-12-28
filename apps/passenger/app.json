@@ -26,7 +26,7 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "차를 찾지 못할 때 기사님께 내 위치를 보내려고 써요."
+          "locationWhenInUsePermission": "출발지를 찾거나, 차를 찾지 못할 때 기사님께 내 위치를 보내려고 써요."
         }
       ]
     ],

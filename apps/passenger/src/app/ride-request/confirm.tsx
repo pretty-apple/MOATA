@@ -1,0 +1,122 @@
+import { Button, Check, color, Failure, Note, Rows, Screen, useIdempotencyKey, useTask } from '@moata/shared';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text } from 'react-native';
+
+import { createCall, getPoolEstimate, listCards, listZoneEstimates, type Card, type PoolEstimate } from '../../features/ride-request/api';
+import { callBody, createdCall } from '../../features/ride-request/call';
+import { koreanTime, minuteRange, minutes, won } from '../../features/ride-request/format';
+import { matchingHref, PATHS, readRideConditions, readRidePlan, type RideConditions, type RidePlan } from '../../features/ride-request/handoff';
+import { RestartRide } from '../../features/ride-request/restart';
+
+const TAXI = { MEDIUM: '중형', LARGE: '대형' };
+
+/** P07 신청 전 지연 안내 */
+export default function Confirm() {
+  const params = useLocalSearchParams();
+  const plan = readRidePlan(params);
+  const conditions = readRideConditions(params);
+  return plan && conditions ? <ConfirmRide key={JSON.stringify([plan, conditions])} plan={plan} conditions={conditions} /> : <RestartRide />;
+}
+
+function ConfirmRide({ plan, conditions }: { plan: RidePlan; conditions: RideConditions }) {
+  const router = useRouter();
+  const [estimate, setEstimate] = useState<PoolEstimate | null>(null);
+  const [walkSeconds, setWalkSeconds] = useState<number | null>(null);
+  const [cards, setCards] = useState<Card[] | null>(null);
+  const [methodId, setMethodId] = useState('');
+  const estimating = useTask();
+  const loadingCards = useTask();
+  const applying = useTask();
+  const keyOf = useIdempotencyKey();
+  const { origin, destination, pickupZone } = plan;
+
+  const loadEstimate = () => estimating.run(async () => setEstimate(await getPoolEstimate(plan, conditions.headcount, conditions.taxiType)));
+  const loadCards = () =>
+    loadingCards.run(async () => {
+      const mine = await listCards();
+      setCards(mine);
+      setMethodId((old) => (mine.find((card) => card.method_id === old) ?? mine.find((card) => card.is_default) ?? mine[0])?.method_id ?? '');
+    });
+  const loadWalk = async () => {
+    const found = pickupZone && (await listZoneEstimates(origin).catch(() => null))?.items.find((one) => one.pickup_zone_id === pickupZone.pickupZoneId);
+    setWalkSeconds(found ? found.walk_seconds : null);
+  };
+  useFocusEffect(
+    useCallback(() => {
+      void loadEstimate();
+      void loadCards();
+      void loadWalk();
+    }, []),
+  );
+
+  const apply = () =>
+    applying.run(async () => {
+      const body = callBody(plan, conditions, methodId);
+      const next = matchingHref(createdCall(await createCall(body, keyOf(body))));
+      // 신청이 끝나면 뒤로 가도 신청 화면으로 돌아오지 않게 앞의 화면을 모두 닫는다
+      if (!router.canDismiss()) return router.replace(next);
+      router.dismissAll();
+      router.push(next);
+    });
+
+  const delay = estimate?.delay_notice;
+  const option = estimate?.options.find((one) => one.mode === conditions.mode);
+  const waiting = delay ? minuteRange(delay.wait_min_seconds, delay.wait_max_seconds) : option?.wait_seconds == null ? '확인 중' : `${minutes(option.wait_seconds)}분`;
+  const terms = [
+    TAXI[conditions.taxiType], `우리 일행 ${conditions.headcount}명`, conditions.maxSize ? `최대 ${conditions.maxSize}명` : '',
+    conditions.genderRule === 'SAME_GENDER' ? '동성만' : '',
+  ].filter(Boolean).join(' · ');
+  return (
+    <Screen
+      title={delay?.is_delayed ? '평소보다 오래 걸려요' : '신청 내용을 확인해 주세요'} subtitle={(delay?.is_delayed && delay.reason) || undefined}
+      onBack={() => (router.canGoBack() ? router.back() : router.replace(PATHS.route))}
+      footer={
+        <>
+          <Failure>{applying.error}</Failure>
+          <Button kind="plain" title="승차장·조건 변경" disabled={applying.busy} onPress={() => (router.canGoBack() ? router.back() : router.replace(PATHS.route))} />
+          <Button title={delay?.is_delayed ? '계속 신청하기' : '신청하기'} busy={applying.busy} disabled={!methodId} onPress={apply} />
+        </>
+      }>
+      <Rows
+        items={[
+          ['출발지', origin.name],
+          ['목적지', destination.name],
+          ['희망 승차장', pickupZone ? pickupZone.pickupZoneName : '정하지 않음'],
+          ['출발 가능 시각', koreanTime(conditions.readyAt)],
+          ['탑승 조건', terms],
+          ['예상 대기', waiting],
+          ...(walkSeconds === null ? [] : [['도보', `${minutes(walkSeconds)}분`] as [string, string]]),
+          ['예상 요금', option?.min_fare_estimate_krw == null ? won(null) : `${won(option.min_fare_estimate_krw)}~`],
+        ]}
+      />
+      {delay?.is_delayed ? <Note title="신청은 24시간 가능하지만 매칭이 늦어질 수 있어요." /> : null}
+      {estimating.error ? (
+        <>
+          <Note title="예상 대기와 요금을 볼 수 없어요">{`${estimating.error} 이대로 신청할 수는 있어요.`}</Note>
+          <Button kind="soft" title="예상 다시 보기" onPress={loadEstimate} />
+        </>
+      ) : null}
+      <Text accessibilityRole="header" style={styles.heading}>결제할 카드</Text>
+      {cards?.map((card) => (
+        <Check
+          key={card.method_id} label={`${card.card_company} ${card.last_four}`} checked={methodId === card.method_id} disabled={applying.busy}
+          onChange={() => setMethodId(card.method_id)}
+        />
+      ))}
+      {cards?.length === 0 ? <Note title="등록한 카드가 없어요.">카드를 등록해야 신청할 수 있어요.</Note> : null}
+      {loadingCards.error ? (
+        <>
+          <Failure>{`카드를 불러오지 못해 아직 신청할 수 없어요. ${loadingCards.error}`}</Failure>
+          <Button kind="soft" title="카드 다시 불러오기" onPress={loadCards} />
+        </>
+      ) : loadingCards.busy && !cards ? (
+        <ActivityIndicator accessibilityLabel="카드를 불러오는 중" />
+      ) : null}
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  heading: { fontSize: 17, fontWeight: '700', color: color.ink },
+});

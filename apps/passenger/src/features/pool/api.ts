@@ -60,19 +60,22 @@ export type Dispatch = {
   state_version: number;
 };
 
+// 조건 변경의 응답에서 쓰는 것만 적는다. 바뀐 것이 없으면 번호가 그대로고, 같은 키로 다시 보내면 처음 번호가 온다
+export type MatchingReceipt = { call_id: string; state_version: number };
+
 type Client = { request<T>(method: 'GET' | 'PATCH' | 'POST', path: string, options?: { body?: unknown; idempotencyKey?: string }): Promise<T> };
 
 const PREFERENCES = '/customer/me/pool-preferences';
 const callPath = (callId: string, rest: string) => `/customer/calls/${encodeURIComponent(callId)}/${rest}`;
 const proposalPath = (proposalId: string) => `/customer/dispatch-proposals/${encodeURIComponent(proposalId)}`;
 
-// 쓰기의 응답은 처리한 때의 기록이라 화면 상태로 쓰지 않는다. 그래서 돌려주는 형식을 정하지 않는다
+// 쓰기의 응답은 처리한 때의 기록이라 화면 상태로 쓰지 않는다. 호출 조건 변경만 번호를 기억하려고 형식을 정한다
 export const createPoolApi = (client: Client) => ({
   readPreferences: () => client.request<Preferences>('GET', PREFERENCES),
   savePreferences: (changes: LimitChanges, idempotencyKey: string) => client.request<unknown>('PATCH', PREFERENCES, { body: changes, idempotencyKey }),
   readMatching: (callId: string) => client.request<Matching>('GET', callPath(callId, 'matching')),
   changeMatching: (callId: string, version: number, changes: LimitChanges, idempotencyKey: string) =>
-    client.request<unknown>('PATCH', callPath(callId, 'preferences'), { body: { version, ...changes }, idempotencyKey }),
+    client.request<MatchingReceipt>('PATCH', callPath(callId, 'preferences'), { body: { version, ...changes }, idempotencyKey }),
   readProposal: (proposalId: string) => client.request<Proposal>('GET', proposalPath(proposalId)),
   readDispatch: (callId: string) => client.request<Dispatch>('GET', callPath(callId, 'dispatch')),
   respond: (proposalId: string, version: number, decision: Decision, idempotencyKey: string) =>

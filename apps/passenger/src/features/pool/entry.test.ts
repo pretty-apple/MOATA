@@ -53,7 +53,7 @@ test('상세와 배차의 호출이나 번호가 어긋나거나 뒤로 가면 �
     const accept = createVersions()('ses_1', 'call_1');
     accept({ call_id: 'call_1', state_version: 4 });
     const read = { dispatch: async () => answers[reads++][1], detail: async () => answers[reads - 1][0] };
-    const seen = await readEntry(read, accept, { isCurrent }).then((one) => one.dispatch.state_version, () => null);
+    const seen = await readEntry(read, accept, { isCurrent, discard: () => {} }).then((one) => one.dispatch.state_version, () => null);
     return [reads, seen];
   };
   assert.deepEqual(await run([[detail(4), dispatch(4)]]), [1, 4]);
@@ -79,7 +79,7 @@ async function enter(dispatches: (Dispatch | Error)[], details: (CallDetail | Er
   };
   const read = { dispatch: () => next<Dispatch>('dispatch', dispatches), detail: () => next<CallDetail>('detail', details) };
   const top = () => versions.top('ses_1', 'call_1');
-  const result = await readEntry(read, accept, { isCurrent }).then((one) => viewOf(one, top()).type, (e: Error) => e.message);
+  const result = await readEntry(read, accept, { isCurrent, discard: () => {} }).then((one) => viewOf(one, top()).type, (e: Error) => e.message);
   return [calls.join(' '), result, top()];
 }
 
@@ -105,11 +105,17 @@ test('배정 전에는 배차 다음에 상세를 읽고, 어느 쪽이든 거�
   assert.deepEqual(await enter([dispatch()], [failed(403)]), ['dispatch detail', '안내', 4]);
   assert.deepEqual(await enter([failed(403)]), ['dispatch', '안내', 4]);
   assert.deepEqual(await enter([dispatch(5), assigned(6)], [detail(6)]), ['dispatch detail dispatch', 'PICKUP', 6], '그사이 배정되면 다시 읽어 승차 안내로 간다');
+  assert.deepEqual(await enter([dispatch(5)], [failed(503)]), ['dispatch detail', '안내', 5], '상세가 실패해도 배차에서 본 번호는 남는다');
 });
 
 test('배차를 기다리는 동안 떠났거나 로그인이 바뀌었으면 상세를 요청하지 않고 본 번호만 남긴다', async () => {
   assert.deepEqual(await enter([dispatch(5)], [detail(5)], () => false), ['dispatch', BLOCKED, 5]);
 });
+
+const tick = () => new Promise((done) => setTimeout(done, 5));
+
+// 상세는 실패하거나 배차보다 늦게 올 수 있다
+type Answers = [CallDetail | Error | Promise<CallDetail | Error>, Dispatch];
 
 // 진입 화면처럼 조회와 번호를 잇는다. 답은 시험에서 하나씩 준다
 function screenOf() {
@@ -117,13 +123,17 @@ function screenOf() {
   const login = { session: 'ses_1' };
   const view: Live<CallEntry> = { seen: null, failure: null, busy: false };
   const live = createLive<CallEntry>(() => login.session === 'ses_1', (change) => void Object.assign(view, change));
-  const reads: { done: (pair: [CallDetail, Dispatch]) => void; fail: (e: unknown) => void }[] = [];
+  const reads: { done: (pair: Answers) => void; fail: (e: unknown) => void }[] = [];
   const load = () =>
     live.load((turn) => {
-      let pair: Promise<[CallDetail, Dispatch]>;
+      let pair: Promise<Answers>;
       const read = {
         dispatch: async () => (await (pair = new Promise((done, fail) => void reads.push({ done, fail }))))[1],
-        detail: async () => (await pair)[0],
+        detail: async () => {
+          const answer = await (await pair)[0];
+          if (answer instanceof Error) throw answer;
+          return answer;
+        },
       };
       return readEntry(read, versions('ses_1', 'call_1'), turn);
     });
@@ -152,6 +162,126 @@ test('권한이 거절되면 제안을 거두고, 연결만 끊겼으면 화면�
     await retry;
     assert.deepEqual([now(), view.failure], ['PROPOSAL', null], String(status));
   }
+});
+
+// 배차만 먼저 답하고 상세는 아직 오지 않은 조회
+async function waitForDetail({ reads, load }: ReturnType<typeof screenOf>, state_version: number) {
+  let answer!: (detail: CallDetail | Error) => void;
+  const loading = load();
+  reads[reads.length - 1].done([new Promise((done) => (answer = done)), dispatch(state_version)]);
+  await tick();
+  return { loading, answer };
+}
+
+test('배차가 더 높은 번호로 답하면 상세를 기다리지 않고 앞의 제안을 거두고, 상세가 실패해도 되살리지 않는다', async () => {
+  for (const status of [0, 503]) {
+    const screen = await openProposal();
+    const { versions, view, reads, load, type } = screen;
+    const { loading, answer } = await waitForDetail(screen, 5);
+    assert.deepEqual([type(), versions.top('ses_1', 'call_1'), view.busy], ['CHECKING', 5, true], '상세를 기다리는 동안');
+    answer(failed(status));
+    await loading;
+    assert.deepEqual([type(), view.seen, view.failure], ['CHECKING', null, { message: '안내', isFinal: false }], String(status));
+
+    const retry = load();
+    reads[2].done([detail(5), dispatch(5)]);
+    await retry;
+    assert.deepEqual([type(), view.failure], ['PROPOSAL', null], String(status));
+  }
+});
+
+const SEARCHING = { call_status: 'REQUESTED', dispatch_status: 'SEARCHING', proposal: null };
+
+// 앞의 화면을 연 뒤 다시 조회해, 배차는 답하고 상세는 실패한다
+async function failDetail(before: [Partial<Dispatch>, string], now: Dispatch, status: number) {
+  const screen = screenOf();
+  const first = screen.load();
+  screen.reads[0].done([detail(4, { mode: before[1] }), dispatch(4, before[0])]);
+  await first;
+  const { seen } = screen.view;
+  assert.notEqual(seen, null);
+  const again = screen.load();
+  screen.reads[1].done([failed(status), now]);
+  await again;
+  assert.equal(screen.view.failure?.message, '안내');
+  return { ...screen, seen };
+}
+
+test('찾는 중인 매칭 화면은 같은 번호의 상세가 잠시 실패해도 그대로 두고, 거절되면 거둔다', async () => {
+  for (const status of [0, 408, 429, 500, 503]) {
+    const { versions, view, reads, load, seen, type } = await failDetail([SEARCHING, 'EXTERNAL_POOL'], dispatch(4, SEARCHING), status);
+    assert.equal(view.seen, seen, `${status}: 화면의 key가 그대로라 편집값과 저장 키도 남는다`);
+    assert.equal(type(), 'MATCHING');
+
+    const again = load();
+    reads[2].done([failed(status), dispatch(4, SEARCHING)]);
+    await again;
+    assert.equal(view.seen, seen, `${status}: 이어서 실패해도 남는다`);
+
+    const open = viewOf(seen!.value, 4);
+    const next = load();
+    reads[3].done([detail(), dispatch(4, SEARCHING)]);
+    await next;
+    assert.deepEqual([viewOf(view.seen!.value, versions.top('ses_1', 'call_1')), view.failure], [open, null], String(status));
+  }
+  for (const status of [401, 403, 404]) {
+    const { view, type } = await failDetail([SEARCHING, 'EXTERNAL_POOL'], dispatch(4, SEARCHING), status);
+    assert.deepEqual([view.seen, type()], [null, 'CHECKING'], String(status));
+  }
+});
+
+test('제안 화면이었거나, 찾는 중이 아니거나, 번호나 호출이 다르면 상세가 실패할 때 앞의 화면을 거둔다', async () => {
+  const cases: [string, [Partial<Dispatch>, string], Dispatch][] = [
+    ['같은 번호의 제안', [{}, 'EXTERNAL_POOL'], dispatch()],
+    ['제안에서 찾는 중으로', [{}, 'EXTERNAL_POOL'], dispatch(4, SEARCHING)],
+    ['새 번호로 찾는 중', [SEARCHING, 'EXTERNAL_POOL'], dispatch(5, SEARCHING)],
+    ['낮은 번호로 찾는 중', [SEARCHING, 'EXTERNAL_POOL'], dispatch(3, SEARCHING)],
+    ['다른 호출', [SEARCHING, 'EXTERNAL_POOL'], dispatch(4, { ...SEARCHING, call_id: 'call_2' })],
+    ['찾는 중에서 제안으로', [SEARCHING, 'EXTERNAL_POOL'], dispatch()],
+    ['끝난 호출', [SEARCHING, 'EXTERNAL_POOL'], dispatch(4, { call_status: 'CANCELED', dispatch_status: 'ENDED' })],
+    ['외부 동승이 아님', [SEARCHING, 'PARTY_ONLY'], dispatch(4, SEARCHING)],
+  ];
+  for (const [name, before, now] of cases) {
+    for (const status of [0, 403, 503]) {
+      const { view, type } = await failDetail(before, now, status);
+      assert.deepEqual([type(), view.seen], ['CHECKING', null], `${name} ${status}`);
+    }
+  }
+});
+
+test('상세를 기다리는 동안 더 높은 번호를 보았으면 찾는 중이던 배차도 최신이 아니어서 매칭 화면을 거둔다', async () => {
+  const screen = screenOf();
+  const first = screen.load();
+  screen.reads[0].done([detail(), dispatch(4, SEARCHING)]);
+  await first;
+  let answer!: (detail: CallDetail | Error) => void;
+  const again = screen.load();
+  screen.reads[1].done([new Promise((done) => (answer = done)), dispatch(4, SEARCHING)]);
+  await tick();
+  assert.equal(screen.type(), 'MATCHING');
+  screen.versions('ses_1', 'call_1')({ call_id: 'call_1', state_version: 5 });
+  answer(failed(503));
+  await again;
+  assert.deepEqual([screen.type(), screen.view.seen], ['CHECKING', null]);
+});
+
+test('밀려났거나 로그인이 바뀐 조회의 상세가 늦게 실패해도 지금 화면을 지우지 않는다', async () => {
+  const screen = await openProposal();
+  const old = await waitForDetail(screen, 4);
+  const latest = screen.load();
+  screen.reads[2].done([detail(), dispatch()]);
+  await tick();
+  const { seen } = screen.view;
+  old.answer(failed(503));
+  await Promise.all([old.loading, latest]);
+  assert.deepEqual([screen.type(), screen.view.failure, screen.reads.length], ['PROPOSAL', null, 3]);
+  assert.equal(screen.view.seen, seen);
+
+  const left = await waitForDetail(screen, 4);
+  screen.login.session = 'ses_2';
+  left.answer(failed(503));
+  await left.loading;
+  assert.deepEqual([screen.view.seen === seen, screen.view.failure], [true, null]);
 });
 
 test('늦게 온 앞선 조회는 취소된 호출의 제안을 되살리지 않는다', async () => {

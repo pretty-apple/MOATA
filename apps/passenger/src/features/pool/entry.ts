@@ -13,17 +13,30 @@ export type EntryView =
 
 type EntryReads = { dispatch: () => Promise<Dispatch>; detail: () => Promise<CallDetail> };
 
+// 매칭 화면을 보고 있었고 배차도 같은 번호로 아직 찾는 중이다
+const isSameSearch = (before: CallEntry | null | undefined, now: Dispatch): boolean =>
+  before?.mode === 'EXTERNAL_POOL' && before.dispatch.dispatch_status === 'SEARCHING' && now.dispatch_status === 'SEARCHING' &&
+  before.dispatch.state_version === now.state_version;
+
 // 배정됐으면 배차만으로 정한다. 상세가 늦거나 실패해도 승차 안내를 막지 않는다
 // 그 밖에는 호출 상세와 배차가 같은 호출의 가장 높은 번호일 때만 쓴다. 어긋나면 한 번만 다시 읽는다
-export async function readEntry(read: EntryReads, accept: Accept, { isCurrent }: Pick<Turn, 'isCurrent'>): Promise<CallEntry> {
+// 배차의 번호는 상세를 요청하기 전에 기억한다. 상세가 늦거나 실패해도 앞의 제안을 거둔다
+// turn.shown은 이 함수가 앞서 돌려준 값이다
+export async function readEntry(read: EntryReads, accept: Accept, { isCurrent, discard, shown }: Turn): Promise<CallEntry> {
   for (let retries = 1; ; retries--) {
     const dispatch = await read.dispatch();
+    const isLatest = accept(dispatch);
     if (stageOf(dispatch.dispatch_status) === 'PICKUP') {
-      if (accept(dispatch)) return { mode: null, dispatch };
-    } else if (isCurrent()) {
-      const detail = await read.detail();
+      if (isLatest) return { mode: null, dispatch };
+    } else if (isCurrent()) { // 떠났거나 로그인이 바뀌었으면 상세를 요청하지 않는다
+      const detail = await read.detail().catch((e: unknown) => {
+        // 번호가 그대로여도 앞의 화면이 아직 맞는지 알 수 없어 버린다. 밀려난 조회면 아무것도 버리지 않는다
+        // 배차로 확인한 매칭 화면만 남긴다. 버리면 고르던 조건과 결과를 모르는 저장의 키를 잃는다. 거절이면 createLive가 버린다
+        if (!isSameSearch(shown as CallEntry | null | undefined, dispatch) || !accept(dispatch)) discard();
+        throw e;
+      });
       if (accept(detail, dispatch)) return { mode: detail.mode, dispatch };
-    } else accept(dispatch); // 떠났거나 로그인이 바뀌었으면 상세를 요청하지 않고, 본 번호만 남긴다
+    }
     if (retries === 0 || !isCurrent()) throw new Error('최신 호출 상태가 아니다');
   }
 }

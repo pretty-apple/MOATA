@@ -127,6 +127,7 @@ export function useMatching(callId: string, onChange: () => void) {
     createMatchingEditor({
       read: (turn) => readLatestMatching(() => pool.readMatching(callId), acceptFor(callId), turn),
       change: (version, changes, key) => pool.changeMatching(callId, version, changes, key),
+      accept: () => acceptFor(callId),
       top: () => topOf(callId),
     }, callId, randomUUID, setDraft, draft),
   );

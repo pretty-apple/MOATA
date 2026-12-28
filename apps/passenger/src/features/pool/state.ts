@@ -1,4 +1,4 @@
-import type { Dispatch, LimitChanges, LimitName, Limits, Matching, Preferences, Proposal, Stop } from './api';
+import type { Dispatch, LimitChanges, LimitName, Limits, Matching, MatchingReceipt, Preferences, Proposal, Stop } from './api';
 
 export const OPTIONS: Record<LimitName, number[]> = {
   walk_limit_minutes: [3, 5, 7, 8, 10],
@@ -262,7 +262,8 @@ export const NO_DRAFT: MatchingDraft = { version: -1, changes: {}, isDropped: fa
 
 type MatchingApi = {
   read: (turn: Turn) => Promise<Matching>;
-  change: (version: number, changes: LimitChanges, key: string) => Promise<unknown>;
+  change: (version: number, changes: LimitChanges, key: string) => Promise<MatchingReceipt>;
+  accept: () => Accept; // 부른 때의 로그인에 묶인다
   top: () => number;
 };
 // seen, draft, isReady, isSaving은 콜백을 만든 화면이 그린 것이고, current는 부를 때의 조회다
@@ -331,9 +332,15 @@ export function createMatchingEditor(api: MatchingApi, callId: string, newKey: (
       if (!canSave(screen)) return;
       const { load, drop, notify } = screen;
       const { version, key, body } = (unconfirmed ??= { version: draft.version, key: newKey(), body: draft.changes });
+      const accept = api.accept(); // 답이 오기 전에 로그인이 바뀌어도 보낸 로그인의 번호로 기억한다
       saving = true;
       try {
-        await api.change(version, body, key);
+        const receipt: MatchingReceipt | null | undefined = await api.change(version, body, key);
+        // 이 호출의 결과인지 알 수 없거나 보낸 순번보다 낮은 답은 성공으로 보지 않는다. 결과를 모르는 저장이라 키와 본문을 남긴다
+        // 안전한 정수를 넘는 번호를 기억하면 뒤이은 정상 조회가 모두 낡은 것이 되므로 기억하기 전에 막는다
+        if (!receipt || receipt.call_id !== callId || !isVersion(receipt.state_version) || !Number.isSafeInteger(receipt.state_version) || isBehind(receipt, version)) throw new Error(TEXT.failed);
+        // 다시 받은 첫 응답이면 이미 본 번호보다 낮을 수 있다. 그래도 저장은 된 것이고, 기억한 번호는 낮아지지 않는다
+        accept(receipt);
         set(NO_DRAFT);
         notify();
       } catch (e) {
@@ -352,7 +359,8 @@ export function createMatchingEditor(api: MatchingApi, callId: string, newKey: (
   };
 }
 
-export type Turn = { isCurrent: () => boolean; discard: () => void };
+// shown은 이 조회를 시작할 때 보여 주던 값이다. 형식은 조회하는 쪽만 안다
+export type Turn = { isCurrent: () => boolean; discard: () => void; shown?: unknown };
 export type Seen<T> = { value: T; at: number; receivedAt: number };
 export type Live<T> = { seen: Seen<T> | null; failure: Failed | null; busy: boolean };
 
@@ -360,7 +368,12 @@ export type Live<T> = { seen: Seen<T> | null; failure: Failed | null; busy: bool
 export function createLive<T>(isActive: () => boolean, show: (change: Partial<Live<T>>) => void, isDroppedOnFailure = false) {
   const inOrder = createLatest();
   let fresh: Seen<T> | null = null;
+  let shown: T | null = null;
   let loading = false;
+  const put = (change: Partial<Live<T>>) => {
+    if (change.seen !== undefined) shown = change.seen && change.seen.value;
+    show(change);
+  };
   return {
     isActive,
     // 버튼이 다시 그려지기 전에 한 번 더 눌린 것을 가린다
@@ -372,18 +385,18 @@ export function createLive<T>(isActive: () => boolean, show: (change: Partial<Li
         const at = Date.now();
         fresh = null;
         loading = true;
-        show({ busy: true });
+        put({ busy: true });
         try {
-          const value = await read({ isCurrent, discard: () => void (isCurrent() && show({ seen: null })) });
+          const value = await read({ isCurrent, discard: () => void (isCurrent() && put({ seen: null })), shown });
           if (!isCurrent()) return;
           loading = false;
           fresh = { value, at, receivedAt: Date.now() };
-          show({ seen: fresh, failure: null, busy: false });
+          put({ seen: fresh, failure: null, busy: false });
         } catch (e) {
           if (!isCurrent()) return;
           loading = false;
           const failure = failureOf(e);
-          show({ failure, busy: false, ...(isDroppedOnFailure || failure.isFinal ? { seen: null } : {}) });
+          put({ failure, busy: false, ...(isDroppedOnFailure || failure.isFinal ? { seen: null } : {}) });
         }
       });
     },
@@ -392,7 +405,7 @@ export function createLive<T>(isActive: () => boolean, show: (change: Partial<Li
     // 권한이 거절되면 다시 조회하기 전에 부른다. 떠난 화면이어도 버린다. 진행 중이던 조회는 뒤이은 load가 밀어낸다
     drop(): void {
       fresh = null;
-      show({ seen: null, failure: null });
+      put({ seen: null, failure: null });
     },
   };
 }

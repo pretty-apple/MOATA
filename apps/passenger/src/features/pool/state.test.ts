@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createPoolApi, type Dispatch, type LimitChanges, type LimitName, type Limits, type Matching, type Preferences, type Proposal } from './api.ts';
+import {
+  createPoolApi, type Dispatch, type LimitChanges, type LimitName, type Limits, type Matching, type MatchingReceipt, type Preferences, type Proposal,
+} from './api.ts';
 import {
   LIMITS, NO_DRAFT, OPTIONS, canEditMatching, canRespond, changedFields, checkAnswer, chooseLimit, createLatest, createLive, createMatchingEditor, createNotify,
   createOnce, createPendingKey, createPreferenceEditor, createVersions, dropoffText, failureOf, isAgreed, isAssigned, isBehind, isDenied, isMatchingOver, isOngoing,
   isRefused, isSameProposal, isSupported, isUnsure, isWaitOpen, latestConfirmed, limitText, matchingChanges, matchingDeadline, matchingStatusOf, minutesText, phaseOf,
   proposalDeadline, radioKey, radioRefocus, radioTab, readBoth, readConfirmed, readLatestMatching, routeId, savingText, secondsLeft, secondsSince, sessionKey,
-  type Confirmed, type Live, type MatchingDraft, type Seen,
+  type Confirmed, type Live, type MatchingDraft, type Seen, type Turn,
 } from './state.ts';
 
 const NOW = Date.parse('2026-12-28T10:00:00Z');
@@ -513,8 +515,9 @@ async function openMatching(state_version = 1) {
     sent: [] as string[][],
     writes: [] as (number | 'lost')[], // 숫자는 커밋하지 않은 실패, lost는 커밋한 뒤 답만 잃은 것
     reads: [] as (MatchingRead | Promise<MatchingRead>)[], // 숫자는 실패, 값은 조회 직전에 바뀐 서버 상태, Promise는 늦는 조회
+    receipts: [] as unknown[], // 아무것도 고치지 않고 그대로 줄 저장 응답. Promise는 늦는 응답
   };
-  const committed = new Map<string, string>();
+  const committed = new Map<string, { bytes: string; receipt: MatchingReceipt }>();
   const request = async (method: string, path: string, options?: { body: { version: number }; idempotencyKey: string }) => {
     if (method === 'GET') {
       const next = (await server.reads.shift()) ?? {};
@@ -528,16 +531,18 @@ async function openMatching(state_version = 1) {
     server.sent.push([key, bytes]);
     const next = server.writes.shift();
     if (typeof next === 'number') throw failed(next);
+    if (server.receipts.length) return server.receipts.shift();
     if (!committed.has(key)) {
       const { version, ...changes } = body;
       if (version !== server.now.state_version) throw failed(409);
       server.now.preferences = { ...server.now.preferences, ...changes };
       server.now.state_version++;
-      committed.set(key, bytes);
+      committed.set(key, { bytes, receipt: { call_id: 'call_1', state_version: server.now.state_version } });
     }
-    if (committed.get(key) !== bytes) throw failed(409);
+    const first = committed.get(key)!;
+    if (first.bytes !== bytes) throw failed(409);
     if (next === 'lost') throw failed(0);
-    return {};
+    return { ...first.receipt };
   };
 
   let n = 0;
@@ -551,6 +556,7 @@ async function openMatching(state_version = 1) {
   const editor = createMatchingEditor({
     read: (turn) => readLatestMatching(() => pool.readMatching('call_1'), versions('ses_1', 'call_1'), turn),
     change: (version, changes, key) => pool.changeMatching('call_1', version, changes, key),
+    accept: () => versions(sessionKey(screenIs.token), 'call_1'),
     top: () => versions.top('ses_1', 'call_1'),
   }, 'call_1', () => `k${++n}`, (draft) => void (view.draft = draft), view.draft);
   const live = createLive<Matching>(isActive, (change) => void Object.assign(view, change));
@@ -833,6 +839,79 @@ test('호출 조건 저장의 권한이 거절되면 화면과 편집을 비우�
   server.reads = [403];
   await load();
   assert.deepEqual([view.seen, view.draft.changes, view.draft.isDropped], [null, {}, false]);
+});
+
+test('호출 조건 저장의 답이 오면 다시 조회하기 전에 번호를 기억해, 앞의 화면과 늦게 온 낮은 조회를 쓰지 않는다', async () => {
+  const { server, view, versions, pick, save } = await openMatching(1);
+  pick('walk_limit_minutes', 5);
+  let finish!: (read: MatchingRead) => void;
+  server.reads = [new Promise<MatchingRead>((done) => (finish = done))];
+  const saving = save();
+  await tick();
+  const top = versions.top('ses_1', 'call_1');
+  assert.deepEqual([top, isBehind(view.seen!.value, top), view.draft.changes, view.notices], [2, true, {}, 1], '조회는 아직 오지 않았다');
+
+  const late = [matching({ state_version: 1 }), matching({ state_version: 2 })];
+  const seen = await readLatestMatching(async () => late.shift()!, versions('ses_1', 'call_1'), { isCurrent: () => true, discard: () => {} });
+  assert.deepEqual([seen.state_version, late.length], [2, 0], '저장 전에 시작한 조회는 버리고 다시 읽는다');
+  finish({});
+  await saving;
+  assert.deepEqual([view.seen?.value.state_version, view.error], [2, '']);
+});
+
+test('바뀐 것이 없어 번호가 그대로인 답도, 이미 본 번호보다 낮은 재시도의 첫 응답도 성공이고 번호를 낮추지 않는다', async () => {
+  const same = await openMatching(1);
+  same.pick('walk_limit_minutes', 5);
+  same.server.receipts = [{ call_id: 'call_1', state_version: 1 }];
+  await same.save();
+  assert.deepEqual([same.versions.top('ses_1', 'call_1'), same.view.draft.changes, same.view.error, same.view.notices], [1, {}, '', 1]);
+
+  const { server, view, versions, pick, save, trySave } = await openMatching(1);
+  pick('walk_limit_minutes', 5);
+  server.writes = [503];
+  await trySave();
+  let reply!: (receipt: MatchingReceipt) => void;
+  server.receipts = [new Promise<MatchingReceipt>((done) => (reply = done))];
+  server.reads = [{ state_version: 5 }];
+  const saving = save();
+  versions('ses_1', 'call_1')({ call_id: 'call_1', state_version: 5 });
+  reply({ call_id: 'call_1', state_version: 2 });
+  await saving;
+  assert.deepEqual(server.sent, Array(2).fill(['k1', '{"version":1,"walk_limit_minutes":5}']));
+  assert.deepEqual([versions.top('ses_1', 'call_1'), view.seen?.value.state_version, view.draft.changes, view.error], [5, 5, {}, '']);
+});
+
+test('다른 호출이거나 번호가 잘못됐거나 보낸 번호보다 낮은 저장 응답은 성공으로 보지 않고, 번호를 기억하지 않으며 같은 키와 본문으로 다시 보낸다', async () => {
+  const wrongs = [undefined, null, {}, { call_id: 'call_2', state_version: 9 }, { state_version: 9 }, ...[0, -1, 1.5, 1e20, '2', null, undefined].map((state_version) => ({ call_id: 'call_1', state_version }))];
+  for (const wrong of wrongs) {
+    const name = JSON.stringify(wrong) ?? 'undefined';
+    const { server, view, versions, pick, save } = await openMatching(1);
+    pick('walk_limit_minutes', 5);
+    server.receipts = [wrong];
+    await assert.rejects(save(), { message: '잠시 후 다시 시도해 주세요.' }, name);
+    assert.deepEqual([versions.top('ses_1', 'call_1'), versions.top('ses_1', 'call_2'), view.draft.changes, view.notices], [1, 0, { walk_limit_minutes: 5 }, 1], name);
+    await save();
+    assert.deepEqual(server.sent, Array(2).fill(['k1', '{"version":1,"walk_limit_minutes":5}']), name);
+    assert.deepEqual([versions.top('ses_1', 'call_1'), view.draft.changes, view.error], [2, {}, ''], name);
+  }
+});
+
+test('저장 중에 로그인이 바뀌면 답의 번호는 보낸 로그인에만 남고, 거절된 저장은 번호를 남기지 않는다', async () => {
+  const { server, view, versions, screenIs, pick, save } = await openMatching(1);
+  pick('walk_limit_minutes', 5);
+  let reply!: (receipt: MatchingReceipt) => void;
+  server.receipts = [new Promise<MatchingReceipt>((done) => (reply = done))];
+  const saving = save();
+  screenIs.token = tokenOf('ses_2', 1);
+  reply({ call_id: 'call_1', state_version: 2 });
+  await saving;
+  assert.deepEqual([versions.top('ses_1', 'call_1'), versions.top('ses_2', 'call_1'), view.notices], [2, 0, 0]);
+
+  const member = await openMatching(1);
+  member.pick('walk_limit_minutes', 5);
+  member.server.writes = [403];
+  await assert.rejects(member.save(), { status: 403 });
+  assert.deepEqual([member.versions.top('ses_1', 'call_1'), member.view.draft.changes, member.server.sent.length], [1, {}, 1]);
 });
 
 test('라디오는 Space로 고르고 화살표로 꺼지지 않은 선택지를 돌며, 처리한 키만 스크롤을 막는다', () => {
@@ -1241,6 +1320,31 @@ test('제안 조회에 실패하면 앞의 제안을 버리고, 다른 화면은
       assert.deepEqual(view.failure?.message, '안내');
     }
   }
+});
+
+test('조회는 시작할 때 보여 주던 값을 받고, 이미 버린 값은 받지 않는다', async () => {
+  const live = createLive<string>(() => true, () => {});
+  const shown: unknown[] = [];
+  const read = (answer: (turn: Turn) => string) =>
+    live.load(async (turn) => {
+      shown.push(turn.shown);
+      return answer(turn);
+    });
+  const fail = (status: number) => () => {
+    throw failed(status);
+  };
+  await read(() => '앞');
+  await read(fail(503));
+  await read((turn) => {
+    turn.discard();
+    throw failed(503);
+  });
+  await read(() => '뒤');
+  await read(fail(403));
+  await read(() => '새');
+  live.drop();
+  await read(() => '끝');
+  assert.deepEqual(shown, [null, '앞', '앞', null, '뒤', null, null]);
 });
 
 test('화면을 떠나거나 로그인이 바뀌면 진행 중이던 조회를 버리고 새로 조회하지 않는다', async () => {

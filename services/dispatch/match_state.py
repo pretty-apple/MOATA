@@ -31,8 +31,8 @@ async def load_state(conn: AsyncConnection, job_id: str, supply: dict) -> dict:
         for zone in zones:
             start = max(now, windows[zone["pickup_point_id"]][0])
             end = windows[zone["pickup_point_id"]][1] + timedelta(seconds=stop)
-            bays += [await _bay(conn, zone, bay, start, end, stop, now) for bay in await repo.rows(
-                conn, "select bay_id, status from bays where zone_id = %s order by bay_id", zone["zone_id"])]
+            for bay in await repo.rows(conn, "select bay_id, status from bays where zone_id = %s order by bay_id", zone["zone_id"]):
+                bays += await _bay(conn, zone, bay, start, end, stop, now)
     return {"job_id": job_id, "now": utc_z(now), "route_cost_version": supply["route_cost_version"], "required_stop_seconds": stop,
             "latest_calls": [{"call_id": c["call_id"], "version": c["version"], "party_route_version": c["route_version"],
                               "wait_limit_at": utc_z(c["wait_limit_at"]), "status": c["status"]} for c in calls],
@@ -50,34 +50,43 @@ def _windows(request: dict) -> dict[str, tuple[datetime, datetime]]:
 
 
 def _vehicles(zones: list, drivers: list, supply: dict, windows: dict, now: datetime) -> list[dict]:
-    """차 한 대는 가장 빨리 닿는 지점 한 곳에만 내놓는다."""
-    best = {}
+    """차와 닿을 수 있는 지점마다 한 행. 같은 차를 두 조합에 쓰지 않는 것은 선택(selection.py)이 vehicle_id로 지킨다."""
+    found = []
     for zone in zones:
         need = {"proposal_id": "", "zone_id": zone["zone_id"], "pickup_at": windows[zone["pickup_point_id"]][1], "seat_count": 1,
                 "is_pool": True}
         for driver in rules.rank_drivers(need, drivers, supply, set(), now)[0]:
-            eta = rules.eta_of(need, driver, supply, now)
-            if driver["vehicle_id"] not in best or eta < best[driver["vehicle_id"]][0]:
-                best[driver["vehicle_id"]] = eta, {
-                    "vehicle_id": driver["vehicle_id"], "pickup_point_id": zone["pickup_point_id"], "eligible": True,
-                    "taxi_type": driver["taxi_type"], "free_seats": min(driver["capacity"], driver["vehicle_capacity"]), "eta": _up(eta)}
-    return [row for _, row in best.values()]
+            found.append({"vehicle_id": driver["vehicle_id"], "pickup_point_id": zone["pickup_point_id"], "eligible": True,
+                          "taxi_type": driver["taxi_type"], "free_seats": min(driver["capacity"], driver["vehicle_capacity"]),
+                          "eta": _up(rules.eta_of(need, driver, supply, now))})
+    return found
 
 
-async def _bay(conn: AsyncConnection, zone: dict, bay: dict, start: datetime, end: datetime, stop: int, now: datetime) -> dict:
-    place = {"zone_id": zone["zone_id"], "status": zone["status"], "bay": bay}
+def free_spans(start: datetime, end: datetime, busy: list, stop: int) -> list[tuple[datetime, datetime]]:
+    """[start, end)에서 busy [(low, high|None)]를 뺀, 정차 시간이 들어가는 구간들."""
+    spans, at = [], start
+    for low, high in sorted(busy, key=lambda b: b[0]):
+        if low > at:
+            spans.append((at, min(low, end)))
+        at = max(at, high or end)
+    spans.append((at, end))
+    return [(a, b) for a, b in spans if b - a >= timedelta(seconds=stop)]
+
+
+async def _bay(conn: AsyncConnection, zone: dict, bay: dict, start: datetime, end: datetime, stop: int, now: datetime) -> list[dict]:
     row = {"bay_id": bay["bay_id"], "pickup_point_id": zone["pickup_point_id"]}
-    if start >= end or await repo.row(conn, "select 1 from reservations where bay_id = %s and status = 'OCCUPIED'", bay["bay_id"]):
-        return {**row, "available": False, "free_from": utc_z(start), "free_until": utc_z(start)}
+    closed = [{**row, "available": False, "free_from": utc_z(start), "free_until": utc_z(start)}]
+    place = {"zone_id": zone["zone_id"], "status": zone["status"], "bay": bay}
+    # 구간이 비면 지금 닫혔는지만 본다. 앞으로의 통제는 아래에서 겹치는 부분만 뺀다
+    if (start >= end or await repo.find_block(conn, place, now, now, now)
+            or await repo.row(conn, "select 1 from reservations where bay_id = %s and status = 'OCCUPIED'", bay["bay_id"])):
+        return closed
     taken = await repo.rows(
         conn, "select start_at, end_at from reservations where bay_id = %s and end_at > %s and start_at < %s and status <> 'RELEASED'"
-        " and (status <> 'HELD' or expires_at > %s) order by start_at", bay["bay_id"], start, end, now)
-    free_from, free_until = start, end
-    for r in taken:
-        if r["start_at"] - free_from >= timedelta(seconds=stop):
-            free_until = r["start_at"]
-            break
-        free_from = max(free_from, r["end_at"])
-    is_open = await repo.find_block(conn, place, start, end, now) is None and free_until - free_from >= timedelta(seconds=stop)
-    return {**row, "available": is_open,
-            "free_from": _up(free_from), "free_until": utc_z(max(free_until, free_from))}
+        " and (status <> 'HELD' or expires_at > %s)", bay["bay_id"], start, end, now)
+    controls = await repo.rows(
+        conn, "select starts_at, ends_at from zone_controls where zone_id = %s and status <> all(%s) and (ends_at is null or ends_at > %s)"
+        " and starts_at < %s", zone["zone_id"], list(repo.CONTROL_ENDED), now, end)
+    busy = [(r["start_at"], r["end_at"]) for r in taken] + [(c["starts_at"], c["ends_at"]) for c in controls]
+    spans = free_spans(start, end, busy, stop)
+    return [{**row, "available": True, "free_from": _up(a), "free_until": utc_z(b)} for a, b in spans] or closed

@@ -163,7 +163,7 @@ def recovery_ports(connect) -> recovery.Ports:
 
     async def collect_supply(proposal_id):
         async with connect() as conn:
-            return await supply.load(conn)
+            return await supply.load(conn, proposal_id=proposal_id)
 
     return recovery.Ports(close_expired, settle, pending_handoffs, collect_supply,
                           engine_adapter.consume_port(connect, proposals.consume_next), pending_follow_ups,
@@ -178,7 +178,7 @@ async def driver_current(connect, driver_id: str) -> dict:
 async def driver_respond(connect, driver_id: str, proposal_id: str, body: dict, key: UUID, request_hash: str, started: float) -> dict:
     async def collect_supply(proposal_id, driver_id):
         async with connect() as other:
-            return await supply.load(other)
+            return await supply.load(other, proposal_id=proposal_id, driver_id=driver_id)
 
     async with connect() as conn:
         return await commands.respond(conn, driver_id, proposal_id, body, key, request_hash, reply_driver=service.reply_driver,

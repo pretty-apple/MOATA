@@ -207,3 +207,19 @@ def test_third_miss_releases_the_hold(w, connect, last):  # noqa: F811
     assert w.count("driver_requests") == 3 and w.count("dispatch_member_holds") == 0
     assert w.count("reservations", "status <> 'RELEASED'") == 0
     assert w.one("select close_reason from proposals") == "NO_DRIVER"
+
+
+def test_accepting_asks_only_about_this_offer_and_driver(w, connect):  # noqa: F811
+    to_asked(w, connect)
+    w.driver("V2", zone="B", phase="NEARBY", seen="13:04:25")
+    asked = []
+
+    async def estimate(pickup, candidates, depart_at):
+        asked.append((pickup["pickup_point_id"], [c["vehicle_id"] for c in candidates]))
+        return [{**c, "pickup_point_id": pickup["pickup_point_id"], "status": "OK", "eta": w.z("13:08:00")} for c in candidates]
+    pipeline.configure_eta(estimate, w.j["request"]["route_cost_version"])
+    # 지점에서 기다리는 차는 묻지 않으므로 이동 중으로 바꿔 둔다
+    w.sql("update dispatch_presence set phase = 'NEARBY', zone_id = null, arrived_at = null, recorded_at = %s, received_at = %s"
+          " where shift_id = 'S-V1'", w.at("13:04:28"), w.at("13:04:28"))
+    assert answer(w, connect)["data"]["proposal_status"] == "CONFIRMED"
+    assert asked == [("POINT-01", ["V1"])]

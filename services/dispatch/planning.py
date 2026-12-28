@@ -56,12 +56,12 @@ def pickup_places(calls: list[Mapping], points: list[Mapping], walks: Mapping, n
             earliest = max(call["ready_at"], now + timedelta(seconds=walk), after_lead)
             if window := _first_window(point, earliest):
                 found[call["call_id"]].append({"zone_id": point["zone_id"], "pickup_point_id": point["pickup_point_id"],
-                                               "walk_seconds": walk, "boarding_window": {"from": _z(window[0]), "until": _z(window[1])}})
+                                               "walk_seconds": walk, "boarding_window": {"from": _z(window[0]), "until": _z(window[1] + SECOND)}})  # 끝은 배타. 마지막 가능 초 다음
     return found
 
 
 def _first_window(point: Mapping, earliest: datetime) -> tuple[datetime, datetime] | None:
-    """승차를 시작할 수 있는 첫 구간 [from, until]. 정차가 끝날 때까지 통제가 없고 한 칸이 비어 있어야 한다."""
+    """승차를 시작할 수 있는 첫 구간의 (첫 초, 마지막 초). 정차가 끝날 때까지 통제가 없고 한 칸이 비어 있어야 한다."""
     stop = timedelta(seconds=point["stop_seconds"])
     clear = [(start, end) for start, end in point["open"]]
     for low, high in point["blocked"]:  # 통제 [low, high)에 정차가 걸치는 시작 시각 (low - stop, high)을 뺀다

@@ -42,7 +42,7 @@ def test_place_shape_and_inputs_are_not_changed():
     before = deepcopy((points, call))
     out = places(points, calls=[call])
     assert out == {"C1": [{"zone_id": "A", "pickup_point_id": "P1", "walk_seconds": 240,
-                           "boarding_window": {"from": z(240), "until": z(1200)}}]}
+                           "boarding_window": {"from": z(240), "until": z(1201)}}]}
     assert (points, call) == before
 
 
@@ -66,12 +66,12 @@ def test_walk_limit(walk, is_kept):
     ({"bays": [[(at(0), at(100))], [(at(600), at(900))]]}, (600, 840)),
 ])
 def test_window_is_the_first_usable_piece(changes, expected):
-    assert window([point(**changes)]) == (expected and (z(expected[0]), z(expected[1])))
+    assert window([point(**changes)]) == (expected and (z(expected[0]), z(expected[1] + 1)))  # 끝은 배타
 
 
 def test_fractions_never_widen_the_window():
     half = timedelta(milliseconds=500)
-    assert window([point(open=[(at(300) + half, at(900) + half)])]) == (z(301), z(900))
+    assert window([point(open=[(at(300) + half, at(900) + half)])]) == (z(301), z(901))
 
 
 @pytest.mark.parametrize("walks", [{}, {("C1", "P1"): None}, {("C1", "P1"): -1}, {("C1", "P1"): True}])
@@ -91,7 +91,7 @@ def test_missing_policy_holds_the_job(key):
 def test_first_whole_second_after_a_fractional_now():
     points = [point(open=[(at(0), at(1))])]
     out = planning.pickup_places([CALL], points, {("C1", "P1"): 0}, at(0.5))
-    assert out["C1"][0]["boarding_window"] == {"from": z(1), "until": z(1)}
+    assert out["C1"][0]["boarding_window"] == {"from": z(1), "until": z(2)}
 
 
 @pytest.mark.parametrize("changes", [{"stop_seconds": 0}, {"open": None}, {"blocked": None}, {"bays": None}])

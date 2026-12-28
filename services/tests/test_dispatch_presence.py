@@ -11,6 +11,7 @@ from dispatch_world import World, install_clock
 from test_dispatch_store import EMPTY
 
 from dispatch import presence
+from dispatch import repository as repo
 
 needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 needs_redis = pytest.mark.skipif(not os.getenv("REDIS_URL"), reason="Redis 없음")
@@ -272,6 +273,7 @@ def test_stream_saves_to_the_shift_bound_at_auth(w, monkeypatch):
     monkeypatch.setattr(realtime, "db", Pool(w))
     monkeypatch.setattr(auth, "db", Pool(w))
     monkeypatch.setattr(realtime, "r", Cache())
+    monkeypatch.setattr(realtime, "subscribed", True)
     store = redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
     client = TestClient(realtime.app)
     hello = {"type": "auth", "data": {"access_token": auth.create_access_token("driver", "D-V1", "SES-1")[0]}}
@@ -349,3 +351,16 @@ def test_receive_caches_only_after_commit(w, fails):
     assert asyncio.run(go(report())) is True
     assert asyncio.run(go(report())) is False and asyncio.run(go({"seq": 9})) is False
     assert cache.seen == [5]
+
+
+@needs_db
+def test_location_from_a_revoked_login_is_not_used(w):  # noqa: F811
+    def recorded():
+        return run(w, lambda conn: repo.load_driver(conn, "S-V1"))["recorded_at"]
+    w.sql("update dispatch_presence set received_at = clock_timestamp() where shift_id = 'S-V1'")
+    assert recorded() is not None
+    w.sql("update sessions set revoked_at = clock_timestamp() where driver_id = 'D-V1'")
+    assert recorded() is None
+    w.set("13:04:10")  # 다시 로그인해 보낸 위치는 철회 뒤에 받은 것이다
+    w.sql("update dispatch_presence set received_at = clock_timestamp() where shift_id = 'S-V1'")
+    assert recorded() is not None

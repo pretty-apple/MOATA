@@ -44,8 +44,21 @@ export function available(until: string | null, now: number | null) {
   return until === null || (now !== null && now < Date.parse(until));
 }
 
+/** 이 선택의 기한. 재탐색과 함께 온 기한은 재탐색의 것이라 출발과 무료 취소를 막지 않는다. */
+export const deadlineOf = ({ options, decide_by }: Pick<Recovery, 'options' | 'decide_by'>, decision: Decision) =>
+  decision !== 'REMATCH' && options.includes('REMATCH') ? null : decide_by;
+
+/** 시간대가 있는 ISO 일시이고 실제 있는 날짜인지. Date.parse는 '2027'이나 2월 30일도 읽는다. */
+export function isTime(at: unknown): at is string {
+  const found = typeof at === 'string' && /^(\d{4}-\d\d-\d\d)T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/.exec(at);
+  const day = found && new Date(found[1] + 'T00:00:00Z');
+  return !!day && !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === found[1];
+}
+
 export function recoveryBody(data: Recovery, decision: Decision, now: number | null) {
-  if (!count(data.state_version) || !data.options.includes(decision) || !available(data.decide_by, now)) stale();
+  if (!count(data.state_version) || !data.options.includes(decision) || !available(deadlineOf(data, decision), now)) stale();
+  // 재탐색은 기한과 상한이 있어야만 열린다. 없으면 기한이 없는 것이 아니라 근거가 빠진 답이다
+  if (decision === 'REMATCH' && (!isTime(data.decide_by) || !count(data.party_fare_cap_krw))) stale();
   const base = { decision, state_version: data.state_version };
   if (decision === 'REMATCH' || decision === 'FREE_CANCEL') return base;
   if (!count(data.party_fare_cap_krw) || !count(data.remaining_passenger_count) || data.remaining_passenger_count < 1) stale();

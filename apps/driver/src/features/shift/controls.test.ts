@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { canCancel, canEnd, pickupParties } from './controls.ts';
 import type { Current, Me } from './duty.ts';
 
-const shift = { shift: { shift_id: 'S' } } as Me;
+const shift = { shift: { shift_id: 'S', duty_status: 'ONLINE' } } as Me;
 const current: Current = { shift_id: 'S', server_time: '', state_version: 6, duty_status: 'ONLINE', pending_request: null, trip: null };
 
 test('같은 근무에서 요청과 운행이 없을 때만 종료', () => {

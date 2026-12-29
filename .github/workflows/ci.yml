@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [matching, remaining]
+        suite: [matching, dispatch, remaining]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -41,7 +41,8 @@ jobs:
         run: |
           case "$SUITE" in
             matching) pytest -q "$MATCHING_FILE" ;;
-            remaining) pytest -q --ignore="$MATCHING_FILE" ;;
+            dispatch) pytest -q tests/test_dispatch_*.py ;;
+            remaining) pytest -q --ignore="$MATCHING_FILE" --ignore-glob="*/tests/test_dispatch_*.py" ;;
             *) exit 1 ;;
           esac
         working-directory: services
@@ -51,14 +52,14 @@ jobs:
           DATABASE_URL: postgresql://nmm:nmm_local@localhost:5432/nmm
           REDIS_URL: redis://localhost:6379/0
 
-  # 기존 필수 검사 이름을 유지하고 두 묶음이 모두 성공해야 통과한다.
+  # 기존 필수 검사 이름을 유지하고 모든 묶음이 성공해야 통과한다.
   services:
     needs: services_tests
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Require both test suites
+      - name: Require every test suite
         env:
           RESULT: ${{ needs.services_tests.result }}
         run: test "$RESULT" = success

@@ -47,11 +47,11 @@ export type Mode = 'PARTY_ONLY' | 'EXTERNAL_POOL';
 export type GroupBody = { mode: Mode; origin: Dropoff; dropoff: Dropoff; ready_at?: string };
 export type Membership = { groupId: string; participantId: string };
 // 접수를 기다리는 내 일행. readyAt이 null이면 출발 시각 없이 만든 옛 일행이라 초대할 수 없다
-export type Current = Membership & { isRepresentative: boolean; mode: Mode; originName: string | null; readyAt: string | null };
+export type Current = Membership & { isRepresentative: boolean; mode: Mode; originName: string | null; origin: Dropoff | null; readyAt: string | null };
 export type PhoneInvitation = Invitation & { phone: string };
 // 이름이 없는 수락자는 지금 이용할 수 없는 계정이다. 만료는 기한이 지났지만 아직 취소하지 않은 초대다
 export type RosterMember = { participantId: string; name: string | null; status: InviteStatus; isRepresentative: boolean; isMe: boolean; dropoffName: string | null };
-export type Roster = { confirmedCount: number | null; isRepresentative: boolean; canManage: boolean; members: RosterMember[] };
+export type Roster = { confirmedCount: number | null; isRepresentative: boolean; canManage: boolean; myDropoff: Dropoff | null; members: RosterMember[] };
 export type InvitationDetail = {
   invitationId: string; inviterName: string | null; mode: Mode; originName: string; originAddress: string | null; readyAt: string | null; expiresAt: string | null;
 };
@@ -103,13 +103,19 @@ function toCreated(raw: Raw): Membership {
   return mine;
 }
 
+// 빠지거나 틀린 위치는 없는 것으로 둔다
+const toPlace = ({ name, address, lat, lng }: Raw): Dropoff | null =>
+  isText(name) && isText(address) && isPlace({ name, address, lat, lng }) ? { name, address, lat, lng } : null;
+
 // null은 일행이 없다는 답이다. 읽을 수 없는 답을 일행이 없는 것으로 보지 않는다
 function toCurrent(raw: Raw | null): Current | null {
   if (raw === null) return null;
   const mine = toMembership(raw?.group_id, raw?.participant_id);
   const isKnown = (raw?.role === 'REPRESENTATIVE' || raw?.role === 'MEMBER') && (raw.mode === 'PARTY_ONLY' || raw.mode === 'EXTERNAL_POOL');
   if (!mine || !isKnown || (raw.ready_at !== null && !timeOrNull(raw.ready_at))) throw unreadable('내 일행을 확인할 수 없어요.');
-  return { ...mine, isRepresentative: raw.role === 'REPRESENTATIVE', mode: raw.mode, originName: textOrNull(raw.origin?.name), readyAt: raw.ready_at };
+  return {
+    ...mine, isRepresentative: raw.role === 'REPRESENTATIVE', mode: raw.mode, originName: textOrNull(raw.origin?.name), origin: toPlace(raw.origin ?? {}), readyAt: raw.ready_at,
+  };
 }
 
 function toCallId(raw: Raw | null): string | null {
@@ -132,7 +138,10 @@ function toRoster(raw: Raw, { groupId, participantId }: Membership): Roster {
   const me = members.find((one) => one.isMe);
   if (!me) throw unreadable('일행 목록을 확인할 수 없어요.');
   const representatives = members.filter((one) => one.status === 'ACCEPTED' && one.isRepresentative);
-  return { confirmedCount: group.confirmedCount, isRepresentative: me.isRepresentative, canManage: representatives.length === 1 && representatives[0] === me, members };
+  return {
+    confirmedCount: group.confirmedCount, isRepresentative: me.isRepresentative, canManage: representatives.length === 1 && representatives[0] === me,
+    myDropoff: toPlace(raw.members[members.indexOf(me)].dropoff ?? {}), members,
+  };
 }
 
 // 서버는 참여 ID의 ptc_ 접두사를 inv_로 바꿔 초대 번호를 저장한다.

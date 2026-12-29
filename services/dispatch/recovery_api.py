@@ -16,12 +16,14 @@ from core.auth import Customer
 from core.db import db
 from core.http import ApiError, ok, utc_z
 from core.idempotency import IdempotencyKey, fingerprint, once
-from dispatch import bay_change, cancel, party_recovery, pickup_compare
+from dispatch import bay_change, cancel, party_recovery, pickup_change, pickup_compare
 from dispatch import repository as repo
 from dispatch.schemas import CancelIn
+from trips import recovery
 
 router = APIRouter(prefix="/api/v1/customer")
 PUBLIC = {"DEPART_WITH_REMAINING": "DEPART_WITH_REMAINING", "CANCEL_FREE": "FREE_CANCEL"}  # 내부 → 앱 이름
+TAKE_OVER = "TAKE_OVER_REPRESENTATIVE"
 
 
 # rematch(conn, call_id, found): 배차 잠금과 선택 요청의 트랜잭션 안에서 이전 배정을 풀고 다시 찾게 한다. 못 하면 예외를 올린다
@@ -55,15 +57,17 @@ class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     state_version: StrictInt
-    decision: Literal["REMATCH", "DEPART_WITH_REMAINING", "FREE_CANCEL"]
+    decision: Literal["REMATCH", "DEPART_WITH_REMAINING", "FREE_CANCEL", "TAKE_OVER_REPRESENTATIVE"]
     confirmed_headcount: StrictInt = None
-    confirmed_cap_krw: StrictInt = None
+    confirmed_cap_krw: StrictInt | None = None
 
     @model_validator(mode="after")
     def confirms_only_departure(self) -> Self:
         given = {"confirmed_headcount", "confirmed_cap_krw"} & self.model_fields_set
-        if len(given) != (2 if self.decision == "DEPART_WITH_REMAINING" else 0):
-            raise ValueError("인원과 상한은 남은 인원 출발에서만 함께 보낸다")
+        if len(given) != (2 if self.decision in ("DEPART_WITH_REMAINING", TAKE_OVER) else 0):
+            raise ValueError("인원과 상한은 남은 인원 출발과 대표 이어받기에서만 함께 보낸다")
+        if self.decision == "DEPART_WITH_REMAINING" and self.confirmed_cap_krw is None:
+            raise ValueError("남은 인원 출발은 상한을 확인해야 한다")
         return self
 
 
@@ -108,11 +112,34 @@ async def _state(conn: AsyncConnection, found: dict, call_id: str) -> tuple[dict
                    "party_fare_estimate_krw": None, "party_fare_cap_krw": found["agreed_cap"], "options": options, "decide_by": None}
 
 
+async def _with_takeover(conn: AsyncConnection, found: dict, call_id: str, shown: dict) -> dict:
+    seen = await recovery.read(conn, found["trip_id"], call_id, found["participant_id"])
+    return {**shown, "situation": "REPRESENTATIVE_NO_SHOW" if seen["is_representative_absent"] else shown["situation"],
+            "options": shown["options"] + [TAKE_OVER] * seen["can_take_over"]}
+
+
+async def _take_over(conn: AsyncConnection, member_id: str, call_id: str, body: Decision) -> dict:
+    await repo.lock(conn)
+    await cancel.lock_trip(conn, call_id)
+    found = await _trip_of(conn, member_id, call_id)
+    _, shown = await _state(conn, found, call_id)
+    shown = await _with_takeover(conn, found, call_id, shown)
+    if body.state_version != found["state_version"]:
+        raise ApiError(409, "STATE_VERSION_CONFLICT", "상황이 바뀌었습니다. 다시 확인해 주세요.")
+    confirmed = (body.confirmed_headcount, body.confirmed_cap_krw)
+    if TAKE_OVER not in shown["options"] or confirmed != (shown["remaining_passenger_count"], found["agreed_cap"]):
+        raise ApiError(409, "RECOVERY_OPTION_UNAVAILABLE", "지금은 고를 수 없는 선택입니다.")
+    return {"call_id": call_id, "trip_id": found["trip_id"], "decision": body.decision, "call_status": found["status_of_call"],
+            **await recovery.take_over(conn, found["trip_id"], call_id, found["participant_id"])}
+
+
 @router.get("/calls/{call_id}/recovery-options")
 async def read_options(request: Request, user: Customer, call_id: str):
     async with db.connection() as conn, conn.transaction():
         await conn.execute("set transaction isolation level repeatable read, read only")
-        _, shown = await _state(conn, await _trip_of(conn, user, call_id), call_id)
+        found = await _trip_of(conn, user, call_id)
+        _, shown = await _state(conn, found, call_id)
+        shown = await _with_takeover(conn, found, call_id, shown)
     return ok(request, shown, "선택지 조회를 완료했습니다.")
 
 
@@ -121,6 +148,8 @@ async def decide(request: Request, user: Customer, call_id: str, key: Idempotenc
     async with db.connection() as conn:
         async def work():
             await _trip_of(conn, user, call_id)  # 일행이 아니면 배차 잠금을 잡지 않는다
+            if body.decision == TAKE_OVER:
+                return ok(request, await _take_over(conn, user, call_id, body), "선택을 저장했습니다.")
             await repo.lock(conn)
             found = await _trip_of(conn, user, call_id)
             state, shown = await _state(conn, found, call_id)
@@ -162,8 +191,8 @@ async def read_alternatives(request: Request, user: Customer, call_id: str):
         deadline = found["boarding_deadline_at"]
         if found["status"] != "ASSIGNED" or not is_waiting or deadline and deadline <= now:
             raise ApiError(409, "PICKUP_CHANGE_NOT_AVAILABLE", "지금은 승차 칸을 확인할 수 없습니다.")
-        # alternatives는 동의할 변경 제안이 있을 때만 채운다. 지금은 만드는 곳이 없다
-        data = {"call_id": call_id, "trip_id": found["trip_id"], "state_version": found["state_version"], "alternatives": [],
+        data = {"call_id": call_id, "trip_id": found["trip_id"], "state_version": found["state_version"],
+                **await pickup_change.read_for_call(conn, found, call_id, now),
                 **await _bays(conn, found["final_proposal_id"], now),
                 **await pickup_compare.other_zones(conn, found["final_proposal_id"], call_id, found["agreed_cap"], now,
                                                    os.getenv("DISPATCH_ROUTE_COST_VERSION"))}

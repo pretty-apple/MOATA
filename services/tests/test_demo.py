@@ -60,7 +60,9 @@ def test_driver_can_finish_the_trip(api, demo):
 
 def test_operator_has_something_to_see(api, demo):
     token = demo["admin_token"]
-    waiting = api("GET", "/admin/applications", token, params={"status": "SUBMITTED", "size": 100})["items"]
+    [(submitted_at,)] = api.sql("select submitted_at from applications where application_id = %s", demo["application_id"])
+    # 목록은 오래된 신청부터라, 다른 테스트의 대기 신청이 쌓여 있어도 첫 쪽에 오게 접수 시각부터 묻는다
+    waiting = api("GET", "/admin/applications", token, params={"status": "SUBMITTED", "from": submitted_at.isoformat(), "size": 100})["items"]
     assert demo["application_id"] in [a["application_id"] for a in waiting]
     seen = api("GET", f"/admin/applications/{demo['application_id']}", token)
     assert len(seen["documents"]) == 4

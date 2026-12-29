@@ -299,9 +299,10 @@ def test_cost_expiry_at_the_save_holds_nothing(w):  # noqa: F811
     assert done["error"] == "HOLD_EXPIRED" and counts(w) == (0,) * 6
 
 
-def registered_solo(w):
+def registered_solo(w, taxi="MEDIUM"):
     """P07이 저장한 즉시 단독 한 건을 #275로 등록한다. (#274에 넘길 입력, make_quote)."""
-    add_solo(w)
+    add_solo(w, taxi=taxi)
+    w.sql("update calls set payment_type = 'CARD' where call_id = %s", CALL)
     sources = Sources(w, walk=120)
     sources.walk_change = lambda rows: [r if r["pickup_point_id"] == "POINT-01" else r | {"status": "NO_ROUTE", "walk_seconds": None}
                                         for r in rows]  # 기사가 기다리는 B구역만 남긴다
@@ -343,3 +344,18 @@ def test_a_call_changed_after_registration_is_not_held(w):  # noqa: F811
     done = hold_registered(w, found, make_quote)  # 선택기는 세대만 읽어 버전 변경은 견적 요청이 거절한다
     assert (done["outcome"], done["error"]) == ("REJECTED", "CALL_CHANGED")
     assert (w.count("proposals"), w.count("reservations"), w.count("dispatch_quotes")) == (0, 0, 0)
+
+
+@needs_db
+@pytest.mark.parametrize("taxi, car, error", [
+    ("DELUXE", "DELUXE", None), ("DELUXE", "MEDIUM", "RESELECT_RESOURCE"), ("MEDIUM", "DELUXE", "RESELECT_RESOURCE"),
+], ids=["모범에 모범", "모범에 중형", "중형에 모범"])
+def test_a_solo_call_is_held_only_when_a_car_of_its_type_is_there(w, taxi, car, error):  # noqa: F811
+    for table in ("vehicles", "registrations"):
+        w.sql(f"update {table} set taxi_type = %s", car)
+    found, make_quote = registered_solo(w, taxi)
+    done = hold_registered(w, found, make_quote)
+    assert (done["outcome"], done["error"]) == ("REJECTED" if error else "APPLIED", error)
+    held = 0 if error else 1
+    assert (w.count("proposals"), w.count("reservations"), w.count("dispatch_member_holds")) == (held,) * 3
+    assert w.one("select basis->>'taxi_type' from dispatch_quotes") == taxi

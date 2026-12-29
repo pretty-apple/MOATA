@@ -399,7 +399,8 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
             return rejected("RESELECT_RESOURCE")
 
         is_pool = proposal_id is not None
-        need = {"proposal_id": proposal_id or "", "zone_id": place["zone_id"], "pickup_at": pickup_at, "seat_count": seats, "is_pool": is_pool}
+        need = {"proposal_id": proposal_id or "", "zone_id": place["zone_id"], "pickup_at": pickup_at, "seat_count": seats, "is_pool": is_pool,
+                "taxi_type": next(iter(calls.values()))["limits"]["taxi_type"]}
         if reply := await _check_cars(conn, need, supply, now):
             return reply
 

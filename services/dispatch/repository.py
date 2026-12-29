@@ -222,10 +222,12 @@ def leave_by_of(p: dict) -> datetime:
 
 
 def need_of(p: dict) -> dict:
-    taxi_types = {(c.get("limits") or {}).get("taxi_type") for c in p.get("calls", {}).values()}
-    return {"proposal_id": p["proposal_id"], "zone_id": p["zone_id"], "pickup_at": p["pickup_at"],
-            "seat_count": p["reservation"]["seat_count"], "is_pool": p["rep_by"] is not None,
-            "taxi_type": taxi_types.pop() if len(taxi_types) == 1 else None}  # 호출들이 다르면 고르지 않는다
+    need = {"proposal_id": p["proposal_id"], "zone_id": p["zone_id"], "pickup_at": p["pickup_at"],
+            "seat_count": p["reservation"]["seat_count"], "is_pool": p["rep_by"] is not None}
+    if "calls" in p:  # 차종 키가 없으면 규칙은 중형으로 보고, 호출들이 다르면 어떤 차도 고르지 않는다
+        taxi_types = {(c.get("limits") or {}).get("taxi_type") for c in p["calls"].values()}
+        need["taxi_type"] = taxi_types.pop() if len(taxi_types) == 1 else None
+    return need
 
 
 async def find_job_calls(conn: AsyncConnection, call_id: str) -> list[str]:

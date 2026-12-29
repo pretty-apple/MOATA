@@ -7,6 +7,8 @@ import { createKeys, messageOf } from '@moata/shared/src/synced.ts';
 
 import type { Current as DutyCurrent, Duty, Me } from '../shift/duty.ts';
 
+import { pickupParties } from '../shift/controls.ts';
+
 type Pickup = { pickup_zone_id: string; name: string; bay_id: string; lat: number; lng: number };
 export type Request = {
   proposal_id: string;
@@ -23,6 +25,8 @@ export type Request = {
   is_pickup_blocked?: boolean;
 };
 export type Trip = {
+  state_version?: number;
+  status?: string;
   trip_id: string;
   proposal_id: string;
   trip_status: string;
@@ -61,7 +65,17 @@ export const isRiding = ({ duty_status, trip }: Current) => duty_status === 'ON_
 export const partyOf = (current: Current, tripId: string, callId: string) =>
   (current.trip?.trip_id === tripId && !isRiding(current) && current.trip.parties.find((party) => party.call_id === callId)) || null;
 
-export const currentOf = (duty: Duty) => duty.get().current as Current | null;
+export function currentOf(duty: Duty): Current | null {
+  const current = duty.get().current as Current | null;
+  const trip = current?.trip;
+  if (!current || !trip || trip.parties) return current;
+  // D5는 승차 정차지의 승객을 호출별로 묶어서 보여 준다.
+  const stops = trip.stops ?? [];
+  return { ...current, trip: { ...trip, trip_status: trip.status ?? trip.trip_status,
+    parties: pickupParties(stops).map(group => ({ ...group, call_status: '' })),
+    stops: stops.map(stop => ({ ...stop, eta: stop.eta ?? (stop as { arrive_at?: string }).arrive_at ?? null })),
+  } };
+}
 
 /** 15초짜리 요청의 닫힘이나 승차 지점의 막힘·해제를 놓쳐도 응답할 시간이 남게 근무보다 자주 확인한다. */
 export const watchOf = (current: Current | null): Watch => ({ every: current?.pending_request ? 3000 : null, deadline: requestOf(current)?.respond_by ?? null });
@@ -161,7 +175,7 @@ export function createOffer({ duty, request, now, newKey, wait }: Links) {
         await duty.load();
         await duty.settled();
         const trip = currentOf(duty)?.trip;
-        const isMine = trip?.proposal_id === proposal_id && (!saved?.trip_id || trip.trip_id === saved.trip_id);
+        const isMine = !!trip && (saved?.trip_id ? trip.trip_id === saved.trip_id && (!trip.proposal_id || trip.proposal_id === proposal_id) : trip.proposal_id === proposal_id);
         if (decision === 'ACCEPTED' && !duty.get().error && !state.notice && !isMine && !isStillOpen())
           set({ notice: trip ? '수락한 배정이 바뀌었어요. 지금 보이는 운행을 확인해 주세요.' : '배정이 확정되지 않았어요. 다음 요청을 기다려 주세요.' });
       } catch (e) {

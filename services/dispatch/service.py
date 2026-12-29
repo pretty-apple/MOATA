@@ -651,7 +651,7 @@ def _pick_driver(p: dict, needs: list[dict], drivers: list[dict], supply: dict, 
 # --- 4단계 기사 응답과 확정
 
 async def reply_driver(conn: AsyncConnection, driver_id: str, proposal_id: str, body: dict, key: UUID, request_hash: str, supply: dict,
-                       started: float | None = None) -> dict:
+                       started: float | None = None, with_shift: bool = False) -> dict:
     """body = {version, attempt_no, decision(ACCEPTED|REJECTED), decline_reason}. 수락하면 같은 트랜잭션에서 확정까지 끝낸다.
 
     거절은 이 차례만 닫고 확보는 그대로 둔다. 다음 차례는 open_attempt가 연다.
@@ -673,6 +673,10 @@ async def reply_driver(conn: AsyncConnection, driver_id: str, proposal_id: str, 
             if not (late := await _close_if_late(conn, p, attempt, await repo.clock(conn))):
                 raise repo.DispatchLost(proposal_id) from None
             return late
+        if with_shift and not reply["error"]:  # 처음 반영한 직후의 근무 상태를 영수증과 키 결과에 함께 남긴다
+            shift = await repo.row(conn, "select duty_status, state_version from shifts where shift_id = %s", attempt["shift_id"])
+            outcome = reply["data"]["proposal_status"] if decision == "ACCEPTED" else decision
+            reply["data"] = {"trip_id": None, **reply["data"], "proposal_id": proposal_id, "decision": decision, "result": outcome, **shift}
         await conn.execute("update driver_requests set reply_receipt = %s where proposal_id = %s and attempt_no = %s",
                            (Jsonb({"data": reply["data"], "error": reply["error"]}), proposal_id, attempt["attempt_no"]))
         return reply

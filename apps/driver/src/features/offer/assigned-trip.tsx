@@ -1,6 +1,8 @@
 import { Button, Note, Rows, koreaTime } from '@moata/shared';
 import { useRouter } from 'expo-router';
 
+import { CancelTrip } from '../shift/settings';
+import { beforeBoarding } from '../shift/controls';
 import { isRiding, type Current, type Trip } from './offer';
 
 export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }) {
@@ -39,6 +41,8 @@ export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }
           />
         ))
       )}
+      {beforeBoarding(current, trip.trip_id) ?
+        <CancelTrip key={JSON.stringify([trip.trip_id, trip.state_version])} id={trip.trip_id} shownVersion={trip.state_version} /> : null}
     </>
   );
 }

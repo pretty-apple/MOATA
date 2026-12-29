@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
-import { accessOf, actionsFor, casePath, createGate, createLatest, isStale, messageOf, nextLoading, nextSearch, readCase, readCases, type CaseEvent, type CaseItem, type CasePage, type Gate, type LoadedCase, type Sender } from '../api/cases.ts'
+import { flushSync } from 'react-dom'
+import { accessOf, actionsFor, casePath, createGate, createLatest, isStale, messageOf, nextLoading, nextSearch, readCase, readCases, type CaseEvent, type CaseItem, type CasePage, type Gate, type LoadedCase, type Receive, type Sender } from '../api/cases.ts'
 import type { Operator } from '../api/client.ts'
 import { Facts, Failed, Filter, Period, Table } from '../components.tsx'
 import { label, time } from '../labels.ts'
@@ -27,6 +28,7 @@ const categoryOptions = (codes: string[]) => codes.map((code) => <option key={co
 /**
  * 들어올 때마다 로그인과 권한을 확인한다. App이 로그인할 때 받은 operator는 낡았을 수 있어 쓰지 않는다.
  * 목록과 상세를 오가는 동안은 이 화면이 유지돼 재시도 키를 이어 쓰고, 다른 메뉴로 나가거나 로그아웃하면 키와 본문도 함께 버린다.
+ * 결과를 모르는 대리 접수만은 본문 없이 키와 검증값을 이 탭에 남겨, 같은 운영자가 같은 내용을 다시 입력하면 원래 키로 보낸다.
  */
 export default function Cases({ id = '' }: { id?: string }) {
   const [gate] = useState(() => createGate())
@@ -40,7 +42,7 @@ export default function Cases({ id = '' }: { id?: string }) {
   if (place !== id) return waiting
   if (error) return <Failed message={error} retry={() => void gate.enter(id)} />
   if (!open) return waiting
-  const { operator, sender, notice, mustCheck, draining, round } = open
+  const { operator, sender, notice, receive, draining, round } = open
   if (!operator.permissions.includes('CASE_READ')) return <p role="alert" className="error">문의를 볼 권한이 없습니다.</p>
   return (
     <>
@@ -52,7 +54,7 @@ export default function Cases({ id = '' }: { id?: string }) {
         {/* 버린 요청이 끝나면(round) 그 전에 조회한 내용을 버리고 새로 조회한다 */}
         {id
           ? <CaseView key={`${id}/${round}`} id={id} operator={operator} sender={sender} gate={gate} draining={draining} />
-          : <CaseList operator={operator} sender={sender} gate={gate} mustCheck={mustCheck} draining={draining} round={round} />}
+          : <CaseList operator={operator} sender={sender} gate={gate} receive={receive} draining={draining} round={round} />}
       </div>
     </>
   )
@@ -124,29 +126,14 @@ function PagedList({ query, columns, gate }: { query: string; columns: Columns; 
   )
 }
 
-/** 버린 대리 접수가 저장됐는지 확인하는 목록. 버린 요청이 끝나고 지금 조건의 조회가 성공해야 확인 버튼이 나온다. */
-function CheckList({ query, columns, gate, draining }: { query: string; columns: Columns; gate: Gate; draining: boolean }) {
-  const { data, error, retry } = useCases(gate, `${query}&size=100`)
-  if (error) return <Failed message={error} retry={retry} />
-  if (!data) return <p aria-busy="true">저장 여부를 확인할 목록을 불러오고 있어요</p>
-  return (
-    <>
-      <p className="sub" role="status">
-        모두 {data.total_count.toLocaleString('ko-KR')}건{data.total_count > data.items.length && ` 중 ${data.items.length}건만 보여요. 조건을 좁혀 확인해 주세요.`}
-      </p>
-      <Table name="목록" items={data.items} columns={columns} />
-      {!draining && <button onClick={gate.confirm}>저장 여부를 확인했어요</button>}
-    </>
-  )
-}
-
-function CaseList({ operator, sender, gate, mustCheck, draining, round }: {
-  operator: Operator; sender: Sender; gate: Gate; mustCheck: boolean; draining: boolean; round: number
+function CaseList({ operator, sender, gate, receive, draining, round }: {
+  operator: Operator; sender: Sender; gate: Gate; receive: Receive; draining: boolean; round: number
 }) {
   const alive = useAlive()
   const [{ query, turn }, search] = useReducer(nextSearch, { query: 'box=OPEN', turn: 0 })
   const refresh = useCallback(() => search(null), [])
-  const busy = useSending(sender, refresh)
+  const busy = useSending(sender, refresh) || draining
+  const canReceive = operator.permissions.includes('CASE_WRITE')
   const [receiving, setReceiving] = useState(false)
   const [made, setMade] = useState<CaseItem | null>(null)
   const columns: Columns = {
@@ -164,15 +151,26 @@ function CaseList({ operator, sender, gate, mustCheck, draining, round }: {
     <>
       <h1>문의</h1>
       <p className="sub">접수된 문의를 찾고 담당자를 정해 처리합니다.</p>
-      {!mustCheck && operator.permissions.includes('CASE_WRITE') && (
+      {canReceive && receive === 'recover' && !busy && (
+        <p role="alert" className="warn">
+          이전 대리 접수가 저장됐는지 아직 몰라요. 목록에 없어도 나중에 저장될 수 있어요. 그때와 똑같은 내용으로 다시 접수하면 중복 없이 결과를 확인하고, 그 전에는 다른 문의를 접수할 수 없어요.
+        </p>
+      )}
+      {canReceive && receive === 'blocked' && (
+        <p role="alert" className="error">이전 대리 접수의 기록을 확인할 수 없어 중복을 막기 위해 이 탭에서는 접수할 수 없어요.</p>
+      )}
+      {canReceive && receive !== 'blocked' && (
         <button className="soft" aria-expanded={receiving} onClick={() => setReceiving(!receiving)}>{receiving ? '대리 접수 닫기' : '대리 접수'}</button>
       )}
       {made && <p role="status" className="ok">접수했습니다. <a href={`#cases/${made.case_id}`}>{made.case_no}</a></p>}
-      {!mustCheck && receiving && (
-        <ReceiveForm sender={sender} gate={gate} busy={busy || draining} onStart={() => setMade(null)} onDone={(item) => {
-          if (!alive.current) return
-          setMade(item)
+      {canReceive && receive !== 'blocked' && receiving && (
+        // 이전 요청의 결과가 달라지면(round) 입력을 비워, 이미 저장된 내용을 새 문의로 다시 보내지 않게 한다
+        <ReceiveForm key={round} sender={sender} gate={gate} busy={busy} recover={receive === 'recover'} onStart={() => setMade(null)} onDone={(item) => {
+          if (!alive.current) return false
+          // 접수번호를 화면에 바로 반영한 뒤에만 받았다고 알린다. 나중에 그리면 그 전에 온 조회 403이 결과를 지울 수 있다
+          flushSync(() => setMade(item))
           refresh()
+          return alive.current
         }} onDenied={() => {
           // 목록을 새로 만들어 이전 요약을 바로 지우고, 볼 권한이 남았는지 다시 조회한다
           if (alive.current) refresh()
@@ -188,16 +186,14 @@ function CaseList({ operator, sender, gate, mustCheck, draining, round }: {
           <label>담당자 ID<input name="assignee_id" maxLength={50} /></label>
           <Period />
         </Filter>
-        {mustCheck
-          ? <CheckList key={`${turn}/${round}`} query={query} columns={columns} gate={gate} draining={draining} />
-          : <PagedList key={`${turn}/${round}`} query={query} columns={columns} gate={gate} />}
+        <PagedList key={`${turn}/${round}`} query={query} columns={columns} gate={gate} />
       </section>
     </>
   )
 }
 
-function ReceiveForm({ sender, gate, busy, onStart, onDone, onDenied }: {
-  sender: Sender; gate: Gate; busy: boolean; onStart: () => void; onDone: (item: CaseItem) => void; onDenied: () => void
+function ReceiveForm({ sender, gate, busy, recover, onStart, onDone, onDenied }: {
+  sender: Sender; gate: Gate; busy: boolean; recover: boolean; onStart: () => void; onDone: (item: CaseItem) => boolean; onDenied: () => void
 }) {
   const [error, setError] = useState('')
 
@@ -210,10 +206,11 @@ function ReceiveForm({ sender, gate, busy, onStart, onDone, onDenied }: {
     onStart()
     setError('')
     try {
-      const item = await gate.write<CaseItem>('/cases', { ...values, kind: 'INQUIRY' })
-      if (!item) return
-      form.reset()
-      onDone(item)
+      await gate.write<CaseItem>('/cases', { ...values, kind: 'INQUIRY' }, (item) => {
+        if (!onDone(item)) return false
+        form.reset()
+        return true
+      })
     } catch (e) {
       setError(messageOf(e))
       if (sender.wasDenied()) onDenied()
@@ -231,7 +228,7 @@ function ReceiveForm({ sender, gate, busy, onStart, onDone, onDenied }: {
         <label>문의 내용<textarea name="original" maxLength={2000} rows={5} required /></label>
       </fieldset>
       {error && <p role="alert" className="error">{error}</p>}
-      <button disabled={busy}>{busy ? '접수하고 있어요' : '접수'}</button>
+      <button disabled={busy}>{busy ? '접수하고 있어요' : recover ? '이전 접수 재시도' : '접수'}</button>
     </form>
   )
 }

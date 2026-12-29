@@ -34,6 +34,7 @@ INSERT = """
                                                      and p.status = 'REP_PENDING' and p.expires_at > clock_timestamp())
              when 'proposal.updated' then f.payload->>'status' = 'CLOSED' and c.status <> 'CANCELED'
              when 'trip.interrupted' then f.payload->'participant_ids' ? m.participant_id
+             when 'message.received' then not f.payload ? 'kind'
              else true end
       union all
       select f.outbox_id, f.dedupe_key, null, s.driver_id, f.category, f.title, null, null, true

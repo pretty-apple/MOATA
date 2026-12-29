@@ -7,6 +7,9 @@ import { SHEET_OVERLAP } from './map-props';
 const GREEN = '#007d70';
 const SOFT = '#526680';
 
+const KOREA_MS = 9 * 3600_000;
+export const clock = (ms: number) => new Date(ms + KOREA_MS).toISOString().slice(11, 16);
+
 export function TopBar({ title, tool, toolLabel, onBack }: { title: string; tool: ImageSourcePropType; toolLabel: string; onBack: () => void }) {
   return (
     <View style={styles.bar}>
@@ -107,9 +110,11 @@ export function StopCard({ passenger, code, name, count }: { passenger: string; 
   );
 }
 
-export function OutlineButton({ title, onPress }: { title: string; onPress: () => void }) {
+export function OutlineButton({ title, onPress, disabled = false }: { title: string; onPress: () => void; disabled?: boolean }) {
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={title} style={({ pressed }) => [styles.outline, pressed ? { opacity: 0.8 } : null]}>
+    <Pressable
+      onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ disabled }}
+      style={({ pressed }) => [styles.outline, disabled ? { opacity: 0.45 } : pressed ? { opacity: 0.8 } : null]}>
       <Image source={require('../../../assets/navigation/arrive-pin.png')} style={{ width: 16, height: 19 }} />
       <Text style={styles.outlineText}>{title}</Text>
     </Pressable>
@@ -128,8 +133,8 @@ export function Done({ items }: { items: { name: string; passenger: string; at: 
   return (
     <View>
       <View style={styles.doneLine} />
-      {items.map(({ name, passenger, at }) => (
-        <View key={name} style={styles.done}>
+      {items.map(({ name, passenger, at }, i) => (
+        <View key={i} style={styles.done}>
           <Image source={require('../../../assets/navigation/check.png')} style={{ width: 34, height: 34 }} />
           <View style={styles.doneText}>
             <Text style={styles.doneName}>{name}</Text>

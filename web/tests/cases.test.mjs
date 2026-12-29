@@ -3,11 +3,17 @@ import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 
 const store = new Map([['moata-admin-token', 'token-1']])
-globalThis.sessionStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) }
+globalThis.sessionStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k), clear: () => store.clear() }
 globalThis.window = new EventTarget()
 
-const { accessOf, actionsFor, casePath, createGate, createLatest, createSender, isStale, messageOf, nextLoading, nextSearch, readCase, readCases } = await import('../src/api/cases.ts')
+const { accessOf, actionsFor, casePath, createGate: openGate, createLatest, createSender, isStale, messageOf, nextLoading, nextSearch, readCase, readCases } = await import('../src/api/cases.ts')
 const { ApiError } = await import('../src/api/client.ts')
+
+/** 따로 정하지 않으면 대리 접수 결과를 바로 보이고 받았다고 알리는 화면처럼 쓴다. */
+function createGate(newKey) {
+  const gate = openGate(newKey)
+  return { ...gate, write: (path, body, accept = () => true) => gate.write(path, body, accept) }
+}
 
 let calls
 let answer
@@ -26,9 +32,15 @@ function counter() {
   return () => `key-${++n}`
 }
 
-beforeEach(() => {
+/** 새 탭처럼 저장소를 비우고 로그인만 남긴다. */
+function restart() {
+  store.clear()
   store.set('moata-admin-token', 'token-1')
   calls = []
+}
+
+beforeEach(() => {
+  restart()
   answer = () => reply(200, { saved: true })
   globalThis.fetch = async (url, init) => {
     calls.push({ url, method: init.method, key: init.headers['Idempotency-Key'], token: init.headers.Authorization, body: init.body && JSON.parse(init.body) })
@@ -273,10 +285,15 @@ function serve(me, save = () => reply(201, { saved: true })) {
   answer = (url, init) => (url.endsWith('/auth/me') ? me() : save(url, init))
 }
 
+/** 대리 접수는 보내기 전에 검증값을 계산하므로 시간으로 기다린다. */
 async function until(ready) {
-  for (let i = 0; i < 100 && !ready(); i++) await new Promise((next) => setImmediate(next))
+  for (let i = 0; i < 1000 && !ready(); i++) await new Promise((next) => setTimeout(next, 5))
   assert.ok(ready())
 }
+
+const SLOT = 'moata-admin-receive:op_me'
+const DIFFERENT = { status: 0, message: /내용이 달라/ }
+const inquiry = { reporter_type: 'CUSTOMER', reporter_id: 'cus_secret', category: 'CALL', priority: 'NORMAL', original: '비밀 원문', kind: 'INQUIRY' }
 
 test('들어올 때와 오갈 때마다 확인이 끝난 뒤에만 열고, 같은 로그인이면 결과를 모르는 요청의 키를 지킨다', async () => {
   const gate = createGate(counter())
@@ -357,11 +374,12 @@ test('C-D1: 로그인을 유지한 채 고객 지원에서 관리자가 되면 4
   assert.equal(gate.read().open.notice, undefined)
 })
 
-test('보내는 중에 역할이 바뀌어 다시 들어오면 이전 요청의 늦은 응답은 전하지 않고 끝났다는 것만 알린다', async () => {
+test('보내는 중에 역할이 바뀌어 다시 들어오면 이전 요청의 늦은 성공은 전하지 않고, 같은 내용을 원래 키로 보내 결과를 받게 한다', async () => {
   const gate = createGate(counter())
   const late = deferred()
   let me = support
-  serve(() => reply(200, me), () => late.promise)
+  let save = () => late.promise
+  serve(() => reply(200, me), () => save())
   await gate.enter('')
   const old = gate.read().open.sender
   const sending = gate.write('/cases', { a: 1 })
@@ -372,25 +390,34 @@ test('보내는 중에 역할이 바뀌어 다시 들어오면 이전 요청의 
   const now = gate.read()
   assert.notEqual(now.open.sender, old)
   assert.equal(now.open.sender.isBusy(), false)
-  assert.match(now.open.notice, FIRST)
+  assert.equal(now.open.receive, 'recover')
   assert.equal(now.open.draining, true)
   late.resolve(reply(201, { case_id: 'case_1' }))
   assert.equal(await sending, undefined)
-  assert.deepEqual(gate.read(), { ...now, open: { ...now.open, draining: false, round: now.open.round + 1 } })
-  assert.equal(now.open.sender.isBusy(), false)
+  assert.equal(now.open.notice, undefined)
+  assert.deepEqual(gate.read().open, { ...now.open, draining: false, round: now.open.round + 1 })
+  assert.equal(store.has(SLOT), true)
+
+  save = () => reply(201, { case_id: 'case_1' })
+  assert.deepEqual(await gate.write('/cases', { a: 1 }), { case_id: 'case_1' })
+  assert.deepEqual(posted(), ['key-1', 'key-1'])
+  assert.equal(gate.read().open.receive, 'ready')
+  assert.equal(store.has(SLOT), false)
 })
 
-test('P1-1: 버린 대리 접수가 진행 중이면 목록이 0건이어도 확인하거나 다시 접수하지 못하고, 끝난 뒤 새로 조회해 확인해야 접수한다', async () => {
-  const endings = [() => reply(201, { case_id: 'case_1' }), () => reply(500, null), () => reply(403, null), offline]
+test('P1-1: 버린 대리 접수가 진행 중이면 다시 접수하지 못하고, 끝난 뒤 처음 요청의 거절이 확인된 경우에만 새 키를 쓴다', async () => {
+  const endings = [
+    [() => reply(201, { case_id: 'case_1' }), 'recover', 'key-1'], [() => reply(403, null), 'ready', 'key-2'],
+    [() => reply(500, null), 'recover', 'key-1'], [offline, 'recover', 'key-1'],
+  ]
   for (const lose of [() => reply(200, admin), offline]) {
-    for (const end of endings) {
-      calls = []
+    for (const [end, receivable, nextKey] of endings) {
+      restart()
       const gate = createGate(counter())
       const late = deferred()
       let me = () => reply(200, support)
       let save = () => late.promise.then((finish) => finish())
-      let items = []
-      serve(() => me(), (_, init) => (init.method === 'GET' ? reply(200, { items, page: 1, size: 100, total_count: items.length }) : save()))
+      serve(() => me(), (_, init) => (init.method === 'GET' ? reply(200, { items: [], page: 1, size: 100, total_count: 0 }) : save()))
       const receive = () => gate.write('/cases', { original: '문의' })
       const list = () => gate.look(() => readCases('box=OPEN&size=100'))
       await gate.enter('')
@@ -409,25 +436,18 @@ test('P1-1: 버린 대리 접수가 진행 중이면 목록이 0건이어도 확
       const { round } = gate.read().open
       assert.equal(gate.read().open.draining, true)
       assert.equal((await list()).total_count, 0)
-      gate.confirm()
-      assert.equal(gate.read().open.mustCheck, true)
+      assert.equal(gate.read().open.receive, 'recover')
       assert.equal(await receive(), undefined)
       assert.deepEqual(posted(), ['key-1'])
 
-      items = [{ case_id: 'case_1' }]
       save = () => reply(201, { saved: true })
       late.resolve(end)
       assert.equal(await first, undefined)
       assert.equal(gate.read().open.draining, false)
       assert.equal(gate.read().open.round, round + 1)
-      assert.equal(gate.read().open.mustCheck, true)
-      assert.equal(await receive(), undefined)
-      assert.deepEqual(posted(), ['key-1'])
-
-      assert.equal((await list()).total_count, 1)
-      gate.confirm()
+      assert.equal(gate.read().open.receive, receivable)
       assert.deepEqual(await receive(), { saved: true })
-      assert.deepEqual(posted(), ['key-1', 'key-2'])
+      assert.deepEqual(posted(), ['key-1', nextKey])
     }
   }
 })
@@ -436,7 +456,7 @@ const reviewer = { ...support, role: 'DRIVER_REVIEWER', permissions: ['DRIVER_RE
 const refuse = () => reply(403, null, '권한 없음')
 const settled = () => new Promise((next) => setTimeout(next, 5))
 
-test('P1-2: 응답을 잃은 뒤 문의 조회가 403이면 화면과 키를 바로 버리고, 권한을 되찾아 확인해야 새 키로 접수한다', async () => {
+test('P1-2: 응답을 잃은 뒤 문의 조회가 403이면 화면을 바로 버리고, 권한을 되찾아 같은 내용을 넣으면 원래 키로 접수한다', async () => {
   const lookups = [
     ['', () => readCases('box=ALL&kind=LOST&page=1'), refuse],
     ['', () => readCases('box=OPEN&page=2'), refuse],
@@ -446,7 +466,7 @@ test('P1-2: 응답을 잃은 뒤 문의 조회가 403이면 화면과 키를 바
     ['case_1', () => readCase('case_1'), (url) => (url.endsWith('/events') ? settled().then(refuse) : reply(500, null))],
   ]
   for (const [place, job, forbid] of lookups) {
-    calls = []
+    restart()
     const gate = createGate(counter())
     let me = support
     let save = offline
@@ -465,7 +485,6 @@ test('P1-2: 응답을 잃은 뒤 문의 조회가 403이면 화면과 키를 바
     assert.deepEqual(gate.read(), { place, checking: false, error: '권한 없음' })
     const asked = calls.length
     assert.equal(await receive(), undefined)
-    gate.confirm()
     await settled()
     assert.equal(calls.length, asked)
 
@@ -473,13 +492,10 @@ test('P1-2: 응답을 잃은 뒤 문의 조회가 403이면 화면과 키를 바
     save = () => reply(201, { saved: true })
     await gate.enter('')
     assert.notEqual(gate.read().open.sender, old)
-    assert.match(gate.read().open.notice, FIRST)
-    assert.equal(gate.read().open.mustCheck, true)
-    assert.equal(await receive(), undefined)
+    assert.equal(gate.read().open.receive, 'recover')
     assert.deepEqual(posted(), ['key-1'])
-    gate.confirm()
     assert.deepEqual(await receive(), { saved: true })
-    assert.deepEqual(posted(), ['key-1', 'key-2'])
+    assert.deepEqual(posted(), ['key-1', 'key-1'])
   }
 })
 
@@ -498,7 +514,7 @@ test('조회가 거절된 뒤 문의 권한이 없는 역할로 다시 확인해
   me = support
   await gate.enter('case_1')
   assert.match(gate.read().open.notice, FIRST)
-  assert.equal(gate.read().open.mustCheck, false)
+  assert.equal(gate.read().open.receive, 'ready')
 })
 
 test('이미 버린 접근의 늦은 조회 응답은 자료든 거절이든 다시 연 화면에 전하지 않는다', async () => {
@@ -527,28 +543,31 @@ test('보내기 전 확인 중에 조회가 거절되면 보내지 않고, 보�
   await gate.enter('')
   me = () => slow.promise
   const waiting = receive()
+  await until(() => calls.length === 2)
   await list()
   slow.resolve(reply(200, support))
   assert.equal(await waiting, undefined)
   assert.equal(gate.read().error, '권한 없음')
   assert.deepEqual(posted(), [])
+  assert.equal(store.has(SLOT), false)
 
   me = () => reply(200, support)
   await gate.enter('')
-  assert.equal(gate.read().open.mustCheck, true)
-  gate.confirm()
+  assert.match(gate.read().open.notice, FIRST)
+  assert.equal(gate.read().open.receive, 'ready')
   const sending = receive()
   await until(() => posted().length === 1)
   await list()
   await gate.enter('')
   assert.equal(gate.read().open.draining, true)
-  gate.confirm()
+  assert.equal(gate.read().open.receive, 'recover')
   assert.equal(await receive(), undefined)
   late.resolve(reply(201, { saved: true }))
   assert.equal(await sending, undefined)
   assert.equal(gate.read().open.draining, false)
-  assert.equal(gate.read().open.mustCheck, true)
-  assert.deepEqual(posted(), ['key-1'])
+  assert.equal(gate.read().open.receive, 'recover')
+  assert.equal(gate.read().open.notice, undefined)
+  assert.equal(posted().length, 1)
 })
 
 test('담당자가 달라 POST가 403이거나 조회가 다른 이유로 실패하면 화면과 키를 지킨다', async () => {
@@ -613,7 +632,7 @@ test('로그인을 확인하지 못하면 보내지 않고 이전 화면과 키�
   }
 })
 
-test('로그아웃하고 다른 운영자가 들어오면 이전 키도 이전 요청 안내도 넘기지 않는다', async () => {
+test('로그아웃하고 다른 운영자가 들어오면 이전 키도 안내도 넘기지 않고, 원래 운영자가 돌아오면 원래 키를 쓴다', async () => {
   const gate = createGate(counter())
   serve(() => reply(200, support), offline)
   await gate.enter('')
@@ -626,11 +645,22 @@ test('로그아웃하고 다른 운영자가 들어오면 이전 키도 이전 �
   await gate.enter('')
   assert.notEqual(gate.read().open.sender, old)
   assert.equal(gate.read().open.notice, undefined)
+  assert.equal(gate.read().open.receive, 'ready')
   await assert.rejects(gate.write('/cases', { a: 1 }), { status: 0 })
   assert.deepEqual(posted(), ['key-1', 'key-2'])
+
+  store.delete('moata-admin-token')
+  gate.leave()
+  store.set('moata-admin-token', 'token-3')
+  serve(() => reply(200, { ...support, expires_at: '2026-12-28T20:00:00Z' }))
+  await gate.enter('')
+  assert.equal(gate.read().open.receive, 'recover')
+  assert.deepEqual(await gate.write('/cases', { a: 1 }), { saved: true })
+  assert.deepEqual(posted(), ['key-1', 'key-2', 'key-1'])
+  assert.equal(store.has('moata-admin-receive:op_other'), true)
 })
 
-test('문의 화면을 아주 떠나면 늦게 끝난 확인이 보내지 않고, 새 화면은 이전 키를 모른다', async () => {
+test('문의 화면을 아주 떠나면 늦게 끝난 확인이 보내지 않고, 새 화면은 같은 내용을 원래 키로 보낸다', async () => {
   const newKey = counter()
   const gate = createGate(newKey)
   serve(() => reply(200, support), offline)
@@ -650,22 +680,24 @@ test('문의 화면을 아주 떠나면 늦게 끝난 확인이 보내지 않고
   const next = createGate(newKey)
   serve(() => reply(200, support), offline)
   await next.enter('')
-  assert.equal(next.read().open.mustCheck, false)
+  assert.equal(next.read().open.receive, 'recover')
+  await assert.rejects(next.write('/cases', { a: 2 }), DIFFERENT)
   await assert.rejects(next.write('/cases', { a: 1 }), { status: 0 })
-  assert.deepEqual(posted(), ['key-1', 'key-2'])
+  assert.deepEqual(posted(), ['key-1', 'key-1'])
 })
 
-test('권한이 바뀌거나 확인에 실패해 대리 접수를 버리면, 상세에 다녀와도 목록에서 확인할 때까지 다시 접수하지 못한다', async () => {
+test('권한이 바뀌거나 확인에 실패해 대리 접수를 버리면, 상세에 다녀와도 같은 내용을 원래 키로만 접수한다', async () => {
   for (const [changed, again] of [[() => reply(200, admin), admin], [offline, support], [() => reply(500, null), support]]) {
-    calls = []
+    restart()
     const gate = createGate(counter())
     let me = () => reply(200, support)
     let save = offline
     serve(() => me(), () => save())
     const receive = () => gate.write('/cases', { a: 1 })
     await gate.enter('')
-    assert.equal(gate.read().open.mustCheck, false)
+    assert.equal(gate.read().open.receive, 'ready')
     await assert.rejects(receive(), { status: 0 })
+    assert.equal(gate.read().open.receive, 'recover')
     me = changed
     save = () => reply(201, { saved: true })
     assert.equal(await receive(), undefined)
@@ -673,25 +705,460 @@ test('권한이 바뀌거나 확인에 실패해 대리 접수를 버리면, 상
     for (const place of ['', 'case_1', '']) {
       gate.leave()
       await gate.enter(place)
-      assert.equal(gate.read().open.mustCheck, place === '')
-      if (!place) assert.match(gate.read().open.notice, FIRST)
+      assert.equal(gate.read().open.receive, 'recover')
     }
-    assert.equal(await receive(), undefined)
+    await assert.rejects(gate.write('/cases', { a: 2 }), DIFFERENT)
+    assert.equal(gate.read().checking, false)
     assert.deepEqual(posted(), ['key-1'])
 
-    gate.confirm()
-    assert.equal(gate.read().open.mustCheck, false)
-    assert.equal(gate.read().open.notice, undefined)
-    assert.deepEqual(posted(), ['key-1'])
     assert.deepEqual(await receive(), { saved: true })
-    assert.deepEqual(posted(), ['key-1', 'key-2'])
+    assert.deepEqual(posted(), ['key-1', 'key-1'])
+    assert.equal(gate.read().open.receive, 'ready')
+    assert.equal(gate.read().open.notice, undefined)
     gate.leave()
     await gate.enter('')
-    assert.equal(gate.read().open.mustCheck, false)
+    assert.equal(gate.read().open.receive, 'ready')
+    assert.deepEqual(await receive(), { saved: true })
+    assert.deepEqual(posted(), ['key-1', 'key-1', 'key-2'])
   }
 })
 
-test('상세에서 버린 메모는 대리 접수를 막지 않고, 상세에서는 confirm이 대리 접수 확인을 대신하지 않는다', async () => {
+test('PR #219 5076758163: 브라우저만 시간 초과된 접수가 늦게 저장돼도, 잘린 목록과 상관없이 키와 저장은 하나다', async () => {
+  const gate = createGate(counter())
+  const saved = new Set()
+  const raw = []
+  const commit = (init) => saved.add(init.headers['Idempotency-Key'])
+  let me = support
+  let commitLate
+  let post = (init) => {
+    commitLate = () => commit(init)
+    throw new TypeError('timeout')
+  }
+  const page = { items: Array.from({ length: 100 }, (_, i) => ({ case_id: `case_${i}` })), page: 1, size: 100, total_count: 105 }
+  serve(() => reply(200, me), (_, init) => {
+    if (init.method === 'GET') return reply(200, page)
+    raw.push(init.body)
+    return post(init)
+  })
+  await gate.enter('')
+  await assert.rejects(gate.write('/cases', inquiry), { status: 0 })
+
+  me = admin
+  assert.equal(await gate.write('/cases', inquiry), undefined)
+  post = (init) => {
+    commit(init)
+    return reply(201, { case_id: 'case_new' })
+  }
+  for (const query of ['box=OPEN&size=100', 'box=ALL&page=2', 'box=ALL&keyword=x']) assert.equal((await gate.look(() => readCases(query))).total_count, 105)
+  assert.equal(gate.read().open.receive, 'recover')
+  for (const other of [{ original: '다른 문의' }, { reporter_id: 'cus_other' }, { priority: 'HIGH' }]) await assert.rejects(gate.write('/cases', { ...inquiry, ...other }), DIFFERENT)
+  assert.deepEqual(posted(), ['key-1'])
+
+  assert.deepEqual(await gate.write('/cases', inquiry), { case_id: 'case_new' })
+  commitLate()
+  assert.deepEqual(posted(), ['key-1', 'key-1'])
+  assert.deepEqual([...saved], ['key-1'])
+  assert.equal(raw[0], raw[1])
+})
+
+test('복구 기록에는 키와 검증값만 두고, 새로고침하고 다시 로그인해도 여러 번 누른 복구를 한 번만 보낸다', async () => {
+  const before = createGate(counter())
+  serve(() => reply(200, support), offline)
+  await before.enter('')
+  await assert.rejects(before.write('/cases', inquiry), { status: 0 })
+  const text = store.get(SLOT)
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['check', 'key', 'retried'])
+  for (const secret of ['token-1', inquiry.reporter_id, inquiry.original]) assert.equal(text.includes(secret), false)
+
+  store.set('moata-admin-token', 'token-2')
+  const after = createGate(() => 'new-key')
+  serve(() => reply(200, { ...support, expires_at: '2026-12-28T20:00:00Z' }))
+  await after.enter('')
+  assert.deepEqual(posted(), ['key-1'])
+  assert.deepEqual(await Promise.all([1, 2, 3].map(() => after.write('/cases', inquiry))), [{ saved: true }, undefined, undefined])
+  assert.deepEqual(posted(), ['key-1', 'key-1'])
+  assert.equal(store.has(SLOT), false)
+})
+
+test('처음 보낸 요청이 거절되면 기록을 지우고, 복구하다 거절되면 원래 키를 지킨다', async () => {
+  for (const status of [400, 401, 403, 404, 409, 422]) {
+    for (const lost of [false, true]) {
+      restart()
+      const gate = createGate(counter())
+      let save = offline
+      serve(() => reply(200, support), () => save())
+      const receive = () => gate.write('/cases', inquiry)
+      await gate.enter('')
+      if (lost) await assert.rejects(receive(), { status: 0 })
+      save = () => reply(status, null)
+      await receive().catch((e) => assert.equal(e.status, status))
+      assert.equal(store.has(SLOT), lost)
+
+      store.set('moata-admin-token', 'token-1') // 401이면 클라이언트가 로그인을 지울 수 있다
+      gate.leave()
+      await gate.enter('')
+      assert.equal(gate.read().open.receive, lost ? 'recover' : 'ready')
+      save = () => reply(201, { saved: true })
+      assert.deepEqual(await receive(), { saved: true })
+      assert.deepEqual(posted(), lost ? ['key-1', 'key-1', 'key-1'] : ['key-1', 'key-2'])
+    }
+  }
+})
+
+test('보내기 전 확인 중에 로그인이 바뀌거나 사라지면 기록도 요청도 만들지 않고 화면을 닫는다', async () => {
+  for (const change of [() => store.set('moata-admin-token', 'token-2'), () => store.delete('moata-admin-token')]) {
+    restart()
+    const gate = createGate(counter())
+    serve(() => reply(200, support))
+    await gate.enter('')
+    serve(() => {
+      change()
+      return reply(200, support)
+    })
+    assert.equal(await gate.write('/cases', inquiry), undefined)
+    assert.equal(gate.read().open, undefined)
+    assert.ok(gate.read().error)
+    assert.deepEqual(posted(), [])
+    assert.equal(store.has(SLOT), false)
+  }
+})
+
+test('보내는 중에 로그인이 바뀌면 늦은 성공을 화면에 전하지 않고, 기록을 남겨 원래 키로만 다시 보낸다', async () => {
+  const gate = createGate(counter())
+  const late = deferred()
+  let save = () => late.promise
+  serve(() => reply(200, support), () => save())
+  await gate.enter('')
+  const sending = gate.write('/cases', inquiry)
+  await until(() => posted().length === 1)
+  store.set('moata-admin-token', 'token-2')
+  late.resolve(reply(201, { case_id: 'case_1' }))
+  assert.equal(await sending, undefined)
+  assert.equal(gate.read().open, undefined)
+  assert.ok(gate.read().error)
+  assert.equal(store.has(SLOT), true)
+
+  save = () => reply(201, { case_id: 'case_1' })
+  await gate.enter('')
+  assert.equal(gate.read().open.receive, 'recover')
+  assert.deepEqual(await gate.write('/cases', inquiry), { case_id: 'case_1' })
+  assert.deepEqual(posted(), ['key-1', 'key-1'])
+  assert.equal(store.has(SLOT), false)
+})
+
+test('다른 운영자는 이전 운영자의 접수가 언제 저장되든 새 키로 접수하고, 돌아온 운영자는 원래 키로 결과를 받는다', async () => {
+  for (const savedFirst of [false, true]) {
+    restart()
+    const gate = createGate(counter())
+    const late = deferred()
+    let me = support
+    let save = () => late.promise
+    serve(() => reply(200, me), () => save())
+    await gate.enter('')
+    const sending = gate.write('/cases', inquiry)
+    await until(() => posted().length === 1)
+    store.set('moata-admin-token', 'token-2')
+    me = { ...support, operator_id: 'op_other' }
+    save = () => reply(201, { saved: true })
+    gate.leave()
+    const finish = async () => {
+      const now = gate.read()
+      late.resolve(reply(201, { case_id: 'case_1' }))
+      assert.equal(await sending, undefined)
+      assert.equal(gate.read(), now)
+      assert.equal(store.has(SLOT), true)
+    }
+    if (savedFirst) await finish()
+    await gate.enter('')
+    const { draining, receive, notice } = gate.read().open
+    assert.deepEqual({ draining, receive, notice }, { draining: false, receive: 'ready', notice: undefined })
+    assert.deepEqual(await gate.write('/cases', inquiry), { saved: true })
+    assert.deepEqual(posted(), ['key-1', 'key-2'])
+    if (!savedFirst) await finish()
+
+    store.set('moata-admin-token', 'token-3')
+    me = support
+    gate.leave()
+    await gate.enter('')
+    assert.equal(gate.read().open.receive, 'recover')
+    assert.deepEqual(await gate.write('/cases', inquiry), { saved: true })
+    assert.deepEqual(posted(), ['key-1', 'key-2', 'key-1'])
+    assert.equal(store.has(SLOT), false)
+  }
+})
+
+test('떠난 화면의 접수가 새 화면이 열리기 전이나 뒤에 저장돼도, 같은 운영자는 원래 키로만 다시 보내고 저장은 하나다', async () => {
+  const departures = {
+    '다른 메뉴로 이동': (gate) => gate.leave(),
+    '권한 변경': (gate, become) => {
+      become(admin)
+      gate.leave()
+    },
+    '다시 로그인': (gate, become) => {
+      store.set('moata-admin-token', 'token-2')
+      become({ ...support, expires_at: '2026-12-28T20:00:00Z' })
+      gate.leave()
+    },
+    '조회 403으로 폐기': (gate) => gate.look(() => readCases('box=OPEN')),
+  }
+  for (const [name, depart] of Object.entries(departures)) {
+    for (const opensFirst of [true, false]) {
+      const why = `${name}, 새 화면이 ${opensFirst ? '저장 전' : '저장 뒤'}에 열림`
+      restart()
+      const newKey = counter()
+      const late = deferred()
+      const raw = []
+      const saved = new Map()
+      let me = support
+      // 서버처럼 같은 키에는 처음 저장한 결과를 다시 준다
+      serve(() => reply(200, me), async (_, init) => {
+        if (init.method === 'GET') return refuse()
+        const key = init.headers['Idempotency-Key']
+        raw.push(init.body)
+        if (!saved.has(key)) saved.set(key, { case_id: `case_${key}` })
+        await late.promise
+        return reply(201, saved.get(key))
+      })
+      const old = createGate(newKey)
+      await old.enter('')
+      const sending = old.write('/cases', inquiry)
+      await until(() => posted().length === 1)
+      await depart(old, (operator) => { me = operator })
+
+      const next = createGate(newKey)
+      if (opensFirst) await next.enter('')
+      late.resolve()
+      assert.equal(await sending, undefined, why)
+      if (!opensFirst) await next.enter('')
+
+      assert.equal(next.read().open.receive, 'recover', why)
+      assert.equal(next.read().open.notice, undefined, why)
+      assert.deepEqual(posted(), ['key-1'], why)
+      await assert.rejects(next.write('/cases', { ...inquiry, original: '다른 문의' }), DIFFERENT, why)
+      assert.deepEqual(await next.write('/cases', inquiry), { case_id: 'case_key-1' }, why)
+      assert.deepEqual(posted(), ['key-1', 'key-1'], why)
+      assert.equal(raw[0], raw[1], why)
+      assert.deepEqual([...saved.keys()], ['key-1'], why)
+
+      // 결과를 직접 받은 뒤에는 같은 내용도 새 문의다
+      assert.equal(store.has(SLOT), false, why)
+      assert.equal(next.read().open.receive, 'ready', why)
+      assert.deepEqual(await next.write('/cases', inquiry), { case_id: 'case_key-2' }, why)
+    }
+  }
+})
+
+/** 화면이 받은 결과를 준다. 받지 못했으면 undefined다. */
+async function take(gate, body) {
+  const shown = []
+  const result = await gate.write('/cases', body, (item) => {
+    shown.push(item)
+    return true
+  })
+  return shown[0] ?? result
+}
+
+test('PR #219 P1: 201을 처리한 직후 폼이 이어지기 전에 목록 조회가 403이어도, 결과와 복구 기록을 함께 잃지 않는다', async () => {
+  const gate = createGate(counter())
+  const denied = deferred()
+  serve(() => reply(200, support), () => reply(201, { case_id: 'case_1' }))
+  await gate.enter('')
+  const { sender } = gate.read().open
+  const listing = gate.look(() => denied.promise)
+  // 보내기가 끝났다고 알리는 때는 응답 콜백 뒤이고 write의 결과가 나오기 전이다
+  sender.subscribe(() => { if (!sender.isBusy()) denied.reject(new ApiError(403, '권한 없음')) })
+  const received = await take(gate, inquiry)
+  await listing
+  assert.equal(gate.read().error, '권한 없음')
+  assert.ok(received || store.has(SLOT), '결과도 복구 기록도 없다')
+  assert.deepEqual(received, { case_id: 'case_1' })
+  assert.equal(store.has(SLOT), false)
+  await gate.enter('')
+  assert.equal(gate.read().open.receive, 'ready')
+  assert.deepEqual(posted(), ['key-1'])
+})
+
+test('PR #219 P1: 접수 201과 목록 403이 어떤 순서로 와도 받은 결과의 기록만 지우고, 못 받으면 원래 키로 한 건만 저장한다', async () => {
+  // Response 본문을 읽는 시간에 좌우되지 않게, 두 응답의 간격을 마이크로태스크 수로만 정한다
+  const plain = (status, data, message) => ({ ok: status < 400, status, json: async () => ({ data, message }) })
+  const outcomes = new Set()
+  for (let gap = -4; gap <= 4; gap++) {
+    const why = `403이 201보다 ${gap}칸 뒤`
+    restart()
+    const gate = createGate(counter())
+    const answered = deferred()
+    const after = async (ticks, response) => {
+      await answered.promise
+      for (let i = 0; i < ticks; i++) await undefined
+      return response
+    }
+    const saved = new Map()
+    const raw = []
+    let me = support
+    serve(() => reply(200, me), (_, init) => {
+      if (init.method === 'GET') return after(Math.max(gap, 0), plain(403, null, '권한 없음'))
+      const key = init.headers['Idempotency-Key']
+      raw.push(init.body)
+      if (!saved.has(key)) saved.set(key, { case_id: `case_${key}` })
+      return after(Math.max(-gap, 0), plain(201, saved.get(key)))
+    })
+    await gate.enter('')
+    const sending = take(gate, inquiry)
+    await until(() => posted().length === 1)
+    const listing = gate.look(() => readCases('box=OPEN'))
+    answered.resolve()
+    const received = await sending
+    await listing
+    outcomes.add(received !== undefined)
+    assert.equal(store.has(SLOT), received === undefined, why)
+    assert.equal(gate.read().error, '권한 없음', why)
+
+    me = { ...support, operator_id: 'op_other' }
+    await gate.enter('')
+    assert.equal(gate.read().open.receive, 'ready', why)
+    assert.equal(gate.read().open.notice, undefined, why)
+    assert.deepEqual(await take(gate, inquiry), { case_id: 'case_key-2' }, why)
+
+    me = support
+    await gate.enter('')
+    assert.deepEqual(posted(), ['key-1', 'key-2'], why)
+    assert.equal(gate.read().open.receive, received ? 'ready' : 'recover', why)
+    if (received) {
+      assert.deepEqual(received, { case_id: 'case_key-1' }, why)
+      continue
+    }
+    await assert.rejects(take(gate, { ...inquiry, original: '다른 문의' }), DIFFERENT, why)
+    assert.deepEqual(await take(gate, inquiry), { case_id: 'case_key-1' }, why)
+    assert.deepEqual(posted(), ['key-1', 'key-2', 'key-1'], why)
+    assert.equal(raw[2], raw[0], why)
+    assert.deepEqual([...saved.keys()], ['key-1', 'key-2'], why)
+    assert.equal(store.has(SLOT), false, why)
+    assert.equal(gate.read().open.receive, 'ready', why)
+  }
+  assert.equal(outcomes.size, 2) // 받은 순서와 못 받은 순서를 모두 지났다
+})
+
+test('화면이 받았다고 알려야만 기록을 지우고, 그 전에 떠나거나 로그인이 바뀌면 결과를 넘기지 않는다', async () => {
+  const screens = [
+    ['화면이 사라짐', () => {}, () => false, 1],
+    ['화면에 그리지 못함', () => {}, () => { throw new Error('그리기 실패') }, 1],
+    ['다른 화면으로 이동', (gate) => gate.leave(), () => true, 0],
+    ['로그인이 바뀜', () => store.set('moata-admin-token', 'token-2'), () => true, 0],
+  ]
+  for (const [why, depart, accept, offered] of screens) {
+    restart()
+    const gate = createGate(counter())
+    const late = deferred()
+    let save = () => late.promise
+    let asked = 0
+    serve(() => reply(200, support), () => save())
+    await gate.enter('')
+    const sending = gate.write('/cases', inquiry, () => {
+      asked += 1
+      return accept()
+    })
+    await until(() => posted().length === 1)
+    depart(gate)
+    late.resolve(reply(201, { case_id: 'case_1' }))
+    await sending.catch(() => {})
+    assert.equal(asked, offered, why)
+    assert.equal(store.has(SLOT), true, why)
+
+    save = () => reply(201, { case_id: 'case_1' })
+    await gate.enter('')
+    assert.equal(gate.read().open.receive, 'recover', why)
+    assert.deepEqual(await take(gate, inquiry), { case_id: 'case_1' }, why)
+    assert.deepEqual(posted(), ['key-1', 'key-1'], why)
+    assert.equal(store.has(SLOT), false, why)
+  }
+})
+
+test('같은 키로 복구를 보낸 뒤에는 처음 요청이 늦게 거절돼도 기록을 지우지 않는다', async () => {
+  const newKey = counter()
+  const late = deferred()
+  let save = () => late.promise
+  serve(() => reply(200, support), () => save())
+  const old = createGate(newKey)
+  await old.enter('')
+  const sending = old.write('/cases', inquiry)
+  await until(() => posted().length === 1)
+  old.leave()
+  const next = createGate(newKey)
+  await next.enter('')
+  save = offline
+  await assert.rejects(next.write('/cases', inquiry), { status: 0 })
+  late.resolve(reply(403, null))
+  assert.equal(await sending, undefined)
+  assert.equal(store.has(SLOT), true)
+  await assert.rejects(next.write('/cases', inquiry), { status: 0 })
+  assert.deepEqual(posted(), ['key-1', 'key-1', 'key-1'])
+})
+
+test('기록을 남기지 못하거나 내용을 검증하지 못하면 보내지 않는다', async () => {
+  const gate = createGate(counter())
+  serve(() => reply(200, support))
+  await gate.enter('')
+  const { setItem } = sessionStorage
+  try {
+    for (const broken of [() => { throw new Error('quota') }, () => {}]) {
+      sessionStorage.setItem = broken
+      await assert.rejects(gate.write('/cases', inquiry), { status: 0 })
+    }
+  } finally {
+    sessionStorage.setItem = setItem
+  }
+  Object.defineProperty(globalThis.crypto, 'subtle', { value: undefined, configurable: true })
+  try {
+    await assert.rejects(gate.write('/cases', inquiry), { status: 0 })
+  } finally {
+    delete globalThis.crypto.subtle
+  }
+  assert.deepEqual(posted(), [])
+  assert.equal(store.has(SLOT), false)
+  assert.deepEqual(await gate.write('/cases', inquiry), { saved: true })
+})
+
+test('손상된 기록이나 결과 없이 사라진 기록이 있으면 그 운영자의 접수만 막는다', async () => {
+  for (const text of ['{', 'null', '{}', '{"key":"k","check":"짧음","retried":false}']) {
+    restart()
+    store.set(SLOT, text)
+    let me = support
+    serve(() => reply(200, me))
+    const gate = createGate(counter())
+    await gate.enter('')
+    assert.equal(gate.read().open.receive, 'blocked')
+    assert.equal(await gate.write('/cases', inquiry), undefined)
+    assert.deepEqual(posted(), [])
+    me = { ...support, operator_id: 'op_other' }
+    await gate.enter('')
+    assert.deepEqual(await gate.write('/cases', inquiry), { saved: true })
+  }
+
+  restart()
+  serve(() => reply(200, support), offline)
+  const gate = createGate()
+  await gate.enter('')
+  await assert.rejects(gate.write('/cases', inquiry), { status: 0 })
+  const text = store.get(SLOT)
+  store.set(SLOT, JSON.stringify({ ...JSON.parse(text), check: '0'.repeat(64) }))
+  await assert.rejects(gate.write('/cases', inquiry), DIFFERENT)
+  store.delete(SLOT)
+  assert.equal(await gate.write('/cases', inquiry), undefined)
+  assert.equal(gate.read().open.receive, 'blocked')
+  assert.equal(posted().length, 1)
+})
+
+test('문의를 쓸 권한이 없으면 대리 접수를 보내지 않는다', async () => {
+  for (const permissions of [['CASE_READ'], ['CASE_WRITE']]) {
+    const gate = createGate(counter())
+    serve(() => reply(200, { ...support, permissions }))
+    await gate.enter('')
+    assert.equal(await gate.write('/cases', inquiry), undefined)
+  }
+  assert.deepEqual(posted(), [])
+})
+
+test('상세에서 버린 메모는 대리 접수를 막지 않고, 상세에 다녀와도 결과를 모르는 대리 접수는 남는다', async () => {
   const gate = createGate(counter())
   let me = support
   serve(() => reply(200, me), offline)
@@ -700,14 +1167,13 @@ test('상세에서 버린 메모는 대리 접수를 막지 않고, 상세에서
   me = admin
   await gate.enter('')
   assert.match(gate.read().open.notice, FIRST)
-  assert.equal(gate.read().open.mustCheck, false)
+  assert.equal(gate.read().open.receive, 'ready')
 
   await assert.rejects(gate.write('/cases', { a: 1 }), { status: 0 })
   me = support
   await gate.enter('case_1')
-  gate.confirm()
   await gate.enter('')
-  assert.equal(gate.read().open.mustCheck, true)
+  assert.equal(gate.read().open.receive, 'recover')
 })
 
 test('상태와 담당자에 맞는 작업만 보인다', () => {

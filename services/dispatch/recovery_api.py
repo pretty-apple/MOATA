@@ -1,0 +1,164 @@
+"""남은 일행의 선택(P7·P8)과 대체 승차 칸 조회(P9). 팀 노션 명세를 확정하기 전의 로컬 형식이다.
+
+shortcut: 재배차(REMATCH_WITH_CAP)는 처리할 실행기가 없어 선택지에서 뺀다. 칸 변경의 제안·동의(Q9)는 없다.
+"""
+import os
+from typing import Literal, Self
+
+from fastapi import APIRouter, Request
+from psycopg import AsyncConnection
+from pydantic import BaseModel, ConfigDict, StrictInt, model_validator
+
+from boarding.current import WAITING, call_not_found
+from core.auth import Customer
+from core.db import db
+from core.http import ApiError, ok, utc_z
+from core.idempotency import IdempotencyKey, fingerprint, once
+from dispatch import bay_change, cancel, party_recovery, pickup_compare
+from dispatch import repository as repo
+from dispatch.schemas import CancelIn
+
+router = APIRouter(prefix="/api/v1/customer")
+PUBLIC = {"DEPART_WITH_REMAINING": "DEPART_WITH_REMAINING", "CANCEL_FREE": "FREE_CANCEL"}  # 내부 → 앱 이름
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    state_version: StrictInt
+    decision: Literal["REMATCH", "DEPART_WITH_REMAINING", "FREE_CANCEL"]
+    confirmed_headcount: StrictInt = None
+    confirmed_cap_krw: StrictInt = None
+
+    @model_validator(mode="after")
+    def confirms_only_departure(self) -> Self:
+        given = {"confirmed_headcount", "confirmed_cap_krw"} & self.model_fields_set
+        if len(given) != (2 if self.decision == "DEPART_WITH_REMAINING" else 0):
+            raise ValueError("인원과 상한은 남은 인원 출발에서만 함께 보낸다")
+        return self
+
+
+async def _trip_of(conn: AsyncConnection, member_id: str, call_id: str) -> dict:
+    """본인 일행의 확정된 배정."""
+    call = await repo.row(
+        conn, "select c.status, c.state_version, c.wait_limit_at, c.agreed_cap, c.party_id, k.headcount, m.participant_id from calls c"
+        " join party_members m on m.party_id = c.party_id and m.member_id = %s and m.invite_status = 'ACCEPTED'"
+        " left join call_conditions k on k.call_id = c.call_id where c.call_id = %s", member_id, call_id)
+    if not call:
+        raise call_not_found()
+    trip = await repo.row(
+        conn, "select t.trip_id, t.status, t.final_proposal_id, t.boarding_deadline_at, y.trip_party_id, y.current_rep_id from trip_parties y join trips t using (trip_id)"
+        " where y.call_id = %s and y.left_at is null and t.status in ('ASSIGNED', 'IN_PROGRESS')", call_id)
+    if call["status"] not in ("CONFIRMED", "BOARDED") or not trip:
+        raise ApiError(409, "ASSIGNMENT_NOT_READY", "확정된 배차가 없습니다.")
+    return {**call, **trip, "status_of_call": call["status"]}
+
+
+async def _state(conn: AsyncConnection, found: dict, call_id: str) -> tuple[dict, dict]:
+    """(party_recovery에 넘길 상태, 화면에 줄 선택지)"""
+    facts = {
+        "canceled_at": (await repo.row(conn, "select max(y.left_at) as at from trip_parties y join calls c using (call_id)"
+                                             " where y.trip_id = %s and y.call_id <> %s and c.status = 'CANCELED'",
+                                       found["trip_id"], call_id))["at"],
+        "arrived_at": (await repo.row(conn, "select min(arrived_at) as at from trip_stops where trip_id = %s and kind = 'PICKUP'",
+                                      found["trip_id"]))["at"],
+        "has_boarded": bool(await repo.row(conn, "select 1 from trip_passengers x join trip_parties y using (trip_party_id)"
+                                                 " where y.trip_id = %s and x.status = 'BOARDED' limit 1", found["trip_id"])),
+    }
+    headcount = (await repo.row(conn, "select count(*) as n from trip_passengers where trip_party_id = %s"
+                                      " and status not in ('NO_SHOW', 'ALIGHTED')", found["trip_party_id"]))["n"]
+    is_decided = await repo.row(conn, "select 1 from trip_events where trip_id = %s and event_type = 'DEPART_WITH_REMAINING' and reason = %s",
+                                found["trip_id"], call_id)
+    now = await repo.clock(conn)
+    state = {**facts, "is_representative": found["current_rep_id"] == found["participant_id"],
+             "is_trip_active": found["status"] == "ASSIGNED", "wait_limits": [found["wait_limit_at"]]}
+    shown = party_recovery.options(state, now) if facts["canceled_at"] and not is_decided else {"choices": []}
+    # 상한을 모르면 앱이 확인값을 보낼 수 없어 출발 선택을 내지 않는다
+    options = [PUBLIC[c] for c in shown["choices"] if c in PUBLIC and (c != "DEPART_WITH_REMAINING" or found["agreed_cap"] is not None)]
+    return state, {"call_id": call_id, "trip_id": found["trip_id"], "state_version": found["state_version"],
+                   "situation": "OTHER_PARTY_CANCELED" if facts["canceled_at"] else "NONE", "remaining_passenger_count": headcount,
+                   # 일행이 빠진 뒤의 요금은 다시 계산한 근거가 없다
+                   "party_fare_estimate_krw": None, "party_fare_cap_krw": found["agreed_cap"], "options": options, "decide_by": None}
+
+
+@router.get("/calls/{call_id}/recovery-options")
+async def read_options(request: Request, user: Customer, call_id: str):
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute("set transaction isolation level repeatable read, read only")
+        _, shown = await _state(conn, await _trip_of(conn, user, call_id), call_id)
+    return ok(request, shown, "선택지 조회를 완료했습니다.")
+
+
+@router.post("/calls/{call_id}/recovery-decisions")
+async def decide(request: Request, user: Customer, call_id: str, key: IdempotencyKey, body: Decision):
+    async with db.connection() as conn:
+        async def work():
+            await _trip_of(conn, user, call_id)  # 일행이 아니면 배차 잠금을 잡지 않는다
+            await repo.lock(conn)
+            found = await _trip_of(conn, user, call_id)
+            state, shown = await _state(conn, found, call_id)
+            if not state["is_representative"]:
+                raise ApiError(403, "NOT_CALL_REPRESENTATIVE", "일행 대표만 고를 수 있습니다.")
+            if not state["canceled_at"] or body.decision not in shown["options"]:
+                raise ApiError(409, "RECOVERY_OPTION_UNAVAILABLE", "지금은 고를 수 없는 선택입니다.")
+            internal = "CANCEL_FREE" if body.decision == "FREE_CANCEL" else body.decision
+            asked = body.model_dump() | {"decision": internal}
+            if internal == "CANCEL_FREE":  # 앱은 확인값을 보내지 않는다. 잠금 안에서 읽은 값으로 검사한다
+                asked |= {"confirmed_headcount": shown["remaining_passenger_count"], "confirmed_cap_krw": found["agreed_cap"]}
+            if error := party_recovery.check_decision(state, await repo.clock(conn), asked, state_version=found["state_version"],
+                                                      headcount=shown["remaining_passenger_count"], cap_krw=found["agreed_cap"]):
+                raise ApiError(409, error, "상태를 다시 확인해 주세요.")
+            data = {"call_id": call_id, "trip_id": found["trip_id"], "decision": body.decision, "call_status": found["status_of_call"]}
+            if internal == "CANCEL_FREE":
+                await cancel.cancel_free(conn, user, call_id, CancelIn(
+                    reason="ETC", detail="OTHER_PARTY_CANCELED", confirmed_fee_krw=0, trip_id=found["trip_id"],
+                    state_version=found["state_version"]))
+                data["call_status"] = "CANCELED"
+            else:  # 고른 것만 남긴다. 출발 처리는 하지 않는다
+                await conn.execute("insert into trip_events (trip_id, event_type, reason, actor, occurred_at)"
+                                   " values (%s, %s, %s, 'CUSTOMER', clock_timestamp())", (found["trip_id"], internal, call_id))
+                await repo.bump(conn, call_id)
+            return ok(request, data, "선택을 저장했습니다.")
+        return await once(conn, user, key, await fingerprint(request), work)
+
+
+@router.get("/calls/{call_id}/pickup-alternatives")
+async def read_alternatives(request: Request, user: Customer, call_id: str):
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute("set transaction isolation level repeatable read, read only")
+        found = await _trip_of(conn, user, call_id)
+        now = await repo.clock(conn)
+        is_waiting = await repo.row(conn, "select 1 from trip_passengers where trip_party_id = %s and participant_id = %s and status = any(%s)",
+                                    found["trip_party_id"], found["participant_id"], list(WAITING))
+        deadline = found["boarding_deadline_at"]
+        if found["status"] != "ASSIGNED" or not is_waiting or deadline and deadline <= now:
+            raise ApiError(409, "PICKUP_CHANGE_NOT_AVAILABLE", "지금은 승차 칸을 확인할 수 없습니다.")
+        # alternatives는 동의할 변경 제안이 있을 때만 채운다. 지금은 만드는 곳이 없다
+        data = {"call_id": call_id, "trip_id": found["trip_id"], "state_version": found["state_version"], "alternatives": [],
+                **await _bays(conn, found["final_proposal_id"], now),
+                **await pickup_compare.other_zones(conn, found["final_proposal_id"], call_id, found["agreed_cap"], now,
+                                                   os.getenv("DISPATCH_ROUTE_COST_VERSION"))}
+    return ok(request, data, "대체 승차 칸 조회를 완료했습니다.")
+
+
+async def _bays(conn: AsyncConnection, proposal_id: str, now) -> dict:
+    held = await repo.row(
+        conn, "select r.bay_id, r.end_at, p.pickup_at, z.zone_id, z.name, z.status, b.status as bay_status from reservations r"
+        " join proposals p using (proposal_id) join bays b using (bay_id) join zones z on z.zone_id = b.zone_id"
+        " where r.proposal_id = %s and r.status <> 'RELEASED'", proposal_id)
+    if not held:
+        return {"current": None, "pickup_at": None, "current_bay": None, "same_zone_bays": [], "reason": "NO_RESERVATION"}
+    blocked = [(x["starts_at"], x["ends_at"]) for x in await repo.rows(
+        conn, "select starts_at, ends_at from zone_controls where zone_id = %s and status <> all(%s) and (ends_at is null or ends_at > %s)",
+        held["zone_id"], list(repo.CONTROL_ENDED), now)]
+    bays = await repo.rows(conn, "select bay_id, zone_id, status, bay_no from bays where zone_id = %s", held["zone_id"])
+    taken = await repo.rows(conn, "select r.bay_id, r.status, r.start_at, r.end_at, r.expires_at from reservations r join bays b using (bay_id)"
+                                  " where b.zone_id = %s and r.status <> 'RELEASED'", held["zone_id"])
+    free = bay_change.replacement_bays(held["bay_id"], {"zone_id": held["zone_id"], "status": held["status"], "blocked": blocked},
+                                       [{**b, "blocked": []} for b in bays], taken, start_at=held["pickup_at"], end_at=held["end_at"], now=now)
+    names = {b["bay_id"]: f"{b['bay_no']}번 칸" for b in bays}
+    is_blocked = (held["status"] != "OPEN" or held["bay_status"] != "OPEN"
+                  or bay_change.is_blocked({"blocked": blocked}, held["pickup_at"], held["end_at"]))
+    return {"current": {"name": held["name"], "is_closed": is_blocked}, "pickup_at": utc_z(held["pickup_at"]),
+            "current_bay": {"bay_id": held["bay_id"], "bay_name": names[held["bay_id"]], "is_blocked": is_blocked},
+            "same_zone_bays": [{"bay_id": i, "bay_name": names[i]} for i in free], "reason": None if free else "NO_FREE_BAY"}

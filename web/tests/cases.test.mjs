@@ -50,6 +50,74 @@ beforeEach(() => {
 
 const keys = () => calls.map((call) => call.key)
 
+test('관련 기록 PATCH 유실 뒤 같은 내용은 같은 키로 다시 보낸다', async () => {
+  const gate = openGate(counter())
+  const path = '/cases/case_1/links'
+  const body = { call_id: null, version: 2, reason: '기록 대조' }
+  let save = () => { throw new TypeError('network') }
+  answer = (url) => url.endsWith('/auth/me') ? reply(200, support) : save()
+  await gate.enter('case_1')
+  await assert.rejects(gate.write(path, body, undefined, 'PATCH'), { status: 0 })
+  save = () => reply(200, { case_id: 'case_1', version: 3, links: [] })
+  assert.equal((await gate.write(path, body, undefined, 'PATCH')).version, 3)
+  assert.deepEqual(calls.filter((call) => call.method === 'PATCH'), [1, 2].map(() => ({
+    url: `/api/v1/admin${path}`, method: 'PATCH', key: 'key-1', token: 'Bearer token-1', body,
+  })))
+})
+
+test('관련 기록 PATCH 중 다른 화면 또는 로그인으로 바뀌면 늦은 자료를 버린다', async () => {
+  for (const switchToken of [false, true]) {
+    restart()
+    const gate = openGate(counter())
+    const mapped = deferred()
+    const started = deferred()
+    answer = (url, init) => {
+      if (init.method === 'PATCH') {
+        started.resolve()
+        return mapped.promise
+      }
+      return reply(200, support)
+    }
+    await gate.enter('case_1')
+    const saving = gate.write('/cases/case_1/links', { call_id: null, version: 2, reason: '기록 대조' }, undefined, 'PATCH')
+    await started.promise
+    if (switchToken) store.set('moata-admin-token', 'another-user')
+    else {
+      gate.leave()
+      await gate.enter('case_2')
+    }
+    mapped.resolve(reply(200, { case_id: 'case_1', links: [] }))
+    assert.equal(await saving, undefined)
+    assert.deepEqual(gate.read().open?.operator, switchToken ? undefined : support)
+  }
+})
+
+test('권한 확인을 마친 순간 상세 화면을 떠나면 이전 PATCH를 보내지 않는다', async () => {
+  const gate = openGate(counter())
+  answer = () => reply(200, support)
+  await gate.enter('case_1')
+  const originalGet = sessionStorage.getItem
+  let reads = 0
+  let opened
+  sessionStorage.getItem = (key) => {
+    // check가 방금 받은 /auth/me를 토큰과 대조한 뒤, write가 이어지기 전에 화면을 바꾼다.
+    if (++reads === 4) queueMicrotask(() => {
+      gate.leave()
+      opened = gate.enter('case_2')
+    })
+    return originalGet(key)
+  }
+  try {
+    assert.equal(await gate.write('/cases/case_1/links', { call_id: null, version: 2, reason: '기록 대조' }, undefined, 'PATCH'), undefined)
+    assert.ok(opened)
+    await opened
+    assert.equal(gate.read().place, 'case_2')
+    assert.equal(calls.filter((call) => call.method === 'PATCH').length, 0)
+  } finally {
+    sessionStorage.getItem = originalGet
+  }
+})
+
 test('POST에 토큰과 키를 붙여 한 번 보낸다', async () => {
   const sender = createSender(counter())
   assert.deepEqual(await sender.send('/cases', { original: '문의' }), { saved: true })

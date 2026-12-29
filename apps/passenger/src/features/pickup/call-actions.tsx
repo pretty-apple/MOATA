@@ -8,7 +8,8 @@ import { available, cancellation, decisions, reasons, recoveryBody, stale, type 
 
 const money = (n: number | null) => n == null ? '확인 중' : n.toLocaleString('ko-KR') + '원';
 type Panel = { call: Snapshot; estimate: Estimate } | Recovery;
-type Props = { callId: string; tripId?: string; onChange?: () => void };
+type CancelEstimate = Estimate & Pick<Snapshot, 'call_id' | 'state_version' | 'trip_id'>;
+type Props = { callId: string; tripId?: string; unassignedVersion?: number; onChange?: () => void; canNavigate?: () => boolean };
 
 export function CallActions(props: Props) {
   const { session, tokens } = useSession();
@@ -16,7 +17,7 @@ export function CallActions(props: Props) {
   return tokens && path ? <Actions {...props} key={JSON.stringify([session, path, props.tripId])} session={session} path={path} /> : null;
 }
 
-function Actions({ callId, tripId, path, session, onChange }: Props & { session: number; path: string }) {
+function Actions({ callId, tripId, unassignedVersion, path, session, onChange, canNavigate }: Props & { session: number; path: string }) {
   const router = useRouter();
   const request = api.inSession(session);
   const task = useTask();
@@ -27,6 +28,10 @@ function Actions({ callId, tripId, path, session, onChange }: Props & { session:
   const [notice, tell] = useState('');
   const recovery = panel && 'options' in panel ? panel : null;
   const left = useSecondsLeft(api.clock, recovery?.decide_by);
+
+  const dismissCanceled = () => {
+    if (canNavigate?.() !== false) router.dismissTo('/');
+  };
 
   function load(kind: 'cancel' | 'recover') {
     void task.run(async () => {
@@ -42,9 +47,16 @@ function Actions({ callId, tripId, path, session, onChange }: Props & { session:
         return;
       }
       const [call, estimate] = await Promise.all([
-        request<Snapshot>('GET', path), request<Estimate>('GET', path + '/cancellation-estimate'),
+        request<Snapshot>('GET', path), request<CancelEstimate>('GET', path + '/cancellation-estimate'),
       ]);
       if (call.call_id !== callId || call.trip_id !== (tripId ?? null)) stale();
+      if (unassignedVersion !== undefined && (
+        call.state_version !== unassignedVersion || estimate.state_version !== unassignedVersion ||
+        estimate.call_id !== callId || estimate.trip_id !== null
+      )) {
+        onChange?.();
+        stale();
+      }
       if (!estimate.can_cancel) return tell('지금은 취소할 수 없어요.');
       cancellation(call, tripId ?? null, estimate, 'ETC');
       show({ call, estimate });
@@ -60,7 +72,7 @@ function Actions({ callId, tripId, path, session, onChange }: Props & { session:
           const url = path + '/cancellations';
           const result = await request<{ call_id: string; call_status: string }>('POST', url, { body, idempotencyKey: key([url, body]) });
           if (result.call_id !== callId || result.call_status !== 'CANCELED') stale();
-          return router.dismissTo('/');
+          return dismissCanceled();
         }
         if (recovery && choice) {
           const body = recoveryBody(recovery, choice, api.clock.now());
@@ -69,7 +81,7 @@ function Actions({ callId, tripId, path, session, onChange }: Props & { session:
             body, idempotencyKey: key([url, body]), canResend: () => available(recovery.decide_by, api.clock.now()),
           });
           if (result.call_id !== callId || result.decision !== choice) stale();
-          if (result.call_status === 'CANCELED') return router.dismissTo('/');
+          if (result.call_status === 'CANCELED') return dismissCanceled();
           tell(choice === 'DEPART_WITH_REMAINING' ? '출발에 동의했어요. 기사님의 출발 처리를 기다려 주세요.' : '선택을 저장했어요.');
           onChange?.();
         }
@@ -88,7 +100,8 @@ function Actions({ callId, tripId, path, session, onChange }: Props & { session:
     <Failure>{task.error}</Failure>
     {notice ? <Note title={notice} /> : null}
     {!panel && <>
-      <Button kind="soft" busy={task.busy} title="동승 일행 변경 · 재배차 확인" onPress={() => load('recover')} />
+      {unassignedVersion === undefined ?
+        <Button kind="soft" busy={task.busy} title="동승 일행 변경 · 재배차 확인" onPress={() => load('recover')} /> : null}
       <Button kind="plain" busy={task.busy} title="취소 비용 확인" onPress={() => load('cancel')} />
     </>}
     {panel && 'estimate' in panel && <>

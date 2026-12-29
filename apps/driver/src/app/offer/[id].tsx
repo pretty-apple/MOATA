@@ -1,5 +1,6 @@
 import { Button, Failure, Note, Rows, Screen, koreaTime, useSecondsLeft } from '@moata/shared';
-import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback } from 'react';
 
 import { api } from '../../features/auth/api';
 import { canReply, requestOf } from '../../features/offer/offer';
@@ -8,14 +9,20 @@ import { useOffer } from '../../features/offer/watch';
 export default function Offer() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { offer, me, current, notice, error, reply } = useOffer();
+  const { offer, me, current, notice, error, reply, entry } = useOffer();
   const asked = requestOf(current);
   const request = asked?.proposal_id === id ? asked : null;
   const isBroken = !!current?.pending_request && !asked;
   const seconds = useSecondsLeft(api.clock, request?.respond_by);
   const goHome = () => router.dismissTo('/');
 
-  if (current?.trip) return <Redirect href="/" />;
+  // 화면이 떠 있을 때만, 확정을 확인한 내 수락으로 한 번 이동한다.
+  useFocusEffect(useCallback(() => {
+    const tripId = offer.takeEntry(id);
+    if (tripId) router.replace({ pathname: '/trip/[id]', params: { id: tripId } });
+  }, [entry, id]));
+
+  if (current?.trip && !offer.isEntering(id)) return <Redirect href="/" />;
   if (!request)
     return (
       <Screen label="신규 배차 제안" title={isBroken ? '요청을 다시 확인하고 있어요' : reply || !(current || error) ? '결과를 확인하고 있어요' : '지금은 응답할 요청이 없어요'} footer={<Button title="홈으로" onPress={goHome} />}>
@@ -25,6 +32,7 @@ export default function Offer() {
     );
 
   const isOpen = canReply({ me, current, reply }, api.clock.now());
+  const shown = { ...request, driverId: me?.driver_id, shiftId: me?.shift?.shift_id };
   return (
     <Screen
       label="신규 배차 제안" title={request.is_pickup_blocked ? '승차 지점이 막혔어요' : request.pickup.name}
@@ -32,8 +40,8 @@ export default function Offer() {
       footer={
         <>
           {reply?.isUnsure ? <Note title="결과를 확인하고 있어요">답이 저장됐는지 확인하는 중이에요. 다시 누르지 않아도 돼요.</Note> : null}
-          <Button title="배차 수락" busy={reply?.decision === 'ACCEPTED'} disabled={!isOpen} onPress={() => void offer.reply('ACCEPTED')} />
-          <Button kind="soft" title="거절" busy={reply?.decision === 'REJECTED'} disabled={!isOpen} onPress={() => void offer.reply('REJECTED', 'UNAVAILABLE')} />
+          <Button title="배차 수락" busy={reply?.decision === 'ACCEPTED'} disabled={!isOpen} onPress={() => void offer.reply('ACCEPTED', undefined, shown)} />
+          <Button kind="soft" title="거절" busy={reply?.decision === 'REJECTED'} disabled={!isOpen} onPress={() => void offer.reply('REJECTED', 'UNAVAILABLE', shown)} />
         </>
       }>
       <Rows

@@ -1,12 +1,17 @@
-import { Button, Failure, Field, Note, useIdempotencyKey, useStream, useTask } from '@moata/shared';
-import { useState } from 'react';
+import { Button, Failure, Field, Note, koreaTime, useIdempotencyKey, useStream, useTask } from '@moata/shared';
+import { useState, useSyncExternalStore } from 'react';
 import { View } from 'react-native';
 
 import { api } from '../auth/api';
+import { arrivalInbox } from './arrival-received';
+
+api.subscribe(() => arrivalInbox.keepSession(api.getSession()));
 
 type Message = { message_id: string; sender_type?: string; body: string; sent_at: string };
 
-export function DriverMessages({ callId, session }: { callId: string; session: number }) {
+export function DriverMessages({ callId, session, tripId }: { callId: string; session: number; tripId: string }) {
+  const ride = { session, callId, tripId };
+  const { ask, reply } = useSyncExternalStore(arrivalInbox.subscribe, () => arrivalInbox.get(ride), () => arrivalInbox.get(ride));
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, edit] = useState('');
   const [round, next] = useState(0);
@@ -19,7 +24,9 @@ export function DriverMessages({ callId, session }: { callId: string; session: n
     setMessages(old => [...new Map([...old, ...items].map(m => [m.message_id, m])).values()]
       .sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at)));
   }
-  useStream('customer', api, ({ type, data }) => {
+  useStream('customer', api, (event) => {
+    if (arrivalInbox.receive(event, ride)) return;
+    const { type, data } = event;
     if (type === 'message.received' && data.call_id === callId && typeof data.body === 'string' && data.sent_at) add([data]);
   });
   function load() {
@@ -37,6 +44,8 @@ export function DriverMessages({ callId, session }: { callId: string; session: n
   }
   return (
     <View accessibilityLiveRegion="polite" style={{ gap: 12 }}>
+      {ask && <Note title={'함께 타는 일행이 도착 예정 시각을 물었어요 · ' + koreaTime(ask.sentAt)} />}
+      {reply && <Note title={'함께 타는 일행의 도착 예정 · ' + koreaTime(reply.expectedAt)} />}
       {messages.slice(open ? 0 : -1).map(m => (
         <Note key={m.message_id} title={(m.sender_type === 'CUSTOMER' ? '나' : '기사님') + ' · ' + new Date(m.sent_at).toLocaleTimeString('ko-KR', { timeStyle: 'short' })}>
           {m.body}

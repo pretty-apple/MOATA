@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { accessOf, actionsFor, casePath, createGate, createLatest, isStale, messageOf, nextLoading, nextSearch, readCase, readCases, type CaseEvent, type CaseItem, type CasePage, type Gate, type LoadedCase, type Receive, type Sender } from '../api/cases.ts'
 import type { Operator } from '../api/client.ts'
@@ -266,7 +266,7 @@ function CaseView({ id, operator, sender, gate, draining }: { id: string; operat
     setNotice('')
     setFailure('')
     try {
-      const saved = await gate.write(`${casePath(id)}/${action}`, body)
+      const saved = await gate.write(`${casePath(id)}/${action}`, body, undefined, action === 'links' ? 'PATCH' : 'POST')
       if (saved === undefined || !alive.current) return false
       setNotice(done)
       reload()
@@ -354,6 +354,9 @@ function Actions({ data: { detail }, operator, disabled, send }: { data: LoadedC
         <ActionForm title="메모" hint="운영자만 볼 수 있어요." fields={[NOTE]} button="메모 저장" disabled={disabled}
           onSend={(values) => send('notes', values, '메모를 저장했습니다.')} />
       )}
+      {detail.reporter_type === 'CUSTOMER' && detail.assignee_id === me && operator.permissions.includes('CASE_WRITE') && (
+        <LinkForm key={version} version={version} disabled={disabled} send={send} />
+      )}
       {can.resolve && (
         <ActionForm title="완료" fields={[{ name: 'evidence', title: '처리 근거', max: 2000, rows: 3 }, { name: 'result', title: '처리 결과', max: 2000, rows: 3 }]}
           button="완료 처리" disabled={disabled} onSend={(values) => send('resolution', { ...values, version }, '문의를 완료했습니다.')} />
@@ -367,6 +370,52 @@ function Actions({ data: { detail }, operator, disabled, send }: { data: LoadedC
           onSend={(values) => send('reopen', { ...values, version }, '문의를 재개했습니다.')} />
       )}
     </>
+  )
+}
+
+function LinkField({ field, title, disabled }: { field: 'call_id' | 'trip_id'; title: string; disabled: boolean }) {
+  const [mode, setMode] = useState('keep')
+  const modeId = useId()
+  return (
+    <>
+      <label htmlFor={modeId}>{title} 연결</label>
+      <select id={modeId} name={`${field}_mode`} value={mode} disabled={disabled} onChange={(event) => setMode(event.target.value)}>
+        <option value="keep">유지</option>
+        <option value="set">연결 또는 변경</option>
+        <option value="clear">연결 해제</option>
+      </select>
+      {mode === 'set' && <label>{title} ID<input name={field} maxLength={50} required disabled={disabled} /></label>}
+    </>
+  )
+}
+
+function LinkForm({ version, disabled, send }: { version: number; disabled: boolean; send: Send }) {
+  const [empty, setEmpty] = useState(false)
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const changes: Record<string, string | null> = {}
+    for (const name of ['call_id', 'trip_id']) {
+      const mode = fields.get(`${name}_mode`)
+      if (mode === 'clear') changes[name] = null
+      if (mode === 'set') changes[name] = String(fields.get(name) ?? '').trim()
+    }
+    const reason = String(fields.get('reason') ?? '').trim()
+    const missing = !reason || Object.keys(changes).length === 0 || Object.values(changes).includes('')
+    setEmpty(missing)
+    if (missing) return
+    await send('links', { ...changes, reason, version }, '관련 기록을 저장했습니다.')
+  }
+
+  return (
+    <form className="card narrow" onSubmit={submit}>
+      <h2>관련 기록 연결</h2>
+      <LinkField field="call_id" title="호출" disabled={disabled} />
+      <LinkField field="trip_id" title="운행" disabled={disabled} />
+      <label>연결 변경 사유<input name="reason" maxLength={500} required disabled={disabled} /></label>
+      {empty && <p role="alert" className="error">변경할 기록과 사유를 입력해 주세요.</p>}
+      <button disabled={disabled}>관련 기록 저장</button>
+    </form>
   )
 }
 

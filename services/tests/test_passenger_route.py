@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import socket
 import threading
 import time
@@ -261,6 +262,34 @@ def test_changed_stops_drop_the_old_route(api, nav):
     assert_no_route(data)
 
 
+def move_stop(api, x, n):
+    api.sql("update trip_stops set location = st_setsrid(st_makepoint(127.5, 37.5), 4326)::geography where stop_id = %s", x.stops[n])
+
+
+@pytest.mark.parametrize("moved", [2, 3])
+def test_moved_stop_drops_the_old_route(api, nav, moved):
+    x = on_the_way(api, [2], [3])
+    me = x.people[1]
+    nav.during = lambda: move_stop(api, x, moved)
+    data = look(api, x, me)
+    assert (data["stops"][1]["lat"] == 37.5) == (moved == 3) and data["vehicle_location"]
+    assert_no_route(data)
+    nav.during = None
+    assert look(api, x, me)["polyline"] and len(nav.asked) == 2
+    assert (nav.asked[1].waypoints[0] if moved == 2 else nav.asked[1].destination).lat == 37.5
+
+
+@pytest.mark.parametrize("change", [
+    "delete from dispatch_presence where shift_id = %s",
+    "update dispatch_presence set recorded_at = now() - interval '61 seconds' where shift_id = %s"])
+def test_position_lost_meanwhile_drops_the_route(api, nav, change):
+    x = on_the_way(api, [2])
+    nav.during = lambda: api.sql(change, x.driver.shift)
+    data = look(api, x, x.people[0])
+    assert (data["vehicle_location"] is None) == change.startswith("delete")
+    assert_no_route(data)
+
+
 def test_owner_is_read_again(api, nav):
     x = on_the_way(api, [2, 3], [2])
     ours, me, _ = x.people
@@ -368,6 +397,49 @@ def test_together_only_one_calculates(api, nav, redis_, status):
     assert not [k for k in saved_keys(redis_, x) if k.endswith(":lock")]
 
 
+def with_a_route_from_before(api, x, late):
+    look(api, x, x.people[0])
+    set_boarded(api, x, ago(10), late)
+    locate(api, x)
+
+
+@pytest.mark.parametrize("status", ["OK", "NO_ROUTE"])
+def test_unusable_saved_route_is_replaced_once(api, nav, status):
+    x = on_the_way(api, [2, 2, 2], at=ago(20))
+    late = x.people[1:]
+    with_a_route_from_before(api, x, late)
+    nav.status, nav.seconds = status, 1
+    assert [bool(data["polyline"]) for data in look_together(api, x, late)] == [status == "OK"] * 2
+    assert len(nav.asked) == 2
+
+
+@pytest.mark.parametrize("status", ["OK", "NO_ROUTE"])
+def test_broken_value_is_replaced_once(api, nav, redis_, status):
+    x = on_the_way(api, [2, 2, 2])
+    redis_.set(f"trip-route:{x.id}:{x.stops[2]}", "{", ex=15)
+    nav.status, nav.seconds = status, 1
+    assert [bool(data["polyline"]) for data in look_together(api, x, x.people)] == [status == "OK"] * 3
+    assert len(nav.asked) == 1
+
+
+def test_waiting_for_an_unusable_route_calculates_once(api, nav, redis_):
+    x = on_the_way(api, [2, 2, 2], at=ago(20))
+    late = x.people[1:]
+    with_a_route_from_before(api, x, late)
+    [key] = saved_keys(redis_, x)
+    text = redis_.get(key)
+    redis_.delete(key)
+    redis_.set(f"{key}:lock", "someone", ex=30)
+    nav.seconds = 0.5
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(look_together, api, x, late)
+        time.sleep(0.5)
+        redis_.set(key, text, ex=15)
+        redis_.delete(f"{key}:lock")
+        assert all(data["polyline"] for data in waiting.result())
+    assert len(nav.asked) == 2
+
+
 def test_waiting_ends_after_3_seconds(api, nav, redis_):
     x = on_the_way(api, [2])
     key = f"trip-route:{x.id}:{x.stops[2]}"
@@ -387,9 +459,11 @@ def test_a_lock_expires_and_only_its_owner_removes_it(api, nav, redis_):
     def replaced():
         seen.append(redis_.pttl(lock))
         redis_.set(lock, "next", ex=30)
+        redis_.set(lock.removesuffix(":lock"), "newer", ex=30)
     nav.during = replaced
     assert look(api, x, x.people[0])["polyline"]
-    assert 0 < seen[0] <= 5000 and redis_.get(lock) == "next"
+    assert 0 < seen[0] <= 5000
+    assert (redis_.get(lock), redis_.get(lock.removesuffix(":lock"))) == ("next", "newer")
 
 
 def test_no_connection_is_held(api, nav, redis_):
@@ -413,7 +487,7 @@ def test_no_connection_is_held(api, nav, redis_):
     assert seen == [True] * 6
 
 
-@pytest.mark.parametrize("broken", ["{", "[]", "null", '{"legs": []}', "far", "past", "nan", "legs", "huge"])
+@pytest.mark.parametrize("broken", ["{", "[]", "null", '{"legs": []}', "far", "past", "nan", "legs", "huge", "empty", "origin ahead", "computed ahead", "computed before origin"])
 def test_broken_saved_value_is_calculated_again(api, nav, redis_, broken):
     x = on_the_way(api, [2])
     look(api, x, x.people[0])
@@ -421,6 +495,14 @@ def test_broken_saved_value_is_calculated_again(api, nav, redis_, broken):
     saved = json.loads(redis_.get(key))
     if broken == "far":
         broken = json.dumps({**saved, "computed_at": "9999-12-31T23:59:59Z"})
+    elif broken == "empty":
+        broken = json.dumps({**saved, "polyline": []})
+    elif broken == "origin ahead":
+        broken = json.dumps({**saved, "origin_at": ago(-30).isoformat()})
+    elif broken == "computed ahead":
+        broken = json.dumps({**saved, "computed_at": ago(-30).isoformat()})
+    elif broken == "computed before origin":
+        broken = json.dumps({**saved, "computed_at": ago(30).isoformat()})
     elif broken == "past":
         broken = json.dumps({**saved, "computed_at": "0001-01-01T00:00:00+09:00"})
     elif broken == "huge":
@@ -491,3 +573,60 @@ def test_redis_stops_halfway(api, nav, monkeypatch, redis_, broken_command):
     monkeypatch.setattr(passenger_route.r, "execute_command", failing)
     assert look(api, x, x.people[0])["polyline"]
     assert len(nav.asked) == 1 and after == [broken_command]
+
+
+@pytest.mark.parametrize("stopped_at", ["SET", "second GET", "calculation"])
+def test_a_canceled_request_releases_the_lock(api, nav, monkeypatch, redis_, stopped_at):
+    from trips import passenger_route
+    x = on_the_way(api, [2])
+    lock = f"trip-route:{x.id}:{x.stops[2]}:lock"
+    held = []
+
+    async def go():
+        client = redis.asyncio.from_url(os.environ["REDIS_URL"], decode_responses=True)
+        execute, seen, reached = client.execute_command, [], asyncio.Event()
+
+        async def stop():
+            held.append(redis_.exists(lock))
+            reached.set()
+            await asyncio.sleep(10)
+
+        async def stopping(*args, **kw):
+            answer = await execute(*args, **kw)
+            seen.append(args[0])
+            if (stopped_at, seen) in (("SET", ["GET", "SET"]), ("second GET", ["GET", "SET", "GET"])):
+                await stop()
+            return answer
+
+        async def calculate(body):
+            await stop()
+        monkeypatch.setattr(client, "execute_command", stopping)
+        monkeypatch.setattr(passenger_route, "r", client)
+        monkeypatch.setattr("navigation.service.calculate_route", calculate)
+        stop_id = x.stops[2]
+        view = {"trip_id": x.id, "shift_id": x.driver.shift, "seq": 1, "recorded_at": ago(1), "boarded_at": ago(60), "lat": 37.51, "lng": 127.06,
+                "stops": [{"stop_id": stop_id, "lat": 37.02, "lng": 127.02}]}
+        task = asyncio.create_task(passenger_route._find_route(view))
+        await reached.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await client.aclose()
+    asyncio.run(go())
+    assert held == [1] and not redis_.exists(lock)
+
+
+def test_bytes_that_are_not_text_are_calculated(api, nav, redis_):
+    x = on_the_way(api, [2])
+    redis_.set(f"trip-route:{x.id}:{x.stops[2]}", b"\xff\xfe", ex=15)
+    assert look(api, x, x.people[0])["polyline"] and len(nav.asked) == 1
+
+
+def test_a_defect_is_not_hidden_as_a_redis_failure(api, nav, monkeypatch):
+    from trips import passenger_route
+    x = on_the_way(api, [2])
+
+    async def defect(*args, **kw):
+        raise TypeError
+    monkeypatch.setattr(passenger_route.r, "execute_command", defect)
+    look(api, x, x.people[0], 500, "INTERNAL_SERVER_ERROR")

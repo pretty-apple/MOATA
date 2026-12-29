@@ -7,6 +7,7 @@ from typing import Annotated
 from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, Field, NonNegativeInt, ValidationError
+from redis.exceptions import RedisError
 
 from core.db import db
 from core.http import ApiError, utc_z
@@ -19,16 +20,21 @@ from navigation.schemas import Coordinate, RouteIn, RoutePoint
 log = logging.getLogger("uvicorn.error")
 
 FRESH = timedelta(seconds=60)
+CLOCK_SKEW = timedelta(seconds=5)
 SAVE_SECONDS = 15
 LOCK_SECONDS = 5
 WAIT_SECONDS = 3
 POLL_SECONDS = 0.1
 REDIS_SECONDS = 0.5
 
-_UNLOCK = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0"
+_FINISH = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+if ARGV[2] ~= '' then redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3]) end
+return redis.call('DEL', KEYS[1])
+"""
 
 
-class SavedLeg(BaseModel):
+class SavedLeg(Coordinate):
     stop_id: str
     meters: NonNegativeInt
     seconds: Annotated[int, Field(ge=0, le=86400)]
@@ -38,7 +44,7 @@ class SavedRoute(BaseModel):
     computed_at: AwareDatetime
     origin_at: AwareDatetime
     legs: list[SavedLeg]
-    polyline: list[Coordinate]
+    polyline: Annotated[list[Coordinate], Field(min_length=1)]
 
 
 class _Cache:
@@ -50,7 +56,7 @@ class _Cache:
             return None
         try:
             return await asyncio.wait_for(getattr(r, command)(*args, **options), REDIS_SECONDS)
-        except Exception as e:
+        except (RedisError, OSError, UnicodeDecodeError) as e:
             self.is_alive = False
             log.warning("운행 경로 캐시를 쓰지 못함: %s", type(e).__name__)
             return None
@@ -105,9 +111,9 @@ def _is_fresh(view: dict) -> bool:
 
 def _is_usable(route: SavedRoute | None, view: dict) -> bool:
     now = _now()
-    return (route is not None and view["boarded_at"] is not None and view["boarded_at"] <= route.origin_at
-            and now - route.origin_at <= FRESH and abs(now - route.computed_at) <= FRESH
-            and [leg.stop_id for leg in route.legs] == [stop["stop_id"] for stop in view["stops"]])
+    return (route is not None and _is_fresh(view) and view["boarded_at"] <= route.origin_at
+            and now - route.origin_at <= FRESH and route.origin_at - CLOCK_SKEW <= route.computed_at <= now + CLOCK_SKEW
+            and [(leg.stop_id, leg.lat, leg.lng) for leg in route.legs] == [(stop["stop_id"], stop["lat"], stop["lng"]) for stop in view["stops"]])
 
 
 def _parse(text: str | None) -> SavedRoute | None:
@@ -126,10 +132,11 @@ async def _calculate(cache: _Cache, view: dict) -> SavedRoute | None:
     found = await service.calculate_route(RouteIn(
         depart_at=now, origin=RoutePoint(point_id="vehicle", lat=view["lat"], lng=view["lng"], heading_degrees=known and known["heading_degrees"]),
         waypoints=points[:-1], destination=points[-1]))
-    if found.status != "OK":
+    if found.status != "OK" or not found.polyline:
         return None
     return SavedRoute(computed_at=now, origin_at=view["recorded_at"], polyline=found.polyline,
-                      legs=[SavedLeg(stop_id=leg.to, meters=leg.distance_meters, seconds=leg.duration_seconds) for leg in found.legs])
+                      legs=[SavedLeg(stop_id=leg.to, lat=point.lat, lng=point.lng, meters=leg.distance_meters, seconds=leg.duration_seconds)
+                            for leg, point in zip(found.legs, points)])
 
 
 async def _find_route(view: dict) -> SavedRoute | None:
@@ -138,14 +145,31 @@ async def _find_route(view: dict) -> SavedRoute | None:
     cache = _Cache()
     key = f"trip-route:{view['trip_id']}:{','.join(stop['stop_id'] for stop in view['stops'])}"
     lock, token = f"{key}:lock", uuid4().hex
-    route = _parse(await cache.ask("get", key))
-    if _is_usable(route, view):
-        return route
-    if await cache.ask("set", lock, token, nx=True, ex=LOCK_SECONDS):
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
         route = _parse(await cache.ask("get", key))
-    elif cache.is_alive:
-        deadline = time.monotonic() + WAIT_SECONDS
-        while time.monotonic() < deadline:
+        if _is_usable(route, view):
+            return route
+        holds, text = True, ""
+        try:
+            is_locked = await cache.ask("set", lock, token, nx=True, ex=LOCK_SECONDS)
+            holds = bool(is_locked) or not cache.is_alive
+            if holds:
+                saved = await cache.ask("get", key)
+                route = _parse(saved)
+                if _is_usable(route, view):
+                    return route
+                if saved:
+                    await cache.ask("delete", key)
+                route = await _calculate(cache, view)
+                text = route.model_dump_json() if route else ""
+                return route
+        finally:
+            if holds:
+                await cache.ask("eval", _FINISH, 2, lock, key, token, text, SAVE_SECONDS)
+        while True:
+            if time.monotonic() >= deadline:
+                return None
             await asyncio.sleep(POLL_SECONDS)
             found = await cache.ask("mget", key, lock)
             if not found:
@@ -154,19 +178,9 @@ async def _find_route(view: dict) -> SavedRoute | None:
             if _is_usable(route, view):
                 return route
             if not found[1]:
-                if route or not found[0]:
+                if not found[0]:
                     return None
                 break
-        else:
-            return None
-    try:
-        if not _is_usable(route, view):
-            route = await _calculate(cache, view)
-            if route:
-                await cache.ask("set", key, route.model_dump_json(), ex=SAVE_SECONDS)
-        return route
-    finally:
-        await cache.ask("eval", _UNLOCK, 1, lock, token)
 
 
 def _present(view: dict, route: SavedRoute | None) -> dict:

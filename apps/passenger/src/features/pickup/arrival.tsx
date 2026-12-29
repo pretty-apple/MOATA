@@ -1,8 +1,12 @@
 import { Button, Failure, Note, Rows, koreaTime, useTask } from '@moata/shared';
-import { useState } from 'react';
+import { randomUUID } from 'expo-crypto';
+import { useEffect, useRef, useState } from 'react';
 
 import { api } from '../auth/api';
-import { arrivalBody, verifyArrival, type Arrival } from './actions';
+import { verifyArrival, type Arrival } from './actions';
+import { createArrivalSender, needsRecheck } from './arrival-send';
+
+const sender = createArrivalSender(randomUUID);
 
 type Props = { session: number; callId: string; proposalId: string | null; recheck: () => void };
 export function ArrivalPanel({ session, callId, proposalId, recheck }: Props) {
@@ -11,6 +15,13 @@ export function ArrivalPanel({ session, callId, proposalId, recheck }: Props) {
   const task = useTask();
   const [report, show] = useState<Arrival>();
   const [notice, tell] = useState('');
+  const shown = useRef('');
+  // 배정 상세가 없는 서버에서는 위에서 제안을 주지 않는다. 확인한 현황의 제안으로 배정을 구별한다.
+  const assignment = JSON.stringify([session, callId, proposalId, report?.proposal_id]);
+  useEffect(() => {
+    shown.current = assignment;
+    return () => void (shown.current = '');
+  }, [assignment]);
   function check(send: boolean) {
     void task.run(async () => {
       tell('');
@@ -31,9 +42,16 @@ export function ArrivalPanel({ session, callId, proposalId, recheck }: Props) {
   function update(minutes: number | null) {
     void task.run(async () => {
       tell('');
-      const body = arrivalBody(minutes, api.clock.now());
-      await request('POST', path + '/arrival-updates', { body });
-      tell(minutes === null ? '일행에게 도착 예정 시각을 물었어요.' : '도착 예정 시각을 보냈어요. 승차 마감은 그대로예요.');
+      if (!report) return;
+      const isSent = await sender.send({ request, session, callId, proposalId: report.proposal_id, minutes, now: api.clock.now, isCurrent: () => shown.current === assignment })
+        .catch((e) => {
+          if (needsRecheck(e)) {
+            show(undefined);
+            recheck();
+          }
+          throw e;
+        });
+      if (isSent) tell(minutes === null ? '일행에게 도착 예정 시각을 물었어요.' : '도착 예정 시각을 보냈어요. 승차 마감은 그대로예요.');
     });
   }
   return <>

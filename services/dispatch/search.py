@@ -13,6 +13,20 @@ from dispatch.basis import JobBasis
 GROUPS = {"FEMALE": "G1", "MALE": "G2"}  # A에는 성별 대신 같은 편끼리 묶는 이름만 보낸다
 
 
+# 상한 유지 재탐색은 상대가 취소한 지 5분까지만 찾는다. 시각을 따로 저장하지 않고 끝난 운행에서 계산한다
+REMATCH_OVER = """
+    select 1 from (select t.trip_id, t.cancel_reason from trip_parties y join trips t using (trip_id) where y.call_id = c.call_id
+                    order by t.assigned_at desc, t.trip_no desc limit 1) last
+     where last.cancel_reason = 'PARTY_REMATCH'
+       and (select max(o.left_at) from trip_parties o join calls x using (call_id)
+             where o.trip_id = last.trip_id and o.call_id <> c.call_id and x.status = 'CANCELED') <= clock_timestamp() - interval '5 minutes'"""
+
+
+async def is_rematch_over(conn: AsyncConnection, call_ids: list[str]) -> bool:
+    """이 중에 상한 유지 재탐색 기한이 지난 호출이 있는가. 확보를 기다리는 사이 지날 수 있어 저장한 뒤에 다시 본다."""
+    return bool(await repo.row(conn, f"select 1 from calls c where c.call_id = any(%s) and exists ({REMATCH_OVER}) limit 1", call_ids))
+
+
 async def waiting_groups(conn: AsyncConnection, job_id: str | None = None) -> dict:
     """open은 자유롭게 조합할 호출, kept는 기사가 취소해 조를 그대로 유지할 호출들이다. 답이 오는 중이거나 한도가 비어 있는 호출은 뺀다.
 
@@ -30,6 +44,7 @@ async def waiting_groups(conn: AsyncConnection, job_id: str | None = None) -> di
             " left join lateral (select trip_id, cancel_reason from trip_parties join trips using (trip_id) where call_id = c.call_id"
             "   order by assigned_at desc, trip_no desc limit 1) t on t.cancel_reason = 'DRIVER_CANCELED'"
             " where c.status in ('REQUESTED', 'PROVISIONAL') and c.mode = 'EXTERNAL_POOL' and (c.wait_limit_at is null or c.wait_limit_at > clock_timestamp())"
+            f" and not exists ({REMATCH_OVER})"
             " order by c.requested_at, c.call_id", job_id)
         trips: dict[str, list[str]] = {}
         for call in found:

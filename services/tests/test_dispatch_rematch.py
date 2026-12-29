@@ -1,9 +1,25 @@
 import asyncio
+import os
+import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
+import psycopg
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from test_dispatch_cancel import everything, leave, returned, to_confirmed
+from test_dispatch_proposal import counts, prepare, propose
+from test_dispatch_requests import book_benefits
+from test_dispatch_store import dsn, race, run, w  # noqa: F401
 
-from dispatch import rematch
+from accounts import sessions
+from core import auth, http
+from core.http import ApiError
+from dispatch import cancel, driver_trip, recovery_api, rematch, search
+from dispatch.matching_port import DispatchPort
+from matching import proposals
 from dispatch.rematch import RematchRefused, apply_rematch, precheck, read_state, recheck
 
 
@@ -221,16 +237,25 @@ BASIS = {"call_version": 5, "trip_version": 7, "headcount": 2, "cap_krw": 15000,
          "until": t("14:09:00"), "wait_limits": {"call_a": t("14:15:00")}}
 
 
+class Reached(Exception):
+    """모든 검사를 통과해 저장 단계에 닿았다."""
+
+
+async def stop_before_writing(*args):
+    raise RematchRefused("REACHED_PERSISTENCE")
+
+
 def applied(monkeypatch, version=3, basis=BASIS, **over):
     store = Store(monkeypatch, **over)
+    monkeypatch.setattr(rematch, "_release", stop_before_writing)
     with pytest.raises(RematchRefused) as caught:
         asyncio.run(apply_rematch(store, "call_a", "trip_1", "member_1", version, basis))
     return caught.value.reason, store
 
 
-def test_apply_stops_before_writing_even_when_every_check_passes(monkeypatch):
+def test_apply_reaches_persistence_only_after_every_check_under_the_locks(monkeypatch):
     reason, store = applied(monkeypatch)
-    assert reason == "PERSISTENCE_UNAVAILABLE"
+    assert reason == "REACHED_PERSISTENCE"
     assert store.locks == ["dispatch", "trip", "driver"]
 
 
@@ -284,7 +309,7 @@ def test_apply_accepts_the_basis_made_from_the_shared_read(monkeypatch):
     choice = {"decision": "REMATCH_WITH_CAP", "call_version": 5, "trip_version": 7, "confirmed_headcount": 2, "confirmed_cap_krw": 15000}
     found = precheck(state, choice, NOW)
     assert found == (None, BASIS)
-    assert applied(monkeypatch, basis=found.basis)[0] == "PERSISTENCE_UNAVAILABLE"
+    assert applied(monkeypatch, basis=found.basis)[0] == "REACHED_PERSISTENCE"
 
 
 def test_apply_and_the_shared_read_refuse_when_another_party_is_still_on_the_trip(monkeypatch):
@@ -318,3 +343,261 @@ def test_apply_keeps_the_condition_version_and_the_screen_version_apart(monkeypa
                                           ({"trip_version": 8}, "BASIS_CHANGED")], ids=["조건만", "화면 상태만", "운행만"])
 def test_apply_refuses_when_any_one_version_moves(monkeypatch, over, reason):
     assert applied(monkeypatch, **over)[0] == reason
+
+
+# --- 저장. 실제 스키마에서 확인한다
+
+database = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
+
+
+@pytest.fixture
+def linked(w, monkeypatch):  # noqa: F811
+    """test_dispatch_proposal의 같은 이름 fixture는 autouse라 가져오면 DB 없는 시험까지 DB를 요구한다. DB 시험만 요청해서 쓴다."""
+    @asynccontextmanager
+    async def connection():
+        async with await psycopg.AsyncConnection.connect(w.dsn) as conn:
+            yield conn
+    monkeypatch.setattr(proposals, "db", SimpleNamespace(connection=connection))
+    proposals.connect_dispatch(DispatchPort())
+    yield
+    proposals.connect_dispatch(None)
+
+
+@pytest.fixture
+def left_alone(w, linked, monkeypatch):  # noqa: F811
+    """C-1043 일행이 확정 뒤 취소해 C-1042 일행만 남은 운행."""
+    monkeypatch.setattr(cancel, "db", proposals.db)
+    book_benefits(w, "P1", "P2")
+    w.trip = to_confirmed(w)
+    leave(w, "P3", call="C-1043", trip_id=w.trip)
+    return w
+
+
+def rematch_now(w, who="P2"):
+    async def go(c):
+        state = await read_state(c, "C-1042", w.trip, w.member(who))
+        choice = {"decision": "REMATCH_WITH_CAP", "call_version": state["call_version"], "trip_version": state["trip_version"],
+                  "confirmed_headcount": state["headcount"], "confirmed_cap_krw": state["cap_krw"]}
+        now = await rematch.repo.clock(c)
+        found = precheck(state, choice, now)
+        assert found.reason is None, found.reason
+        await c.commit()
+        async with c.transaction():
+            return await apply_rematch(c, "C-1042", w.trip, w.member(who), state["state_version"], found.basis)
+    return run(w, go)
+
+
+@database
+def test_the_choice_ends_the_trip_and_puts_the_call_back_without_touching_its_terms(left_alone):
+    w = left_alone
+    kept = "select agreed_cap, wait_limit_at, requested_at from calls where call_id = 'C-1042'"
+    before, generation = w.sql(kept), w.one("select dispatch_generation from calls where call_id = 'C-1042'")
+    done = rematch_now(w)
+    canceled_at = w.one("select max(left_at) from trip_parties where call_id = 'C-1043'")
+    assert (done["decision"], done["call_status"], done["trip_id"]) == ("REMATCH", "REQUESTED", w.trip)
+    assert done["until"] == min(canceled_at + timedelta(minutes=5), before[0][1])
+    assert done["dispatch_generation"] == generation + 1 == w.one("select dispatch_generation from calls where call_id = 'C-1042'")
+    assert done["state_version"] == w.one("select state_version from calls where call_id = 'C-1042'")
+    assert w.sql(kept) == before and returned(w) == {"P1": 0, "P2": 0}
+    assert w.sql("select status, cancel_reason from trips") == [("CANCELED", "PARTY_REMATCH")]
+    assert w.count("trip_parties", "left_at is null") == w.count("reservations", "status <> 'RELEASED'") == 0
+    assert w.sql("select duty_status from shifts where shift_id = (select shift_id from trips)") == [("ONLINE",)]
+    told = [e[4] for e in w.events("dispatch.canceled")]
+    assert told and {(x["reason"], x["is_auto_rematching"]) for x in told} == {("PARTY_REMATCH", False)}
+
+
+@database
+def test_the_choice_is_saved_only_once(left_alone):
+    w = left_alone
+    rematch_now(w)
+    with pytest.raises(RematchRefused) as caught:
+        rematch_now(w)
+    assert caught.value.reason == "TRIP_NOT_ELIGIBLE" and w.count("trip_events", "event_type = 'CANCELED'") == 1
+
+
+@database
+@pytest.mark.parametrize("minutes, found", [(4, ["C-1042"]), (5, [])], ids=["5분 전", "5분 뒤"])
+def test_the_search_stops_five_minutes_after_the_other_party_left(left_alone, minutes, found):
+    w = left_alone
+    rematch_now(w)
+    w.sql("update calls set wait_limit_at = clock_timestamp() + interval '1 hour' where call_id = 'C-1042'")
+    w.sql("update trip_parties set left_at = clock_timestamp() - make_interval(mins => %s) where call_id = 'C-1043'", minutes)
+    assert run(w, search.waiting_calls) == found
+    assert w.statuses()["C-1042"] == "REQUESTED"  # 자동으로 취소하거나 출발시키지 않는다
+
+
+@database
+def test_the_call_that_went_back_still_ends_at_its_first_deadline(left_alone):
+    w = left_alone
+    rematch_now(w)
+    w.sql("update calls set wait_limit_at = clock_timestamp() - interval '1 second' where call_id = 'C-1042'")
+
+    async def close(c):
+        return await cancel.close_expired_waiting(c)
+    assert run(w, close) == 1 and w.statuses()["C-1042"] == "UNMATCHED"
+    assert returned(w) != {"P1": 0, "P2": 0}
+
+
+@pytest.mark.parametrize("now, is_saved", [("14:08:59", True), ("14:09:00", False), ("14:09:01", False)], ids=["직전", "정각", "직후"])
+def test_nothing_is_written_once_the_window_has_closed_at_the_time_of_writing(monkeypatch, now, is_saved):
+    """재검사와 쓰기 사이에 기한이 지난 경우다."""
+    class Wrote(Exception):
+        pass
+
+    async def clock(conn):
+        return t(now)
+
+    async def load_calls(conn, ids):
+        return {"call_a": {}}
+
+    async def end_call(*args):
+        raise Wrote
+    for name, fake in (("clock", clock), ("load_calls", load_calls), ("end_call", end_call)):
+        monkeypatch.setattr(rematch.repo, name, fake)
+    with pytest.raises(Wrote if is_saved else RematchRefused) as caught:
+        asyncio.run(rematch._release(None, {"trip_id": "trip_1", "shift_id": "shift_1"}, "call_a", "ptc_1", BASIS))
+    assert is_saved or caught.value.reason == "WINDOW_CLOSED"
+
+
+@database
+def test_each_recipient_is_told_once_and_the_driver_reads_the_same_reason(left_alone):
+    w = left_alone
+    rematch_now(w)
+    told = w.events("dispatch.canceled")
+    assert sorted((kind, key) for _, kind, key, _, _ in told) == sorted(
+        [("CALL", "C-1042"), ("SHIFT", w.one("select shift_id from trips"))])
+    assert [(x["reason"], x["is_auto_rematching"]) for *_, x in told] == [("PARTY_REMATCH", False)] * 2
+    seen = run(w, lambda c: driver_trip._read(c, "D-V1", w.trip))
+    assert (seen["status"], seen["cancel_reason"]) == ("CANCELED", "PARTY_REMATCH")
+
+
+@database
+def test_a_failure_while_saving_leaves_everything_as_it_was(left_alone, monkeypatch):
+    w = left_alone
+
+    async def fail(*args):
+        raise RuntimeError("저장 실패")
+    monkeypatch.setattr(rematch.presence, "clear_presence", fail)
+    before = everything(w)
+    with pytest.raises(RuntimeError):
+        rematch_now(w)
+    assert everything(w) == before
+
+
+@database
+@pytest.mark.parametrize("first", ["재탐색", "무료 취소"])
+def test_rematch_and_an_ordinary_cancel_leave_one_result(left_alone, first):
+    w = left_alone
+    state = run(w, lambda c: read_state(c, "C-1042", w.trip, w.member("P2")))
+    basis = run(w, lambda c: _basis(c, state))
+
+    async def choose(c):
+        async with c.transaction():
+            return await apply_rematch(c, "C-1042", w.trip, w.member("P2"), state["state_version"], basis)
+    steps = [choose, leave(w, step=True, trip_id=w.trip)]
+    order = steps if first == "재탐색" else steps[::-1]
+    done = race(w, *order)
+    assert not isinstance(done[0], Exception) and isinstance(done[1], (ApiError, RematchRefused)), done
+    assert w.statuses()["C-1042"] == ("REQUESTED" if first == "재탐색" else "CANCELED")
+    assert w.count("trip_events", "event_type = 'CANCELED'") == 1
+
+
+async def _basis(c, state):
+    choice = {"decision": "REMATCH_WITH_CAP", "call_version": state["call_version"], "trip_version": state["trip_version"],
+              "confirmed_headcount": state["headcount"], "confirmed_cap_krw": state["cap_krw"]}
+    return precheck(state, choice, await rematch.repo.clock(c)).basis
+
+
+@database
+@pytest.mark.parametrize("minutes, is_over", [(4, False), (5, True)], ids=["5분 전", "5분 뒤"])
+def test_the_deadline_is_read_from_the_ended_trip(left_alone, minutes, is_over):
+    w = left_alone
+    assert run(w, lambda c: search.is_rematch_over(c, ["C-1042"])) is False  # 선택 전에는 재탐색이 아니다
+    rematch_now(w)
+    w.sql("update trip_parties set left_at = clock_timestamp() - make_interval(mins => %s) where call_id = 'C-1043'", minutes)
+    assert run(w, lambda c: search.is_rematch_over(c, ["C-1042"])) is is_over
+
+
+@database
+def test_a_deadline_passed_while_holding_rolls_the_whole_proposal_back(w, linked, monkeypatch):  # noqa: F811
+    chosen, asked = prepare(w), []
+    before = everything(w)
+
+    async def is_over(conn, call_ids):
+        asked.append((sorted(call_ids), await rematch.repo.row(conn, "select count(*) as n from proposals")))
+        return True
+    monkeypatch.setattr(search, "is_rematch_over", is_over)
+    done = propose(w, chosen)
+    assert (done["outcome"], done["error"]) == ("REJECTED", "STALE_CANDIDATE")
+    assert asked == [(["C-1042", "C-1043"], {"n": 1})]  # 제안을 만든 뒤에 확인한다
+    assert everything(w) == before and counts(w)[0] == 0
+
+
+@database
+def test_a_saved_proposal_is_still_replayed_after_the_deadline(w, linked, monkeypatch):  # noqa: F811
+    chosen = prepare(w)
+    assert propose(w, chosen)["outcome"] == "APPLIED"
+
+    async def is_over(conn, call_ids):
+        return True
+    monkeypatch.setattr(search, "is_rematch_over", is_over)
+    assert propose(w, chosen)["outcome"] == "REPLAY"
+
+
+@pytest.fixture
+def recovery(left_alone, monkeypatch):
+    """남은 대표(P2)가 앱에서 고르는 복구 선택 API."""
+    w = left_alone
+
+    @asynccontextmanager
+    async def connection():
+        async with await psycopg.AsyncConnection.connect(w.dsn) as conn:
+            yield conn
+    for module in (auth, recovery_api):
+        monkeypatch.setattr(module, "db", SimpleNamespace(connection=connection))
+    monkeypatch.setenv("JWT_SECRET", "rematch-test-secret-0123456789abcdef")  # 시험용. CI의 단독 실행에는 값이 없다
+
+    async def open_session():
+        async with connection() as conn:
+            return await sessions.open_session(conn, "customer", w.member("P2"))
+    token = asyncio.run(open_session())["access_token"]
+    app = FastAPI()
+    http.install(app)
+    app.include_router(recovery_api.router)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        def decide(body):
+            return client.post("/api/v1/customer/calls/C-1042/recovery-decisions", json=body,
+                               headers={"Authorization": f"Bearer {token}", "Idempotency-Key": str(uuid.uuid4())})
+        yield w, decide
+
+
+@database
+@pytest.mark.parametrize("decision", ["FREE_CANCEL", "DEPART_WITH_REMAINING"])
+@pytest.mark.parametrize("first", ["재탐색", "앱 선택"])
+def test_rematch_and_the_apps_choice_leave_one_result(recovery, first, decision):
+    w, decide = recovery
+    state = run(w, lambda c: read_state(c, "C-1042", w.trip, w.member("P2")))
+    basis = run(w, lambda c: _basis(c, state))
+    body = {"state_version": state["state_version"], "decision": decision}
+    if decision == "DEPART_WITH_REMAINING":
+        body |= {"confirmed_headcount": state["headcount"], "confirmed_cap_krw": state["cap_krw"]}
+
+    async def choose(c):
+        async with c.transaction():
+            return await apply_rematch(c, "C-1042", w.trip, w.member("P2"), state["state_version"], basis)
+
+    async def tap(_):
+        return await asyncio.to_thread(decide, body)
+    steps = [choose, tap]
+    done = race(w, *(steps if first == "재탐색" else steps[::-1]))
+    rematched, answered = done if first == "재탐색" else done[::-1]
+    departs = w.count("trip_events", "event_type = 'DEPART_WITH_REMAINING'")
+    if first == "재탐색":
+        assert rematched["decision"] == "REMATCH" and answered.status_code == 409, (done, answered.text)
+        assert w.statuses()["C-1042"] == "REQUESTED" and departs == 0
+        return
+    assert answered.status_code == 200 and isinstance(rematched, RematchRefused), (done, answered.text)
+    is_cancel = decision == "FREE_CANCEL"
+    assert w.statuses()["C-1042"] == ("CANCELED" if is_cancel else "CONFIRMED") and departs == (0 if is_cancel else 1)
+    assert rematched.reason == ("TRIP_NOT_ELIGIBLE" if is_cancel else "ALREADY_DECIDED")
+    assert w.count("trips", "cancel_reason = 'PARTY_REMATCH'") == 0

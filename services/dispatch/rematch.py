@@ -1,8 +1,8 @@
 """상대 일행이 취소한 뒤 남은 대표가 상한 유지 재탐색을 고를 때의 필수조건과, 새 일행을 편입하기 직전의 재확인.
 
 탐색은 취소 확정 +5분, 각 호출의 최초 대기 마감, 실제 도착 가운데 가장 이른 때에 끝난다. 통과는 허가가 아니다.
-apply_rematch는 잠그고 다시 읽어 검사하는 데까지다. 운행 종료·호출 복귀는 종료 사유와 탐색 종료 시각을 남길 곳이 정해지지 않아
-쓰지 않으며, 모든 검사를 통과해도 거절한다. 재탐색 등록(#289)과도 잇지 않았다.
+apply_rematch는 잠그고 다시 읽어 검사한 뒤 기존 운행을 PARTY_REMATCH로 끝내고 호출을 REQUESTED로 되돌린다.
++5분 시각은 저장하지 않고 상대의 left_at에서 계산한다(search.py). 재탐색 작업 등록은 돌려주는 값으로 부르는 쪽(03)이 한다.
 
 state = {"is_representative", "is_trip_active", "has_boarded", "arrived_at", "departed_at", "canceled_at", "call_version", "trip_version",
          "headcount", "confirmed_headcount": 취소 전 동의한 인원, "cap_krw": 동의 상한, "wait_limits": {호출: 최초 대기 마감}}
@@ -10,15 +10,17 @@ choice = 대표가 보낸 {"decision", "call_version", "trip_version", "confirme
 """
 from collections.abc import Mapping
 from datetime import datetime
-from typing import NamedTuple, NoReturn
+from typing import NamedTuple
 
 from psycopg import AsyncConnection
 
+from dispatch import presence
 from dispatch import repository as repo
-from dispatch.cancel import lock_trip
+from dispatch.cancel import _end_trip, lock_trip
 from dispatch.party_recovery import REMATCH_WINDOW
 
 REMATCH = "REMATCH_WITH_CAP"
+ENDED_BY_REMATCH = "PARTY_REMATCH"
 FLAGS = ("is_representative", "is_trip_active", "has_boarded")
 VERSIONS = ("call_version", "trip_version")
 HEADCOUNTS = ("headcount", "confirmed_headcount")  # 버전·상한과 달리 0명은 없다
@@ -74,14 +76,15 @@ async def _checked(conn: AsyncConnection, call_id: str, trip_id: str, trip: Mapp
         if await repo.row(conn, "select 1 from trip_events where trip_id = %s and event_type = 'DEPART_WITH_REMAINING' and reason = %s",
                           trip_id, call_id):
             raise RematchRefused("ALREADY_DECIDED")
-    return await _stored(conn, call_id, trip, found, list(parties)) | {"is_representative": is_representative}
+    stored = await _stored(conn, call_id, trip, found, list(parties))
+    return stored | {"is_representative": is_representative, "participant_id": found["participant_id"]}
 
 
 async def apply_rematch(conn: AsyncConnection, call_id: str, trip_id: str, member_id: str, expected_state_version: int,
-                        basis: Mapping) -> NoReturn:
-    """#295가 연 트랜잭션(once) 안에서 부른다. 커밋하지 않고, 지금은 아무것도 쓰지 않는다.
+                        basis: Mapping) -> dict:
+    """#295가 연 트랜잭션(once) 안에서 부른다. 커밋하지 않는다. 거절이면 아무것도 쓰지 않는다.
 
-    잠금 순서는 배차 → 운행 → 일행 → 호출(ID 순) → 기사다. 저장을 붙일 때는 마지막 검사 뒤, 마지막 거절 자리에 넣는다.
+    잠금 순서는 배차 → 운행 → 일행 → 호출(ID 순) → 기사다. 모든 검사를 통과한 뒤에만 쓴다.
     """
     await _member(conn, call_id, member_id)  # 일행이 아니면 배차 잠금을 잡지 않는다
     await repo.lock(conn)
@@ -93,7 +96,25 @@ async def apply_rematch(conn: AsyncConnection, call_id: str, trip_id: str, membe
         raise RematchRefused("STATE_VERSION_CONFLICT")
     if reason := recheck(basis, state, await repo.clock(conn)):
         raise RematchRefused(reason)
-    raise RematchRefused("PERSISTENCE_UNAVAILABLE")
+    return await _release(conn, trip, call_id, state["participant_id"], basis)
+
+
+async def _release(conn: AsyncConnection, trip: Mapping, call_id: str, participant_id: str, basis: Mapping) -> dict:
+    """남은 일행을 운행에서 풀고 대기로 되돌린다. 접수 시각·최초 마감·동의 상한·쿠폰은 그대로다."""
+    now = await repo.clock(conn)
+    if now >= basis["until"]:  # 재검사 뒤 쓰기 전에 기한이 지났다. 기존 운행을 풀지 않는다
+        raise RematchRefused("WINDOW_CLOSED")
+    call = (await repo.load_calls(conn, [call_id]))[call_id]
+    status = await repo.end_call(conn, call, now, ENDED_BY_REMATCH, "CUSTOMER")
+    if status != "REQUESTED":
+        raise RematchRefused("WINDOW_CLOSED")
+    await repo.bump(conn, call_id)
+    await conn.execute("update trip_parties set left_at = %s where trip_id = %s and call_id = %s and left_at is null", (now, trip["trip_id"], call_id))
+    await _end_trip(conn, trip, {call_id: status}, ENDED_BY_REMATCH, "CUSTOMER", now)
+    await presence.clear_presence(conn, trip["shift_id"], now)
+    saved = await repo.row(conn, "select state_version, dispatch_generation from calls where call_id = %s", call_id)
+    return {"call_id": call_id, "decision": "REMATCH", "call_status": status, "representative_participant_id": participant_id,
+            "trip_id": trip["trip_id"], "until": basis["until"], **saved}
 
 
 async def _stored(conn: AsyncConnection, call_id: str, trip: Mapping, found: Mapping, call_ids: list[str]) -> dict:

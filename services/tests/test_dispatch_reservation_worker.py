@@ -2,25 +2,28 @@
 import asyncio
 import contextlib
 import os
+from uuid import uuid4
 
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 from test_dispatch_reservation_registration import CALL, reserve
 from test_dispatch_solo_inputs import Sources, area
-from test_dispatch_store import dsn, w  # noqa: F401
+from test_dispatch_store import dsn, run, w  # noqa: F401
 from test_fare_estimates import rule
 
 import worker_dispatch
-from dispatch import pipeline, recovery
+from dispatch import pipeline, recovery, service
 from dispatch.reservation_registration import advance
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 JOB = f"rsv-{CALL}-v1"
 
 
-def prepare(w, monkeypatch):
-    reserve(w, headcount=1)
+def prepare(w, monkeypatch, taxi="MEDIUM"):
+    reserve(w, taxi=taxi, headcount=1)
+    for table in ("vehicles", "registrations"):
+        w.sql(f"update {table} set taxi_type = %s", taxi)
     w.sql("update fare_policies set fare_rule = %s", Jsonb(rule().model_dump(mode="json")))
     given = w.supply({("V1", "A"): "13:08:00"})
 
@@ -55,13 +58,33 @@ def cycle(w, sources):
     return asyncio.run(go())
 
 
-def test_reservation_goes_from_registration_to_one_driver_request(w, monkeypatch):
-    sources = prepare(w, monkeypatch)
+@pytest.mark.parametrize("taxi", ["MEDIUM", "DELUXE"])
+def test_reservation_goes_from_registration_to_one_driver_request(w, monkeypatch, taxi):
+    sources = prepare(w, monkeypatch, taxi)
     held = cycle(w, sources)
     assert held[JOB]["outcome"] == "APPLIED"
     assert [w.count(t) for t in ("proposals", "reservations", "driver_requests")] == [1, 1, 1]
     assert cycle(w, sources) == {}
     assert [w.count(t) for t in ("proposals", "reservations", "driver_requests")] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("taxi, other", [("DELUXE", "MEDIUM"), ("MEDIUM", "DELUXE")])
+def test_reservation_goes_only_to_the_car_of_its_type(w, monkeypatch, taxi, other):
+    w.driver("V2")
+    sources = prepare(w, monkeypatch, taxi)
+    for table in ("vehicles", "registrations"):
+        w.sql(f"update {table} set taxi_type = %s where vehicle_id = 'V1'", other)
+    both = w.supply({("V1", "A"): "13:07:00", ("V2", "A"): "13:08:00"})  # 다른 차종이 먼저 온다
+
+    async def load(conn, *args, **kw):
+        return both
+    monkeypatch.setattr(pipeline.supply, "load", load)
+    assert cycle(w, sources)[JOB]["outcome"] == "APPLIED"
+    assert w.sql("select vehicle_id from driver_requests") == [("V2",)]
+    pid = w.one("select proposal_id from driver_requests")
+    reply = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED", "decline_reason": None}
+    answered = run(w, lambda c: service.reply_driver(c, "D-V2", pid, reply, uuid4(), "h", both))
+    assert answered["data"]["proposal_status"] == "CONFIRMED"
 
 
 def test_without_suppliers_the_reservation_is_registered_but_not_held(w, monkeypatch):

@@ -1,20 +1,22 @@
 """탐색 시점에 든 단독 예약을 예약 버전마다 배차 작업 한 건으로 남긴다 (#343). 후보·견적·칸·기사 요청은 하지 않는다.
 
-#341 판정의 window와 basis를 받는다. 예약 마감은 최신 승차 시각 T이고 탐색 구간은 [T-LEAD, T)만 받는다.
+워커는 advance를 부른다. register는 #341 판정의 window와 basis를 받는다. 예약 마감은 최신 승차 시각 T이고 탐색 구간은 [T-LEAD, T)만 받는다.
 분 내림으로 저장한 wait_limit_at로 먼저 닫지 않으므로, 그 값으로 거절하는 service.register_job을 쓰지 않는다.
 후보와 경로 비용이 없는 작업이며, 대기 만료 종료는 #337이 한다. 여기서는 마감이 지난 작업이 그 종료를 막지 않게 소유권만 푼다.
 """
 import hashlib
 from dataclasses import dataclass
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from psycopg import AsyncConnection, Rollback
 from psycopg.types.json import Jsonb
 
 from core.http import utc_z
+from dispatch import recovery, service
 from dispatch import repository as repo
-from dispatch import service
 from dispatch.basis import canonical
+from dispatch.reservation_eligibility import judge
 
 TAXI_TYPES = ("MEDIUM", "DELUXE")
 LEAD = timedelta(minutes=10)  # 시연 설정. 신청 최소 시간과는 다른 값이다
@@ -62,6 +64,51 @@ async def register(conn: AsyncConnection, window: Window, basis: dict) -> dict:
                 return service.result("APPLIED", {"job_id": job_id})
             raise Rollback(insert)
         return service.rejected("WAIT_EXPIRED" if await repo.clock(conn) >= call["scheduled_at"] else "CALL_CHANGED")
+
+
+async def advance(connect: Callable, after: str = "", limit: int = 20) -> tuple[dict, str]:
+    """({호출: register의 결과 또는 SKIPPED}, 다음 시작점). 워커가 주기마다 부른다. 견적·확보는 하지 않는다.
+
+    마감이 지난 작업을 먼저 풀고, 탐색 구간에 든 예약은 판정해 등록하며 이미 등록한 작업은 REPLAY로 다시 내준다.
+    """
+    async with connect() as conn:
+        await release_expired(conn, limit)
+
+    async def fetch(after, limit):
+        async with connect() as conn, conn.transaction():
+            return [r["call_id"] for r in await repo.rows(
+                conn, "select c.call_id from calls c where c.call_id > %s and c.mode = 'SOLO' and c.status = 'REQUESTED'"
+                " and c.active_proposal_id is null and clock_timestamp() >= c.scheduled_at - %s and clock_timestamp() < c.scheduled_at"
+                " and (c.dispatch_job_id like 'rsv-%%' or c.dispatch_job_id is null and not exists"
+                "   (select 1 from dispatch_jobs j where j.job_id = 'rsv-' || c.call_id || '-v' || c.version))"
+                " order by c.call_id limit %s", after, LEAD, limit)]
+
+    async def handle(call_id):
+        async with connect() as conn:
+            return await _advance(conn, call_id)
+    return await recovery.each(fetch, handle, str, after, limit)
+
+
+async def _advance(conn: AsyncConnection, call_id: str) -> dict | None:
+    async with conn.transaction():
+        found = await repo.row(
+            conn, "select c.call_id, c.version, c.dispatch_generation, c.status, c.mode, k.taxi_type, c.scheduled_at, c.dispatch_job_id,"
+            " c.active_proposal_id, exists (select 1 from offer_parties o join proposals p using (proposal_id)"
+            "   where o.call_id = c.call_id and p.status <> 'CLOSED') as has_hold,"
+            " exists (select 1 from trip_parties t where t.call_id = c.call_id) as has_assignment"
+            " from calls c left join call_conditions k using (call_id) where c.call_id = %s", call_id)
+        now = await repo.clock(conn)
+    if not found or not found["scheduled_at"]:
+        return None
+    opens_at, closes_at = found["scheduled_at"] - LEAD, found["scheduled_at"]
+    if found["dispatch_job_id"]:  # 재시작. 저장한 작업의 근거로 다시 확인한다
+        return await register(conn, Window(call_id, found["version"], opens_at, closes_at), {})
+    policy = {"call_id": call_id, "version": found["version"], "dispatch_generation": found["dispatch_generation"],
+              "opens_at": opens_at, "closes_at": closes_at}
+    judged = judge(found, policy, now)
+    if judged.state != "OPEN":
+        return {"outcome": "SKIPPED", "error": judged.reason or judged.state}
+    return await register(conn, judged.window, judged.basis)
 
 
 async def release_expired(conn: AsyncConnection, limit: int = 100) -> int:

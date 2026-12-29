@@ -1,14 +1,21 @@
 """탐색 시점에 든 단독 예약을 예약 버전마다 작업 한 건으로 남긴다. 후보·견적·기사 요청은 하지 않는다."""
+import asyncio
+import contextlib
 import os
 from dataclasses import replace
 from datetime import timedelta
+from itertools import count
 
+import psycopg
 import pytest
 from test_dispatch_store import dsn, race, run, w  # noqa: F401
+from test_fare_estimates import road, rule  # noqa: F401
+from test_reservations import NOON, VIA, at, book, cancel, edit, me  # noqa: F401
 
+from core.db import db
 from dispatch import reservation_eligibility as eligibility
 from dispatch import reservation_registration as subject
-from dispatch.reservation_registration import Window, register, release_expired
+from dispatch.reservation_registration import Window, advance, register, release_expired
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 CALL, JOB = "C-RSV", "rsv-C-RSV-v1"
@@ -297,3 +304,133 @@ def test_result_of_the_real_judgment_is_registered_as_is(w):
     judged = eligibility.judge(stored, policy, w.at("13:04:02"))
     assert judged.state == "OPEN"
     assert said(do(w, (judged.window, judged.basis))) == ("APPLIED", None)
+
+
+def tick(w):
+    """워커 한 주기. 새 연결로 도므로 재시작과 같다."""
+    @contextlib.asynccontextmanager
+    async def connect():
+        async with await psycopg.AsyncConnection.connect(w.dsn) as conn:
+            yield conn
+    return run(w, lambda _: advance(connect))[0]
+
+
+def test_worker_registers_once_and_resumes_after_restart(w):
+    reserve(w)
+    assert said(tick(w)[CALL]) == ("APPLIED", None)
+    assert said(tick(w)[CALL]) == ("REPLAY", None)
+    assert w.count("dispatch_jobs") == 1 and owner(w) == JOB
+
+
+@pytest.mark.parametrize("clock", ["13:01:59", "13:12:00"])
+def test_worker_leaves_reservations_outside_the_search_window(w, clock):
+    reserve(w)
+    w.set(clock)
+    assert CALL not in tick(w) and w.count("dispatch_jobs") == 0
+
+
+def test_worker_releases_the_expired_job(w):
+    reserve(w)
+    tick(w)
+    w.set("13:12:00")
+    assert tick(w) == {} and owner(w) is None
+
+
+def test_worker_reports_why_a_reservation_was_not_taken(w):
+    reserve(w, taxi="LARGE")
+    assert tick(w)[CALL] == {"outcome": "SKIPPED", "error": "UNSUPPORTED_VEHICLE"}
+
+
+def test_worker_does_not_retry_a_released_job_of_the_same_version(w):
+    reserve(w)
+    tick(w)
+    w.sql("update calls set dispatch_job_id = null where call_id = %s", CALL)
+    assert CALL not in tick(w) and w.count("dispatch_jobs") == 1
+
+
+def test_interrupted_registration_leaves_nothing_and_the_next_run_registers(w, monkeypatch):
+    reserve(w)
+    build = subject._request
+
+    async def crash(*args):
+        raise RuntimeError("중단")
+
+    monkeypatch.setattr(subject, "_request", crash)
+    assert tick(w) == {} and w.count("dispatch_jobs") == 0 and owner(w) is None
+    monkeypatch.setattr(subject, "_request", build)
+    assert said(tick(w)[CALL]) == ("APPLIED", None)
+
+
+# 아래는 접수 API가 저장한 값 그대로를 쓴다. api 픽스처라 Redis도 필요하다
+phones = count(600000)
+
+
+@pytest.fixture
+def intake(monkeypatch, road):  # noqa: F811
+    async def clock(conn):
+        return NOON
+
+    monkeypatch.setattr("test_boarding.numbers", phones)
+    monkeypatch.setattr("reservations.service.clock", clock)
+
+
+def shift(api, call_id, by):
+    """접수가 정한 시각들을 같은 만큼 옮긴다. 서로의 관계는 저장한 그대로다."""
+    api.sql("update calls set requested_at = requested_at - %s, wait_limit_at = wait_limit_at - %s, scheduled_at = scheduled_at - %s"
+            " where call_id = %s", by, by, by, call_id)
+    api.sql("update call_conditions set ready_at = ready_at - %s where call_id = %s", by, call_id)
+    api.sql("update parties set ready_at = ready_at - %s where party_id = (select party_id from calls where call_id = %s)", by, call_id)
+
+
+def into_window(api, call_id):
+    """승차 시각이 5분 뒤가 되게 옮긴다. 되돌릴 때 쓸 차이를 준다."""
+    [(by,)] = api.sql("select scheduled_at - (clock_timestamp() + interval '5 minutes') from calls where call_id = %s", call_id)
+    shift(api, call_id, by)
+    return by
+
+
+def worker():
+    """워커 한 주기."""
+    @contextlib.asynccontextmanager
+    async def connect():
+        async with await psycopg.AsyncConnection.connect(db.conninfo) as conn:
+            yield conn
+    return asyncio.run(advance(connect, limit=100))[0]
+
+
+def jobs(api, call_id):
+    return [r[0] for r in api.sql("select job_id from dispatch_jobs where job_id like %s order by job_id", f"rsv-{call_id}-v%")]
+
+
+@pytest.mark.parametrize("taxi", ["MEDIUM", "DELUXE"])
+def test_reservation_taken_by_the_api_is_registered_once(api, me, intake, taxi):
+    booked = book(api, me, taxi_type=taxi, via=VIA if taxi == "MEDIUM" else None)
+    call_id = booked["call_id"]
+    into_window(api, call_id)
+    assert said(worker()[call_id]) == ("APPLIED", None)
+    assert said(worker()[call_id]) == ("REPLAY", None)
+    assert jobs(api, call_id) == [f"rsv-{call_id}-v1"]
+    [(body,)] = api.sql("select request_body from dispatch_jobs where job_id = %s", f"rsv-{call_id}-v1")
+    party, = body["party_snapshots"]
+    assert (party["taxi_type"], party["headcount"]) == (taxi, 2)
+
+
+def test_changed_reservation_gets_a_job_of_its_new_version(api, me, intake):
+    booked = book(api, me)
+    call_id = booked["call_id"]
+    by = into_window(api, call_id)
+    worker()
+    shift(api, call_id, -by)
+    edit(api, me, booked, scheduled_at=at(3), headcount=3)
+    into_window(api, call_id)
+    assert said(worker()[call_id]) == ("APPLIED", None)
+    [(version, job_id)] = api.sql("select version, dispatch_job_id from calls where call_id = %s", call_id)
+    assert job_id == f"rsv-{call_id}-v{version}" and len(jobs(api, call_id)) == 2
+
+
+def test_canceled_reservation_is_not_taken(api, me, intake):
+    booked = book(api, me)
+    call_id = booked["call_id"]
+    into_window(api, call_id)
+    cancel(api, me, booked, 0)
+    assert call_id not in worker() and jobs(api, call_id) == []

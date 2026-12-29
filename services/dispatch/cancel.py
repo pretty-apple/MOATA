@@ -19,7 +19,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
-from dispatch import cancel_rules, presence
+from dispatch import cancel_rules, group_rematch, presence
 from dispatch import repository as repo
 from dispatch.schemas import CancelIn
 from fares.estimates import FareRule, has_cancel_fee
@@ -105,6 +105,8 @@ async def _cancel_trip(conn: AsyncConnection, driver_id: str, trip_id: str, body
     await conn.execute("update trips set reason_detail = %s where trip_id = %s", (body.detail, trip_id))
     await _note(conn, trip_id, "DRIVER_CANCEL_REASON", body.reason, "DRIVER", now)
     await _end_trip(conn, trip, statuses, reason, "DRIVER", now)
+    if verdict["can_rematch"] and len(calls) == 2:  # 해제 직후 세대는 지금만 알 수 있다
+        await group_rematch.record_release(conn, trip["final_proposal_id"], list(calls))
     if not verdict["can_rematch"]:
         await conn.execute("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = %s and offline_at is null",
                            (now, trip["shift_id"]))
@@ -128,10 +130,11 @@ async def _end_unmatched(conn: AsyncConnection, call: dict, now: datetime) -> st
 # 아무것에도 묶이지 않은 대기 가운데 끝낼 것. 마지막 운행이 상한 유지 재탐색(PARTY_REMATCH)으로 끝난 호출도 재대기다. 운행 이력이 없으면 최초 미배정이고, 있으면 마지막이 기사 취소이며 모두 빠졌을 때만 재대기다.
 # 최초 미배정 단독 예약은 마감이 아니라 예약 시각부터다. 예약의 마감은 접수 시각에 예약까지 남은 분(내림)을 더한 값이라 최대 1분 이르다.
 # 저장값이 그 식과 다르거나 마감이 없으면 건드리지 않는다.
-# 잡힌 자원은 기한이 지났어도 소유한 쪽이 풀 때까지 건너뛴다.
+# 잡힌 자원은 기한이 지났어도 소유한 쪽이 풀 때까지 건너뛴다. 응답 마감이 지난 매칭 작업은 풀어 줄 쪽이 없어 묶인 것으로 보지 않는다.
 EXPIRED_WAITING = """
     c.status = 'REQUESTED' and c.wait_limit_at <= clock_timestamp()
-    and c.dispatch_job_id is null and c.active_proposal_id is null
+    and (c.dispatch_job_id is null or exists (select 1 from dispatch_jobs j where j.job_id = c.dispatch_job_id
+          and (j.request_body->>'deadline')::timestamptz <= clock_timestamp())) and c.active_proposal_id is null
     and (not exists (select 1 from trip_parties y where y.call_id = c.call_id)
          and (c.scheduled_at is null
            or c.mode = 'SOLO' and c.scheduled_at <= clock_timestamp()

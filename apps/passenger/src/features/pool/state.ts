@@ -81,6 +81,75 @@ export function createPendingKey(newKey: () => string) {
   };
 }
 
+type ProposalReads = { reload: () => Promise<void>; drop: () => void };
+type BoundProposalReads = ProposalReads & { detached: Promise<void>; detach: () => void };
+
+function createProposalWrite(newKey: () => string) {
+  const keys = createPendingKey(newKey);
+  const listeners = new Set<() => void>();
+  let reads: BoundProposalReads | null = null;
+  let state = { busy: false, error: '' };
+  const show = (next: typeof state) => {
+    state = next;
+    listeners.forEach((listener) => listener());
+  };
+  return {
+    get: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    bind(next: ProposalReads) {
+      let detach!: () => void;
+      const detached = new Promise<void>((resolve) => { detach = resolve; });
+      const binding = { ...next, detached, detach };
+      reads?.detach();
+      reads = binding;
+      return () => {
+        if (reads === binding) reads = null;
+        detach();
+      };
+    },
+    async write(request: unknown, send: (key: string) => Promise<unknown>, reloadEntry: () => Promise<void>) {
+      if (state.busy || !reads) return;
+      show({ busy: true, error: '' });
+      let error = '';
+      let recheck = true;
+      try {
+        await send(keys.keyFor(request));
+        keys.settle();
+      } catch (e) {
+        if (isRefused(e)) keys.settle();
+        if (isDenied(e)) reads?.drop();
+        recheck = isUnsure(e);
+        error = failureOf(e).message;
+      } finally {
+        // 진입 조회는 상태를 알린다. 답변 완료는 현재 제안 화면의 조회에만 맞춘다.
+        if (recheck) void reloadEntry().catch(() => {});
+        for (let current = reads; current; current = reads) {
+          await Promise.race([current.reload().catch(() => {}), current.detached]);
+          if (reads === current) break;
+        }
+        show({ busy: false, error });
+      }
+    },
+  };
+}
+
+export type ProposalWrite = ReturnType<typeof createProposalWrite>;
+
+export function createProposalWrites(newKey: () => string) {
+  const byProposal = new Map<string, ProposalWrite>();
+  return (proposalId: string): ProposalWrite => {
+    let writer = byProposal.get(proposalId);
+    if (!writer) {
+      writer = createProposalWrite(newKey);
+      byProposal.set(proposalId, writer);
+    }
+    return writer;
+  };
+}
+
 // 마지막에 시작한 조회만 화면에 쓴다. 밀려난 조회를 기다리던 쪽도 마지막 조회가 끝나야 풀린다
 export function createLatest() {
   let turn = 0;

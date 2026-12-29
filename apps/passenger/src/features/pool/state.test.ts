@@ -7,7 +7,7 @@ import {
 } from './api.ts';
 import {
   LIMITS, NO_DRAFT, OPTIONS, canEditMatching, canRespond, changedFields, checkAnswer, chooseLimit, createLatest, createLive, createMatchingEditor, createNotify,
-  createOnce, createPendingKey, createPreferenceEditor, createVersions, dropoffText, failureOf, fareLine, isAgreed, isAssigned, isBehind, isDenied, isFareOf,
+  createOnce, createPendingKey, createPreferenceEditor, createProposalWrites, createVersions, dropoffText, failureOf, fareLine, isAgreed, isAssigned, isBehind, isDenied, isFareOf,
   isMatchingOver, isOngoing, isRefused, isSameProposal, isSupported, isUnsure, isWaitOpen, latestConfirmed, limitText, matchingChanges, matchingDeadline,
   matchingStatusOf, minutesText, phaseOf, proposalDeadline, radioKey, radioRefocus, radioTab, readBoth, readConfirmed, readFare, readLatestMatching, routeId,
   savingText, secondsLeft, secondsSince, sessionKey, type Confirmed, type FareRead, type Live, type MatchingDraft, type Seen, type Turn,
@@ -81,7 +81,90 @@ test('키는 결과를 모르는 같은 요청을 다시 보낼 때만 다시 �
   assert.equal(keys.keyFor({ walk: 3 }), 'k4');
 });
 
-// useDraft와 useWrite가 하는 순서대로 편집값을 바꾸고 키에 알린다. 답이 오지 않은 저장만 흉내 내므로 settle은 부르지 않는다
+test('같은 제안을 다시 열어도 늦은 응답의 진행 상태와 오류, 재시도 키를 이어 쓴다', async () => {
+  let nextKey = 0;
+  const writes = createProposalWrites(() => `k${++nextKey}`);
+  const writer = writes('prop_1');
+  const seen: string[] = [];
+  const detach = writer.bind({ reload: async () => void seen.push('old'), drop: () => assert.fail() });
+  let fail!: (error: Error) => void;
+  const response = new Promise<never>((_, reject) => { fail = reject; });
+  const reloadEntry = async () => void seen.push('entry');
+  const request = [1, 'ACCEPTED'];
+  const pending = writer.write(request, (key) => { seen.push(key); return response; }, reloadEntry);
+  detach();
+  const reopened = writes('prop_1');
+  reopened.bind({ reload: async () => void seen.push('current'), drop: () => assert.fail() });
+  assert.equal(reopened.get().busy, true);
+  await reopened.write(request, async () => assert.fail('응답 진행 중에는 다시 보내지 않는다'), reloadEntry);
+  fail(failed(503));
+  await pending;
+  assert.deepEqual(reopened.get(), { busy: false, error: '안내' });
+  assert.deepEqual(seen, ['k1', 'entry', 'current']);
+  await reopened.write(request, async (key) => void seen.push(key), reloadEntry);
+  assert.deepEqual(reopened.get(), { busy: false, error: '' });
+  assert.deepEqual(seen, ['k1', 'entry', 'current', 'k1', 'entry', 'current']);
+});
+
+for (const status of [503, 200]) {
+  test(`답변 ${status} 이후 화면이 교체되면 이전 조회와 무관하게 현재 조회를 기다린다`, async () => {
+    let nextKey = 0;
+    const writer = createProposalWrites(() => `k${++nextKey}`)('prop_1');
+    const never = new Promise<void>(() => {});
+    let startOld!: () => void;
+    const oldStarted = new Promise<void>((resolve) => { startOld = resolve; });
+    const unbindOld = writer.bind({
+      reload: () => { startOld(); return never; },
+      drop: () => assert.fail(),
+    });
+    const request = [1, 'ACCEPTED'];
+    const pending = writer.write(request, async (key) => {
+      assert.equal(key, 'k1');
+      if (status === 503) throw failed(status);
+    }, () => never);
+    await oldStarted;
+
+    let startCurrent!: () => void;
+    let finishCurrent!: () => void;
+    const currentStarted = new Promise<void>((resolve) => { startCurrent = resolve; });
+    const currentRead = new Promise<void>((resolve) => { finishCurrent = resolve; });
+    writer.bind({
+      reload: () => { startCurrent(); return currentRead; },
+      drop: () => assert.fail(),
+    });
+    unbindOld();
+    await currentStarted;
+    assert.deepEqual(writer.get(), { busy: true, error: '' });
+    finishCurrent();
+    await pending;
+    assert.deepEqual(writer.get(), { busy: false, error: status === 503 ? '안내' : '' });
+    await writer.write(request, async (key) => {
+      assert.equal(key, status === 503 ? 'k1' : 'k2');
+    }, async () => {});
+  });
+}
+
+test('다른 제안과 새 호출 또는 로그인 범위에는 늦은 오류나 키가 남지 않는다', async () => {
+  let nextKey = 0;
+  const newKey = () => `k${++nextKey}`;
+  const writes = createProposalWrites(newKey);
+  const first = writes('prop_1');
+  const next = writes('prop_2');
+  const otherCallOrLogin = createProposalWrites(newKey)('prop_1');
+  let dropped = 0;
+  const read = { reload: async () => {}, drop: () => { dropped++; } };
+  first.bind(read);
+  await first.write([1, 'ACCEPTED'], async (key) => { assert.equal(key, 'k1'); throw failed(403); }, read.reload);
+  assert.equal(dropped, 1);
+  assert.deepEqual(first.get(), { busy: false, error: '안내' });
+  for (const [writer, expected] of [[next, 'k2'], [otherCallOrLogin, 'k3'], [first, 'k4']] as const) {
+    if (writer !== first) assert.deepEqual(writer.get(), { busy: false, error: '' });
+    writer.bind(read);
+    await writer.write([1, 'ACCEPTED'], async (key) => { assert.equal(key, expected); }, read.reload);
+  }
+});
+
+// 편집값을 바꾸고 키에 알린다. 답이 오지 않은 저장만 흉내 내므로 settle은 부르지 않는다
 function editorOf() {
   let n = 0;
   const keys = createPendingKey(() => `k${++n}`);

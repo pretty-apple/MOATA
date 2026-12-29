@@ -11,7 +11,7 @@ import { CallActions } from '../../../features/pickup/call-actions';
 import { readEntry, viewOf, type CallDetail } from '../../../features/pool/entry';
 import { MatchingScreen } from '../../../features/pool/matching';
 import { ProposalScreen } from '../../../features/pool/proposal';
-import { acceptFor, pool, useLive, useTop } from '../../../features/pool/session';
+import { acceptFor, pool, useLive, useProposalWrites, useTop } from '../../../features/pool/session';
 import { isBehind } from '../../../features/pool/state';
 
 const CHECK_MS = 15_000;
@@ -34,6 +34,7 @@ function CallStage({ callId }: { callId: string }) {
   const router = useRouter();
   const { height } = useWindowDimensions();
   const top = useTop(callId);
+  const proposalWrites = useProposalWrites();
   const { seen, failure, load, isActive, isLoading } = useLive((turn) =>
     readEntry(
       { dispatch: () => pool.readDispatch(callId), detail: () => api.request<CallDetail>('GET', `/customer/calls/${encodeURIComponent(callId)}`) },
@@ -78,7 +79,8 @@ function CallStage({ callId }: { callId: string }) {
     return (
       <View style={styles.fill}>
         {view.type === 'PROPOSAL' ? (
-          <ProposalScreen key={view.key} callId={callId} proposalId={view.proposalId} onChange={reload} />
+          <ProposalScreen
+            key={view.key} callId={callId} proposalId={view.proposalId} onChange={load} writer={proposalWrites(view.proposalId)} />
         ) : (
           <MatchingScreen key={view.key} callId={callId} onChange={reload} />
         )}

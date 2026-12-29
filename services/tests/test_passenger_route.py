@@ -14,6 +14,7 @@ import pytest
 import redis.asyncio
 from test_boarding import make_shift
 from test_boarding import person as new_person
+from test_trip_estimates import give_quote
 from test_trips import alight, boarded, interrupt, make_trip, riding, snapshot
 
 from core.db import db
@@ -188,6 +189,21 @@ def test_route_ends_at_my_stop_and_hides_others(api, nav):
     assert (body.origin.lat, body.origin.lng, body.origin.heading_degrees) == (37.51, 127.06, None)
     assert [s["owner"] for s in look(api, x, ours)["stops"]] == ["OTHER", "ME"]
     assert snapshot(api, x) == before
+
+
+def test_solo_fare_is_the_saved_estimate(api, nav):
+    x = on_the_way(api, [2])
+    api.sql("update calls set mode = 'SOLO' where call_id = %s", x.calls[0].id)
+    assert look(api, x, x.people[0])["my_provisional_fare_krw"] is None
+    api.sql("update calls set fare_est = 15500 where call_id = %s", x.calls[0].id)
+    assert look(api, x, x.people[0])["my_provisional_fare_krw"] == 15500
+
+
+def test_everyone_sees_only_their_own_fare(api, nav):
+    x = on_the_way(api, [2, 2], [3])
+    api.sql("update calls set fare_est = 99900 where call_id = %s", x.calls[0].id)
+    give_quote(api, x, (4100, 5200), (7300,))
+    assert [look(api, x, who)["my_provisional_fare_krw"] for who in x.people] == [4100, 5200, 7300]
 
 
 def test_later_stop_of_my_party_is_hidden(api, nav):

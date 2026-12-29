@@ -127,6 +127,14 @@ def test_rates_count_first_calls_and_leave_exceptions_out():
     }
 
 
+def test_riders_who_are_not_members_are_counted():
+    """혼자 타기의 동승자는 회원으로 저장되지 않는다."""
+    solo = replace(call("C1", members=frozenset({"M1"})), headcount=3)
+    assert summarize(classify([solo, call("C2")]))["people"] == 3 + 2
+    fewer = [replace(switched("C1"), headcount=2), replace(call("C2", parent="C1", minute=2), headcount=1)]
+    assert one(*fewer).anomaly == "COMPOSITION_CHANGED"
+
+
 def test_empty_summary_has_empty_denominators():
     found = summarize([])
     assert (found["final_assigned"], found["success_after_switch"], found["success_wait_seconds"]) == ((0, 0), (0, 0), [])
@@ -170,3 +178,12 @@ def test_each_demand_is_counted_only_in_the_period_of_its_first_call(w, reason, 
     for (since, until), expected in (((start, edge), earlier), ((edge, end), later)):
         found = run(w, lambda conn, a=since, b=until: summarize_period(conn, a, b))
         assert (found["origins"], found["success_wait_seconds"]) == expected
+
+
+@needs_db
+def test_people_are_the_riders_of_the_first_call(w):
+    w.add("members", member_id="MB-P1", phone="01070000001", name="김윤서", gender="FEMALE", birth_date="2001-03-15", phone_verified=True)
+    save(w, "H-1", 0, "REQUESTED", people=("P1",))
+    w.add("call_conditions", call_id="H-1", ready_at=w.at("10:00:00"), headcount=3, taxi_type="MEDIUM", wait_limit=30)
+    found = run(w, lambda conn: summarize_period(conn, w.at("10:00:00"), w.at("10:01:00")))
+    assert (found["origins"], found["people"]) == (1, 3)

@@ -27,6 +27,7 @@ class Call:
     is_reserved: bool
     zone_id: str | None = None
     ended_at: datetime | None = None  # 마지막 취소·미배정 이력
+    headcount: int | None = None  # 신청한 탑승 인원. 혼자 타기의 동승자처럼 회원이 아닌 사람도 센다
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,7 @@ class Demand:
     is_success_after_switch: bool | None = None
     wait_seconds: int | None = None  # 배정된 즉시 호출만. 미배정은 0이 아니다
     is_reserved: bool | None = None
-    people: int | None = None  # 최초 참여 인원
+    people: int | None = None  # 최초 호출의 탑승 인원. 수요 예측(prediction/live.py)과 같은 기준이다
     unassigned_wait_seconds: int | None = None  # 배정 없이 끝난 즉시 호출의 실제 종료까지. 진행 중이면 None
     zone_moves: tuple[tuple[str | None, str | None], ...] = ()  # (이탈 구역, 유입 구역)
     requested_at: datetime | None = None  # 최초 호출의 접수 시각. 기간은 이 값으로 고른다
@@ -116,7 +117,7 @@ def _judge(chain: list[Call], found: dict, children: dict, conflicts: set, is_cy
     is_over = outcome in ("UNASSIGNED", "CANCELED")
     moves = tuple((a.zone_id, b.zone_id) for a, b in zip(chain, chain[1:]) if a.zone_id != b.zone_id)
     return Demand(ids[0], ids, None, outcome, switches, done and switches == 0, done, done and switches > 0,
-                  _seconds(first, last.assigned_at) if done else None, first.is_reserved, len(first.members),
+                  _seconds(first, last.assigned_at) if done else None, first.is_reserved, first.headcount or len(first.members),
                   _seconds(first, last.ended_at) if is_over else None, moves, first.requested_at)
 
 
@@ -140,7 +141,7 @@ def _find_anomaly(chain: list[Call], found: dict, children: dict, conflicts: set
         return "RESERVED_SWITCH"
     if any(c.assigned_at for c in chain[:-1]):
         return "ASSIGNED_BEFORE_SWITCH"
-    return "COMPOSITION_CHANGED" if len({c.members for c in chain}) > 1 else None
+    return "COMPOSITION_CHANGED" if len({(c.members, c.headcount) for c in chain}) > 1 else None
 
 
 async def read(conn: AsyncConnection, since: datetime, until: datetime) -> list[Call]:
@@ -150,6 +151,7 @@ async def read(conn: AsyncConnection, since: datetime, until: datetime) -> list[
         " union select c.call_id, c.parent_call_id from calls c join picked p on c.call_id = p.parent_call_id or c.parent_call_id = p.call_id)"
         " select c.call_id, c.parent_call_id as parent_id, c.status, c.requested_at, c.scheduled_at is not null as is_reserved,"
         " (select zone_id from call_conditions k where k.call_id = c.call_id) as zone_id,"
+        " (select headcount from call_conditions k where k.call_id = c.call_id) as headcount,"
         " (select max(occurred_at) from call_events e where e.call_id = c.call_id and e.after_status in ('CANCELED', 'UNMATCHED')) as ended_at,"
         " (select reason from call_events e where e.call_id = c.call_id and e.after_status = 'CANCELED' order by occurred_at desc, event_no desc limit 1) as end_reason,"
         " (select max(occurred_at) from call_events e where e.call_id = c.call_id and e.after_status = 'CONFIRMED') as assigned_at,"

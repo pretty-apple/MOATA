@@ -15,7 +15,7 @@ numbers = count(1000)
 
 
 def new_plate():
-    return f"서울 32바 {next(numbers)}"
+    return f"서울 33바 {next(numbers)}"  # 32바는 test_boarding이 쓴다
 
 
 @pytest.fixture(autouse=True)

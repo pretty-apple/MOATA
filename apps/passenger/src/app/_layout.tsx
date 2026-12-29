@@ -36,6 +36,7 @@ export default function Layout() {
           <Stack.Screen name="me/notifications" />
           <Stack.Screen name="me/notification-settings" />
           <Stack.Screen name="me/pay" />
+          <Stack.Screen name="me/places" />
           <Stack.Screen name="me/benefits/index" />
           <Stack.Screen name="me/benefits/history" />
           <Stack.Screen name="me/trips/index" />

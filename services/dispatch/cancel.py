@@ -19,7 +19,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
-from dispatch import cancel_rules, presence
+from dispatch import cancel_rules, group_rematch, presence
 from dispatch import repository as repo
 from dispatch.schemas import CancelIn
 from fares.estimates import FareRule, has_cancel_fee
@@ -105,6 +105,8 @@ async def _cancel_trip(conn: AsyncConnection, driver_id: str, trip_id: str, body
     await conn.execute("update trips set reason_detail = %s where trip_id = %s", (body.detail, trip_id))
     await _note(conn, trip_id, "DRIVER_CANCEL_REASON", body.reason, "DRIVER", now)
     await _end_trip(conn, trip, statuses, reason, "DRIVER", now)
+    if verdict["can_rematch"] and len(calls) == 2:  # 해제 직후 세대는 지금만 알 수 있다
+        await group_rematch.record_release(conn, trip["final_proposal_id"], list(calls))
     if not verdict["can_rematch"]:
         await conn.execute("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = %s and offline_at is null",
                            (now, trip["shift_id"]))

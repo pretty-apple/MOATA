@@ -387,7 +387,8 @@ DRIVERS = """
               and q.decision is null and q.closed_at is null limit 1) as asked_by,
            l.recorded_at, l.seq, l.zone_id, l.phase, l.arrived_at, st_y(l.position::geometry) as lat, st_x(l.position::geometry) as lng
       from shifts s join drivers d using (driver_id) join vehicles v using (vehicle_id) join registrations r using (registration_id)
-      left join dispatch_presence l using (shift_id)"""
+      left join dispatch_presence l on l.shift_id = s.shift_id
+           and not exists (select 1 from sessions z where z.driver_id = s.driver_id and z.revoked_at >= l.received_at)"""
 
 
 async def load_drivers(conn: AsyncConnection) -> list[dict]:

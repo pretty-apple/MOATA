@@ -41,6 +41,7 @@ from support.lost_items import router as lost_items_router
 from support.router import router as support_router
 from support.customer_router import router as customer_support_router
 from trips.customer_router import router as customer_trips_router
+from trips.route import router as trip_route_router
 from trips.router import router as trips_router
 
 
@@ -91,6 +92,7 @@ app.include_router(dispatch_admin_router)
 app.include_router(fare_estimate_router)
 app.include_router(trips_router)
 app.include_router(dispatch_router)
+app.include_router(trip_route_router)
 app.include_router(driver_api_router)
 app.include_router(recovery_api_router)
 app.include_router(contact_api_router)

@@ -180,15 +180,15 @@ def test_newest_first_then_item_id(api, trip, staff):
 
 
 def test_keyword(api, trip, staff):
-    a = lost(api, trip, item_name="Blue 50%_할인 우산", features="손잡이에 이름표")
+    a = lost(api, trip, item_name="Blue 반값%_할인 우산", features="손잡이에 이름표")
     b = found(api, trip)
 
     def seen(keyword):
         return ids(search(api, staff, trip_id=trip.trip.id, keyword=keyword))
-    for keyword in (a.no, a.no.lower(), a.no.replace("-", ""), f"L-{a.number:07}", str(a.number), "0%_할", "blue", "이름표", f" {a.no} "):
+    for keyword in (a.no, a.no.lower(), a.no.replace("-", ""), f"L-{a.number:07}", str(a.number), "값%_할", "blue", "이름표", f" {a.no} "):
         assert seen(keyword) == [a.id], keyword
     assert seen(b.no) == seen(str(b.number)) == [b.id]
-    for keyword in (f"F-{a.number}", f"L-{b.number}", f"Q-{a.number}", "%%", "0_", "우%산", "\\"):
+    for keyword in (f"F-{a.number}", f"L-{b.number}", f"Q-{a.number}", "%%", "값_", "우%산", "\\"):
         assert seen(keyword) == [], keyword
     assert seen("우산") == seen("") == [b.id, a.id] and seen("%") == seen("_") == [a.id]
 

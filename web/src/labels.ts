@@ -31,6 +31,7 @@ const LABELS: Record<string, string> = {
   PROPOSED: '제안 중', MATCHED: '합승 확정', POOL: '합승',
   WAITING: '승차 대기', CHECKED_IN: '승차장 도착', PIN_VERIFIED: 'PIN 확인됨', ALIGHTED: '하차',
   OPERATOR: '운영자', APPLICATION: '심사 신청', CASE: '문의', API: '요청 주소',
+  LOST_ITEM_LINK: '분실·습득 연결', LOST_ITEM_UNLINK: '분실·습득 연결 해제', LOST_ITEM_HANDOVER: '분실물 인계 완료', LOST_ITEM_PAIR: '분실·습득 연결',
 }
 
 export const label = (code: string | null) => (code === null ? '-' : (Object.hasOwn(LABELS, code) ? LABELS[code] : code))
@@ -38,6 +39,8 @@ export const won = (amount: number | null) => (amount === null ? '-' : `${amount
 /** 결제의 PENDING은 심사 전이 아니라 결제사에 요청하는 중이다. */
 export const payment = (status: string) => (status === 'PENDING' ? '결제 요청 중' : label(status))
 export const passenger = (status: string) => (status === 'RECHECK' ? '탑승 재확인' : label(status))
+const LOST_ITEM: Record<string, string> = { UNMATCHED: '연결 전', MATCHED: '연결됨', HANDED_OVER: '인계 완료' }
+export const lostItem = (status: string) => LOST_ITEM[status] ?? status
 const KOREA = { timeZone: 'Asia/Seoul' }
 export const time = (at: string | null) => (at ? new Date(at).toLocaleString('ko-KR', KOREA) : '-')
 export const seconds = (at: string) => new Date(at).toLocaleTimeString('ko-KR', KOREA)

@@ -3,7 +3,7 @@ import { useRouter } from 'expo-router';
 import { useContext, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { pickupZoneHref, type Place, type RideRoute } from '../../features/ride-request/handoff';
+import { pickupZoneHref, reservationHref, type Place, type RideRoute } from '../../features/ride-request/handoff';
 import { PlaceSearch } from '../../features/ride-request/place-search';
 import { RideEstimates } from '../../features/ride-request/ride-estimates';
 
@@ -33,7 +33,12 @@ export default function RideRequest() {
   return (
     <Screen
       title="어디로 갈까요?" onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-      footer={<Button title="같이 타기 시작하기" disabled={!route || !!refusal} onPress={() => route && router.push(pickupZoneHref(route))} />}>
+      footer={
+        <>
+          <Button title="같이 타기 시작하기" disabled={!route || !!refusal} onPress={() => route && router.push(pickupZoneHref(route))} />
+          <Button kind="soft" title="오늘 탈 시각 예약하기" disabled={!route || !!refusal} onPress={() => route && router.push(reservationHref(route))} />
+        </>
+      }>
       <View style={styles.ends}>
         {(['origin', 'destination'] as const).map((end) => (
           <Pressable

@@ -15,6 +15,7 @@ export const PATHS = {
   partyRoute: '/ride-request/party-route', // P06. 임시 주소. P06을 만드는 사람이 정하면 여기만 바꾼다
   confirm: '/ride-request/confirm', // P07
   matching: '/calls/[callId]/matching', // P18
+  reservation: '/me/reservations/new', // 시간 예약. P02에서 갈라진다
 } as const;
 
 export type Place = { name: string; address: string; lat: number; lng: number };
@@ -57,6 +58,8 @@ const filled = (values: Record<string, string | number | undefined>) =>
   Object.fromEntries(Object.entries(values).flatMap(([name, value]) => (value === undefined ? [] : [[name, String(value)]])));
 
 export const pickupZoneHref = (route: RideRoute): Href => ({ pathname: PATHS.pickupZone, params: routeParams(route) });
+/** P02 → 시간 예약. 끝난 예약을 이어서 다시 예약하면 그 호출의 번호도 넘긴다. */
+export const reservationHref = (route: RideRoute, parentCallId?: string): Href => ({ pathname: PATHS.reservation, params: { ...routeParams(route), ...filled({ parentCallId }) } });
 export const conditionsHref = (plan: RidePlan): Href => ({ pathname: PATHS.conditions, params: planParams(plan) });
 export const confirmHref = (plan: RidePlan, conditions: RideConditions): Href => ({ pathname: PATHS.confirm, params: { ...planParams(plan), ...filled(conditions) } });
 /** P07 → P06. 신청하는 사이 일행 경로가 바뀌었다. 옛 routePlanId는 넘기지 않는다. P06이 groupId로 최신 경로를 불러온다. */

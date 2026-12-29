@@ -22,7 +22,7 @@ import {
     getMyShare,
     getPaymentSettings,
     listCards,
-    listFinishedTrips,
+    listTrips,
     type Settings,
     type Share,
     updateCard,
@@ -53,13 +53,16 @@ export default function Pay() {
     const read = async () => {
         const [mine, trips] = await Promise.all([
             listCards(),
-            listFinishedTrips(),
+            listTrips('ALL', 1),
         ]);
         // 운행이 끝나고 정산되기까지 몇 초 걸린다. 그동안은 주문이 없다
-        const settled = trips.filter((trip) => trip.share_status);
+        const settled = trips.items.filter((trip) => trip.share_status);
         const found = await Promise.all(
+            // 서버는 끝난 운행의 분담금만 준다. 취소 수수료는 영수증 화면에서 낸다
             settled.map(async (trip): Promise<Fare> =>
-                trip.share_status === 'UNPAID' && trip.order_id
+                trip.share_status === 'UNPAID' &&
+                trip.call_status !== 'CANCELED' &&
+                trip.order_id
                     ? { ...trip, share: await getMyShare(trip.order_id) }
                     : trip,
             ),
@@ -293,6 +296,7 @@ export default function Pay() {
                     {fares.map(
                         ({
                             call_id,
+                            call_status,
                             trip_id,
                             started_at,
                             destination_name,
@@ -304,12 +308,14 @@ export default function Pay() {
                                 <Rows
                                     items={[
                                         [
-                                            `${started_at ? new Date(started_at).toLocaleDateString('ko-KR') : ''} ${destination_name ?? ''}`,
+                                            `${started_at ? new Date(started_at).toLocaleDateString('ko-KR') : ''} ${destination_name ?? ''}${call_status === 'CANCELED' ? ' 취소 수수료' : ''}`,
                                             share
                                                 ? `${won(share.payable_amount_krw)}${share.is_billing_held ? ' (청구 보류)' : ''}`
                                                 : share_status === 'PAID'
                                                   ? `${won(my_paid_amount_krw)} 결제 완료`
-                                                  : '청구 취소',
+                                                  : share_status === 'UNPAID'
+                                                    ? '내지 않음'
+                                                    : '청구 취소',
                                         ],
                                     ]}
                                 />
@@ -317,7 +323,11 @@ export default function Pay() {
                                     <Button
                                         small
                                         kind="soft"
-                                        title="요금 자세히 보기"
+                                        title={
+                                            share_status === 'UNPAID' && !share
+                                                ? '취소 수수료 내기'
+                                                : '요금 자세히 보기'
+                                        }
                                         onPress={() =>
                                             router.push({
                                                 pathname: '/me/trips/[tripId]',

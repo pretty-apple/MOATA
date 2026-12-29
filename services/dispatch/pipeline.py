@@ -11,7 +11,8 @@ from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 
-from dispatch import cancel, commands, engine_adapter, expiry, finalize, match_state, matching_port, party_flow, quoting, recovery, registration, search, service
+from dispatch import cancel, commands, engine_adapter, expiry, finalize, group_rematch, match_state, matching_port, party_flow, quoting, recovery
+from dispatch import registration, search, service
 from dispatch import reservation_quote, solo_candidate, solo_inputs, solo_resume, supply, views
 from dispatch import repository as repo
 from dispatch.selection import PREPARE_PROPOSAL
@@ -134,7 +135,7 @@ async def hold_reservations(connect, sources: "SoloSources | SoloPerCall | None"
 
 
 async def resume(connect, cost_version: str, after: str = "", limit: int = 20) -> tuple[dict, str]:
-    """등록해 두고 제안까지 못 간 일반 합승 작업을 이어 간다. 새 작업은 만들지 않는다."""
+    """등록해 두고 제안까지 못 간 합승 작업을 이어 간다. 기사가 취소해 유지하는 조(#293)도 두 대표에게 다시 묻는다. 새 작업은 만들지 않는다."""
     async def fetch(after, limit):
         async with connect() as conn, conn.transaction():
             return [r["job_id"] for r in await repo.rows(
@@ -165,7 +166,7 @@ async def _still_ours(conn: AsyncConnection, job_id: str, job: dict) -> dict | N
             conn, "select c.call_id, c.version, p.route_version from calls c join parties p using (party_id)"
             " where c.dispatch_job_id = %s and c.status = 'REQUESTED'", job_id)}
     groups = await search.waiting_groups(conn, job_id)
-    if any(asked.get(i) != versions for i, versions in owned.items()) or not owned.keys() <= set(groups["open"]):
+    if any(asked.get(i) != versions for i, versions in owned.items()) or not group_rematch.can_propose(groups, owned, job_id):
         return None
     selection = job["selection_body"]
     if not selection:

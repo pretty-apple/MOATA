@@ -11,7 +11,7 @@ from test_dispatch_store import dsn  # noqa: F401
 
 import worker_dispatch
 from core.http import ApiError
-from dispatch import matching_port, pipeline, rematch_handoff, reregistration, supply
+from dispatch import group_rematch, matching_port, pipeline, rematch_handoff, reregistration, supply
 from dispatch.matching_port import DispatchPort
 from fares import quotes
 from matching import proposals
@@ -208,7 +208,7 @@ def run_worker(connect, is_done, **given):
 
 
 def test_released_calls_are_registered_only_with_a_pool_supply(monkeypatch):
-    released, rematched, resumed = [], [], []
+    released, rematched, kept, resumed = [], [], [], []
 
     async def run_released(connect, supply, after):
         released.append((supply, after))
@@ -218,10 +218,15 @@ def test_released_calls_are_registered_only_with_a_pool_supply(monkeypatch):
         rematched.append((register.func, register.args[1], after))
         return {}, "C-1"
 
+    async def run_kept(connect, supply, after):
+        kept.append((supply, after))
+        return {}, "T-1"
+
     async def resume(connect, version, after):
         resumed.append(version)
         return {}, ""
     monkeypatch.setattr(reregistration, "run_released", run_released)
+    monkeypatch.setattr(group_rematch, "run_kept", run_kept)
     monkeypatch.setattr(rematch_handoff, "hand_off", hand_off)
     monkeypatch.setattr(pipeline, "resume", resume)
 
@@ -231,12 +236,13 @@ def test_released_calls_are_registered_only_with_a_pool_supply(monkeypatch):
         monkeypatch.setattr(worker_dispatch.recovery, name, nothing)
     ticks = iter(range(5))
     run_worker(None, lambda: next(ticks, None) is None, cost_version="MAP-1")
-    assert released == rematched == resumed == []
+    assert released == rematched == kept == resumed == []
 
     async def pool(call_ids):
         return None
-    run_worker(None, lambda: len(released) > 1 and len(rematched) > 1 and resumed, cost_version="MAP-1", pool=pool)
+    run_worker(None, lambda: len(released) > 1 and len(rematched) > 1 and len(kept) > 1 and resumed, cost_version="MAP-1", pool=pool)
     assert released[:2] == [(pool, "")] * 2 and set(resumed) == {"MAP-1"}
+    assert kept[:2] == [(pool, ""), (pool, "T-1")]
     assert rematched[:2] == [(reregistration.register_rematch, pool, ""), (reregistration.register_rematch, pool, "C-1")]
 
 

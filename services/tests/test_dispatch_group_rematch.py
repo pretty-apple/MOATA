@@ -607,3 +607,91 @@ def test_the_old_trip_is_closed_once_the_pair_got_another_trip(confirmed):
     assert register_pair(w, ready=ready)["error"] == "BASIS_CHANGED"
     w.sql("update calls set dispatch_job_id = null")
     assert register_pair(w, "J-293-2")["error"] == "NOT_KEPT_PAIR"
+
+
+# 워커가 도는 등록 회차
+
+COSTS = {"route_cost_version": "V", "dropoff_ids": {"a": "S1", "b": "S2", "c": "S2"},
+         "route_costs": [{"from": f, "to": t} for f, t in (("P", "S1"), ("P", "S2"), ("S1", "S2"), ("S2", "S1"))]}
+
+
+def test_only_the_legs_of_the_original_order_are_left():
+    got = group_rematch.in_order(COSTS, [["a"], ["b", "c"]])
+    assert [(c["from"], c["to"]) for c in got["route_costs"]] == [("P", "S1"), ("P", "S2"), ("S1", "S2")]
+    assert len(COSTS["route_costs"]) == 4 and got["dropoff_ids"] == COSTS["dropoff_ids"]
+
+
+@pytest.mark.parametrize("order", [[["a", "b"], ["c"]], [["a"], ["b"], ["c"]], [["a"], ["b", "x"]]], ids=["다른 곳을 한 정차로", "한 곳을 두 정차로", "하차지 모름"])
+def test_other_dropoffs_cannot_keep_the_order(order):
+    assert group_rematch.in_order(COSTS, order) is None
+
+
+@pytest.mark.parametrize("ids, job_id, is_allowed", [
+    (["C"], "J-1", True), ([B, A], "JOB-KP-T-1", True), ([A, B], "J-1", False), ([A], "JOB-KP-T-1", False), ([A, "C"], "JOB-KP-T-1", False),
+], ids=["일반", "유지할 조", "조가 되기 전의 작업", "조의 한쪽", "조와 다른 호출"])
+def test_a_kept_pair_is_proposed_only_by_its_own_job(ids, job_id, is_allowed):
+    assert group_rematch.can_propose({"open": ["C"], "kept": [sorted([A, B])]}, ids, job_id) is is_allowed
+
+
+def supplier(w, seconds=30, extra=(), asked=None):  # noqa: F811
+    source = w.j["request"]
+    places = {c["call_id"]: c["pickup_candidates"] for c in source["calls"]}
+    costs = {"route_cost_version": source["route_cost_version"], "route_costs": source["route_costs"],
+             "dropoff_ids": {r["participant_id"]: r["dropoff_id"] for s in source["party_snapshots"] for r in s["participants"]}}
+
+    async def supply(ids):
+        if asked is not None:
+            asked.append(ids)
+        return [*ids, *extra], places, costs, seconds
+    return supply
+
+
+def round_once(w, supply, after=""):  # noqa: F811
+    return asyncio.run(group_rematch.run_kept(proposals.db.connection, supply, after))
+
+
+@needs_db
+def test_a_restarted_round_registers_the_pair_once(confirmed):
+    w, asked = confirmed, []  # noqa: F811
+    assert round_once(w, supplier(w, asked=asked)) == ({}, "") and asked == []
+    driver_cancels(w)
+    done, after = round_once(w, supplier(w, extra=["C-9"], asked=asked))
+    assert done[w.trip]["outcome"] == "APPLIED" and asked == [IDS]
+    first = owners(w)
+    assert first[0] == first[1] and first[0].startswith(f"JOB-KP-{w.trip}-")
+    assert round_once(w, supplier(w, asked=asked), after) == ({}, "") and owners(w) == first and asked == [IDS]
+
+    expire_job(w, first[0])
+    assert round_once(w, supplier(w))[0][w.trip]["outcome"] == "APPLIED"
+    assert owners(w)[0] == owners(w)[1] != first[0]
+
+
+@needs_db
+def test_a_breakdown_is_never_picked_up(confirmed):
+    w, asked = confirmed, []  # noqa: F811
+    driver_cancels(w, "VEHICLE_BREAKDOWN")
+    assert round_once(w, supplier(w, asked=asked))[0] == {} and asked == []
+
+
+@needs_db
+def test_a_failed_supply_is_tried_again_next_round(confirmed):
+    w = confirmed  # noqa: F811
+    driver_cancels(w)
+
+    async def missing(ids):
+        return None
+    assert round_once(w, missing)[0] == {} and owners(w) == [None, None]
+    assert round_once(w, supplier(w))[0][w.trip]["outcome"] == "APPLIED"
+
+
+@needs_db
+def test_a_call_canceled_while_costs_are_collected_registers_neither(confirmed):
+    w = confirmed  # noqa: F811
+    driver_cancels(w)
+    inner = supplier(w)
+
+    async def supply(ids):
+        w.sql("update calls set status = 'CANCELED' where call_id = 'C-1043'")
+        return await inner(ids)
+    done = round_once(w, supply)[0].get(w.trip)
+    assert (done is None or done["outcome"] == "REJECTED") and owners(w) == [None, None]

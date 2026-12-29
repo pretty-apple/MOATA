@@ -14,7 +14,7 @@ from conftest import SECRET
 from test_dispatch_store import dsn, race, run, w  # noqa: F401
 
 from core.http import ApiError
-from dispatch import cancel, pipeline, recovery, supply, views
+from dispatch import cancel, group_rematch, pipeline, recovery, supply, views
 from dispatch.schemas import CancelIn
 from matching import proposals
 
@@ -223,3 +223,47 @@ def test_accepting_asks_only_about_this_offer_and_driver(w, connect):  # noqa: F
           " where shift_id = 'S-V1'", w.at("13:04:28"), w.at("13:04:28"))
     assert answer(w, connect)["data"]["proposal_status"] == "CONFIRMED"
     assert asked == [("POINT-01", ["V1"])]
+
+
+def test_a_pair_the_driver_canceled_gets_another_car(w, connect):  # noqa: F811
+    """등록 회차 → 두 대표의 새 동의 → 기존 인계와 기사 요청 → 두 번째 운행. 회차를 되풀이해도 한 번씩만 남는다."""
+    w.driver("V2", zone="B", phase="WAITING", arrived="13:01:00")
+    to_asked(w, connect)
+    first = w.one("select driver_id from driver_requests")
+    trip = answer(w, connect, driver=first)["data"]["trip_id"]
+    order = "select array_agg(s->>'stop_id' order by (s->>'sequence')::int) from dispatch_context x join dispatch_jobs j using (job_id)" \
+            " cross join lateral jsonb_array_elements(j.result_body->'candidates') c" \
+            " cross join lateral jsonb_array_elements(c->'route_plan'->'stops') s" \
+            " where c->>'candidate_id' = x.candidate_id and x.proposal_id = %s"
+    old = w.pid()
+    version = w.one("select state_version from shifts where driver_id = %s", first)
+    asyncio.run(cancel.cancel_by_driver(first, trip, SimpleNamespace(state_version=version, reason="ETC", detail=None), uuid.uuid4(), "h"))
+    other = "V2" if first == "D-V1" else "V1"
+    w.seen(other, "13:04:25")
+
+    request = w.j["request"]
+    places = {c["call_id"]: c["pickup_candidates"] for c in request["calls"]}
+    costs = {"route_cost_version": request["route_cost_version"], "route_costs": request["route_costs"],
+             "dropoff_ids": {p["participant_id"]: p["dropoff_id"] for s in request["party_snapshots"] for p in s["participants"]}}
+
+    async def pool(ids):
+        return ids, places, costs, 30
+    for _ in range(2):
+        asyncio.run(group_rematch.run_kept(connect, pool))
+        resumed, _ = asyncio.run(pipeline.resume(connect, request["route_cost_version"]))
+        assert w.count("proposals") == 2 and w.count("dispatch_jobs") == 2, resumed
+    new = w.one("select proposal_id from proposals where proposal_id <> %s", old)
+    assert w.one(order, new) == w.one(order, old)
+    assert w.one("select bool_and(n.cap <= o.cap) from offer_parties n join offer_parties o using (call_id)"
+                 " where n.proposal_id = %s and o.proposal_id = %s", new, old)
+
+    for rep in ("P2", "P3"):
+        asyncio.run(proposals.respond(w.member(rep), new, "ACCEPTED", 1, uuid.uuid4(), "h"))
+    recover(connect)
+    recover(connect)
+    assert w.sql("select driver_id from driver_requests where proposal_id = %s", new) == [(f"D-{other}",)]
+    body = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED"}
+    done = asyncio.run(pipeline.driver_respond(connect, f"D-{other}", new, body, uuid.uuid4(), "h", time.monotonic()))
+    assert done["data"]["proposal_status"] == "CONFIRMED", done
+    assert w.count("trips") == 2 and w.count("trips", "status = 'ASSIGNED'") == 1
+    assert asyncio.run(group_rematch.run_kept(connect, pool))[0] == {}

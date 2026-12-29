@@ -16,7 +16,8 @@ import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from core.config import database_url
-from dispatch import eta, pickup_change, pipeline, recovery, rematch_handoff, reregistration, reservation_registration, solo_sources as sources
+from dispatch import eta, group_rematch, pickup_change, pipeline, recovery, rematch_handoff, reregistration, reservation_registration
+from dispatch import solo_sources as sources
 from navigation import service as navigation
 from navigation import traffic
 
@@ -70,7 +71,7 @@ def reservation_sources() -> pipeline.SoloSources | None:
 
 
 def pool_supply() -> reregistration.Supply | None:
-    """거절·무응답과 상대 취소 뒤 다시 찾을 동승 호출의 공급자를 조립하는 곳. 동승용 보행·비용 공급이 없어 다시 등록하지 않는다."""
+    """거절·무응답, 상대 취소, 기사 취소 뒤 다시 찾을 동승 호출의 공급자를 조립하는 곳. 동승용 보행·비용 공급이 없어 다시 등록하지 않는다."""
     return None
 
 
@@ -82,7 +83,7 @@ async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str 
     supplied = solo or reservation
     async with pipeline.process(estimate, supplied.cost_version if supplied and supplied.cost_version else cost_version):
         ports = pipeline.recovery_ports(connect)
-        cursors = ["", "", "", 0, "", "", "", ""]
+        cursors = ["", "", "", 0, "", "", "", "", ""]
 
         async def hand_over():
             _, cursors[0] = await recovery.hand_off(ports, cursors[0])
@@ -107,9 +108,13 @@ async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str 
             if pool:
                 _, cursors[7] = await rematch_handoff.hand_off(connect, partial(reregistration.register_rematch, connect, pool), cursors[7])
 
+        async def register_kept_pairs():
+            if pool:
+                _, cursors[8] = await group_rematch.run_kept(connect, pool, cursors[8])
+
         await asyncio.gather(*(_every(stop, interval, step) for step in (
             lambda: recovery.expire(ports), hand_over, start_solo, register_reservations, hold_reservations,
-            register_released, register_rematches,
+            register_released, register_rematches, register_kept_pairs,
             lambda: pickup_change.sweep(connect, cost_version))))
 
 

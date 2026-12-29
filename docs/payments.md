@@ -274,6 +274,30 @@ fare_krw = fares.get(call_id)             # 계산할 수 없으면 None
 - 상한이 걸리면 합이 미터 금액보다 작다.
 - 나중에 정산하는 금액과 같다. 같은 함수(`_calculate_shares`)로 센다.
 
+### 운행 중 예상 요금
+
+`fares/trip_estimates.py`의 두 함수다. 계산하고 읽기만 한다. 저장은 운행 담당이 한다.
+
+**`estimate_new_destination(trip_id, position, destination)`**: 혼자 타고 가는 중에 목적지를 바꾸면 낼 예상 요금. `position`은 지금 택시 위치이고, 둘 다 `(위도, 경도)`다.
+
+| 결과 | 언제 |
+|---|---|
+| `fare_estimate_krw`, `remaining_meters`, `remaining_seconds`, `polyline` | 성공. 금액은 운행 전체, 거리와 시간은 지금 위치부터 남은 값이다 |
+| `None` | 운행 중이 아니거나, 혼자 타기(`calls.mode = 'SOLO'`)가 아니거나, 없는 운행이다 |
+| 422 `OUT_OF_SERVICE_AREA`, 503 `ROUTE_UNAVAILABLE` | 경로를 찾지 못했다 |
+
+- 승차 지점 → 지금 위치 → 새 목적지를 한 번의 운행으로 본다. 기본요금은 한 번만 들어간다.
+- 시간은 출발한 뒤 실제로 지난 시간 + 남은 예상 시간이다. 실제로 달린 거리는 저장하지 않아 경로 거리로 대신한다. 많이 돌아갔으면 미터 요금과 다를 수 있다.
+- 요금 정책은 호출할 때 것(`calls.policy_id`), 심야 할증은 출발 시각을 쓴다.
+- 스스로 연결을 열고 길찾기에 몇 초 걸릴 수 있다. 행을 잠그기 전, 트랜잭션 밖에서 부른다.
+- 확인 화면과 변경 API가 같은 함수를 쓴다. 변경할 때 다시 계산한 금액이 승객이 확인한 금액보다 비쌀 때만 409 `FARE_ESTIMATE_CHANGED`다. 변경하면 `calls.fare_est`에 새 금액을 넣고 `calls.agreed_cap`을 비운다. 이 비교와 저장, 차종 확인(`MEDIUM`)은 이 함수가 하지 않는다.
+- 아직 들르지 않은 경유지는 계산에 넣지 않는다. 어떻게 할지 정하지 않았다.
+
+**`read_my_estimate(conn, trip_id, member_id)`**: 승객 운행 화면의 `my_provisional_fare_krw`에 넣을 본인의 예상 요금. 모르면 `None`이다.
+
+- 혼자 타기는 `calls.fare_est`, 없으면 배차 견적의 금액이다. 같이 타면 배차 견적의 본인 몫이다.
+- 실제 청구액과 다를 수 있으니 "예상"이라고 보여 준다. 예약 호출은 예약료 2,000원이 빠져 있다.
+
 ### 중단된 운행
 
 중단한 곳까지의 요금을 구간마다 타고 있던 사람끼리 나눈다.

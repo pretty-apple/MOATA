@@ -8,7 +8,7 @@ import { EMPTY_PLAN, createPlanSession, moveStop, type PartyApi, type Plan, type
 
 import { canReview, nextConditions, type Ride } from './readiness';
 
-// myParticipantId와 Viewer의 값은 응답에 없다. 모르면 신청으로 넘어가기를 막고 내 시간은 보여 주지 않는다.
+// myParticipantId와 Viewer의 값은 경로 응답에 없어 여는 쪽이 일행 조회로 확인해 준다. 모르면 신청으로 넘어가기를 막고 내 시간은 보여 주지 않는다.
 // 순서 변경은 일행의 최신 경로 조회가 허용한 때만 연다. 만들기와 본인 확인은 서버가 대표인지·일행인지·접수 전인지를 직접 검사하므로, 아니라고 알려진 때만 숨긴다
 type Props = Viewer & { ride?: Ride; api: PartyApi; accountId: string; groupId: string; routePlanId?: string; myParticipantId?: string; onBack: () => void };
 type StopEditor = ReturnType<ReturnType<typeof createPlanSession>['stopEditor']>;
@@ -62,14 +62,13 @@ function Routes({ api, groupId, ride, routePlanId: initialId, myParticipantId, i
       {plan && ride && canReview(state, viewer, ride.readyInMinutes) ? (
         <Button title="신청 내용 확인하기" onPress={() => void session.review(plan, current => {
           const next = nextConditions(plan, current, viewer, ride.readyInMinutes);
-          if (!next) return false;
-          ride.openReview(next);
-          return true;
+          return !!next && !!current.plan && ride.openReview(next, current.plan) !== false;
         })} />
       ) : null}
       {ride && isEveryoneConfirmed && !isRoleKnown ? (
         <Note title="일행 모두 경로를 확인했어요">대표인지 아직 확인할 수 없어 이 화면에서는 신청으로 넘어갈 수 없어요.</Note>
       ) : null}
+      {ride && isEveryoneConfirmed && isRepresentative === false ? <Note title="일행 모두 경로를 확인했어요">이제 대표가 신청할 수 있어요.</Note> : null}
       {!plan && state.isLoading ? <ActivityIndicator accessibilityLabel="불러오는 중" /> : null}
       {isRepresentative !== false && isBeforeRequest !== false && state.canCreate ? (
         <>

@@ -1,9 +1,10 @@
-import { Redirect, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 
 import { api, useSession } from '../../features/auth/api';
 import { createPartyApi } from '../../features/party/api';
 import { PartyScreen, partyMemory } from '../../features/party/invitations';
+import { rideFlow } from '../../features/ride-request/api';
 
 // 주소가 따로 있는 화면은 _layout의 로그인 구분에 없어 여기서 막는다. 로그인이 바뀌면 화면을 새로 만든다
 export default function PartyRoute() {
@@ -17,5 +18,8 @@ function Party({ session }: { session: number }) {
   const router = useRouter();
   const [party] = useState(() => createPartyApi(api.inSession(session)));
   const [memory] = useState(() => partyMemory(session));
-  return <PartyScreen api={party} memory={memory} onBack={() => (router.canGoBack() ? router.back() : router.replace('/me'))} />;
+  // 신청하다가 온 때만 그 위치로 시작한다. 내 정보에서 열면 늘 빈 화면이다
+  const { from } = useLocalSearchParams<{ from?: string }>();
+  const [start] = useState(() => (from === 'ride' ? rideFlow(session).start : null));
+  return <PartyScreen api={party} memory={memory} start={start} onBack={() => (router.canGoBack() ? router.back() : router.replace('/me'))} />;
 }

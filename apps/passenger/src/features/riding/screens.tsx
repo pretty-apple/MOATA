@@ -1,9 +1,11 @@
 import { Button, Note, Rows } from '@moata/shared';
 import { useRouter } from 'expo-router';
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 
-import { DangerLink, Badge, Line, LinkRow, Page, VehicleCard } from './parts';
-import { boardedCount, boardingTitle, ridingTitle, seatOf, stopTime, type Over, type Passenger, type Ride, type View } from './ride';
+import { RideMap } from './map';
+import { DangerLink, Badge, Line, LinkRow, MapPage, Page, VehicleCard } from './parts';
+import { boardedCount, boardingTitle, seatOf, type Over, type Passenger, type Ride, type View } from './ride';
+import { carNotice, pinsOf, ridingNote, routeTitle, stopLines, type RouteState } from './route';
 
 const STATUS: Record<Passenger['status'], string> = { BOARDED: '탑승 완료', WAITING: '탑승 전', NO_SHOW: '미탑승', ALIGHTED: '하차' };
 const OVER: Record<Over, { title: string; note: string }> = {
@@ -16,11 +18,12 @@ const OVER: Record<Over, { title: string; note: string }> = {
 
 type Common = { failure: ReactNode; report: ReactNode; onBack: () => void };
 
-export function BoardingScreen({ ride, failure, report, onBack }: Common & { ride: Ride }) {
+export function BoardingScreen({ ride, failure, takeover, report, onBack }: Common & { ride: Ride; takeover: ReactNode }) {
   const title = boardingTitle(ride);
   return (
     <Page title={title} subtitle={ride.isBoarded ? '도착과 탑승을 개인별로 확인했어요.' : '차량 번호를 확인하고 타세요.'} onBack={onBack}>
       {failure}
+      {takeover}
       <VehicleCard vehicle={ride.vehicle} />
       {ride.isBoarded ? null : (
         <Rows
@@ -44,18 +47,25 @@ export function BoardingScreen({ ride, failure, report, onBack }: Common & { rid
   );
 }
 
-type RidingProps = Common & { ride: Ride; now: number; onBoarding: () => void; onShare: () => void; onEmergency: () => void };
+type RidingProps = Common & { ride: Ride; drive: RouteState; now: number; onBoarding: () => void; onShare: () => void; onEmergency: () => void };
 
-export function RidingScreen({ ride, now, failure, report, onBack, onBoarding, onShare, onEmergency }: RidingProps) {
+const NO_ROUTE = { polyline: [], pins: [] };
+
+export function RidingScreen({ ride, drive, now, failure, report, onBack, onBoarding, onShare, onEmergency }: RidingProps) {
+  const { route, isFailed, fit } = drive;
+  const { polyline, pins } = useMemo(() => (route ? { polyline: route.polyline, pins: pinsOf(route) } : NO_ROUTE), [route]);
+  const notice = carNotice(route, now);
   return (
-    <Page title={ridingTitle(ride.stops)} subtitle={`지금 ${boardedCount(ride)}명이 타고 있어요.`} onBack={onBack}>
+    <MapPage title={routeTitle(drive, ride.stops)} subtitle={ridingNote(drive, ride)} map={<RideMap line={polyline} pins={pins} car={route?.vehicle_location ?? null} fit={fit} />} onBack={onBack}>
       {failure}
-      {ride.stops.map((stop, i) => <Line key={stop.sequence} mark={`${i + 1}`} title={stop.name} sub={stopTime(stop.eta, now)} />)}
+      {isFailed ? <Note title="새 위치를 불러오지 못했어요. 잠시 후 다시 확인할게요" /> : null}
+      {notice ? <Note title={notice} /> : null}
+      {stopLines(drive, ride.stops, now).map(({ key, ...line }) => <Line key={key} {...line} />)}
       <LinkRow title="안심 귀가 공유" sub="보호자에게 탑승 중인 택시 위치와 차량만 공유해요." onPress={onShare} />
       <LinkRow title="탑승 확인 보기" sub={ride.vehicle.plate_number} onPress={onBoarding} />
       {report}
       <DangerLink title="긴급 도움 및 신고" onPress={onEmergency} />
-    </Page>
+    </MapPage>
   );
 }
 

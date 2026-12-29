@@ -11,7 +11,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request
 from psycopg import AsyncConnection
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from core.audit import audit
 from core.auth import unauthorized
@@ -20,6 +20,7 @@ from core.http import ApiError, ok, text, utc_z
 from core.idempotency import IdempotencyKey, fingerprint, once
 from core.pages import CASE_PREFIX, case_no, read_page
 from core.permissions import PERMISSIONS, allowed
+from support import admin_case_links
 
 ITEM = ("c.case_id, c.case_no, c.kind, c.category, left(c.original, 100), c.member_id, c.driver_id, c.assignee_id, c.priority,"
         " c.status, c.version, c.created_at")
@@ -71,6 +72,19 @@ class AssignmentIn(_Strict):
     assignee_id: text(50)
     reason: text(500)
     version: Version
+
+
+class LinkIn(_Strict):
+    call_id: text(50) | None = None
+    trip_id: text(50) | None = None
+    reason: text(500)
+    version: Version
+
+    @model_validator(mode="after")
+    def require_target(self):
+        if not self.model_fields_set.intersection(admin_case_links.EDITABLE):
+            raise ValueError("변경할 기록을 선택해 주세요.")
+        return self
 
 
 class NoteIn(_Strict):
@@ -258,15 +272,14 @@ async def read_list(who: Who, query: CaseQuery) -> dict:
 async def read_detail(who: Who, case_id: str) -> dict:
     async with _enter(who, case_id) as (conn, _, _):
         row = await (await conn.execute(f"select {ITEM}, c.original, c.plate_reported from cases c where c.case_id = %s", (case_id,))).fetchone()
-        links = await (await conn.execute(
-            f"select link_id, relation, {', '.join(LINKS.values())} from case_links where case_id = %s order by linked_at, link_id", (case_id,))).fetchall()
+        links = await _read_links(conn, case_id)
         replies = await (await conn.execute(
             "select reply_id, body, sent_at from replies where case_id = %s and status = 'SENT' order by sent_at, reply_id", (case_id,))).fetchall()
         resolved = await (await conn.execute(
             "select evidence, result, occurred_at from case_events where case_id = %s and type = 'RESOLVE'"
             " order by occurred_at desc, entry_id desc limit 1", (case_id,))).fetchone()
     return {**_view(row), "original": row[12], "reported_plate_number": row[13],
-            "links": _links(links),
+            "links": links,
             "replies": [{"reply_id": r[0], "body": r[1], "sent_at": r[2] and utc_z(r[2])} for r in replies],
             "resolution": resolved and {"evidence": resolved[0], "result": resolved[1], "resolved_at": utc_z(resolved[2])}}
 
@@ -275,6 +288,29 @@ async def read_events(who: Who, case_id: str) -> dict:
     async with _enter(who, case_id) as (conn, _, _):
         rows = await (await conn.execute(f"select {EVENT} from case_events where case_id = %s order by occurred_at, entry_id", (case_id,))).fetchall()
     return {"items": [_event_view(row) for row in rows]}
+
+
+async def _read_links(conn: AsyncConnection, case_id: str) -> list[dict]:
+    rows = await (await conn.execute(
+        f"select link_id, relation, {', '.join(LINKS.values())} from case_links where case_id = %s order by linked_at, link_id", (case_id,))).fetchall()
+    return _links(rows)
+
+
+async def change_links(who: Who, case_id: str, body: LinkIn, key: UUID | None, request_hash: str) -> dict:
+    changes = body.model_dump(include=set(admin_case_links.EDITABLE), exclude_unset=True)
+
+    async def work():
+        _check_version(case, body.version)
+        version = case.version
+        if await admin_case_links.change(conn, case_id, changes):
+            event = await _add_event(conn, who, case_id, "LINK", reason=body.reason)
+            version = await _update(conn, who, case_id, case, "CASE_LINK", case.status, case.assignee_id, event["entry_id"])
+        return {"case_id": case_id, "links": await _read_links(conn, case_id), "version": version}
+
+    async with _enter(who, case_id, True) as (conn, case, _):
+        if case.assignee_id != who.operator_id:
+            raise _not_assignee()
+        return await _save(conn, who, key, request_hash, work)
 
 
 async def receive(who: Who, body: CaseIn, key: UUID, request_hash: str) -> dict:
@@ -390,6 +426,11 @@ async def get_case(request: Request, who: Reader, case_id: PathId):
 @router.get("/{case_id}/events")
 async def get_events(request: Request, who: Reader, case_id: PathId):
     return ok(request, await read_events(who, case_id), "문의 처리 이력 조회를 완료했습니다.")
+
+
+@router.patch("/{case_id}/links")
+async def patch_case_links(request: Request, who: Writer, case_id: PathId, body: LinkIn, key: OptionalKey = None):
+    return ok(request, await change_links(who, case_id, body, key, await fingerprint(request)), "문의 관련 기록 연결을 완료했습니다.")
 
 
 @router.post("", status_code=201)

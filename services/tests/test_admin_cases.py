@@ -143,7 +143,8 @@ def test_server_registers_case_routes_once(server):
     found = sorted((method.upper(), path.removeprefix(prefix)) for path, methods in paths.items() if path.startswith(prefix) for method in methods)
     assert found == sorted([
         ("GET", ""), ("GET", "/{case_id}"), ("GET", "/{case_id}/events"), ("POST", ""), ("POST", "/{case_id}/assignments"), ("POST", "/{case_id}/notes"),
-        ("POST", "/{case_id}/notes/{entry_id}/corrections"), ("POST", "/{case_id}/resolution"), ("POST", "/{case_id}/reopen")])
+        ("POST", "/{case_id}/notes/{entry_id}/corrections"), ("POST", "/{case_id}/resolution"), ("POST", "/{case_id}/reopen"),
+        ("PATCH", "/{case_id}/links")])
     server("GET", "/admin/cases", None, 401, "UNAUTHORIZED")
     get(server, operator(server, "DRIVER_REVIEWER"), "", 403, "PERMISSION_DENIED")
 
@@ -281,6 +282,131 @@ def test_detail_links_show_single_targets_and_customer_trip():
         {"link_id": "link_4", "type": "TRIP", "target_id": "trip_2"},
         {"link_id": "link_8", "type": "RIDE", "target_id": "ride_6"},
     ]
+
+
+def patch_links(desk, op, case, status=200, error=None, headers=None, **changes):
+    return desk("PATCH", f"/admin/cases/{case['case_id']}/links", op["token"], status, error,
+                json={"version": case["version"], "reason": "기록 대조", **changes}, headers=headers or {})
+
+
+def test_links_update_and_replay_with_current_assignee(desk):
+    from tools.payments_demo import make_trip
+
+    trip = make_trip(desk.conn, parties=[{"A": 1}, {"B": 1}], fares=(9000,))
+    rider, other_party = (trip.people[name] for name in "AB")
+    op, other_op = operator(desk), operator(desk)
+    case = started(desk, op, reporter_id=rider.member)
+    h = key()
+    patch_links(desk, other_op, case, 403, "NOT_CASE_ASSIGNEE", call_id=rider.call)
+    patch_links(desk, op, case, 422, "RECORD_OWNER_MISMATCH", call_id=other_party.call, trip_id=trip.id)
+    for field in ("order_id", "share_id", "ride_id"):
+        patch_links(desk, op, case, 400, "INVALID_REQUEST", call_id=rider.call, **{field: None})
+    saved = patch_links(desk, op, case, headers=h, call_id=rider.call, trip_id=trip.id)
+    assert {link["target_id"] for link in saved["links"]} == {rider.call, trip.id}
+    assert saved == patch_links(desk, op, case, headers=h, call_id=rider.call, trip_id=trip.id)
+    patch_links(desk, op, case, 409, "IDEMPOTENCY_KEY_REUSED", h, call_id=rider.call)
+    patch_links(desk, op, case, 409, "VERSION_CONFLICT", call_id=None)
+    assert saved == patch_links(desk, op, saved, trip_id=trip.id)
+    assert get(desk, op, f"/{case['case_id']}")["links"] == saved["links"]
+    cleared = patch_links(desk, op, saved, call_id=None)
+    assert cleared["links"] == [next(link for link in saved["links"] if link["type"] == "TRIP")]
+    assert [event["type"] for event in events(desk, op, case)] == ["ASSIGN", "LINK", "LINK"]
+    assert [audit[0] for audit in audits(desk, case)] == ["CASE_RECEIVE", "CASE_ASSIGN", "CASE_LINK", "CASE_LINK"]
+    assign(desk, op, case, other_op, version=cleared["version"])
+    patch_links(desk, op, case, 403, "NOT_CASE_ASSIGNEE", h, call_id=rider.call, trip_id=trip.id)
+
+
+@pytest.mark.parametrize("kind,category", [("LOST", "LOST_ITEM"), ("FOUND", "FOUND_ITEM"), ("REPORT", "NO_SHOW"), ("INQUIRY", "FARE")])
+def test_links_guard_protected_trip_and_keep_ledger(desk, kind, category):
+    from tools.payments_demo import make_trip
+
+    trip = make_trip(desk.conn, parties=[{"A": 1}, {"B": 1}], fares=(9000,))
+    rider, other_party = (trip.people[name] for name in "AB")
+    op = operator(desk)
+    case = started(desk, op, reporter_id=rider.member)
+    case_id = case["case_id"]
+    desk.sql("update cases set kind=%s, category=%s where case_id=%s", kind, category, case_id)
+    ride = rider.ride if kind == "INQUIRY" else None
+    desk.sql("insert into case_links (case_id, trip_id, ride_id, relation) values (%s,%s,%s,'TRIP')", case_id, trip.id, ride)
+    if kind in ("LOST", "FOUND"):
+        desk.sql("insert into lost_items (case_id, trip_id, kind, item_name) values (%s,%s,%s,'합성 우산')", case_id, trip.id, kind)
+    order, = desk.sql("insert into orders (trip_party_id, policy_id, base_fare, final_fare)"
+                      " select tp.trip_party_id, c.policy_id, 9000, 9000 from trip_parties tp join calls c using (call_id)"
+                      " where tp.call_id=%s returning order_id", rider.call)[0]
+    share, = desk.sql("insert into order_shares (order_id, ride_id, amount, effective_amount, basis)"
+                      " values (%s,%s,4500,4500,'{}') returning share_id", order, rider.ride)[0]
+    desk.sql("insert into case_links (case_id, order_id, share_id, relation) values (%s,%s,%s,'PAYMENT')", case_id, order, share)
+    def stored():
+        return (
+            desk.sql("select to_jsonb(l) from case_links l where case_id=%s and relation<>'CALL' order by link_id", case_id),
+            desk.sql("select to_jsonb(l) from lost_items l where case_id=%s", case_id),
+            desk.sql("select to_jsonb(o) from orders o where order_id=%s", order),
+            desk.sql("select to_jsonb(s) from order_shares s where share_id=%s", share),
+        )
+    before = stored()
+    for trip_id in (None, "unrelated_trip"):
+        patch_links(desk, op, case, 409, "INVALID_CASE_STATUS", trip_id=trip_id)
+    patch_links(desk, op, case, 422, "RECORD_OWNER_MISMATCH", call_id=other_party.call)
+    saved = patch_links(desk, op, case, call_id=rider.call, trip_id=trip.id)
+    assert saved["version"] == case["version"] + 1
+    assert stored() == before
+
+
+def test_links_roll_back_and_serialize(desk, monkeypatch):
+    from support import admin_cases
+    from tools.payments_demo import make_trip
+
+    trip = make_trip(desk.conn, parties=[{"A": 1}], fares=(9000,))
+    rider = trip.people["A"]
+    op = operator(desk)
+    case = started(desk, op, reporter_id=rider.member)
+    case_id = case["case_id"]
+    verify = admin_cases._verify
+
+    async def fail_on_exit(conn, who):
+        await verify(conn, who)
+        if await (await conn.execute("select 1 from case_links where case_id=%s", (case_id,))).fetchone():
+            raise admin_cases.unauthorized()
+
+    h = key()
+    before_audits = audits(desk, case)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(admin_cases, "_verify", fail_on_exit)
+        patch_links(desk, op, case, 401, "UNAUTHORIZED", h, call_id=rider.call)
+    assert desk.sql("select * from case_links where case_id=%s", case_id) == []
+    assert desk.sql("select version from cases where case_id=%s", case_id) == [(case["version"],)]
+    assert desk.sql("select * from idempotency_keys where key=%s", h["Idempotency-Key"]) == []
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN"]
+    assert audits(desk, case) == before_audits
+
+    def submit():
+        return desk.client.patch(f"/api/v1/admin/cases/{case_id}/links", headers={"Authorization": f"Bearer {op['token']}"},
+                                 json={"version": case["version"], "reason": "동시 접수", "trip_id": trip.id})
+
+    with ThreadPoolExecutor(2) as pool:
+        left, right = (future.result() for future in [pool.submit(submit), pool.submit(submit)])
+    assert sorted([left.status_code, right.status_code]) == [200, 409]
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN", "LINK"]
+    assert desk.sql("select trip_id from case_links where case_id=%s", case_id) == [(trip.id,)]
+
+
+def test_links_preserve_subject_with_existing_trip(desk):
+    from tools.payments_demo import make_trip
+
+    subject = make_trip(desk.conn, parties=[{"Subject": 1}], fares=(9000,))
+    linked = make_trip(desk.conn, parties=[{"Reporter": 1}], fares=(9000,))
+    reporter = linked.people["Reporter"]
+    op = operator(desk)
+    case = started(desk, op, reporter_id=reporter.member)
+    case_id = case["case_id"]
+    link_id, = desk.sql("insert into case_links (case_id,trip_id,driver_id,relation) values (%s,%s,%s,'SUBJECT') returning link_id",
+                       case_id, subject.id, subject.driver)[0]
+    for trip_id in (linked.id, None):
+        patch_links(desk, op, case, 409, "INVALID_CASE_STATUS", trip_id=trip_id)
+    assert patch_links(desk, op, case, trip_id=subject.id)["version"] == case["version"]
+    saved = patch_links(desk, op, case, call_id=reporter.call)
+    assert [(link["type"], link["target_id"]) for link in saved["links"]] == [("CALL", reporter.call)]
+    assert desk.sql("select trip_id,driver_id,relation from case_links where link_id=%s", link_id) == [(subject.id, subject.driver, "SUBJECT")]
 
 
 def test_detail_hides_internal_records(desk):

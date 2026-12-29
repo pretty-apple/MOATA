@@ -1,4 +1,4 @@
-import { ApiError, hasToken, request, type Operator } from './client.ts'
+import { ApiError, getToken, hasToken, request, type Operator } from './client.ts'
 
 export type CaseItem = {
   case_id: string; case_no: string; kind: string; category: string; summary: string
@@ -46,8 +46,30 @@ export const readCases = (query: string) => request<CasePage>('GET', `/cases?${q
 /** 서버가 저장하지 않았다고 분명히 답한 실패. */
 const isRefused = (e: unknown) => e instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(e.status)
 
+type CaseWriteMethod = 'POST' | 'PATCH'
+
+async function patchLinks<T>(path: string, body: unknown, key: string): Promise<T> {
+  const token = getToken()
+  if (!token) throw new ApiError(401, '다시 로그인해 주세요.')
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/admin${path}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch {
+    throw new ApiError(0, '인터넷 연결을 확인하고 같은 내용으로 다시 시도해 주세요.')
+  }
+  const envelope = await response.json().catch(() => null)
+  if (response.status === 401 && token === getToken()) window.dispatchEvent(new Event('moata-expired'))
+  if (!response.ok || !envelope) throw new ApiError(response.status, envelope?.message ?? '잠시 후 다시 시도해 주세요.')
+  return envelope.data
+}
+
 /**
- * POST를 한 번에 하나만 보낸다. 결과를 모르는 내용을 그대로 다시 보내면 같은 키를 써서 두 번 저장되지 않는다.
+ * 문의 쓰기를 한 번에 하나만 보낸다. 결과를 모르는 내용을 그대로 다시 보내면 같은 키를 써서 두 번 저장되지 않는다.
  * 본문은 결과를 모르는 동안만 기억한다. 한 번이라도 결과를 몰랐던 내용은 나중에 거절돼도 성공할 때까지 키를 지킨다.
  * 보내는 중에 또 부르면 보내지 않고 undefined를 준다. subscribe는 보내기 시작과 끝을 알린다.
  * wasDenied는 마지막 POST가 권한 거부(403)로 끝났는지 알려 준다. 끝을 알리기 전에 정해진다.
@@ -63,11 +85,11 @@ export function createSender(newKey: () => string = () => crypto.randomUUID()) {
     busy = next
     listeners.forEach((listener) => listener())
   }
-  async function post<T>(key: string, path: string, body: unknown, ended: (data: T | undefined, error?: unknown) => void): Promise<T> {
+  async function sendRequest<T>(method: CaseWriteMethod, key: string, path: string, body: unknown, ended: (data: T | undefined, error?: unknown) => void): Promise<T> {
     denied = false
     setBusy(true)
     try {
-      const data = await request<T>('POST', path, body, key)
+      const data = await (method === 'PATCH' ? patchLinks<T>(path, body, key) : request<T>(method, path, body, key))
       ended(data)
       return data
     } catch (e) {
@@ -86,18 +108,18 @@ export function createSender(newKey: () => string = () => crypto.randomUUID()) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    async send<T>(path: string, body: unknown): Promise<T | undefined> {
+    async send<T>(path: string, body: unknown, method: CaseWriteMethod = 'POST'): Promise<T | undefined> {
       if (busy) return undefined
-      const content = `${path}\n${JSON.stringify(body)}`
+      const content = `${method}\n${path}\n${JSON.stringify(body)}`
       const unsettled = keys.get(content)
       const key = unsettled ?? newKey()
       keys.set(content, key)
-      return post<T>(key, path, body, (_, error) => {
+      return sendRequest<T>(method, key, path, body, (_, error) => {
         if (error === undefined || (!unsettled && isRefused(error))) keys.delete(content)
       })
     },
     async sendWith<T>(key: string, path: string, body: unknown, ended: (data: T | undefined, error?: unknown) => void): Promise<T | undefined> {
-      return busy ? undefined : post<T>(key, path, body, ended)
+      return busy ? undefined : sendRequest<T>('POST', key, path, body, ended)
     },
   }
 }
@@ -401,22 +423,31 @@ export function createGate(newKey: () => string = () => crypto.randomUUID()) {
      * 확인한 뒤 한 번 보낸다. 보내지 않았으면 undefined를 주고, 대리 접수를 보내지 않은 까닭을 입력에서 고쳐야 하면 오류를 던진다.
      * accept는 대리 접수에만 쓴다. 결과를 화면에 보인 뒤 true를 줘야 하고, 주지 않으면 결과를 모르는 접수로 남는다.
      */
-    async write<T>(path: string, body: unknown, accept?: (data: T) => boolean): Promise<T | undefined> {
+    async write<T>(path: string, body: unknown, accept?: (data: T) => boolean, method: CaseWriteMethod = 'POST'): Promise<T | undefined> {
       const { place, checking, open } = state
       if (place === null || !open || checking || open.draining || open.sender.isBusy()) return undefined
       if (path === RECEIVE) return receive<T>(place, open, body, accept)
+      const from = visit
       dropped = open.operator.operator_id
       const passed = await check(place, open)
       if (!passed) return undefined
+      if (method === 'PATCH' && (from !== visit || passed.turn !== turn)) return undefined
       const mine = held
       if (!mine || mine.access !== passed.access) {
         admit(place, passed)
         return undefined
       }
+      if (method === 'PATCH' && (!passed.token || currentToken() !== passed.token)) {
+        close(CHANGED)
+        return undefined
+      }
       dropped = null
-      const sending = open.sender.send<T>(path, body) // 화면을 다시 열기 전에 보내는 중으로 바꾼다
+      const sending = open.sender.send<T>(path, body, method) // 화면을 다시 열기 전에 보내는 중으로 바꾼다
       admit(place, passed)
-      return settle(mine, sending)
+      if (method === 'POST') return settle(mine, sending)
+      return settle(mine, sending.finally(() => {
+        if (held === mine && currentToken() !== passed.token) close(CHANGED)
+      }), from)
     },
   }
 }

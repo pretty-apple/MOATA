@@ -128,8 +128,8 @@ async def arrive(driver_id: str, trip_id: str, body: ArrivalIn) -> dict:
         await _note(conn, trip_id, "ARRIVED", now)
         data = {"trip_id": trip_id, "arrived_at": utc_z(now), "boarding_deadline_at": utc_z(deadline)}
         for call_id in trip["calls"]:
-            await repo.emit(conn, "driver.arrived", "CALL", call_id, data, trip_id)
-        await repo.emit(conn, "driver.arrived", "SHIFT", trip["shift_id"], data, trip_id)
+            await repo.emit(conn, "driver.arrived", "CALL", call_id, data, trip_id, trip["final_proposal_id"])  # 승차장이 바뀌면 다시 알린다
+        await repo.emit(conn, "driver.arrived", "SHIFT", trip["shift_id"], data, trip_id, trip["final_proposal_id"])
         return {"trip_id": trip_id, "status": trip["status"], "arrived_at": data["arrived_at"], "state_version": await _version(conn, trip)}
 
 

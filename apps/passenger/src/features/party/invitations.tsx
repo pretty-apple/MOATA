@@ -5,6 +5,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Text } from 'react-native';
 
 import { api as account, useSession } from '../auth/api';
+import type { RideRoute } from '../ride-request/handoff';
 import { PlaceSearch } from '../ride-request/place-search';
 import {
   EMPTY_DETAIL, EMPTY_PARTY, EMPTY_RESPONSE, NOT_READY, acceptBlockers, acceptBody, checkReady, createDetailSession, createMemories, createPartySession,
@@ -22,7 +23,10 @@ const STATUS_TEXT = { PENDING: '응답 기다리는 중', ACCEPTED: '수락함',
 const MODES: [Mode, string][] = [['PARTY_ONLY', '우리 일행끼리만 타기 (최대 3명)'], ['EXTERNAL_POOL', '다른 일행과 함께 타기 (우리 일행 최대 2명)']];
 const modeText = (mode: Mode) => (mode === 'EXTERNAL_POOL' ? '다른 일행과 함께 타기' : '우리 일행끼리만 타기');
 
-export function PartyScreen(props: Props) {
+// start는 신청하다가 일행을 만들러 왔을 때 새 일행에 먼저 채워 둘 위치다
+type HomeProps = Props & { start?: RideRoute | null };
+
+export function PartyScreen(props: HomeProps) {
   const [isAnswering, setAnswering] = useState(false);
   return isAnswering ? <Answer {...props} onBack={() => setAnswering(false)} /> : <Home {...props} onAnswer={() => setAnswering(true)} />;
 }
@@ -59,12 +63,12 @@ function PlacePick({ label, place, canUseHere, disabled, onChange }: {
   );
 }
 
-function Home({ api, memory, onBack, onAnswer }: Props & { onAnswer: () => void }) {
+function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: () => void }) {
   const [state, setState] = useState({ ...EMPTY_PARTY, mine: memory.mine });
   const [session] = useState(() => createPartySession(api, memory, randomUUID, setState));
   const [mode, setMode] = useState<Mode>('PARTY_ONLY');
-  const [origin, setOrigin] = useState<Dropoff | null>(null);
-  const [dropoff, setDropoff] = useState<Dropoff | null>(null);
+  const [origin, setOrigin] = useState<Dropoff | null>(start?.origin ?? null);
+  const [dropoff, setDropoff] = useState<Dropoff | null>(start?.destination ?? null);
   const [day, setDay] = useState('');
   const [time, setTime] = useState('');
   const router = useRouter();

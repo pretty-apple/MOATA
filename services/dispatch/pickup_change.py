@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 
 from core.http import ApiError, utc_z
 from core.idempotency import once
-from dispatch import pickup_compare
+from dispatch import pickup_change_apply, pickup_compare
 from dispatch import repository as repo
 from dispatch.pickup_reconsent import ON_BOARD, judge
 from fares import quotes
@@ -150,6 +150,9 @@ async def _find_places(conn: AsyncConnection, trip: dict, held: dict, root: dict
             conn, "select bay_id from reservations where bay_id = any(%s) and status <> 'RELEASED' and start_at < %s and end_at > %s", bays, end_at, pickup_at)}
         bays = [b for b in bays if b not in taken]
         if not bays:
+            continue
+        # 확정할 때와 같은 기준으로 거른다. 승차 전에 끝나는 통제라도 지금 통제 중이면 확정되지 않는다
+        if await repo.find_block(conn, {**zone, "bay": {"status": "OPEN"}}, pickup_at, end_at, now):
             continue
         plan = {**candidate["route_plan"], "pickup_at": utc_z(pickup_at), "stops": [
             {**s, "eta": utc_z(datetime.fromisoformat(s["eta"]) + (pickup_at - planned))} for s in candidate["route_plan"]["stops"]]}
@@ -303,6 +306,7 @@ async def _answer_offer(conn: AsyncConnection, member_id: str, proposal_id: str,
             await _close(conn, change, "REP_REJECTED", "CUSTOMER", now)
         else:
             await repo.bump(conn, call_id)
+            await _confirm(conn, change, decision, now)
     return {"proposal_id": proposal_id, "version": version, "decision": decision, "replied_at": utc_z(offer["replied_at"]), "call_id": call_id,
             "status": change["status"], "result": _result(change, decision, now), "expires_at": utc_z(change["expires_at"]), "close_reason": change["close_reason"],
             "is_all_accepted": all(change["offers"][i]["decision"] == "ACCEPTED" for i in change["asked"])}
@@ -331,8 +335,16 @@ async def _answer_request(conn: AsyncConnection, driver_id: str, proposal_id: st
         request |= {"decision": decision}
         if decision == "DECLINED":
             await _close(conn, change, "NO_DRIVER", "DRIVER", now)
+        else:
+            await _confirm(conn, change, decision, now)
     shift = await repo.row(conn, "select duty_status, state_version from shifts where shift_id = %s", request["shift_id"])
     return {"proposal_id": proposal_id, "decision": decision, "result": _result(change, decision, now), "trip_id": change["target_trip_id"], **shift}
+
+
+async def _confirm(conn: AsyncConnection, change: dict, decision: str, now: datetime) -> None:
+    """마지막 수락이면 같은 트랜잭션에서 확정한다. 확정할 수 없게 됐으면 새 칸만 풀고 기존 배정을 남긴다."""
+    if _result(change, decision, now) == "READY" and await pickup_change_apply.apply(conn, change, now):
+        await _close(conn, change, "RECHECK_FAILED", "SYSTEM", now)
 
 
 def _check_open(change: dict, reason: str | None, now: datetime, closed: str, expired_status: int) -> None:

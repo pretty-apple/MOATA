@@ -448,6 +448,21 @@ def test_estimate_and_real_cancellations_use_the_same_exemption(w):  # noqa: F81
         assert limit(w, who, f"C-new-{who}") == (count, False, None)
 
 
+def test_estimate_leaves_out_a_partly_absent_partner(w):  # noqa: F811
+    """상대 일행이 한 명이라도 오지 않았으면 지금 하려는 취소도 세지 않는다. 우리 일행의 미탑승은 상관없다."""
+    trip = to_confirmed(w)
+    for _ in range(2):
+        canceled_earlier(w, w.at("03:00:00"))
+    rides = {}
+    for who, call in ("P2", "C-1042"), ("P3", "C-1043"):
+        party = w.one("select trip_party_id from trip_parties where trip_id = %s and call_id = %s", trip, call)
+        w.sql("insert into trip_passengers (trip_party_id, participant_id) values (%s, %s) on conflict do nothing", party, who)
+        rides[who] = w.one("select ride_id from trip_passengers where trip_party_id = %s and participant_id = %s", party, who)
+    for who, expected in ("P2", (2, True, w.z("14:00:00"))), ("P3", (2, False, None)):
+        w.add("trip_events", trip_id=trip, ride_id=rides[who], event_type="NO_SHOW", actor="DRIVER")
+        assert limit(w) == expected
+
+
 def test_canceled_reservation_is_counted(w, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cancellation, "db", proposals.db)
     hold_alone(w)
@@ -908,6 +923,19 @@ def test_one_absent_and_one_canceled_ends_the_trip(server, is_absent_first):
     # 상대가 오지 않아 한 취소는 세지 않는다. 먼저 취소했으면 상대가 나중에 오지 않았어도 1회다
     assert canceled_today(server, left.people[0]) == int(not is_absent_first)
     assert server.sql("select count(*) from trip_events where trip_id = %s and event_type = 'CANCELED'", x.id) == [(1,)]
+
+
+@pytest.mark.parametrize("is_absent_first", [True, False], ids=["미탑승 먼저", "취소 먼저"])
+def test_canceling_after_some_of_the_partner_party_did_not_come_is_not_counted(server, is_absent_first):
+    """마감 뒤 상대 일행 일부가 오지 않아 한 취소는 세지 않는다(기능 85). 먼저 취소했으면 1회다."""
+    x = approved(server, make_trip(server, [2, 2], [3]))
+    arrive(server, x)
+    gone, left = x.calls
+    steps = [lambda: absent(server, x, gone, gone.people[:1]), lambda: post(server, x, left)]
+    for step in steps if is_absent_first else reversed(steps):
+        step()
+    assert server.sql("select status from calls where call_id = %s", gone.id) == [("CONFIRMED",)]  # 나머지는 아직 탈 수 있다
+    assert canceled_today(server, left.people[0]) == int(not is_absent_first)
 
 
 def test_boarded_party_keeps_the_trip(server):

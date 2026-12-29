@@ -23,6 +23,23 @@ spec:
         envFrom:
         - configMapRef:
             name: nmm-config
+        env:
+        - name: DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_USER
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_PASSWORD
+        - name: SEOUL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: nmm-app
+              key: SEOUL_API_KEY
+              optional: true
         resources:
           requests:
             cpu: 100m
@@ -93,6 +110,61 @@ spec:
         envFrom:
         - configMapRef:
             name: nmm-config
+        env:
+        - name: DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_USER
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_PASSWORD
+        - name: FCM_SERVICE_ACCOUNT
+          valueFrom:
+            secretKeyRef:
+              name: nmm-app
+              key: FCM_SERVICE_ACCOUNT
+              optional: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
+  replicas: 1
+  strategy:
+    type: Recreate
+---
+# worker-payments: 끝난 운행을 정산하고 환불·카드 변경·재확인을 처리한다. 두 대가 같은 작업을 잡지 않게 1대만 (Recreate)
+# nmm-app의 PORTONE_ 값이 api와 같아야 결제사에 취소를 요청할 수 있다
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-payments
+spec:
+  selector:
+    matchLabels:
+      app: worker-payments
+  template:
+    metadata:
+      labels:
+        app: worker-payments
+    spec:
+      nodeSelector:
+        nmm/pool: app
+      containers:
+      - name: app
+        image: nmm-services
+        command:
+        - python
+        - worker_payments.py
+        envFrom:
+        - configMapRef:
+            name: nmm-config
+        - secretRef:
+            name: nmm-app
         env:
         - name: DB_USER
           valueFrom:

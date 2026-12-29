@@ -117,6 +117,7 @@ def create(conn: psycopg.Connection) -> dict:
         share = add("order_shares", order_id=order, ride_id=passenger(past["joined"]), amount=7500, effective_amount=7500, basis="{}")
         payment = add("payments", order_id=order, share_id=share, attempt_no=1, amount=7500, method="CARD", status="APPROVED", approved_at=yesterday,
                       payment_type="INITIAL", idempotency_key=uuid.uuid4().hex)
+        add("transactions", payment_id=payment, kind="APPROVAL", amount=7500, status="SUCCEEDED", occurred_at=yesterday, provider_ref=uuid.uuid4().hex)
         add("payment_tasks", payment_id=payment, kind="REFUND", amount=7500, requested_by_type="CUSTOMER", reason="가짜 환불 요청", request_key=uuid.uuid4().hex)
         case = add("cases", member_id=members[0], kind="REPORT", category="DRIVING", original="가짜 신고예요. 급하게 출발했어요.")
         add("case_links", case_id=case, driver_id=driver, trip_id=past["trip_id"], relation="SUBJECT")

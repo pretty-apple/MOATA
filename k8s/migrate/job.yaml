@@ -35,6 +35,8 @@ spec:
             secretKeyRef:
               name: nmm-db
               key: DB_PASSWORD
+        - name: PGOPTIONS
+          value: -c lock_timeout=5s
         resources:
           requests:
             cpu: 100m

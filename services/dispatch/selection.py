@@ -416,7 +416,7 @@ _STATE = _record(
                     "eta": _instant,
                 }
             ),
-            ["vehicle_id"],
+            ["vehicle_id", "pickup_point_id"],
         ),
         "bays": _rows(
             _record(
@@ -428,7 +428,7 @@ _STATE = _record(
                     "free_until": _instant,
                 }
             ),
-            ["bay_id"],
+            ["bay_id", "free_from"],
         ),
     }
 )

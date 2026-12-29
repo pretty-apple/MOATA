@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+from array import array
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -45,7 +46,7 @@ class LinkSpeed:
 class Traffic:
     id: str
     graph_version: str
-    seconds: tuple[float, ...]
+    seconds: array  # 구간이 43만 개라 갱신마다 실수 객체로 두면 메모리가 조각난다
     pieces: Mapping[int, tuple[tuple[float, float, float], ...]]
     top_speed: float
     observed_at: datetime
@@ -112,7 +113,7 @@ def _read_speed(value) -> float | None:
 def make_traffic(graph: Graph, matches: Matches,
                  links: Mapping[str, LinkSpeed]) -> Traffic | None:
     edges = graph.edges
-    seconds = edges.seconds.tolist()
+    seconds = edges.seconds[:]
     pieces = {}
     slowness: dict[int, float] = {}
     top_speed, observed_at = 0.0, None
@@ -149,7 +150,7 @@ def make_traffic(graph: Graph, matches: Matches,
                                           (edges.lngs[a] + edges.lngs[b]) / 2)))
         if seconds[i]:
             top_speed = max(top_speed, meters / seconds[i])
-    return Traffic(uuid4().hex, graph.version, tuple(seconds), MappingProxyType(pieces),
+    return Traffic(uuid4().hex, graph.version, seconds, MappingProxyType(pieces),
                    top_speed, observed_at)
 
 
@@ -161,12 +162,12 @@ def with_congestion(graph: Graph, base: Traffic | None, road_name: str,
               if name == name_id}
     if not jammed:
         raise ValueError("그 이름의 도로가 없음")
-    base = base or Traffic("", graph.version, tuple(edges.seconds),
+    base = base or Traffic("", graph.version, edges.seconds,
                            MappingProxyType({}), graph.top_speed, _now())
-    seconds = list(base.seconds)
+    seconds = base.seconds[:]
     for edge_id, value in jammed.items():
         seconds[edge_id] = value
-    return replace(base, id=uuid4().hex, seconds=tuple(seconds),
+    return replace(base, id=uuid4().hex, seconds=seconds,
                    pieces=MappingProxyType({edge_id: parts for edge_id, parts
                                             in base.pieces.items() if edge_id not in jammed}),
                    top_speed=max(base.top_speed, kmh / 3.6))

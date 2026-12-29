@@ -39,10 +39,13 @@ def unauthorized() -> ApiError:
     return ApiError(401, "UNAUTHORIZED", "인증 정보가 유효하지 않습니다.")
 
 
+def sign_token(aud: str, user_id: str, session_id: str, token_id: str, expires_at: datetime) -> str:
+    return jwt.encode({"sub": user_id, "aud": aud, "sid": session_id, "jti": token_id, "exp": expires_at}, _secret(), "HS256")
+
+
 def create_token(aud: str, user_id: str, session_id: str, lifetime: timedelta) -> tuple[str, datetime]:
     expires_at = datetime.now(timezone.utc) + lifetime
-    return jwt.encode({"sub": user_id, "aud": aud, "sid": session_id, "jti": secrets.token_hex(8), "exp": expires_at},
-                      _secret(), "HS256"), expires_at
+    return sign_token(aud, user_id, session_id, secrets.token_hex(8), expires_at), expires_at
 
 
 def create_access_token(app: str, user_id: str, session_id: str) -> tuple[str, datetime]:

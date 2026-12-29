@@ -1,5 +1,6 @@
 """배차 저장 단계의 규칙. 넘겨받은 시각과 값만 보고 DB·시계·네트워크를 쓰지 않는다."""
 import json
+import re
 from datetime import datetime, timedelta
 
 HOLD = timedelta(seconds=90)
@@ -23,6 +24,36 @@ def rep_until(started_at: datetime, hold: datetime) -> datetime:
 
 def driver_until(requested_at: datetime, hold: datetime) -> datetime:
     return min(requested_at + DRIVER_REPLY, hold)
+
+
+def _holds(body: object, wanted: dict) -> bool:
+    """body에 wanted의 값이 형식까지 같게 들어 있는지. 파이썬은 True == 1이라 값만 비교하면 망가진 기록이 통과한다."""
+    return isinstance(body, dict) and all(type(body.get(k)) is type(v) and body[k] == v for k, v in wanted.items())
+
+
+def _is_time(value: object) -> bool:
+    """서버가 응답에 적는 시각 표기(core.http.utc_z)이고 실제로 있는 시각인지. 조회할 때 고르는 SQL(matching.repository)도 같은 표기만 받는다."""
+    try:
+        return (isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3])(:[0-5][0-9]){2}Z", value) is not None
+                and datetime.fromisoformat(value) is not None)
+    except ValueError:
+        return False
+
+
+def is_receipt(receipt: object, proposal_id: str, call_id: str, version: int, rep_id: str, decision: str) -> bool:
+    """대표가 처음 응답할 때 남긴 영수증이 이 제안·호출·version·대표·결정의 것이고, 돌려줄 응답 본문이 온전한지.
+
+    본문의 상태는 응답한 그때의 것이다. 지금 상태와 비교하지 않고, 그 결정 직후에 나올 수 있는 조합인지만 본다.
+    """
+    if not _holds(receipt, {"version": version, "rep_id": rep_id, "decision": decision}):
+        return False
+    body = receipt.get("response")
+    if (not _holds(body, {"proposal_id": proposal_id, "call_id": call_id, "version": version, "decision": decision})
+            or body.keys() != {"proposal_id", "call_id", "version", "decision", "replied_at", "status", "is_all_accepted", "expires_at", "close_reason"}
+            or not _is_time(body["replied_at"]) or not _is_time(body["expires_at"])):
+        return False
+    after = ([("CLOSED", False, "REP_REJECTED")] if decision == "DECLINED" else [("REP_PENDING", False, None), ("DRIVER_PENDING", True, None)])
+    return any(_holds(body, dict(zip(("status", "is_all_accepted", "close_reason"), was, strict=True))) for was in after)
 
 
 def check_quote(candidate: dict, parties: dict, quote: dict | None, now: datetime) -> str | None:
@@ -79,6 +110,17 @@ def _check_quote(candidate, parties, quote, now):
 def fare_parties(calls: dict) -> dict:
     """견적을 대조할 때 쓰는 호출별 정책·동의 상한·참여자."""
     return {i: {"policy_id": c["policy_id"], "agreed_cap": c["agreed_cap"], "participants": [x["participant_id"] for x in c["people"]]} for i, c in calls.items()}
+
+
+OFFER = ("solo_est", "pooled_est", "cap", "rep_id", "detour", "wait")
+
+
+def offers_of(calls: dict, quote: dict, plan: dict, pickup_at: datetime) -> dict[str, tuple]:
+    """일행마다 대표에게 보일 값. 순서는 OFFER와 같다."""
+    detours = {x["participant_id"]: x["detour_seconds"] for x in plan["passenger_times"]}
+    return {f["call_id"]: (f["solo_estimate_krw"], f["pooled_estimate_krw"], f["offered_cap_krw"], call["rep_id"],
+                           max(detours[x["participant_id"]] for x in call["people"]), int((pickup_at - call["requested_at"]).total_seconds()))
+            for f in quote["parties"] for call in [calls[f["call_id"]]]}
 
 
 def check_group(calls: dict, seats: int) -> str | None:
@@ -147,6 +189,20 @@ def can_cover(edges: dict[str, set[str]]) -> bool:
     return match_size(edges) == len(edges)
 
 
+def can_spare(edges: dict[str, set[str]], unknown: dict[str, set[str]], shift: str) -> bool:
+    """이 차를 써도 다른 조가 탈 차가 줄지 않는지. unknown은 도착 시각을 몰라 아직 태울 수 있는지 모르는 차다.
+
+    이 차와 이어진 조만 본다. 그 조들이 확인된 다른 차로 모두 탈 수 있으면 모르는 차가 있어도 된다.
+    그렇지 않은데 모르는 차가 있으면, 나중에 이 차가 꼭 필요했던 것으로 밝혀질 수 있어 쓰지 않는다.
+    """
+    near, cars = set(), {shift}
+    while more := {i for i in edges if i not in near and (edges[i] | unknown[i]) & cars}:
+        near |= more
+        cars |= {s for i in more for s in edges[i] | unknown[i]}
+    rest = {i: edges[i] - {shift} for i in near}
+    return can_cover(rest) or not any(unknown[i] for i in near) and match_size(rest) == match_size({i: edges[i] for i in near})
+
+
 def rank_drivers(need: dict, drivers: list[dict], supply: dict, tried: set[str], now: datetime) -> tuple[list[dict], dict[str, str]]:
     """요청할 순서대로 정렬한 기사와, 제외한 근무별 사유. need = {proposal_id, zone_id, pickup_at, seat_count, is_pool}"""
     found, reasons = [], {}
@@ -165,6 +221,18 @@ def eta_of(need: dict, driver: dict, supply: dict, now: datetime) -> datetime:
     """rank_drivers를 통과한 기사의 예상 도착 시각. 지점에서 기다리는 차는 이미 와 있다."""
     _, (tier, at) = _arrival(need, driver, supply, now)
     return now if tier == 1 else at
+
+
+def confirm_by_of(need: dict, driver: dict, supply: dict, now: datetime) -> datetime:
+    """rank_drivers를 통과한 기사를 늦어도 이때까지 확정해야 승차 시각에 닿는다. 딱 그 시각까지는 된다.
+
+    지점에 있거나 이미 오는 중인 차는 확정이 늦어져도 도착이 늦어지지 않는다.
+    """
+    _, (tier, _) = _arrival(need, driver, supply, now)
+    if tier != 3:
+        return need["pickup_at"]
+    row = supply["etas"][driver["shift_id"], need["zone_id"]]
+    return row["computed_at"] + (need["pickup_at"] - row["eta"])
 
 
 def check_driver(need: dict, driver: dict, now: datetime) -> str | None:

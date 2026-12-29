@@ -23,7 +23,13 @@ export function NavigationMap({ line, stops, car, follow, moveMs }: MapProps) {
     const subscription = addNaverMapAuthFailureListener(({ code, message }) =>
       setError(`${REASONS[code] ?? message} (${code})`));
     setListening(true);
-    return () => subscription.remove();
+    return () => {
+      try {
+        subscription.remove();
+      } catch (e) {
+        console.warn(e);
+      }
+    };
   }, []);
   const coords = useMemo(() => line.map(coord), [line]);
   const { width } = useWindowDimensions();
@@ -33,13 +39,13 @@ export function NavigationMap({ line, stops, car, follow, moveMs }: MapProps) {
   return (
     <NaverMapView
       style={styles.map}
-      camera={follow ? { ...coord(car), zoom: 16.5, bearing: car.heading, tilt: 0 } : overview}
-      animationDuration={follow ? moveMs : 300} animationEasing={follow ? 'Linear' : 'EaseOut'}
+      camera={follow && car ? { ...coord(car), zoom: 16.5, bearing: car.heading, tilt: 0 } : overview}
+      animationDuration={follow && car ? moveMs : 300} animationEasing={follow && car ? 'Linear' : 'EaseOut'}
       isUseTextureViewAndroid isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} mapPadding={PADDING}
-      locationOverlay={{
+      locationOverlay={car ? {
         isVisible: true, position: coord(car), bearing: car.heading, circleRadius: 0,
         image: require('../../../assets/navigation/car.png'), imageWidth: 40, imageHeight: 40,
-      }}>
+      } : { isVisible: false }}>
       {coords.length > 1 ? <NaverMapPathOverlay coords={coords} width={7} color="#007d70" outlineWidth={1} outlineColor="#ffffff" /> : null}
       {stops.map((stop) => (
         <NaverMapMarkerOverlay key={`${stop.name}/${stop.active}`} {...coord(stop)} width={130} height={48} anchor={{ x: 0.5, y: 0.87 }}>

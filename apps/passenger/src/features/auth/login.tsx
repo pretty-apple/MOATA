@@ -22,7 +22,7 @@ export function Login() {
   return (
     <Screen label="승객 로그인" title="모아타에 로그인" subtitle="아이디 또는 연결한 카카오 계정으로 로그인하세요.">
       <Field label="아이디" value={loginId} onChangeText={setLoginId} autoComplete="username" />
-      <Field label="비밀번호" value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" onSubmitEditing={logIn} />
+      <Field label="비밀번호" value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" onSubmitEditing={() => loginId.trim() && password && logIn()} />
       <Failure>{error}</Failure>
       <Button title="로그인" busy={busy} disabled={!loginId.trim() || !password} onPress={logIn} />
       <Button kind="plain" title="아이디·비밀번호 찾기" onPress={() => router.push('/recover')} />

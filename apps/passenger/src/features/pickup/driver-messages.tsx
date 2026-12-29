@@ -1,20 +1,55 @@
-import { Note, useStream } from '@moata/shared';
+import { Button, Failure, Field, Note, useIdempotencyKey, useStream, useTask } from '@moata/shared';
 import { useState } from 'react';
+import { View } from 'react-native';
 
 import { api } from '../auth/api';
 
-type Message = { message_id: string; call_id: string; body: string; sent_at: string };
+type Message = { message_id: string; sender_type?: string; body: string; sent_at: string };
 
-export function DriverMessages({ callId }: { callId: string }) {
+export function DriverMessages({ callId, session }: { callId: string; session: number }) {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [draft, edit] = useState('');
+  const [round, next] = useState(0);
+  const [open, toggle] = useState(false);
+  const path = '/customer/calls/' + encodeURIComponent(callId) + '/messages';
+  const request = api.inSession(session);
+  const task = useTask();
+  const keyFor = useIdempotencyKey();
+  function add(items: Message[]) {
+    setMessages(old => [...new Map([...old, ...items].map(m => [m.message_id, m])).values()]
+      .sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at)));
+  }
   useStream('customer', api, ({ type, data }) => {
-    if (type !== 'message.received' || data.call_id !== callId) return;
-    setMessages((old) => (old.some((one) => one.message_id === data.message_id) ? old : [...old, data]));
+    if (type === 'message.received' && data.call_id === callId && typeof data.body === 'string' && data.sent_at) add([data]);
   });
-
-  return messages.map((message) => (
-    <Note key={message.message_id} title={`기사님 메시지 · ${new Date(message.sent_at).toLocaleTimeString('ko-KR', { timeStyle: 'short' })}`}>
-      {message.body}
-    </Note>
-  ));
+  function load() {
+    toggle(true);
+    void task.run(async () => add((await request<{ items: Message[] }>('GET', path)).items));
+  }
+  function send() {
+    const body = { body: draft.trim() };
+    if (!body.body) return;
+    void task.run(async () => {
+      add([await request<Message>('POST', path, { body, idempotencyKey: keyFor([path, body, round]) })]);
+      next(round + 1);
+      edit('');
+    });
+  }
+  return (
+    <View accessibilityLiveRegion="polite" style={{ gap: 12 }}>
+      {messages.slice(open ? 0 : -1).map(m => (
+        <Note key={m.message_id} title={(m.sender_type === 'CUSTOMER' ? '나' : '기사님') + ' · ' + new Date(m.sent_at).toLocaleTimeString('ko-KR', { timeStyle: 'short' })}>
+          {m.body}
+        </Note>
+      ))}
+      <Button kind="soft" title={open ? '대화 새로고침' : '기사님과 메시지'} busy={task.busy} onPress={load} />
+      {open && <>
+        <Failure>{task.error}</Failure>
+        <Field label="기사님께 보낼 메시지" value={draft} editable={!task.busy} onChangeText={edit} placeholder="연락처는 적지 마세요" />
+        <Button kind="plain" title="빠른 문구 · 승차장에 도착했어요" disabled={task.busy} onPress={() => edit('승차장에 도착했어요.')} />
+        <Button title="보내기" busy={task.busy} disabled={!draft.trim()} onPress={send} />
+        <Button kind="plain" title="대화 접기" onPress={() => toggle(false)} />
+      </>}
+    </View>
+  );
 }

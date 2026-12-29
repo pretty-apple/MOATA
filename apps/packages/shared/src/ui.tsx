@@ -115,7 +115,7 @@ export function Note({ title, children }: { title: string; children?: string }) 
 }
 
 export function Failure({ children }: { children: string }) {
-  return children ? <Text role="alert" style={styles.failure}>{children}</Text> : null;
+  return children ? <Text role="alert" accessibilityLiveRegion="assertive" style={styles.failure}>{children}</Text> : null;
 }
 
 export function Rows({ items }: { items: [string, string][] }) {

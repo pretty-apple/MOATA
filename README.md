@@ -52,8 +52,9 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres confirmed_g
 |---|---|---|
 | API 서버 (FastAPI) | `services/api.py`, `rides/` | 신청·확정만 |
 | 실시간 서버 (WebSocket) | `services/realtime.py` | `/ws`는 모두에게 보냄, 앱별 stream은 토큰 확인까지만 |
-| 이벤트 발행 워커 (Outbox) | `services/worker_outbox.py` | DB `outbox` 표 → Redis `events:v1` |
-| 혼잡 예측 워커 | `services/worker_predict.py`, `prediction/` | 현재 대기 인원을 그대로 씀 (모델 자리만) |
+| 이벤트 발행 워커 (Outbox) | `services/worker_outbox.py` | DB `outbox` 표 → Redis `events:v1`. `notices`의 `PUSH` 알림 → FCM(`notifications/sender.py`, 키가 있을 때만) |
+| 혼잡 예측 워커 | `services/worker_predict.py`, `prediction/live.py` | 1분마다 DB의 호출로 5분·10분 뒤를 예측해 저장. 5분마다 서울시 도시데이터를 받는다 ([설명](docs/forecast.md#실시간-예측-db)) |
+| 정산·결제 워커 | `services/worker_payments.py`, `fares/`, `payments/` | 로컬은 가짜 결제사, 키를 넣으면 포트원. [docs/payments.md](docs/payments.md) |
 | 동승 매칭 워커 | `services/worker_match.py`, `matching/` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
 | 배정·확정 관리 | `rides/`의 confirm | 별도 서버 없이 api 안에 |
 | ElastiCache Redis | `redis` | 같은 키 구조 |
@@ -150,5 +151,5 @@ NAV_TRAFFIC=1 docker compose up -d --build --force-recreate api
 - 예측: 공공데이터(공연·날씨·택시 수요)로 학습한 모델을 S3에서 읽기
 - 기사 쪽: 기사 위치 GEO, 배차 수락 흐름
 - 계정·로그인 API는 있다(`services/accounts/`). 화면은 `apps/`와 `web/`에 있다. 로컬에서 인증번호는 `docker compose logs api`에 찍히고, 운영자 계정은 `docker compose exec api python tools/create_operator.py OP-14 이하늘 ADMIN`으로 만든다
-- Redis Streams, Expo 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스의 나머지 화면: 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
+- Redis Streams, iOS 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스의 나머지 화면: 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
 - 2단계: AWS 바닥층(EKS) — 코드는 `infra/`·`k8s/`·`loadtest/`, 실행 순서는 [infra/README.md](infra/README.md)

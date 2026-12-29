@@ -11,12 +11,14 @@ from redis.exceptions import RedisError
 from core.config import database_url
 from core.outbox import publish_pending
 from core.redis import get_redis
+from notifications import sender
 
 BATCH = 100
 
 
 async def main():
     r = get_redis()
+    _push = asyncio.create_task(sender.run(), name="push")
     async with AsyncConnectionPool(database_url(), min_size=1, max_size=1, open=False) as db:
         print("이벤트 발행 워커 시작", flush=True)
         while True:

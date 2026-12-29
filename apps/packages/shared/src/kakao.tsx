@@ -19,6 +19,7 @@ export function KakaoLogin<Prefill>({ api, app, onFound, onBack }: Props<Prefill
   const { error, run } = useTask();
   const [start, setStart] = useState<Start | null>(null);
   const answered = useRef(false);
+  const gone = useRef(false);
 
   const begin = () =>
     run(async () => {
@@ -29,11 +30,13 @@ export function KakaoLogin<Prefill>({ api, app, onFound, onBack }: Props<Prefill
       window.location.assign(next.authorize_url);
     });
   useEffect(() => {
+    gone.current = false;
     const query = Platform.OS === 'web' ? window.location.search.slice(1) : '';
     const state = new URLSearchParams(query).get('state');
     if (!state) begin();
     else if (state === sessionStorage.getItem(STATE)) finish(query);
     else fail();
+    return () => void (gone.current = true);
   }, []);
 
   const fail = () =>
@@ -47,6 +50,7 @@ export function KakaoLogin<Prefill>({ api, app, onFound, onBack }: Props<Prefill
     run(async () => {
       setStart(null);
       const data = await api.request<KakaoResult<Prefill>>('GET', `/${app}/auth/kakao/callback?${query}`, { auth: false });
+      if (gone.current) return;
       if (data.session) return api.setTokens(data.session);
       onFound(data);
     });

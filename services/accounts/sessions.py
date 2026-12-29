@@ -1,13 +1,13 @@
 import hashlib
 import logging
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from psycopg import AsyncConnection
 
 from accounts.schemas import Term
-from core.auth import create_access_token, create_token, keyed_hash, read_token, unauthorized
+from core.auth import create_access_token, create_token, keyed_hash, read_token, sign_token, unauthorized
 from core.http import ApiError, utc_z
 from core.redis import REVOKED, r
 
@@ -53,15 +53,13 @@ async def rotate_session(conn: AsyncConnection, app: str, refresh_token: str) ->
         old = read_token(f"{app}:refresh", refresh_token)
     except ApiError:
         raise invalid from None
-    new_token, expires_at = create_token(f"{app}:refresh", old["sub"], old["sid"], REFRESH_LIFETIME)
     used = _hash(refresh_token)
-    cur = await conn.execute(
-        "update sessions s set refresh_token_hash = %s, expires_at = %s, previous_token_hash = %s,"
-        " rotated_at = case when s.refresh_token_hash = %s then now() else s.rotated_at end"
-        f" from {ALIVE[app]} and u.{OWNER[app]} = s.{OWNER[app]} and s.session_id = %s and s.revoked_at is null and s.expires_at > now()"
-        " and (s.refresh_token_hash = %s or (s.previous_token_hash = %s and s.rotated_at > now() - %s))",
-        (_hash(new_token), expires_at, used, used, old["sid"], used, used, REFRESH_GRACE))
-    if cur.rowcount == 0:
+    row = await (await conn.execute(
+        f"select s.refresh_token_hash = %s, s.expires_at from sessions s, {ALIVE[app]} and u.{OWNER[app]} = s.{OWNER[app]}"
+        " and s.session_id = %s and s.revoked_at is null and s.expires_at > now()"
+        " and (s.refresh_token_hash = %s or (s.previous_token_hash = %s and s.rotated_at > now() - %s)) for update of s",
+        (used, old["sid"], used, used, REFRESH_GRACE))).fetchone()
+    if not row:
         reused = await (await conn.execute(
             "select 1 from sessions where session_id = %s and refresh_token_hash <> %s and rotated_at <= now() - %s and revoked_at is null",
             (old["sid"], used, REFRESH_GRACE))).fetchone()
@@ -70,6 +68,14 @@ async def rotate_session(conn: AsyncConnection, app: str, refresh_token: str) ->
             await conn.commit()
             await notify_revoked(revoked)
         raise invalid
+    is_first, expires_at = row
+    if is_first:
+        expires_at = datetime.now(timezone.utc) + REFRESH_LIFETIME
+    new_token = sign_token(f"{app}:refresh", old["sub"], old["sid"], used, expires_at)
+    await conn.execute(
+        "update sessions set refresh_token_hash = %s, expires_at = %s, previous_token_hash = %s,"
+        " rotated_at = case when %s then now() else rotated_at end where session_id = %s",
+        (_hash(new_token), expires_at, used, is_first, old["sid"]))
     return _tokens(app, old["sub"], old["sid"], new_token)
 
 

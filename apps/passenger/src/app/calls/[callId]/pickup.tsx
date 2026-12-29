@@ -1,67 +1,111 @@
-import { ApiError, Button, Failure, Note, Rows, Screen, color, fileUrl, useTask } from '@moata/shared';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { CallActions } from '../../../features/pickup/call-actions';
+import { ArrivalPanel } from '../../../features/pickup/arrival';
+import { Alternatives } from '../../../features/pickup/alternatives';
+import { Button, Failure, Note, Rows, Screen, color, fileUrl, koreaTime, useLive, useStream } from '@moata/shared';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
-import { api } from '../../../features/auth/api';
+import { api, useSession } from '../../../features/auth/api';
+import { BenefitsLink } from '../../../features/benefits/BenefitsLink';
 import { AiCall } from '../../../features/pickup/ai-call';
+import { createAssignment, watchOf, type Assigned } from '../../../features/pickup/assignment';
 import { DriverMessages } from '../../../features/pickup/driver-messages';
+import { createGuide, isMoveBlocked } from '../../../features/pickup/guide';
 import { ShareLocation } from '../../../features/pickup/share-location';
 
-type Guide = {
-  pickup: { name: string; bay_name: string };
-  sign_text: string | null;
-  walk_seconds: number | null;
-  vehicle: { plate_number: string; model: string | null; taxi_type: 'MEDIUM' | 'LARGE' | 'DELUXE'; color: string | null };
-  driver: { name: string; photo_url: string | null };
-  vehicle_location: { is_delayed: boolean } | null;
-  is_path_blocked: boolean;
-};
+type Row = [string, string];
 const TAXI = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
+const GUIDE_WATCH = { every: 10_000, deadline: null };
 
 export default function Pickup() {
   const { callId } = useLocalSearchParams<{ callId: string }>();
-  return <PickupGuide key={callId} callId={callId} />;
+  const { session } = useSession();
+  return <Assignment key={`${session}/${callId}`} callId={callId} session={session} />;
 }
 
-function PickupGuide({ callId }: { callId: string }) {
+function Frame({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
   const router = useRouter();
-  const [guide, setGuide] = useState<Guide | null>(null);
-  const { busy, error, run } = useTask();
-  const load = () =>
-    run(async () => {
-      try {
-        setGuide(await api.request<Guide>('GET', `/customer/calls/${callId}/pickup-guide`));
-      } catch (e) {
-        if (e instanceof ApiError && [403, 404, 409].includes(e.status)) setGuide(null);
-        throw e;
-      }
-    });
-  useFocusEffect(useCallback(() => void load(), [callId]));
+  return (
+    <Screen title={title} subtitle={subtitle} onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
+      {children}
+    </Screen>
+  );
+}
+
+/** 확정된 배정이 있을 때만 승차 안내를 연다. 배정이 없으면 호출 화면으로 돌려보낸다. */
+function Assignment({ callId, session }: { callId: string; session: number }) {
+  const router = useRouter();
+  const store = useMemo(() => createAssignment({ request: api.inSession(session), callId }), [callId, session]);
+  const state = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const { stage, trip, error } = state;
+  useLive(store, api.clock, watchOf(state));
+  useStream('customer', api, store.onEvent);
+
+  const failure = error ? (
+    <>
+      <Failure>{error}</Failure>
+      <Button kind="soft" title="배차 다시 확인" onPress={() => void store.load()} />
+    </>
+  ) : null;
+  if (stage === 'NONE') return <Redirect href={{ pathname: '/calls/[callId]', params: { callId } }} />;
+  if (stage === 'RIDING') return <Redirect href={{ pathname: '/calls/[callId]/ride', params: { callId } }} />;
+  if (stage === 'DENIED')
+    return (
+      <Frame title="승차 안내">
+        <Note title="배정 정보를 볼 수 없어요">이 호출의 일행인지 확인하지 못했어요. 잠시 뒤 다시 확인해 주세요.</Note>
+        {failure ?? <ActivityIndicator accessibilityLabel="배차를 확인하는 중" />}
+        <Button kind="soft" title="홈으로" onPress={() => router.dismissTo('/')} />
+      </Frame>
+    );
+  if (!trip)
+    return (
+      <Frame title="승차 안내">
+        {stage === 'CHECKING' ? <Note title="배차를 확인하고 있어요">확인이 끝나면 차량과 승차 지점을 보여 드릴게요.</Note> : null}
+        {failure ?? <ActivityIndicator accessibilityLabel="배차를 확인하는 중" />}
+      </Frame>
+    );
+  const key = [trip.trip_id, trip.proposal_id, trip.pickup?.pickup_zone_id, trip.pickup?.bay_id, trip.vehicle.plate_number].join('/');
+  return <PickupGuide key={key} trip={trip} session={session} recheck={store.load} failure={failure} />;
+}
+
+function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; session: number; recheck: () => Promise<void>; failure: ReactNode }) {
+  const { call_id: callId, vehicle } = trip;
+  const ride = JSON.stringify([session, callId, trip.trip_id, vehicle.plate_number]);
+  const store = useMemo(() => createGuide({ request: api.inSession(session), assignment: trip, onDoubt: () => void recheck() }), []); // 배정이 바뀌면 key가 달라져 새로 만든다
+  const { guide, isHeld, error } = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const isBlocked = isMoveBlocked(trip, guide);
+  useLive(store, api.clock, GUIDE_WATCH);
 
   return (
-    <Screen title="승차 안내" subtitle="차량 번호를 확인하고 타세요." onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
+    <Frame title="승차 안내" subtitle={isHeld ? undefined : isBlocked ? '지금은 이동하지 마세요.' : '차량 번호를 확인하고 타세요.'}>
+      {failure}
+      {isBlocked && !isHeld ? <Note title="승차 지점이 막혔어요">배차는 그대로예요. 지금은 승차 지점으로 이동하지 말고 기다려 주세요. 풀리면 다시 안내할게요.</Note> : null}
       {error ? (
         <>
           <Failure>{error}</Failure>
-          <Button kind="soft" title="다시 불러오기" busy={busy} onPress={load} />
+          <Button kind="soft" title="다시 불러오기" onPress={() => void store.load()} />
         </>
       ) : null}
+      {isHeld || isBlocked ? null : (
+        <Rows items={[['승차 시각', koreaTime(trip.pickup_at)], ...(trip.boarding_deadline_at ? [['승차 마감', koreaTime(trip.boarding_deadline_at)] as Row] : [])]} />
+      )}
       {guide ? (
         <>
-          <DriverMessages callId={callId} />
-          <Rows
-            items={[
-              ['승차 지점', `${guide.pickup.name} ${guide.pickup.bay_name}`],
-              ...(guide.sign_text ? [['표지판', guide.sign_text] as [string, string]] : []),
-              ...(guide.walk_seconds === null ? [] : [['걷는 시간', `약 ${Math.ceil(guide.walk_seconds / 60)}분`] as [string, string]]),
-            ]}
-          />
+          {isBlocked ? null : (
+            <Rows
+              items={[
+                ['승차 지점', `${guide.pickup.name} ${guide.pickup.bay_name}`],
+                ...(guide.sign_text ? [['표지판', guide.sign_text] as Row] : []),
+                ...(guide.walk_seconds === null ? [] : [['걷는 시간', `약 ${Math.ceil(guide.walk_seconds / 60)}분`] as Row]),
+              ]}
+            />
+          )}
           <View style={styles.driver}>
-            {guide.driver.photo_url ? <Image source={{ uri: fileUrl(guide.driver.photo_url) }} accessibilityLabel={`${guide.driver.name} 기사님 사진`} style={styles.photo} /> : null}
+            {guide.driver?.photo_url ? <Image source={{ uri: fileUrl(guide.driver.photo_url) }} accessibilityLabel={`${guide.driver.name} 기사님 사진`} style={styles.photo} /> : null}
             <View style={styles.driverText}>
-              <Text style={styles.name}>{guide.driver.name} 기사님</Text>
-              <Text style={styles.sub}>{guide.driver.photo_url ? '타기 전에 얼굴을 확인해 주세요.' : '등록된 사진이 없어요.'}</Text>
+              <Text style={styles.name}>{guide.driver?.name ?? trip.driver_name} 기사님</Text>
+              {guide.driver ? <Text style={styles.sub}>{guide.driver.photo_url ? '타기 전에 얼굴을 확인해 주세요.' : '등록된 사진이 없어요.'}</Text> : null}
             </View>
           </View>
           <Rows
@@ -70,15 +114,31 @@ function PickupGuide({ callId }: { callId: string }) {
               ['차량', [guide.vehicle.color, guide.vehicle.model, TAXI[guide.vehicle.taxi_type]].filter(Boolean).join(' · ')],
             ]}
           />
-          {guide.is_path_blocked ? <Note title="걷는 길이 막혀 있어요">현장 안내를 따라 주세요.</Note> : null}
-          {guide.vehicle_location ? null : <Note title="차량 위치는 아직 볼 수 없어요">승차 지점에서 차량 번호를 확인해 주세요.</Note>}
-          <AiCall callId={callId} />
-          <ShareLocation callId={callId} />
+          {guide.vehicle_location || isBlocked ? null : <Note title="차량 위치는 아직 볼 수 없어요">승차 지점에서 차량 번호를 확인해 주세요.</Note>}
+          <AiCall key={ride} callId={encodeURIComponent(callId)} ride={ride} />
+          <ShareLocation callId={encodeURIComponent(callId)} />
+          <BenefitsLink callId={callId} />
         </>
-      ) : busy ? (
+      ) : isHeld ? null : error ? (
+        <Rows
+          items={[
+            ...(trip.pickup && !isBlocked ? [['승차 지점', `${trip.pickup.name} · ${trip.pickup.bay_id}`] as Row] : []),
+            ['차량 번호', vehicle.plate_number],
+            ['차량', [vehicle.color, vehicle.model].filter(Boolean).join(' · ') || '확인 중'],
+            ['기사님', trip.driver_name],
+          ]}
+        />
+      ) : (
         <ActivityIndicator accessibilityLabel="불러오는 중" />
-      ) : null}
-    </Screen>
+      )}
+      {!isHeld && !failure && <>
+        {isBlocked ? <Alternatives session={session} callId={callId} recheck={recheck} /> :
+          guide && <ArrivalPanel session={session} callId={callId} proposalId={trip.proposal_id} recheck={recheck} />}
+        <DriverMessages key={ride} callId={callId} session={session} />
+        <CallActions callId={callId} tripId={trip.trip_id} onChange={recheck} />
+      </>}
+      {trip.stops.length && !isHeld ? <Rows items={trip.stops.map((stop): Row => [`하차 · ${stop.name}`, stop.eta ? `${koreaTime(stop.eta)} 예정` : '시각 확인 중'])} /> : null}
+    </Frame>
   );
 }
 

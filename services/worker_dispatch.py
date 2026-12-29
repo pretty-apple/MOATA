@@ -1,7 +1,8 @@
 """배차 복구 워커: 만료 정리, 첫 기사 요청 인계, 다음 기사 요청. 아직 배포 설정에 넣지 않았다.
 
 DISPATCH_ETA_BASE_URL(길찾기 내부 원점)과 DISPATCH_ROUTE_COST_VERSION이 없거나 틀리면 만료 정리만 되고 기사 요청은 미뤄진다.
-즉시 단독 시작은 run의 solo로 공급자를 받을 때만 돈다. main은 solo_sources()가 주는 것을 넘기며, 지금은 운영 공급자가 없어 None이다.
+즉시 단독·일행 전용 시작은 run의 solo로 공급자를 받을 때만 돈다. 시연 환경에서 DISPATCH_SOLO_VENUE_ID(행사장 ID)를 주면 켜진다.
+이때 API 프로세스와 DISPATCH_ROUTE_COST_VERSION이 같아야 하고, 이 프로세스에도 NAV_GRAPH_FILE이 있어야 한다.
 """
 import asyncio
 import contextlib
@@ -14,7 +15,7 @@ import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from core.config import database_url
-from dispatch import eta, pickup_change, pipeline, recovery, reservation_registration
+from dispatch import eta, pickup_change, pipeline, recovery, reservation_registration, solo_sources as sources
 from navigation import service as navigation
 from navigation import traffic
 
@@ -53,9 +54,13 @@ async def navigation_lifecycle():
         await traffic.stop()
 
 
-def solo_sources() -> pipeline.SoloSources | None:
-    """운영 공급자를 조립하는 곳. 보행(#287)과 비용(#288)이 아직 없어 단독 시작은 차단된다."""
-    return None
+def solo_sources() -> pipeline.SoloPerCall | None:
+    """시연용 공급자(#453). 행사장을 지정하지 않으면 단독 시작은 차단된다. 운영 기준은 #287에서 정한다."""
+    venue_id = os.getenv("DISPATCH_SOLO_VENUE_ID", "").strip()
+    version = os.getenv("DISPATCH_ROUTE_COST_VERSION", "")  # API와 글자 그대로 같아야 해서 다듬지 않는다
+    if venue_id and not version.strip():
+        log.warning("DISPATCH_ROUTE_COST_VERSION이 없어 혼자 타기 배차를 켜지 않음")
+    return sources.venue_sources(venue_id, version) if venue_id and version.strip() else None
 
 
 def reservation_sources() -> pipeline.SoloSources | None:
@@ -64,7 +69,7 @@ def reservation_sources() -> pipeline.SoloSources | None:
 
 
 async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str | None = None, interval: float = INTERVAL,
-              is_resuming: bool = False, solo: pipeline.SoloSources | None = None,
+              is_resuming: bool = False, solo: pipeline.SoloSources | pipeline.SoloPerCall | None = None,
               reservation: pipeline.SoloSources | None = None) -> None:
     """stop이 켜지면 돌던 회차를 마치고 끝낸다. 만료 정리는 느린 길찾기를 기다리지 않게 따로 돈다."""
     # solo를 받으면 비용 버전의 근거는 그 공급자 하나다. 시작 때 값으로 고정하지 않는다

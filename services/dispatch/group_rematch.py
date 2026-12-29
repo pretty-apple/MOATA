@@ -1,17 +1,18 @@
-"""기사가 취소한 원 운행의 저장 근거를 읽어 #292 판정·후보·상한 대조에 잇는다 (#293). 읽기만 하며 워커에는 연결하지 않았다.
+"""기사가 취소한 원 운행의 저장 근거를 읽어 #292 판정·후보·상한 대조에 잇고, 그 조를 한 작업으로 등록한다 (#293). 워커에는 연결하지 않았다.
 
 다시 태워도 되는지는 #292가 판정한다. 여기서는 원 운행에 실제로 남은 값만 내주고 현재 값으로 채우지 않는다.
-원 대기 마감은 수락한 제안의 작업 요청에 초 단위로 남아 있다. 해제 직후 세대는 저장하는 곳이 없어 released로 따로 받고,
-출처가 정해지기 전에는 #292 판정이 BASIS_INSUFFICIENT다.
+원 대기 마감은 수락한 제안의 작업 요청에 초 단위로 남아 있다. 해제 직후 세대는 기사 취소 거래가 record_release로 남긴다.
+기록이 없으면 #292 판정이 BASIS_INSUFFICIENT다. 새 차는 시도 횟수가 아니라 운행이 한 번 성사될 때까지 찾는다.
 """
 from collections.abc import Mapping
 from datetime import datetime
 from typing import NamedTuple
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, Rollback
 
-from dispatch import kept_pair, search
+from dispatch import kept_pair, search, service
 from dispatch import repository as repo
+from dispatch.basis import JobBasis
 
 TRIP = "select trip_id, status, cancel_reason, final_proposal_id, ended_at from trips where trip_id = %s"
 REASONS = "select reason from trip_events where trip_id = %s and event_type = 'DRIVER_CANCEL_REASON'"
@@ -34,6 +35,17 @@ LATEST = """
       order by assigned_at desc, trip_no desc limit 1) t on true
      where c.call_id = any(%s)"""
 EXCLUDED = "select call_lo, call_hi from dispatch_exclusions where call_lo = any(%s) and call_hi = any(%s)"
+
+# #291과 같은 내부 기록이다. reason은 해제 직후 세대이고 할 일이 아니라 notified_at을 바로 채운다
+RECORD = ("insert into dispatch_events (proposal_id, call_id, kind, actor, version, reason, created_at, notified_at)"
+          " select p.proposal_id, c.call_id, 'CALL_RELEASED', 'SYSTEM', p.version, c.dispatch_generation::text,"
+          " clock_timestamp(), clock_timestamp()"
+          " from proposals p join offer_parties o using (proposal_id) join calls c using (call_id)"
+          " where p.proposal_id = %s and c.call_id = any(%s) and c.status = 'REQUESTED'")
+RELEASED = ("select e.call_id, c.dispatch_generation from dispatch_events e join trips t on t.final_proposal_id = e.proposal_id"
+            " join calls c using (call_id) where t.trip_id = %s and e.kind = 'CALL_RELEASED' and e.reason::int <= c.dispatch_generation")
+LIVE_JOBS = ("select job_id from dispatch_jobs where job_id = any(%s)"
+             " and (request_body->>'deadline')::timestamptz > clock_timestamp()")
 
 NOT_STORED = ("released_generation", "wait_limit_at")
 
@@ -122,13 +134,25 @@ def _first_limits(job_calls: list | None, calls: Mapping) -> dict | None:
     return sent if len(sent) == len(calls) and all(at.utcoffset() is not None for at in sent.values()) else None
 
 
+async def record_release(conn: AsyncConnection, proposal_id: str, call_ids: list[str]) -> None:
+    """기사 취소로 두 일행을 푼 트랜잭션 안에서 부른다. 다시 기다리게 된 호출만 남는다."""
+    await repo.change(conn, RECORD, proposal_id, list(call_ids))
+
+
+async def released_generations(conn: AsyncConnection, trip_id: str) -> dict[str, int]:
+    """해제 기록이 있는 호출의 지금 세대. 앞선 시도가 실패하면 세대만 오르므로 소유가 없는지는 #292 판정이 따로 본다."""
+    return {r["call_id"]: r["dispatch_generation"] for r in await repo.rows(conn, RELEASED, trip_id)}
+
+
 async def current(conn: AsyncConnection, call_ids: list[str]) -> dict:
     """#292에 넘길 지금 값. 부르는 쪽이 트랜잭션을 열고 repo.lock을 얻는다. 마감은 작업 요청과 같은 초 단위다."""
     calls = await repo.load_calls(conn, call_ids)
+    jobs = [c["dispatch_job_id"] for c in calls.values() if c["dispatch_job_id"]]
+    live = {r["job_id"] for r in await repo.rows(conn, LIVE_JOBS, jobs)}  # 만료된 작업은 더 이상 소유가 아니다
     state = {i: {"status": c["status"], "mode": c["mode"], "version": c["version"], "dispatch_generation": c["dispatch_generation"],
                  "wait_limit_at": c["wait_limit_at"] and c["wait_limit_at"].replace(microsecond=0), "agreed_cap": c["agreed_cap"],
                  "rep_id": c["rep_id"], "participant_ids": [x["participant_id"] for x in c["people"]],
-                 "active_proposal_id": c["active_proposal_id"], "dispatch_job_id": c["dispatch_job_id"],
+                 "active_proposal_id": c["active_proposal_id"], "dispatch_job_id": c["dispatch_job_id"] if c["dispatch_job_id"] in live else None,
                  "has_hold": bool(await repo.find_member_holders(conn, {i: c}))} for i, c in calls.items()}
     latest = {r["call_id"]: (r["trip_id"], r["cancel_reason"]) for r in await repo.rows(conn, LATEST, call_ids)}
     excluded = {(r["call_lo"], r["call_hi"]) for r in await repo.rows(conn, EXCLUDED, call_ids, call_ids)}
@@ -145,3 +169,53 @@ async def read(conn: AsyncConnection, trip_id: str) -> Origin:
         job = await repo.rows(conn, JOB, trip_id)
     return verify({"trip": trip[0] if trip else None, "driver_reasons": [r["reason"] for r in reasons], "parties": parties, "riders": riders,
                    "job_calls": job[0]["request_body"].get("calls") if job else None})
+
+
+async def register(conn: AsyncConnection, trip_id: str, request: dict, expected: dict, *, basis: JobBasis | None = None) -> dict:
+    """유지할 조 두 호출을 작업 한 건으로 남긴다. 한쪽이라도 어긋나면 둘 다 남기지 않는다. conn은 트랜잭션 밖이어야 한다.
+
+    registration.register_open은 kept를 GROUP_CHANGED로 거절하므로 조는 여기로만 등록한다. 작업이 만료되거나 실패해 풀리면 새 job_id로
+    다시 등록한다. 재생은 저장한 작업이 원 운행의 두 호출만 담고 두 호출이 지금도 그 작업에 연결돼 있을 때뿐이다.
+    """
+    origin = await read(conn, trip_id)
+    try:
+        sent = sorted(c["call_id"] for c in request["calls"])
+        deadline = datetime.fromisoformat(request["deadline"])
+    except (KeyError, TypeError, ValueError):
+        return service.rejected("JOB_BASIS_MISMATCH")
+    async with conn.transaction() as tx:
+        await repo.lock(conn)
+        saved = await repo.row(conn, "select request_body from dispatch_jobs where job_id = %s", request.get("job_id"))
+        if origin.reason:
+            return service.rejected(origin.reason)
+        ids = sorted(origin.source["calls"])
+        if sent != ids:
+            return service.rejected("CALL_CHANGED")
+        released = await released_generations(conn, trip_id)
+        if saved:  # 같은 job_id라는 것만으로는 이 해제의 작업이 아니다
+            if error := await _find_replay_problem(conn, trip_id, saved["request_body"], request["job_id"], ids, released):
+                return service.rejected(error)
+            return await service.register_job(conn, request, expected, basis=basis)
+        kept = _judge(origin, released, await current(conn, ids), await repo.clock(conn))
+        if kept.reason:
+            return service.rejected(kept.reason)
+        if deadline > kept.basis["wait_limit_at"]:  # 최초 마감은 늘리지 않는다
+            return service.rejected("BASIS_CHANGED")
+        done = await service.register_job(conn, request, expected, basis=basis)
+        if done["outcome"] != "APPLIED" or deadline > await repo.clock(conn):
+            return done
+        raise Rollback(tx)
+    return service.rejected("JOB_EXPIRED")
+
+
+async def _find_replay_problem(conn: AsyncConnection, trip_id: str, body: Mapping, job_id: str, ids: list[str],
+                               released: Mapping) -> str | None:
+    if sorted(c["call_id"] for c in body["calls"]) != ids:
+        return "JOB_ID_REUSED"
+    if set(ids) - set(released):
+        return "BASIS_INSUFFICIENT"
+    latest = {r["call_id"]: r["trip_id"] for r in await repo.rows(conn, LATEST, ids)}
+    found = await repo.rows(conn, "select call_id, dispatch_job_id from calls where call_id = any(%s)", ids)
+    if latest != {i: trip_id for i in ids} or {r["call_id"]: r["dispatch_job_id"] for r in found} != {i: job_id for i in ids}:
+        return "BASIS_CHANGED"
+    return None

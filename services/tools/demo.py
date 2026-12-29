@@ -19,7 +19,7 @@ from drivers import files  # noqa: E402
 
 PASSWORD = "moata-demo-1234"
 OPERATOR = "demo-admin"
-POINT = "SRID=4326;POINT(127.0731 37.5154)"
+POINT = "SRID=4326;POINT(127.07485 37.51547)"  # 도보 지도의 길 위. 길에서 멀면 걷는 시간이 부풀려진다
 DROPOFF = "SRID=4326;POINT(127.0490 37.5045)"
 KINDS = ("DRIVER_LICENSE", "DRIVER_PHOTO", "TAXI_LICENSE", "VEHICLE_REGISTRATION")
 

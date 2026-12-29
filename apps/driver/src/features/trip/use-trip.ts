@@ -5,7 +5,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../auth/api';
 import { useForeground } from '../navigation/voice';
 import { readTrip } from './api';
-import { concerns, isBoarding, isDone, newer, nextParty, screenOf, type Saving, type Trip } from './rules';
+import { createFirstLoad } from './first-load';
+import { isBoarding, isDone, newer, nextParty, screenOf, type Saving, type Trip } from './rules';
 
 const POLL_MS = 15_000;
 const DOUBLE_TAP_MS = 1000;
@@ -14,7 +15,7 @@ const stepOf = (trip: Trip | null) => trip && `${screenOf(trip)}/${nextParty(tri
 
 export function useTrip(tripId: string) {
   const [trip, setTrip] = useState<Trip | null>(null);
-  const reading = useTask();
+  const [loadError, setLoadError] = useState('');
   const saving = useTask();
   const savedAt = useRef(-Infinity);
   const [failedStep, setFailedStep] = useState<string | null>(null);
@@ -22,26 +23,22 @@ export function useTrip(tripId: string) {
   const foreground = useForeground();
   const active = focused && foreground;
 
+  const show = (next: Trip) => setTrip((old) => newer(old, next));
   const read = async () => {
     const next = await readTrip(tripId);
-    setTrip((old) => newer(old, next));
+    show(next);
     return next;
   };
   const refresh = () => void read().catch((e) => {
     if (!(e instanceof ApiError)) console.error(e);
   });
-  const load = () => reading.run(read);
+  const [first] = useState(() => createFirstLoad({ tripId, read: () => readTrip(tripId), show, fail: setLoadError, refresh }));
 
   useEffect(() => {
-    if (active) void (trip ? refresh() : load());
+    if (active) first.resume();
   }, [active]);
 
-  useStream('driver', api, (event) => {
-    if (!active) return;
-    if (!trip) {
-      if (event.type === 'auth.ok') void load();
-    } else if (concerns(event, trip)) refresh();
-  });
+  useStream('driver', api, (event) => first.onEvent(event, active, trip));
 
   const polls = active && trip !== null && isBoarding(trip);
   useEffect(() => {
@@ -68,7 +65,7 @@ export function useTrip(tripId: string) {
   };
 
   return {
-    trip, active, load, save, loadError: reading.error, busy: saving.busy,
+    trip, active, load: first.load, save, loadError, busy: saving.busy,
     error: failedStep === stepOf(trip) ? saving.error : '',
   };
 }

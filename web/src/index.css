@@ -93,3 +93,21 @@ button.link { min-height: 0; padding: 0; background: none; color: var(--primary)
 details { margin-top: 16px; }
 summary { cursor: pointer; color: var(--primary); }
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 0 20px; align-items: start; }
+.rides, .party { --party: #526680; }
+.rides { display: grid; gap: 14px; margin: 16px 0; }
+.ride { display: grid; grid-template-columns: 130px 1fr; gap: 12px; align-items: center; }
+.axis { display: flex; justify-content: space-between; gap: 12px; color: var(--sub); font-size: 13px; }
+.track { position: relative; height: 14px; margin: 0 14px 4px 0; border-radius: 7px; }
+.track i { position: absolute; box-sizing: content-box; height: 14px; padding-right: 14px; border-radius: 7px; background: var(--party); }
+.track i.open { width: 0; border: 3px solid var(--party); height: 8px; padding-right: 8px; background: #fff; }
+.mark { display: inline-block; min-width: 24px; margin-right: 4px; border-radius: 6px; background: var(--party); color: #fff; font-size: 13px; font-weight: 700; line-height: 24px; text-align: center; }
+.party { margin-top: 28px; }
+.party h3 { margin: 0; font-size: 16px; }
+.party dl { max-width: 504px; margin-bottom: 8px; }
+.party-A { --party: #225cf1; }
+.party-B { --party: #007d5a; }
+.party-C { --party: #a34700; }
+.party-D { --party: #7a3fc4; }
+@media (max-width: 700px) {
+  .ride { grid-template-columns: 1fr; gap: 4px; }
+}

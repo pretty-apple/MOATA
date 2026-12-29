@@ -6,15 +6,18 @@ import { ApplicationDetail, ApplicationList } from './pages/Applications.tsx'
 import { AuditLog, AuditLogs } from './pages/Audit.tsx'
 import { CallDetail, Calls } from './pages/Calls.tsx'
 import Cases from './pages/Cases.tsx'
+import { CustomerDetail, Customers } from './pages/Customers.tsx'
 import { DriverDetail, Drivers } from './pages/Drivers.tsx'
 import Login from './pages/Login.tsx'
 import PaymentTask from './pages/PaymentTask.tsx'
 import PaymentTasks from './pages/PaymentTasks.tsx'
 import { Order, Orders } from './pages/Orders.tsx'
 import Policy, { PolicyVersion } from './pages/Policy.tsx'
+import { PoolDetail, Pools } from './pages/Pools.tsx'
 import Refund from './pages/Refund.tsx'
 import Transaction from './pages/Transaction.tsx'
 import Trip from './pages/Trip.tsx'
+import Trips from './pages/Trips.tsx'
 import Zones from './pages/Zones.tsx'
 
 const ROLES = { CUSTOMER_SUPPORT: '고객 지원', DRIVER_REVIEWER: '기사 심사', ADMIN: '관리자' }
@@ -25,8 +28,10 @@ type Menu = { hash: string; name: string; permission?: string; hidden?: boolean;
 const MENUS: Menu[] = [
   { hash: 'applications', name: '기사·차량 심사', permission: 'DRIVER_REVIEW', view: (id) => (id ? <ApplicationDetail id={id} /> : <ApplicationList />) },
   { hash: 'drivers', name: '기사·차량', permission: 'DRIVER_READ', view: (id, operator) => (id ? <DriverDetail id={id} operator={operator} /> : <Drivers />) },
+  { hash: 'customers', name: '고객', permission: 'CUSTOMER_READ', view: (id, operator) => (id ? <CustomerDetail id={id} operator={operator} /> : <Customers />) },
   { hash: 'calls', name: '호출·배정', permission: 'TRIP_READ', view: (id) => (id ? <CallDetail id={id} /> : <Calls />) },
-  { hash: 'trips', name: '운행', permission: 'TRIP_READ', hidden: true, view: (id, operator) => id && <Trip id={id} operator={operator} /> },
+  { hash: 'trips', name: '운행 이력', permission: 'TRIP_READ', view: (id, operator) => (id ? <Trip id={id} operator={operator} /> : <Trips operator={operator} />) },
+  { hash: 'pools', name: '합승 이력', permission: 'TRIP_READ', view: (id, operator) => (id ? <PoolDetail id={id} operator={operator} /> : <Pools operator={operator} />) },
   { hash: 'zones', name: '운영 현황', permission: 'TRIP_READ', view: () => <Zones /> },
   { hash: 'cases', name: '문의', permission: 'CASE_READ', view: (id) => <Cases id={id} /> },
   { hash: 'orders', name: '주문·결제', permission: 'PAYMENT_READ', view: (id, operator) => (id ? <Order id={id} operator={operator} /> : <Orders />) },

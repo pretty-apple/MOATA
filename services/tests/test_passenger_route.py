@@ -605,7 +605,7 @@ def test_a_canceled_request_releases_the_lock(api, nav, monkeypatch, redis_, sto
         monkeypatch.setattr("navigation.service.calculate_route", calculate)
         stop_id = x.stops[2]
         view = {"trip_id": x.id, "shift_id": x.driver.shift, "seq": 1, "recorded_at": ago(1), "boarded_at": ago(60), "lat": 37.51, "lng": 127.06,
-                "stops": [{"stop_id": stop_id, "lat": 37.02, "lng": 127.02}]}
+                "stops": [{"stop_id": stop_id, "lat": 37.02, "lng": 127.02}], "via": None}
         task = asyncio.create_task(passenger_route._find_route(view))
         await reached.wait()
         task.cancel()

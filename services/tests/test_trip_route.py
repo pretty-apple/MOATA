@@ -181,8 +181,8 @@ def go_via(api, x):
     api.sql("update calls set via = st_setsrid(st_makepoint(%s, %s), 4326)::geography, via_name = '잠실역' where call_id = %s", VIA[1], VIA[0], x.calls[0].id)
 
 
-def report(api, x, lat=VIA[0], lng=VIA[1], accuracy=8):
-    at = api.sql("select clock_timestamp()")[0][0]
+def report(api, x, lat=VIA[0], lng=VIA[1], accuracy=8, at=None):
+    at = at or api.sql("select clock_timestamp()")[0][0]
 
     async def go():
         async with await psycopg.AsyncConnection.connect(api.conn.info.dsn, password=api.conn.info.password) as conn:
@@ -211,6 +211,15 @@ def test_route_goes_through_the_waypoint_only_until_it_is_passed(api, asked):
     data = detail(api, x)
     assert data["via"] == {"name": "잠실역", "lat": VIA[0], "lng": VIA[1], "is_passed": True}
     assert (len(data["stops"]), data["passenger_count"]) == (2, 3)
+
+
+def test_a_late_sample_from_before_the_approach_does_not_pass_the_waypoint(api):
+    x = riding(api, [2])
+    go_via(api, x)
+    before = api.sql("select clock_timestamp()")[0][0]
+    assert report(api, x) == 0
+    assert report(api, x, lat=VIA[0] + 0.002, at=before) == 0
+    assert report(api, x, lat=VIA[0] + 0.002) == 1
 
 
 def test_driver_can_say_the_waypoint_is_passed(api, asked):

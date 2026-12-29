@@ -20,18 +20,20 @@ async def of_trip(conn: AsyncConnection, trip_id: str) -> dict | None:
 
 
 async def note_passed(conn: AsyncConnection, shift_id: str, sample: dict) -> None:
-    """출발한 뒤 경유지 가까이 왔다가 벗어나면 지났다고 남긴다. 좌표는 남기지 않는다."""
+    """출발한 뒤 경유지 가까이 왔다가 벗어나면 지났다고 남긴다. 좌표는 남기지 않는다.
+
+    늦게 처리된 표본이 있어, 가까이 온 시각보다 뒤에 잰 위치만 벗어난 것으로 본다."""
     if sample["accuracy_meters"] > ACCURACY_METERS:
         return
     async with conn.transaction():
         trip = await repo.row(
             conn, "select t.trip_id, st_distance(c.via, st_setsrid(st_makepoint(%s, %s), 4326)::geography) as meters,"
-                  " exists (select 1 from trip_events e where e.trip_id = t.trip_id and e.event_type = %s) as is_near"
+                  " exists (select 1 from trip_events e where e.trip_id = t.trip_id and e.event_type = %s and e.occurred_at < %s) as is_near"
                   " from trips t join trip_parties y using (trip_id) join calls c using (call_id)"
                   " where t.shift_id = %s and t.status = 'IN_PROGRESS' and t.started_at <= %s and y.left_at is null"
                   " and c.mode = 'SOLO' and c.via is not null"
                   " and not exists (select 1 from trip_events e where e.trip_id = t.trip_id and e.event_type = %s)",
-            sample["lng"], sample["lat"], NEAR, shift_id, sample["recorded_at"], PASSED)
+            sample["lng"], sample["lat"], NEAR, sample["recorded_at"], shift_id, sample["recorded_at"], PASSED)
         if not trip:
             return
         if trip["is_near"]:

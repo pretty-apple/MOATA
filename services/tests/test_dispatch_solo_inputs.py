@@ -144,7 +144,7 @@ def test_ready_input_keeps_the_basis_and_every_bay(w):
      " update calls set dispatch_job_id = 'J9' where call_id = 'C-S1'", "EXCLUDED", "ALREADY_OWNED"),
     ("update call_conditions set ready_at = ready_at + interval '3 seconds' where call_id = 'C-S1'", "EXCLUDED", "NOT_READY"),
     ("update calls set wait_limit_at = '2026-12-24T13:04:02Z' where call_id = 'C-S1'", "EXCLUDED", "WAIT_EXPIRED"),
-    ("update call_conditions set taxi_type = 'DELUXE' where call_id = 'C-S1'", "EXCLUDED", "UNSUPPORTED_VEHICLE"),
+    ("update call_conditions set taxi_type = 'DELUXE' where call_id = 'C-S1'", "EXCLUDED", "UNSUPPORTED_CALL"),
     ("update calls set via = origin, via_name = '잠실역' where call_id = 'C-S1'", "HELD", "VIA_UNSUPPORTED"),
     ("delete from call_conditions where call_id = 'C-S1'", "HELD", "DATA_MISSING"),
     ("update parties set party_status = 'ENDED' where party_id = 'PA-C-S1'", "HELD", "DATA_MISSING"),
@@ -479,6 +479,23 @@ def test_windows_follow_the_time_of_return(w):
     add_solo(w)
     found = collect(w, Sources(w, during=lambda: w.set("13:05:00")))
     assert (found["now"], boarding(found)) == (w.z("13:05:00"), [("13:05:01", "13:29:01")])
+
+
+@pytest.mark.parametrize("headcount", [1, 4])
+def test_a_card_deluxe_call_keeps_its_vehicle_and_riders(w, headcount):
+    add_solo(w, headcount=headcount, taxi="DELUXE")
+    w.conn.execute("update calls set payment_type = 'CARD' where call_id = 'C-S1'")
+    found = collect(w)
+    assert said(found) == ("READY", None)
+    assert (found["taxi_type"], found["headcount"]) == ("DELUXE", headcount)
+
+
+def test_a_deluxe_call_with_a_waypoint_asks_nothing(w):
+    add_solo(w, taxi="DELUXE")
+    w.conn.execute("update calls set payment_type = 'CARD', via = origin, via_name = '잠실역' where call_id = 'C-S1'")
+    sources = Sources(w)
+    assert said(collect(w, sources)) == ("HELD", "VIA_UNSUPPORTED")
+    assert (sources.asked_walk, sources.asked_legs) == ([], [])
 
 
 def test_call_saved_by_the_real_endpoint(api, payments):  # noqa: F811

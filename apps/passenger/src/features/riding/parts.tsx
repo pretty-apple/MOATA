@@ -1,13 +1,15 @@
 import { Screen, color } from '@moata/shared';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, type ComponentProps, type ReactNode } from 'react';
-import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { SHEET_OVERLAP } from './map-props';
 import type { Vehicle } from './ride';
 
 const TAXI: Record<string, string> = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
 
-export function Page({ onBack, ...screen }: ComponentProps<typeof Screen> & { onBack: () => void }) {
+function useBack(onBack: () => void) {
   useFocusEffect(
     useCallback(() => {
       const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -17,7 +19,33 @@ export function Page({ onBack, ...screen }: ComponentProps<typeof Screen> & { on
       return () => back.remove();
     }, [onBack]),
   );
+}
+
+export function Page({ onBack, ...screen }: ComponentProps<typeof Screen> & { onBack: () => void }) {
+  useBack(onBack);
   return <Screen {...screen} onBack={onBack} />;
+}
+
+export function MapPage({ title, subtitle, map, onBack, children }: { title: string; subtitle: string; map: ReactNode; onBack: () => void; children: ReactNode }) {
+  useBack(onBack);
+  return (
+    <SafeAreaView style={styles.page}>
+      <View style={styles.bar}>
+        <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel="뒤로" hitSlop={12} style={styles.back}>
+          <Text allowFontScaling={false} style={styles.backMark}>‹</Text>
+        </Pressable>
+        <Text maxFontSizeMultiplier={1.5} style={styles.brand}>모아타</Text>
+      </View>
+      {map}
+      <ScrollView style={styles.sheet} contentContainerStyle={styles.body}>
+        <View>
+          <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+          <Text style={styles.subtitle}>{subtitle}</Text>
+        </View>
+        {children}
+      </ScrollView>
+    </SafeAreaView>
+  );
 }
 
 export function VehicleCard({ vehicle }: { vehicle: Vehicle }) {
@@ -67,6 +95,15 @@ export function DangerLink({ title, onPress }: { title: string; onPress: () => v
 }
 
 const styles = StyleSheet.create({
+  page: { flex: 1, backgroundColor: '#ffffff' },
+  bar: { height: 48, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center' },
+  back: { width: 28, height: 44, justifyContent: 'center' },
+  backMark: { fontSize: 32, lineHeight: 36, color: color.ink },
+  brand: { fontSize: 19, fontWeight: '800', color: color.ink },
+  sheet: { flex: 1, marginTop: -SHEET_OVERLAP, borderTopLeftRadius: SHEET_OVERLAP, borderTopRightRadius: SHEET_OVERLAP, backgroundColor: '#ffffff' },
+  body: { padding: 20, gap: 20, width: '100%', maxWidth: 480, alignSelf: 'center' },
+  title: { fontSize: 22, fontWeight: '800', color: color.ink },
+  subtitle: { marginTop: 6, fontSize: 14, lineHeight: 20, color: color.sub },
   fill: { flex: 1, minWidth: 0 },
   vehicle: { padding: 16, borderRadius: 12, backgroundColor: '#f6f8fc' },
   plate: { fontSize: 22, fontWeight: '800', color: color.ink },

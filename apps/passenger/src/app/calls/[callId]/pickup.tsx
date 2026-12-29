@@ -3,12 +3,13 @@ import { ArrivalPanel } from '../../../features/pickup/arrival';
 import { Alternatives } from '../../../features/pickup/alternatives';
 import { Button, Failure, Note, Rows, Screen, color, fileUrl, koreaTime, useLive, useStream } from '@moata/shared';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
 import { api, useSession } from '../../../features/auth/api';
 import { BenefitsLink } from '../../../features/benefits/BenefitsLink';
 import { AiCall } from '../../../features/pickup/ai-call';
+import { arrivalInbox } from '../../../features/pickup/arrival-received';
 import { createAssignment, watchOf, type Assigned } from '../../../features/pickup/assignment';
 import { DriverMessages } from '../../../features/pickup/driver-messages';
 import { createGuide, isMoveBlocked } from '../../../features/pickup/guide';
@@ -41,6 +42,11 @@ function Assignment({ callId, session }: { callId: string; session: number }) {
   const { stage, trip, error } = state;
   useLive(store, api.clock, watchOf(state));
   useStream('customer', api, store.onEvent);
+  // 잠시 확인 중(CHECKING)인 동안에는 받은 도착 연락을 남긴다.
+  useEffect(() => {
+    if (stage === 'NONE' || stage === 'DENIED' || stage === 'RIDING') arrivalInbox.end(session, callId);
+    else if (trip) arrivalInbox.keepTrip(session, callId, trip.trip_id);
+  }, [stage, trip, session, callId]);
 
   const failure = error ? (
     <>
@@ -134,7 +140,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       {!isHeld && !failure && <>
         {isBlocked ? <Alternatives session={session} callId={callId} recheck={recheck} /> :
           guide && <ArrivalPanel session={session} callId={callId} proposalId={trip.proposal_id} recheck={recheck} />}
-        <DriverMessages key={ride} callId={callId} session={session} />
+        <DriverMessages key={ride} callId={callId} session={session} tripId={trip.trip_id} />
         <CallActions callId={callId} tripId={trip.trip_id} onChange={recheck} />
       </>}
       {trip.stops.length && !isHeld ? <Rows items={trip.stops.map((stop): Row => [`하차 · ${stop.name}`, stop.eta ? `${koreaTime(stop.eta)} 예정` : '시각 확인 중'])} /> : null}

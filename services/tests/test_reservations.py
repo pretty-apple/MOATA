@@ -226,7 +226,7 @@ def test_follow_up_is_made_once(api, me):
     book(api, stranger, 400, "INVALID_REQUEST", parent_call_id=first["call_id"])
     again = book(api, me, parent_call_id=first["call_id"])
     assert get_call(api, again, "parent_call_id") == (first["call_id"],)
-    book(api, me, 409, "FOLLOW_UP_CALL_EXISTS", parent_call_id=first["call_id"])
+    assert book(api, me, parent_call_id=first["call_id"]) == again
 
 
 def test_list_is_mine_in_time_order(api, me):

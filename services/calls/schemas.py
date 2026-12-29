@@ -44,6 +44,7 @@ class CallIn(Strict):
     ready_at: UtcTime
     wait_limit_minutes: _whole(1, 120)
     payment_type: Literal["CARD", "ON_SITE"]
+    parent_call_id: Id | None = None  # 배차에 실패한 예약을 이어서 부를 때만 보낸다
     group_id: Id | None = None
     route_plan_id: Id | None = None
     via: Place | None = None

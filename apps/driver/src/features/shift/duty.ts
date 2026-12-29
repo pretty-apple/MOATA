@@ -36,9 +36,16 @@ export function blockReason({ account_status, approval_status, vehicle }: Me): s
 
 const unstable = () => new ApiError(0, 'UNSTABLE', '영업 상태를 확인하지 못했어요. 잠시 후 다시 확인할게요.');
 
+/** 서버의 근무 ID 제약(`text(50)`)과 같다. */
+export const isShiftId = (id: unknown) => typeof id === 'string' && !!id.trim() && [...id].length <= 50 && !id.includes('\0');
+
+const isWorking = (status: unknown) => status === 'ONLINE' || status === 'ASSIGNED' || status === 'ON_TRIP';
+
 /** 기사의 근무. 이벤트는 다시 조회할 계기로만 쓴다. */
 export function createDuty(request: Api['request']) {
   const sequence = createSequence();
+  const ended = new Set<string>(); // 끝난 것이 확인된 근무
+  let ending: { shift: string; driver?: string } | undefined; // 종료를 보냈고 결과를 아직 확정하지 못한 근무
   let starting: Promise<void> | null = null;
 
   async function read(isCurrent: () => boolean) {
@@ -52,9 +59,22 @@ export function createDuty(request: Api['request']) {
     };
     for (let left = 2; ; left--) {
       const me = await get<Me>('/driver/auth/me');
+      // 종료가 확인된 근무는 늦은 조회로 위치 보고를 다시 켜지 않는다.
+      if (me.shift && ended.has(me.shift.shift_id)) throw unstable();
+      // 종료를 확정하기 전에는 같은 기사의 완전한 응답만 쓴다. `shift: null`만 '근무 없음'이다.
+      if (ending && (me.driver_id !== ending.driver ||
+          (me.shift !== null && !(isShiftId(me.shift?.shift_id) && isWorking(me.shift.duty_status))))) throw unstable();
       const before = store.get().me?.shift;
       if (before && before.shift_id !== me.shift?.shift_id && isCurrent()) store.set({ me, current: null });
       const current = await get<Current>('/driver/dispatch/current');
+      // 어긋난 '영업 전'은 새 영업을 열고, 어긋난 새 근무는 종료로 잘못 확정한다. 둘 다 반영하지 않는다.
+      const isOff = current.duty_status === 'OFFLINE';
+      if (ending && (isOff
+        ? me.shift || current.shift_id !== null || current.trip !== null || current.pending_request !== null
+        : !isWorking(current.duty_status) || (me.shift && me.shift.shift_id !== ending.shift && me.shift.shift_id !== current.shift_id))) {
+        if (!left) throw unstable();
+        continue;
+      }
       if (me.shift && current.duty_status !== 'OFFLINE' && current.shift_id !== undefined && current.shift_id !== me.shift.shift_id) {
         if (isCurrent()) store.set({ current: null }); // 다른 근무의 순번을 내 근무에 섞지 않는다
         if (!left) throw unstable();
@@ -68,6 +88,10 @@ export function createDuty(request: Api['request']) {
   }
 
   const store = createSynced({ me: null, current: null, error: '', locationProblem: '' } as DutyState, read, ({ me, current }) => {
+    if (ending && me.shift?.shift_id !== ending.shift) {
+      ended.add(ending.shift);
+      ending = undefined;
+    }
     if (me.shift && current.state_version !== null) sequence.read('SHIFT', me.shift.shift_id, current.state_version);
     store.set({ me, current });
   });
@@ -99,6 +123,16 @@ export function createDuty(request: Api['request']) {
 
   return {
     ...store,
+    beginEnd(shiftId: string) {
+      ending = { shift: shiftId, driver: get().me?.driver_id };
+    },
+    confirmEnd(shiftId: string) {
+      if (!store.isOpen()) return;
+      ended.add(shiftId);
+      const { me } = get();
+      if (me?.shift?.shift_id !== shiftId) return;
+      store.set({ me: { ...me, shift: null }, current: null });
+    },
     /** 근무를 연다. `measure`는 지금 위치를 재고, 재지 못하면 이유를 담아 실패해야 한다. */
     start: async (measure: () => Promise<Measured>) => {
       if (get().me?.shift) return;

@@ -1,12 +1,67 @@
-import type { Current, Me } from './duty.ts';
+import { ApiError, type Api } from '@moata/shared/src/api.ts';
+
+import { isShiftId, type Current, type Duty, type Me } from './duty.ts';
 
 export type Preferences = { is_dispatch_notification_enabled: boolean; is_pool_dispatch_enabled: boolean };
 export const preferencesPath = '/driver/me/dispatch-preferences';
 export const endPath = '/driver/shifts/current/end';
 
 export function canEnd(me: Me | null, current: Current | null) {
-  return !!me?.shift && current?.duty_status === 'ONLINE' && !current.trip && !current.pending_request &&
-    (current.shift_id === undefined || current.shift_id === me.shift.shift_id);
+  return !!me?.shift && isShiftId(me.shift.shift_id) && me.shift.duty_status === 'ONLINE' &&
+    current?.duty_status === 'ONLINE' && current.shift_id === me.shift.shift_id &&
+    current.trip === null && current.pending_request === null;
+}
+
+type EndCommand = { driver: string; body: { shift_id: string }; key?: string; running?: Promise<void> };
+// 로그인마다 Duty가 다르다. 설정 화면이 다시 열려도 미확정 요청은 유지한다.
+const commands = new WeakMap<Duty, EndCommand>();
+const stale = () => new ApiError(409, 'STALE_SHIFT', '근무가 바뀌었어요. 다시 확인해 주세요.');
+
+export async function endShift(duty: Duty, request: Api['request'], shiftId: string, newKey: () => string) {
+  const { me } = duty.get();
+  if (!duty.isOpen() || !me?.driver_id || !shiftId || me.shift?.shift_id !== shiftId) throw stale();
+  const previous = commands.get(duty);
+  const command: EndCommand = previous?.driver === me.driver_id && previous.body.shift_id === shiftId
+    ? previous : { driver: me.driver_id, body: { shift_id: shiftId } };
+  if (command.running) return command.running;
+  commands.set(duty, command);
+  command.running = submitEnd(duty, request, command, newKey).finally(() => { command.running = undefined; });
+  return command.running;
+}
+
+async function submitEnd(duty: Duty, request: Api['request'], command: EndCommand, newKey: () => string) {
+  const { body, driver } = command;
+  await duty.sync();
+  const { me, current } = duty.get();
+  if (!duty.isOpen() || commands.get(duty) !== command || me?.driver_id !== driver ||
+      me.shift?.shift_id !== body.shift_id || !canEnd(me, current)) throw stale();
+
+  command.key ??= newKey();
+  duty.beginEnd(body.shift_id);
+  let failure: unknown;
+  try {
+    const result = await request<{ shift_id: string; duty_status: string }>('POST', endPath, {
+      body, idempotencyKey: command.key, canResend: () => false,
+    });
+    if (result?.shift_id !== body.shift_id || result.duty_status !== 'OFFLINE')
+      throw new ApiError(0, 'INVALID_END', '종료 결과를 확인하지 못했어요. 영업 상태를 다시 확인해 주세요.');
+    if (duty.get().me?.driver_id === driver) duty.confirmEnd(body.shift_id);
+  } catch (error) {
+    failure = error;
+    // 거절된 명령의 키만 버린다. 근무가 끝났는지는 이어지는 조회로 판단한다.
+    if (error instanceof ApiError && ['SHIFT_NOT_ACTIVE', 'ACTIVE_TRIP_EXISTS', 'REQUEST_PENDING'].includes(error.code))
+      command.key = undefined;
+  }
+
+  if (!duty.isOpen() || commands.get(duty) !== command) return;
+  await duty.sync();
+  const latest = duty.get();
+  if (!duty.isOpen() || commands.get(duty) !== command || latest.me?.driver_id !== driver) return;
+  if (latest.me.shift?.shift_id !== body.shift_id) commands.delete(duty);
+  if (latest.me.shift === null && latest.current?.duty_status === 'OFFLINE' &&
+      latest.current.shift_id === null && latest.current.trip === null && latest.current.pending_request === null) return;
+  if (latest.me.shift && latest.me.shift.shift_id !== body.shift_id) return;
+  throw failure ?? stale();
 }
 
 export const reasons = {

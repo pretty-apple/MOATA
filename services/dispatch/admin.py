@@ -68,36 +68,117 @@ async def list_calls(conn: AsyncConnection, operator_id: str, status: str | None
     return out
 
 
-async def call_detail(conn: AsyncConnection, operator_id: str, call_id: str) -> dict:
-    """현재 제안은 점유 중인 제안, 없으면 이 호출이 탄 운행의 확정 제안. 한 문장으로 읽는다."""
-    async with conn.transaction():
-        found = await repo.rows(
-            conn, "select c.call_id, c.call_no, c.status, c.mode, c.requested_at, c.wait_limit_at, k.headcount, c.version as call_version,"
-            " c.state_version, c.agreed_cap, c.active_proposal_id,"
-            " p.proposal_id, p.status as proposal_status, p.version, p.expires_at, t.trip_id, t.status as trip_status,"
-            " d.attempt_no, d.driver_id, d.requested_at as asked_at, d.expires_at as answer_by, d.decision, d.closed_at, d.close_reason"
-            " from calls c left join call_conditions k using (call_id)"
-            " left join lateral (select y.trip_id, x.status, x.final_proposal_id from trip_parties y join trips x using (trip_id)"
-            "   where y.call_id = c.call_id order by x.assigned_at desc, x.trip_id desc limit 1) t on true"
-            " left join proposals p on p.proposal_id = coalesce(c.active_proposal_id, t.final_proposal_id)"
-            " left join driver_requests d on d.proposal_id = p.proposal_id"
-            " where c.call_id = %s order by d.attempt_no", call_id)
-        if not found:
-            raise NotFound(call_id)
-        proposals = await _proposals(conn, call_id)
-        await audit(conn, operator_id, "CALL_READ", None, "CALL", call_id)
+CALL_ROW = """
+    select c.call_id, c.call_no, c.status, c.mode, c.requested_at, c.wait_limit_at, c.version as call_version, c.state_version,
+           c.agreed_cap, c.active_proposal_id, c.scheduled_at, k.call_id as condition_call_id, k.headcount, k.taxi_type,
+           k.gender_rule, k.walk_limit, k.wait_limit, k.detour_limit, k.max_size, z.name as zone_name
+      from calls c left join call_conditions k using (call_id) left join zones z on z.zone_id = k.zone_id
+     where c.call_id = %s"""
+
+# 해제된 칸도 읽는다. 끝난 운행의 승차지가 거기 남아 있다
+CALL_RIDES = """
+    select y.trip_id, y.left_at, t.status, t.final_proposal_id, t.assigned_at, t.trip_no, z.zone_id as pickup_zone_id,
+           z.name as pickup_name, b.bay_id, b.bay_no, st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng
+      from trip_parties y join trips t using (trip_id)
+      left join reservations r on r.proposal_id = t.final_proposal_id
+      left join bays b on b.bay_id = r.bay_id
+      left join zones z on z.zone_id = b.zone_id
+     where y.call_id = %s"""
+
+CALL_ENDS = "select before_status, after_status, reason from call_events where call_id = %s order by occurred_at, event_no"
+
+CURRENT_PROPOSAL = """
+    select p.proposal_id, p.status, p.version, p.expires_at, d.attempt_no, d.driver_id, d.requested_at, d.expires_at as answer_by,
+           d.decision, d.closed_at, d.close_reason
+      from offer_parties o join proposals p using (proposal_id)
+      left join driver_requests d on d.proposal_id = p.proposal_id
+     where o.call_id = %s and p.proposal_id = %s order by d.attempt_no"""
+
+ENDED = ("COMPLETED", "CANCELED", "UNMATCHED", "NO_SHOW")
+
+
+def _end_event(status: str, events: list[dict]) -> dict | None:
+    if status not in ENDED:
+        return None
+    return next((e for e in reversed(events) if e["after_status"] == status), None)
+
+
+def _ride_of(status: str, rides: list[dict], end: dict | None) -> dict | None:
+    """이 호출의 상태에 맞는 운행. 다시 대기 중이면 거쳐 간 운행이 있어도 없다."""
+    if status in ("REQUESTED", "PROVISIONAL"):
+        return None
+    if status in ("CONFIRMED", "BOARDED"):
+        rides = [r for r in rides if r["left_at"] is None and r["status"] in ("ASSIGNED", "IN_PROGRESS")]
+    elif status == "COMPLETED":  # 먼저 내린 일행의 호출은 운행보다 먼저 끝난다
+        rides = [r for r in rides if r["left_at"] is None]
+    elif end and end["before_status"] in ("REQUESTED", "PROVISIONAL"):
+        return None
+    return max(rides, key=lambda r: (r["assigned_at"], r["trip_no"]), default=None)
+
+
+async def read_call(conn: AsyncConnection, call_id: str) -> dict:
+    """자료가 없는 값은 None으로 둔다. 여러 문장이 같은 시점을 보도록 부르는 쪽이 트랜잭션을 잡는다."""
+    found = await repo.rows(conn, CALL_ROW, call_id)
+    if not found:
+        raise NotFound(call_id)
     c = found[0]
-    return {"call_id": c["call_id"], "call_no": c["call_no"], "call_status": c["status"], "mode": c["mode"],
-            "requested_at": _at(c["requested_at"]), "wait_limit_at": _at(c["wait_limit_at"]), "headcount": c["headcount"],
-            "passenger_count": c["headcount"], "version": c["call_version"], "state_version": c["state_version"],
-            "agreed_cap_krw": c["agreed_cap"], "active_proposal_id": c["active_proposal_id"], "trip_id": c["trip_id"],
-            "proposals": proposals,
-            "proposal": c["proposal_id"] and {"proposal_id": c["proposal_id"], "status": c["proposal_status"], "version": c["version"],
-                                              "expires_at": _at(c["expires_at"])},
-            "attempts": [{"attempt_no": a["attempt_no"], "driver_id": a["driver_id"], "requested_at": _at(a["asked_at"]),
-                          "expires_at": _at(a["answer_by"]), "decision": a["decision"], "closed_at": _at(a["closed_at"]),
-                          "close_reason": a["close_reason"]} for a in found if a["attempt_no"] is not None],
-            "trip": c["trip_id"] and {"trip_id": c["trip_id"], "status": c["trip_status"]}}
+    rides = await repo.rows(conn, CALL_RIDES, call_id)
+    end = _end_event(c["status"], await repo.rows(conn, CALL_ENDS, call_id))
+    ride = _ride_of(c["status"], rides, end)
+    if c["status"] == "REQUESTED":
+        wanted = None
+    elif c["status"] == "PROVISIONAL":
+        wanted = c["active_proposal_id"]
+    else:
+        wanted = c["active_proposal_id"] or (ride and ride["final_proposal_id"])
+    offered = await repo.rows(conn, CURRENT_PROPOSAL, call_id, wanted) if wanted else []
+    proposal = offered[0] if offered else None
+    # 종료 기록 없이 남긴 참여는 최종 배정의 근거가 아니다
+    unproven = c["status"] in ENDED and c["status"] != "COMPLETED" and not end
+    pickup = ride if ride and not unproven and ride["bay_id"] is not None else None
+    # 예약을 고치면 zone_id를 덮어써서 최초 희망 구역을 알 수 없다
+    edited = c["scheduled_at"] is not None and c["call_version"] > 1
+    return {
+        "call_id": c["call_id"], "call_no": c["call_no"], "call_status": c["status"], "mode": c["mode"],
+        "requested_at": _at(c["requested_at"]), "wait_limit_at": _at(c["wait_limit_at"]), "headcount": c["headcount"],
+        "passenger_count": c["headcount"], "version": c["call_version"], "state_version": c["state_version"],
+        "agreed_cap_krw": c["agreed_cap"], "active_proposal_id": c["active_proposal_id"], "trip_id": ride and ride["trip_id"],
+        "proposals": await _proposals(conn, call_id),
+        "proposal": proposal and {"proposal_id": proposal["proposal_id"], "status": proposal["status"],
+                                  "version": proposal["version"], "expires_at": _at(proposal["expires_at"])},
+        "attempts": [{"attempt_no": a["attempt_no"], "driver_id": a["driver_id"], "requested_at": _at(a["requested_at"]),
+                      "expires_at": _at(a["answer_by"]), "decision": a["decision"], "closed_at": _at(a["closed_at"]),
+                      "close_reason": a["close_reason"]} for a in offered if a["attempt_no"] is not None],
+        "trip": ride and {"trip_id": ride["trip_id"], "status": ride["status"]},
+        "requested_zone_name": None if edited else c["zone_name"],
+        "condition": c["condition_call_id"] and {
+            "taxi_type": c["taxi_type"], "gender_rule": c["gender_rule"], "walk_limit_minutes": c["walk_limit"],
+            "wait_limit_minutes": c["wait_limit"], "detour_limit_minutes": c["detour_limit"], "max_size": c["max_size"]},
+        "final_pickup": pickup and {"pickup_zone_id": pickup["pickup_zone_id"], "name": pickup["pickup_name"],
+                                    "bay_id": pickup["bay_id"], "bay_name": f"{pickup['bay_no']}번 칸",
+                                    "lat": pickup["lat"], "lng": pickup["lng"]},
+        "is_reassigned": len({r["trip_id"] for r in rides}) > 1,
+        "end_reason": end and end["reason"],
+    }
+
+
+async def call_detail(conn: AsyncConnection, operator_id: str, call_id: str) -> dict:
+    async with conn.transaction():
+        # 읽는 사이의 배차 변경이 섞이지 않게 한 스냅샷을 본다. 감사를 남겨야 해서 read only는 아니다
+        await conn.execute("set transaction isolation level repeatable read")
+        view = await read_call(conn, call_id)
+        await audit(conn, operator_id, "CALL_READ", None, "CALL", call_id)
+    return _without_unknown(view)
+
+
+def _without_unknown(view: dict) -> dict:
+    """명세에 자료 없음 표기가 아직 없다. 정책을 승인하기 전까지 그 키는 싣지 않는다. end_reason은 null이 계약이다."""
+    for key in ("requested_zone_name", "final_pickup", "condition"):
+        if view[key] is None:
+            del view[key]
+    if "condition" in view:
+        view["condition"] = {k: v for k, v in view["condition"].items() if v is not None}
+    return view
 
 
 async def _proposals(conn: AsyncConnection, call_id: str) -> list[dict]:

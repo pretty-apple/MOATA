@@ -76,9 +76,11 @@ export default function MyInfo() {
           <Button kind="soft" title="요금 결제" onPress={() => router.push('/me/pay')} />
           <Button kind="soft" title="쿠폰·포인트" onPress={() => router.push('/me/benefits')} />
           <Button kind="soft" title={me.phone ? '휴대폰 번호 바꾸기' : '휴대폰 번호 등록하기'} onPress={() => router.push('/me/phone')} />
+          <Button kind="soft" title="즐겨찾는 장소" onPress={() => router.push('/me/places')} />
           <Button kind="soft" title="기본 동승 조건" onPress={() => router.push('/me/pool-preferences')} />
           <Button kind="soft" title="일행·초대" onPress={() => router.push('/me/party')} />
           <Button kind="soft" title="알림" onPress={() => router.push('/me/notifications')} />
+          <Button kind="soft" title="문의" onPress={() => router.push('/me/support')} />
           <Text accessibilityRole="header" style={styles.heading}>최근 로그인</Text>
           <Rows
             items={logins.map((login) => [

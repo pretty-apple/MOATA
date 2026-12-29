@@ -33,6 +33,7 @@ export async function request<T>(method: 'GET' | 'POST' | 'DELETE', path: string
   if (token && token === sessionStorage.getItem(KEY)) {
     if (response.status === 401) window.dispatchEvent(new Event('moata-expired'))
     if (response.status === 403 && CALLS.test(path)) window.dispatchEvent(new Event('moata-calls-denied'))
+    if (response.status === 403 && path.startsWith('/lost-items?')) window.dispatchEvent(new Event('moata-lost-items-denied'))
   }
   if (!response.ok || !envelope) throw new ApiError(response.status, envelope?.message ?? '잠시 후 다시 시도해 주세요.')
   return envelope.data

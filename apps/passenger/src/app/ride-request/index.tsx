@@ -3,6 +3,7 @@ import { useRouter } from 'expo-router';
 import { useContext, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { SavedPlaces } from '../../features/places/SavedPlaces';
 import { pickupZoneHref, type Place, type RideRoute } from '../../features/ride-request/handoff';
 import { PlaceSearch } from '../../features/ride-request/place-search';
 import { RideEstimates } from '../../features/ride-request/ride-estimates';
@@ -49,6 +50,7 @@ export default function RideRequest() {
         {route ? <Button small kind="plain" title="출발지와 목적지 바꾸기" onPress={() => setEnds({ origin: destination, destination: origin })} /> : null}
       </View>
       {finding ? <PlaceSearch key={finding} label={LABEL[finding]} canUseHere={finding === 'origin'} onChoose={(place) => choose(finding, place)} /> : null}
+      {finding ? <SavedPlaces onChoose={(place) => choose(finding, place)} /> : null}
       <Failure>{refusal}</Failure>
       {route && !isSamePlace ? <RideEstimates key={routeKey} route={route} onRefuse={(reason) => setRefused({ route: routeKey, reason })} /> : null}
     </Screen>

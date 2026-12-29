@@ -3,6 +3,8 @@ import { ApiError } from '@moata/shared';
 import { api } from '../auth/api';
 import type { Position } from '../navigation/guide';
 import type { Directions } from './guidance';
+import { isFresh } from './interrupt';
+import type { Interruption } from './interrupt-screen';
 import type { Party, Stop, Trip } from './rules';
 
 export const readTrip = (tripId: string) => api.request<Trip>('GET', `/driver/trips/${tripId}`);
@@ -30,4 +32,12 @@ export function complete({ trip_id, state_version, meter_total_krw }: Trip, keyO
   const path = `/driver/trips/${trip_id}/completion`;
   const body = { state_version, meter_total_krw };
   return api.request('POST', path, { body, idempotencyKey: keyOf([path, body]) });
+}
+
+export function interrupt({ trip_id, state_version }: Trip, { reason, detail, meter, position }: Interruption, keyOf: KeyOf) {
+  const path = `/driver/trips/${trip_id}/interruption`;
+  const body = { state_version, reason, detail: detail || null, lat: position.lat, lng: position.lng, meter_total_krw: meter };
+  return api.request('POST', path, { body, idempotencyKey: keyOf([path, body]), canResend: () => isFresh(position, Date.now()) }).catch((e) => {
+    throw e instanceof ApiError && e.code === 'NOT_RESENT' ? new ApiError(0, 'NO_LOCATION', '위치를 다시 확인해야 해요. 한 번 더 눌러 주세요.') : e;
+  });
 }

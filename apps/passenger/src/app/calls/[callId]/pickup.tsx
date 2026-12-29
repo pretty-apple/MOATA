@@ -49,13 +49,7 @@ function Assignment({ callId, session }: { callId: string; session: number }) {
     </>
   ) : null;
   if (stage === 'NONE') return <Redirect href={{ pathname: '/calls/[callId]', params: { callId } }} />;
-  if (stage === 'RIDING')
-    return (
-      <Frame title="택시에 타고 있어요">
-        {failure}
-        <Note title="승차 안내가 끝났어요" />
-      </Frame>
-    );
+  if (stage === 'RIDING') return <Redirect href={{ pathname: '/calls/[callId]/ride', params: { callId } }} />;
   if (stage === 'DENIED')
     return (
       <Frame title="승차 안내">

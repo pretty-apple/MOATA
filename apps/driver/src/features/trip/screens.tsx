@@ -1,4 +1,4 @@
-import { Button, color, digits, Failure, Field } from '@moata/shared';
+import { Button, color, Failure } from '@moata/shared';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Image, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -7,8 +7,11 @@ import { carAt, distanceText, hasArrived, legEnd, nextManeuver, type Position } 
 import { Banner, GuideMap } from '../navigation/guide-map';
 import { SHEET_OVERLAP, type MapStop } from '../navigation/map-props';
 import { clock, Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, TabBar, Tip, TopBar } from '../navigation/parts';
+import { exitsOf } from './early';
+import { EarlyForm } from './early-form';
 import { routeLine, secondsTo } from './guidance';
-import { canArrive, closedMeter, dropoffs, isBoarded, lastAlightedAt, meterProblem, names, parties, people, type Party, type Passenger, type Stop, type Trip } from './rules';
+import { MeterField } from './inputs';
+import { alightings, canArrive, closedMeter, dropoffs, isBoarded, lastAlightedAt, meterProblem, names, parties, people, type Party, type Passenger, type Stop, type Trip } from './rules';
 import type { useGuidance } from './use-guidance';
 
 const GREEN = '#007d70';
@@ -24,7 +27,7 @@ const pickupName = ({ pickup, entrance_name }: Trip) => (pickup ? `${pickup.name
 
 type Frame = { title: string; tool: ImageSourcePropType; toolLabel: string; onLeave: () => void; children: ReactNode; footer: ReactNode; error?: string };
 
-function Page({ title, tool, toolLabel, onLeave, children, footer, error = '' }: Frame) {
+export function Page({ title, tool, toolLabel, onLeave, children, footer, error = '' }: Frame) {
   return (
     <SafeAreaView style={styles.screen}>
       <TopBar title={title} tool={tool} toolLabel={toolLabel} onBack={onLeave} />
@@ -228,14 +231,16 @@ export function DepartScreen({ trip, busy, error, onLeave, guidance, onStart }: 
   );
 }
 
-type DropProps = Common & Guided & { stop: Stop; party: Party; onAlight: (meter: number) => void };
+type DropProps = Common & Guided & { stop: Stop; party: Party; onAlight: (stop: Stop, party: Party, meter: number) => void; onInterrupt: () => void };
 
-export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, onAlight }: DropProps) {
+export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, onAlight, onInterrupt }: DropProps) {
   const arrived = isAtStop(guidance);
   const [wide, setWide] = useState(!arrived);
   const turn = `${stop.stop_id}/${party.callId}`;
   const [askedTurn, setAskedTurn] = useState('');
   const asking = askedTurn === turn;
+  const [early, setEarly] = useState(false);
+  const send = (meter: number) => onAlight(stop, party, meter);
   useEffect(() => setWide(!arrived), [arrived]);
   const closed = closedMeter(trip);
   const stops = dropoffs(trip);
@@ -249,19 +254,26 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
     [...new Set(one.passengers.filter(isBoarded).map((p) => p.call_id))]
       .filter((callId) => one !== stop || callId !== party.callId)
       .map((callId) => ({ stop: one, order: groupOf(callId).order, members: one.passengers.filter((p) => isBoarded(p) && p.call_id === callId) })));
-  const button = <Button title="하차 확인" busy={busy} onPress={() => (closed === null ? setAskedTurn(turn) : onAlight(closed))} />;
+  const button = <Button title="하차 확인" busy={busy} onPress={() => (closed === null ? setAskedTurn(turn) : send(closed))} />;
+  const links = (
+    <View style={styles.links}>
+      {exitsOf(trip).length ? <LinkText title="다른 승객이 먼저 내려요" disabled={busy} onPress={() => setEarly(true)} /> : null}
+      <LinkText title="운행 중단" danger disabled={busy} onPress={onInterrupt} />
+    </View>
+  );
   return (
     <>
       <MapPage
         guidance={guidance} title="운행 중" tool={require('../../../assets/navigation/headset.png')} toolLabel="고객센터" onLeave={onLeave}
-        pins={pins} place={stop.name} onlyThisLeg={false} wide={wide} onWide={setWide} error={asking ? '' : error}
+        pins={pins} place={stop.name} onlyThisLeg={false} wide={wide} onWide={setWide} error={asking || early ? '' : error}
         compact={(
           <>
             <Stats items={[['목적지', stop.name], ['도착 예정', etaOf(guidance, stop.stop_id)], ['남은 거리', leftOf(guidance)]]} />
             {button}
+            {links}
           </>
         )}
-        footer={<View style={styles.fill}>{button}</View>}>
+        footer={<View style={styles.fill}>{button}{links}</View>}>
         <Heading title={arrived ? `${stop.name}에 도착했어요` : `${stop.name}으로 이동하고 있어요`} subtitle={`${who} 님이 내리면 하차를 확인하세요.`} />
         <StopCard passenger={who} code={`일행 ${party.order}`} name={stop.name} count={party.members.length} />
         {later.length ? <Text accessibilityRole="header" style={styles.section}>다음 하차</Text> : null}
@@ -274,9 +286,18 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
       </MapPage>
       <MeterForm
         key={turn} visible={asking} last={trip.meter_total_krw} who={`일행 ${party.order} · ${who}`} busy={busy} error={error}
-        onClose={() => setAskedTurn('')} onSend={onAlight}
+        onClose={() => setAskedTurn('')} onSend={send}
       />
+      {early ? <EarlyForm trip={trip} busy={busy} error={error} onClose={() => setEarly(false)} onSend={onAlight} /> : null}
     </>
+  );
+}
+
+function LinkText({ title, danger, disabled, onPress }: { title: string; danger?: boolean; disabled: boolean; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ disabled }} style={[styles.link, disabled ? { opacity: 0.45 } : null]}>
+      <Text style={[styles.linkText, danger ? { color: color.bad } : null]}>{title}</Text>
+    </Pressable>
   );
 }
 
@@ -293,11 +314,7 @@ function MeterForm({ visible, last, who, busy, error, onClose, onSend }: MeterPr
       <KeyboardAvoidingView behavior="padding" style={styles.dim}>
         <View accessibilityViewIsModal style={styles.form}>
           <Heading title="미터 금액을 입력해 주세요" subtitle={`${who} 하차`} />
-          <Field
-            label="지금까지의 총액 (원)" value={text} onChangeText={(value) => setText(digits(value))} keyboardType="number-pad" maxLength={10} autoFocus
-            editable={!busy} ok={!text || !problem}
-            hint={text && problem ? problem : last === null ? '미터기에 나온 금액을 그대로 적어 주세요.' : `앞에서 입력한 금액은 ${last.toLocaleString('ko-KR')}원이에요.`}
-          />
+          <MeterField text={text} onChange={setText} last={last} disabled={busy} autoFocus />
           {error ? <Failure>{error}</Failure> : null}
           <View style={styles.actions}>
             <View style={styles.third}><Button kind="soft" title="닫기" disabled={busy} onPress={close} /></View>
@@ -314,10 +331,7 @@ export function FinishScreen({ trip, busy, error, onLeave, onComplete }: Common 
   const stops = dropoffs(trip);
   const started = Date.parse(trip.started_at ?? '');
   const ended = lastAlightedAt(trip);
-  const items = stops.flatMap((stop) => [...new Set(stop.passengers.map((p) => p.call_id))].map((callId) => {
-    const members = stop.passengers.filter((p) => p.call_id === callId);
-    return { name: stop.name, passenger: names(members), at: at(members[0].alighted_at) };
-  }));
+  const items = alightings(trip).map((one) => ({ name: one.stop.name, passenger: names(one.members), at: at(one.at) }));
   return (
     <Page
       title="운행 종료" tool={require('../../../assets/navigation/receipt.png')} toolLabel="운행 내역" onLeave={onLeave} error={error}
@@ -349,6 +363,9 @@ const styles = StyleSheet.create({
   error: { paddingHorizontal: 21, paddingBottom: 10 },
   footer: { flexDirection: 'row', gap: 11, paddingHorizontal: 21, paddingVertical: 10 },
   actions: { flexDirection: 'row', gap: 12 },
+  links: { flexDirection: 'row', justifyContent: 'space-evenly' },
+  link: { minHeight: 44, paddingHorizontal: 8, justifyContent: 'center' },
+  linkText: { fontSize: 14, fontWeight: '700', color: SOFT },
   section: { fontSize: 19, fontWeight: '800', color: color.ink },
   progress: { padding: 17, gap: 14, borderRadius: 16, backgroundColor: '#e5f7f1' },
   progressRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

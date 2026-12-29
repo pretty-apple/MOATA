@@ -47,6 +47,7 @@ export default function Layout() {
           <Stack.Screen name="me/phone" />
           <Stack.Screen name="me/withdraw" />
           <Stack.Screen name="calls/[callId]/pickup" />
+          <Stack.Screen name="calls/[callId]/ride" options={{ gestureEnabled: false }} />
           <Stack.Screen name="calls/[callId]/matching" />
           <Stack.Screen name="calls/[callId]/benefits" />
           <Stack.Screen name="ride-request/index" />

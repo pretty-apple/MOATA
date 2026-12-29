@@ -1,6 +1,7 @@
 import { ApiError } from '@moata/shared';
 
 import { api } from '../auth/api';
+import type { buildCallNow } from '../reservation/follow-up';
 import type { callBody } from './call';
 import type { Place, RideConditions, RideRoute } from './handoff';
 import type { Zone, ZoneEstimate } from './zones';
@@ -54,5 +55,6 @@ export const getPoolEstimate = (route: RideRoute, passengerCount: number, taxiTy
 
 export const listCards = async () => (await request<{ items: Card[] }>('GET', '/customer/payment-methods')).items;
 
-export const createCall = (body: ReturnType<typeof callBody>, idempotencyKey: string) =>
-  request<{ call_id: string; state_version: number }>('POST', '/customer/calls', { body, idempotencyKey });
+/** reservation_id는 실패한 예약을 이어 불렀을 때만 온다. 재예약이 먼저였으면 그 예약의 번호다. */
+export const createCall = (body: ReturnType<typeof callBody> | ReturnType<typeof buildCallNow>, idempotencyKey: string) =>
+  request<{ call_id: string; state_version: number; reservation_id?: string | null }>('POST', '/customer/calls', { body, idempotencyKey });

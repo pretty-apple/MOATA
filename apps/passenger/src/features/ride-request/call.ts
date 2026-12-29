@@ -31,15 +31,15 @@ const statusOf = (e: unknown) => (e instanceof Error && 'status' in e ? Number(e
 const isRefused = (e: unknown) => statusOf(e) >= 400 && statusOf(e) < 500;
 
 /**
- * 신청을 누를 때마다 부른다. 준비 시각은 그때 정한다.
+ * 신청을 누를 때마다 부른다. 준비 시각은 그때 정해 build에 넘긴다.
  *
  * 답을 받지 못한 신청은 접수됐을 수도 있다. 다시 누르면 같은 본문을 보내 send가 같은 멱등키를 쓰게 한다. 서버가 거절한 신청은 접수되지
  * 않았으므로 다음에는 새 시각을 쓴다.
  */
-export function createApply<T>(send: (body: CallBody) => Promise<T>, now: () => number = Date.now) {
-  let unanswered: CallBody | null = null;
+export function createResend<B extends { ready_at: string }, T>(send: (body: B) => Promise<T>, now: () => number = Date.now) {
+  let unanswered: B | null = null;
 
-  async function post(body: CallBody): Promise<T> {
+  async function post(body: B): Promise<T> {
     unanswered = body;
     try {
       const answer = await send(body);
@@ -51,8 +51,8 @@ export function createApply<T>(send: (body: CallBody) => Promise<T>, now: () => 
     }
   }
 
-  return async (plan: RidePlan, conditions: RideConditions, methodId: string): Promise<T> => {
-    const make = () => callBody(plan, conditions, methodId, readyAtOf(conditions.readyInMinutes, now()));
+  return async (readyInMinutes: number, build: (readyAt: string) => B): Promise<T> => {
+    const make = () => build(readyAtOf(readyInMinutes, now()));
     const body = make();
     if (!unanswered || JSON.stringify({ ...unanswered, ready_at: '' }) !== JSON.stringify({ ...body, ready_at: '' })) return post(body);
     try {
@@ -63,6 +63,12 @@ export function createApply<T>(send: (body: CallBody) => Promise<T>, now: () => 
       return post(make());
     }
   };
+}
+
+export function createApply<T>(send: (body: CallBody) => Promise<T>, now?: () => number) {
+  const resend = createResend(send, now);
+  return (plan: RidePlan, conditions: RideConditions, methodId: string): Promise<T> =>
+    resend(conditions.readyInMinutes, (readyAt) => callBody(plan, conditions, methodId, readyAt));
 }
 
 /** 일행이 확인한 경로와 지금 경로가 다르다. 같은 내용으로 다시 보내도 계속 거절되므로 P06에서 다시 확인해야 한다. */

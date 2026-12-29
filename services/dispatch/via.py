@@ -5,9 +5,10 @@ from dispatch import repository as repo
 from navigation.schemas import RouteOut, RoutePoint
 
 POINT_ID = "via"
-PASSED = "VIA_PASSED"
-# 승차장 도착 확인(trips.service)과 같은 기준. 길에서 100m 넘게 떨어진 경유지는 지났다고 남지 않는다
-PASS_METERS, ACCURACY_METERS = 100, 50
+NEAR, PASSED = "VIA_NEAR", "VIA_PASSED"
+# 경계에서 위치가 흔들려도 도착 전에 지난 것이 되지 않게 벗어나는 거리를 오차만큼 더 둔다
+NEAR_METERS, ACCURACY_METERS = 100, 50
+LEAVE_METERS = NEAR_METERS + ACCURACY_METERS
 
 
 async def of_trip(conn: AsyncConnection, trip_id: str) -> dict | None:
@@ -19,18 +20,27 @@ async def of_trip(conn: AsyncConnection, trip_id: str) -> dict | None:
 
 
 async def note_passed(conn: AsyncConnection, shift_id: str, sample: dict) -> None:
-    """출발한 뒤 경유지 가까이에서 잰 위치면 지났다고 한 번 남긴다. 좌표는 남기지 않는다."""
+    """출발한 뒤 경유지 가까이 왔다가 벗어나면 지났다고 남긴다. 좌표는 남기지 않는다."""
     if sample["accuracy_meters"] > ACCURACY_METERS:
         return
     async with conn.transaction():
-        await conn.execute(
-            "insert into trip_events (trip_id, event_type, occurred_at, actor)"
-            " select t.trip_id, %(passed)s, %(at)s, 'SYSTEM' from trips t join trip_parties y using (trip_id) join calls c using (call_id)"
-            " where t.shift_id = %(shift)s and t.status = 'IN_PROGRESS' and t.started_at <= %(at)s and y.left_at is null"
-            " and c.mode = 'SOLO' and c.via is not null"
-            " and st_dwithin(c.via, st_setsrid(st_makepoint(%(lng)s, %(lat)s), 4326)::geography, %(meters)s)"
-            " and not exists (select 1 from trip_events e where e.trip_id = t.trip_id and e.event_type = %(passed)s)",
-            {"passed": PASSED, "at": sample["recorded_at"], "shift": shift_id, "lat": sample["lat"], "lng": sample["lng"], "meters": PASS_METERS})
+        trip = await repo.row(
+            conn, "select t.trip_id, st_distance(c.via, st_setsrid(st_makepoint(%s, %s), 4326)::geography) as meters,"
+                  " exists (select 1 from trip_events e where e.trip_id = t.trip_id and e.event_type = %s) as is_near"
+                  " from trips t join trip_parties y using (trip_id) join calls c using (call_id)"
+                  " where t.shift_id = %s and t.status = 'IN_PROGRESS' and t.started_at <= %s and y.left_at is null"
+                  " and c.mode = 'SOLO' and c.via is not null"
+                  " and not exists (select 1 from trip_events e where e.trip_id = t.trip_id and e.event_type = %s)",
+            sample["lng"], sample["lat"], NEAR, shift_id, sample["recorded_at"], PASSED)
+        if not trip:
+            return
+        if trip["is_near"]:
+            kind = PASSED if trip["meters"] > LEAVE_METERS else None
+        else:
+            kind = NEAR if trip["meters"] <= NEAR_METERS else None
+        if kind:
+            await conn.execute("insert into trip_events (trip_id, event_type, occurred_at, actor) values (%s, %s, %s, 'SYSTEM')",
+                               (trip["trip_id"], kind, sample["recorded_at"]))
 
 
 def point(stopover: dict) -> RoutePoint:

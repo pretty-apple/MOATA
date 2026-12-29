@@ -202,11 +202,37 @@ def test_route_goes_through_the_waypoint_only_until_it_is_passed(api, asked):
     start(api, x)
     assert report(api, x, lat=VIA[0] + 0.0011) == 0 and report(api, x, accuracy=51) == 0
     assert goals(api, x, asked) == ["via", x.stops[2]]
-    assert report(api, x, lat=VIA[0] + 0.0008) == 1 and report(api, x) == 1
+    assert report(api, x, lat=VIA[0] + 0.002) == 0  # 가까이 간 적이 없다
+    assert report(api, x, lat=VIA[0] + 0.0008) == 0 and report(api, x, lat=VIA[0] + 0.0013) == 0
+    assert goals(api, x, asked) == ["via", x.stops[2]]  # 도착 직전에 다시 찾아도 빠지지 않는다
+    assert report(api, x, lat=VIA[0] - 0.002, accuracy=51) == 0
+    assert report(api, x, lat=VIA[0] - 0.002) == 1 and report(api, x) == 1
     assert goals(api, x, asked) == [x.stops[2]]
     data = detail(api, x)
-    assert data["via"] == {"name": "잠실역", "lat": VIA[0], "lng": VIA[1]}
+    assert data["via"] == {"name": "잠실역", "lat": VIA[0], "lng": VIA[1], "is_passed": True}
     assert (len(data["stops"]), data["passenger_count"]) == (2, 3)
+
+
+def test_driver_can_say_the_waypoint_is_passed(api, asked):
+    x = make_trip(api, [2])
+    path = f"/driver/trips/{x.id}/via-pass"
+    go_via(api, x)
+    arrive(api, x)
+    board(api, x, x.calls[0])
+    api("POST", path, x.driver.token, 409, "INVALID_TRIP_STATUS")
+    start(api, x)
+    api("POST", path, None, 401, "UNAUTHORIZED")
+    api("POST", path, make_shift(api).token, 403, "NOT_ASSIGNED_DRIVER")
+    api("POST", "/driver/trips/trip_x/via-pass", x.driver.token, 404, "TRIP_NOT_FOUND")
+    assert detail(api, x)["via"]["is_passed"] is False and goals(api, x, asked) == ["via", x.stops[2]]
+    done = {"trip_id": x.id, "via": {"name": "잠실역", "lat": VIA[0], "lng": VIA[1], "is_passed": True}}
+    assert api("POST", path, x.driver.token) == api("POST", path, x.driver.token) == done
+    assert report(api, x) == 1 and detail(api, x)["via"] == done["via"] and goals(api, x, asked) == [x.stops[2]]
+
+
+def test_a_trip_without_a_waypoint_has_nothing_to_pass(api):
+    x = riding(api, [2])
+    api("POST", f"/driver/trips/{x.id}/via-pass", x.driver.token, 404, "VIA_NOT_FOUND")
 
 
 def test_other_trips_have_no_waypoint(api, asked):

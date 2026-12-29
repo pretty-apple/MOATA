@@ -23,6 +23,8 @@ export function useGuidance(trip: Trip, active: boolean) {
   const [position, setPosition] = useState<Position | null>(null);
   const [routeProblem, setRouteProblem] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const viaPassed = trip.via?.is_passed ?? false;
+  const [routedPassed, setRoutedPassed] = useState(viaPassed); // 경유지를 지나면 경로를 새로 받는다
   const [begun, setBegun] = useState(false);
   const [, tick] = useReducer((count: number) => count + 1, 0);
   const screen = screenOf(trip);
@@ -46,7 +48,7 @@ export function useGuidance(trip: Trip, active: boolean) {
     if (goal) dispatch({ type: 'goal', goal });
   }, [goal]);
 
-  const waiting = on && position !== null && needsRoute(state, goals);
+  const waiting = on && position !== null && (needsRoute(state, goals) || viaPassed !== routedPassed);
   useEffect(() => {
     if (!waiting) return;
     let ended = false;
@@ -55,8 +57,10 @@ export function useGuidance(trip: Trip, active: boolean) {
       if (ended) return;
       const action = { type: 'route' as const, route, goal: goal!, places: placesOf(trip), position: position! };
       const matches = !needsRoute(guidanceReducer(null, action), goals);
-      if (matches) setRouteProblem('');
-      else timer = setTimeout(() => setAttempt((n) => n + 1), RETRY_MS);
+      if (matches) {
+        setRouteProblem('');
+        setRoutedPassed(viaPassed);
+      } else timer = setTimeout(() => setAttempt((n) => n + 1), RETRY_MS);
       if (matches || !state) dispatch(action);
     }).catch((e) => {
       if (ended) return;
@@ -68,7 +72,7 @@ export function useGuidance(trip: Trip, active: boolean) {
       ended = true;
       clearTimeout(timer);
     };
-  }, [waiting, goals.join(), attempt]);
+  }, [waiting, goals.join(), attempt, viaPassed]);
 
   const [rerouter] = useState(() => createRerouter<Directions>({ request: ({ position }) => readRoute(trip_id, position!), dispatch }));
   useEffect(() => {

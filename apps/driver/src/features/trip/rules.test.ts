@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, goalsOf, headcount, isDone, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, viewOf, type Trip,
+  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, goalsOf, headcount, isDone, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, viewOf, waitsForVia, type Trip,
 } from './rules.ts';
 import { riding, trip } from './fixture.ts';
 
@@ -175,4 +175,12 @@ test('같은 일행이 같은 곳에서 따로 내리면 내린 시각별로 보
   const times = ['10:03', '10:01', '10:02', '10:01'];
   now.stops[1].passengers.forEach((p, i) => { p.alighted_at = `2026-12-29T${times[i]}:00Z`; });
   assert.deepEqual(alightings(now).map(({ stop, members, at }) => [stop.sequence, members.map((m) => m.participant_id).join(''), at?.slice(11, 16)]), [[2, 'bd', '10:01'], [2, 'c', '10:02'], [2, 'a', '10:03']]);
+});
+
+test('운행 중에 아직 지나지 않은 경유지만 기다린다', () => {
+  const via = (is_passed: boolean) => ({ name: '잠실역', lat: 37.5, lng: 127, is_passed });
+  const now = riding(['a', 'c1', 'BOARDED', 2]);
+  assert.equal(waitsForVia({ ...now, via: via(false) }), true);
+  for (const one of [now, { ...now, via: null }, { ...now, via: via(true) }, { ...now, status: 'ASSIGNED' as const, via: via(false) }]) assert.equal(waitsForVia(one), false);
+  assert.deepEqual([via(true), via(false), null].map((one) => isDone({ type: 'via' }, { ...now, via: one })), [true, false, false]);
 });

@@ -85,7 +85,7 @@ async def _read(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
         "boarding_deadline_at": trip["boarding_deadline_at"] and utc_z(trip["boarding_deadline_at"]),
         "started_at": trip["started_at"] and utc_z(trip["started_at"]),
         "passenger_count": sum(r["seats"] for r in riders), "party_count": len({r["call_id"] for r in riders}), "stops": stops,
-        "via": stopover and {k: stopover[k] for k in ("name", "lat", "lng")},
+        "via": stopover and {k: stopover[k] for k in ("name", "lat", "lng", "is_passed")},
         "estimated_income_krw": trip["estimated_income_krw"], "meter_total_krw": trip["meter_total_krw"],
         "cancel_reason": trip["cancel_reason"] if canceled else None,
         "canceled_at": utc_z(trip["ended_at"]) if canceled and trip["ended_at"] else None,

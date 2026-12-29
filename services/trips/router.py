@@ -19,6 +19,11 @@ async def start(request: Request, user: Driver, trip_id: str, body: StartIn):
     return ok(request, await service.start(user, trip_id, body), "운행 시작을 완료했습니다.")
 
 
+@router.post("/trips/{trip_id}/via-pass")
+async def pass_via(request: Request, user: Driver, trip_id: str):
+    return ok(request, await service.pass_via(user, trip_id), "경유지 통과 처리를 완료했습니다.")
+
+
 @router.post("/calls/{call_id}/alighting")
 async def alight(request: Request, user: Driver, call_id: str, key: IdempotencyKey, body: AlightingIn):
     return ok(request, await service.alight(user, call_id, body, key, await fingerprint(request)), "승객 하차 처리를 완료했습니다.")

@@ -368,6 +368,16 @@ def test_only_a_saved_location_can_pass_a_waypoint(w, monkeypatch):
 
 
 @needs_db
+def test_a_failed_waypoint_note_keeps_the_location(w, monkeypatch):
+    async def note_passed(conn, shift_id, sample):
+        raise psycopg.OperationalError("down")
+    monkeypatch.setattr(presence.via, "note_passed", note_passed)
+    cache = Cache(w)
+    assert asyncio.run(presence.receive(Pool(w), cache, report(), driver_id="D-V1", session_id="SES-1", shift_id="S-V1")) is True
+    assert cache.seen == [5]
+
+
+@needs_db
 def test_location_from_a_revoked_login_is_not_used(w):  # noqa: F811
     def recorded():
         return run(w, lambda conn: repo.load_driver(conn, "S-V1"))["recorded_at"]

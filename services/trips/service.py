@@ -10,6 +10,7 @@ from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
 from dispatch import repository as repo
+from dispatch import via
 from fares.service import calculate_party_fares
 from saved_places.service import remember_trip
 from trips.schemas import AlightingIn, ArrivalIn, CompletionIn, InterruptionIn, StartIn
@@ -171,6 +172,20 @@ async def start(driver_id: str, trip_id: str, body: StartIn) -> dict:
         data |= {"duty_status": "ON_TRIP", "next_stop": _next_stop(riders)}
         await repo.emit(conn, "trip.started", "SHIFT", trip["shift_id"], data, trip_id)
         return {**data, "state_version": await _version(conn, trip)}
+
+
+async def pass_via(driver_id: str, trip_id: str) -> dict:
+    """기사가 직접 알린 경유지 통과. 여러 번 보내도 한 번만 남는다."""
+    async with db.connection() as conn, conn.transaction():
+        trip = await _lock_trip(conn, driver_id, trip_id)
+        if trip["status"] != "IN_PROGRESS":
+            raise ApiError(409, "INVALID_TRIP_STATUS", "운행 중일 때만 경유지를 지날 수 있습니다.")
+        stopover = await via.of_trip(conn, trip_id)
+        if not stopover:
+            raise ApiError(404, "VIA_NOT_FOUND", "경유지가 없는 운행입니다.")
+        if not stopover["is_passed"]:
+            await _note(conn, trip_id, via.PASSED, await repo.clock(conn))
+        return {"trip_id": trip_id, "via": {**stopover, "is_passed": True}}
 
 
 async def alight(driver_id: str, call_id: str, body: AlightingIn, key: UUID, request_hash: str) -> dict:

@@ -11,6 +11,8 @@ export function useFares(query: FareQuery | null) {
     const [tries, setTries] = useState(0);
     const key = JSON.stringify(query);
     useEffect(() => {
+        // 앞 조건으로 돌아와도 새로 받을 때까지 옛 요금을 쓰지 않는다
+        setResult(null);
         if (!query) return;
         let isCurrent = true;
         const show = (fares: Fares | null, error: string) => {
@@ -25,10 +27,7 @@ export function useFares(query: FareQuery | null) {
         };
     }, [key, tries]);
     const mine = result?.key === key ? result : null;
-    const reload = () => {
-        setResult(null);
-        setTries((n) => n + 1);
-    };
+    const reload = () => setTries((n) => n + 1);
     return {
         fares: mine?.fares ?? null,
         error: mine?.error ?? '',

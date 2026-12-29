@@ -11,7 +11,7 @@ import { useFares } from './useFares';
 
 type Props = {
     reservation: Reservation;
-    onDone: () => Promise<void>;
+    onDone: (changed: Reservation) => void;
     onClose: () => void;
 };
 
@@ -39,13 +39,12 @@ export function EditReservation({ reservation, onDone, onClose }: Props) {
         run(async () => {
             if (!changes || fare == null) return;
             try {
-                await updateReservation(reservation_id, changes, fare);
+                onDone(await updateReservation(reservation_id, changes, fare));
             } catch (e) {
                 if (e instanceof ApiError && e.code === 'FARE_ESTIMATE_CHANGED')
                     estimate.reload();
                 throw e;
             }
-            await onDone();
         });
 
     return (

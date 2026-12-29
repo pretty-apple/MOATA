@@ -40,6 +40,13 @@ const inKorea = (at: number) => new Date(at + 9 * 60 * MINUTE).toISOString();
 /** 한국 시간 18:30 */
 export const clockOf = (at: string | number) =>
     inKorea(new Date(at).getTime()).slice(11, 16);
+/** 한국 시간으로 날짜와 시각 */
+export const nameTime = (at: string) =>
+    new Date(at).toLocaleString('ko-KR', {
+        timeZone: 'Asia/Seoul',
+        dateStyle: 'medium',
+        timeStyle: 'short',
+    });
 
 export type Time = { scheduledAt: string | null; hint: string };
 
@@ -84,7 +91,10 @@ export function buildChanges(
     { origin, destination }: RideRoute,
     scheduledAt: string,
 ): ReservationChanges | null {
-    const isMoved = (a: Place, b: Place) => !isSamePoint(a, b) || a.name !== b.name;
+    const isMoved = (a: Place, b: Place) =>
+        !isSamePoint(a, b) ||
+        a.name !== b.name ||
+        fillAddress(a).address !== fillAddress(b).address;
     const changes = {
         ...(isMoved(old.origin, origin) && { origin: fillAddress(origin) }),
         ...(isMoved(old.destination, destination) && {
@@ -101,11 +111,6 @@ export const canChange = ({ status }: Pick<Reservation, 'status'>) =>
     status === 'REQUESTED';
 export const canCancel = ({ status }: Pick<Reservation, 'status'>) =>
     status === 'REQUESTED' || status === 'PROVISIONAL' || status === 'CONFIRMED';
-
-const CANCEL_FEE_KRW = 2000;
-/** 예약의 취소 수수료를 미리 알려 주는 API가 없다. 다르면 서버가 취소하지 않고 CANCEL_FEE_CHANGED로 답한다. */
-export const getCancelFee = ({ status }: Pick<Reservation, 'status'>) =>
-    status === 'CONFIRMED' ? CANCEL_FEE_KRW : 0;
 
 export const describeFailure = (reason: string | null) =>
     reason === 'VEHICLE_BREAKDOWN'

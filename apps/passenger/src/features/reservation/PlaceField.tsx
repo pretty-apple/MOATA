@@ -48,6 +48,7 @@ export function PlaceField({ label, place, busy, onChange, isOptional }: Props) 
             {isFinding ? (
                 <PlaceSearch
                     label={label}
+                    disabled={busy}
                     onChoose={(found) => {
                         onChange(found);
                         setIsFinding(false);

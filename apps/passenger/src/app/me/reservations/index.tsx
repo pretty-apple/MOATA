@@ -10,19 +10,21 @@ import {
 } from 'react-native';
 
 import {
+    listByStatus,
     listReservations,
     type Reservation,
 } from '../../../features/reservation/api';
-import { STATUS, UPCOMING } from '../../../features/reservation/reservation';
+import {
+    nameTime,
+    STATUS,
+    UPCOMING,
+} from '../../../features/reservation/reservation';
 import { PATHS } from '../../../features/ride-request/handoff';
 
-/** 예약은 오늘 탈 것만 받으므로 예정된 예약은 첫 쪽에 다 들어온다. */
 async function listUpcoming(): Promise<Reservation[]> {
-    const pages = await Promise.all(
-        UPCOMING.map((status) => listReservations(1, status)),
-    );
-    return pages
-        .flatMap((page) => page.items)
+    const found = await Promise.all(UPCOMING.map(listByStatus));
+    return found
+        .flat()
         .sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at));
 }
 
@@ -32,10 +34,12 @@ export default function ReservationsScreen() {
     const [isAll, setIsAll] = useState(false);
     const [items, setItems] = useState<Reservation[] | null>(null);
     const [last, setLast] = useState({ page: 0, hasMore: false });
+    const [tried, setTried] = useState(1); // 실패하면 이 쪽을 다시 부른다
     const { busy, error, run } = useTask();
 
     const load = (page: number) =>
         run(async () => {
+            setTried(page);
             if (!isAll) return setItems(await listUpcoming());
             const found = await listReservations(page);
             setItems((old) => {
@@ -101,10 +105,7 @@ export default function ReservationsScreen() {
                 >
                     <View style={styles.line}>
                         <Text style={styles.name}>
-                            {new Date(one.scheduled_at).toLocaleString('ko-KR', {
-                                dateStyle: 'medium',
-                                timeStyle: 'short',
-                            })}
+                            {nameTime(one.scheduled_at)}
                         </Text>
                         <Text style={styles.name}>{STATUS[one.status]}</Text>
                     </View>
@@ -119,7 +120,7 @@ export default function ReservationsScreen() {
                     <Button
                         kind="soft"
                         title="다시 불러오기"
-                        onPress={() => load(last.page + 1)}
+                        onPress={() => load(tried)}
                     />
                 </>
             ) : busy ? (

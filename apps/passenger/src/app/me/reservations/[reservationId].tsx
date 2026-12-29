@@ -15,10 +15,11 @@ import {
     canChange,
     clockOf,
     describeFailure,
+    nameTime,
     STATUS,
     TAXI,
 } from '../../../features/reservation/reservation';
-import { reservationHref } from '../../../features/ride-request/handoff';
+import { rebookHref } from '../../../features/ride-request/handoff';
 
 export default function ReservationScreen() {
     const { reservationId } = useLocalSearchParams<{ reservationId: string }>();
@@ -28,13 +29,7 @@ export default function ReservationScreen() {
 function buildRows(r: ReservationDetail): [string, string][] {
     const rows: [string, string][] = [
         ['상태', STATUS[r.status]],
-        [
-            '탈 시각',
-            new Date(r.scheduled_at).toLocaleString('ko-KR', {
-                dateStyle: 'medium',
-                timeStyle: 'short',
-            }),
-        ],
+        ['탈 시각', nameTime(r.scheduled_at)],
     ];
     // 걸어갈 승차장이 없으면 탈 시각과 같다
     if (canCancel(r) && clockOf(r.leave_at) !== clockOf(r.scheduled_at))
@@ -57,11 +52,27 @@ function ReservationView({ id }: { id: string }) {
     const [found, setFound] = useState<ReservationDetail | null>(null);
     const [open, setOpen] = useState<'EDIT' | 'CANCEL' | null>(null);
     const { busy, error, run } = useTask();
-    const refresh = async () => setFound(await getReservation(id));
+    const refresh = async () => {
+        const next = await getReservation(id);
+        setFound(next);
+        // 그사이 기사가 정해지거나 출발했으면 더는 할 수 없는 일을 닫는다
+        setOpen((old) =>
+            (old === 'EDIT' && !canChange(next)) ||
+            (old === 'CANCEL' && !canCancel(next))
+                ? null
+                : old,
+        );
+    };
     const load = () => run(refresh);
     useFocusEffect(useCallback(() => void load(), []));
 
     const close = () => setOpen(null);
+    /** 저장된 것을 먼저 보여 준다. 다시 불러오지 못해도 옛 예약이 남지 않는다. */
+    const finish = (next: ReservationDetail) => {
+        setFound(next);
+        close();
+        void load();
+    };
     const hasRide =
         found?.status === 'CONFIRMED' || found?.status === 'BOARDED';
     const isOver = found?.status === 'UNMATCHED' || found?.status === 'CANCELED';
@@ -91,20 +102,27 @@ function ReservationView({ id }: { id: string }) {
                         </Note>
                     ) : null}
                     <Rows items={buildRows(found)} />
-                    {open === 'EDIT' && canChange(found) ? (
+                    {open === 'EDIT' ? (
                         <EditReservation
                             reservation={found}
-                            onDone={async () => {
-                                await refresh();
-                                close();
-                            }}
+                            onDone={(changed) =>
+                                // 나설 시각은 다시 불러와야 안다. 그때까지 숨긴다
+                                finish({
+                                    ...found,
+                                    ...changed,
+                                    leave_at: changed.scheduled_at,
+                                })
+                            }
                             onClose={close}
                         />
                     ) : null}
-                    {open === 'CANCEL' && canCancel(found) ? (
+                    {open === 'CANCEL' ? (
                         <CancelReservation
                             reservation={found}
-                            onChange={refresh}
+                            onRefuse={refresh}
+                            onDone={() =>
+                                finish({ ...found, status: 'CANCELED' })
+                            }
                             onClose={close}
                         />
                     ) : null}
@@ -137,11 +155,7 @@ function ReservationView({ id }: { id: string }) {
                         <Button
                             kind="soft"
                             title="같은 길로 다시 예약하기"
-                            onPress={() =>
-                                router.push(
-                                    reservationHref(found, found.call_id),
-                                )
-                            }
+                            onPress={() => router.push(rebookHref(found))}
                         />
                     ) : null}
                 </>

@@ -10,21 +10,27 @@ import {
 import { useState } from 'react';
 
 import { won } from '../pay/fare';
-import { cancelReservation, type Reservation } from './api';
-import { getCancelFee, REASONS } from './reservation';
+import { cancelReservation, type ReservationDetail } from './api';
+import { REASONS } from './reservation';
 
 type Props = {
-    reservation: Reservation;
-    onChange: () => Promise<void>;
+    reservation: ReservationDetail;
+    onRefuse: () => Promise<void>;
+    onDone: () => void;
     onClose: () => void;
 };
 
 /** 보고 있던 수수료와 다르면 서버가 취소하지 않는다. 그때는 예약을 다시 불러와 새 수수료를 보여 준다. */
-export function CancelReservation({ reservation, onChange, onClose }: Props) {
+export function CancelReservation({
+    reservation,
+    onRefuse,
+    onDone,
+    onClose,
+}: Props) {
     const [reason, setReason] = useState('');
     const { busy, error, run } = useTask();
     const keyOf = useIdempotencyKey();
-    const fee = getCancelFee(reservation);
+    const fee = reservation.cancel_fee_krw ?? 0;
 
     const handleCancel = () =>
         run(async () => {
@@ -37,11 +43,10 @@ export function CancelReservation({ reservation, onChange, onClose }: Props) {
                 );
             } catch (e) {
                 if (e instanceof ApiError && e.status === 409)
-                    await onChange().catch(() => {});
+                    await onRefuse().catch(() => {});
                 throw e;
             }
-            await onChange();
-            onClose();
+            onDone();
         });
 
     return (

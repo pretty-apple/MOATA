@@ -6,9 +6,9 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { listPlaces, type FoundPlace } from './api';
 import type { Place } from './handoff';
 
-type Props = { label: string; canUseHere?: boolean; onChoose: (place: Place) => void };
+type Props = { label: string; canUseHere?: boolean; disabled?: boolean; onChoose: (place: Place) => void };
 
-export function PlaceSearch({ label, canUseHere, onChoose }: Props) {
+export function PlaceSearch({ label, canUseHere, disabled = false, onChoose }: Props) {
   const [text, setText] = useState('');
   const [found, setFound] = useState<FoundPlace[] | null>(null);
   const [notice, setNotice] = useState('');
@@ -43,8 +43,8 @@ export function PlaceSearch({ label, canUseHere, onChoose }: Props) {
       </View>
       {found?.map(({ is_in_service_area, ...place }, i) => (
         <Pressable
-          key={i} onPress={() => onChoose({ name: place.name, address: place.address, lat: place.lat, lng: place.lng })} disabled={!is_in_service_area}
-          accessibilityRole="button" accessibilityState={{ disabled: !is_in_service_area }} style={[styles.place, is_in_service_area ? null : styles.off]}>
+          key={i} onPress={() => onChoose({ name: place.name, address: place.address, lat: place.lat, lng: place.lng })} disabled={disabled || !is_in_service_area}
+          accessibilityRole="button" accessibilityState={{ disabled: disabled || !is_in_service_area }} style={[styles.place, is_in_service_area ? null : styles.off]}>
           <Text style={styles.name}>{place.name}</Text>
           <Text style={styles.address}>{place.address}</Text>
           {is_in_service_area ? null : <Text style={styles.address}>아직 모아타를 부를 수 없는 지역이에요.</Text>}

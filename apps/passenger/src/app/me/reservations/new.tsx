@@ -11,7 +11,7 @@ import {
     useTask,
 } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../../../features/auth/api';
@@ -32,37 +32,39 @@ import {
 } from '../../../features/reservation/reservation';
 import { useFares } from '../../../features/reservation/useFares';
 import {
-    type Place,
+    readReservation,
     readRideRoute,
     type RideRoute,
 } from '../../../features/ride-request/handoff';
 import { RestartRide } from '../../../features/ride-request/restart';
 
-type Params = Record<string, string | string[]> & { parentCallId?: string };
-
 export default function NewReservationScreen() {
-    const params = useLocalSearchParams<Params>();
+    const params = useLocalSearchParams();
     const route = readRideRoute(params);
+    const first = readReservation(params);
     return route ? (
         <NewReservation
-            key={JSON.stringify(route)}
+            key={JSON.stringify([route, first])}
             route={route}
-            parentCallId={params.parentCallId}
+            first={first}
         />
     ) : (
         <RestartRide />
     );
 }
 
-type Props = { route: RideRoute; parentCallId: string | undefined };
+type Props = {
+    route: RideRoute;
+    first: ReturnType<typeof readReservation>;
+};
 
 /** 오늘 탈 시각을 정해 택시를 혼자(우리 일행끼리) 예약한다. */
-function NewReservation({ route, parentCallId }: Props) {
+function NewReservation({ route, first }: Props) {
     const router = useRouter();
     const [time, setTime] = useState(() => suggestTime(api.clock.now() ?? Date.now()));
-    const [via, setVia] = useState<Place | null>(null);
-    const [taxiType, setTaxiType] = useState<TaxiType>('MEDIUM');
-    const [headcount, setHeadcount] = useState(1);
+    const [via, setVia] = useState(first.via);
+    const [taxiType, setTaxiType] = useState<TaxiType>(first.taxiType);
+    const [headcount, setHeadcount] = useState(first.headcount);
     const [cards, setCards] = useState<Card[] | null>(null);
     const [cardId, setCardId] = useState('');
     const loading = useTask();
@@ -80,7 +82,16 @@ function NewReservation({ route, parentCallId }: Props) {
                     : (main?.method_id ?? ''),
             );
         });
-    useFocusEffect(useCallback(() => void loadCards(), []));
+    const isHere = useRef(false);
+    useFocusEffect(
+        useCallback(() => {
+            isHere.current = true;
+            void loadCards();
+            return () => {
+                isHere.current = false;
+            };
+        }, []),
+    );
 
     const { scheduledAt, hint } = readTime(time, api.clock.now() ?? Date.now());
     const estimate = useFares(
@@ -100,12 +111,16 @@ function NewReservation({ route, parentCallId }: Props) {
                 taxi_type: taxiType,
                 headcount,
                 method_id: cardId,
-                ...(parentCallId ? { parent_call_id: parentCallId } : null),
+                ...(first.parentCallId
+                    ? { parent_call_id: first.parentCallId }
+                    : null),
             };
             const { reservation_id } = await createReservation(
                 body,
                 keyOf(body),
             );
+            // 기다리다 다른 화면으로 갔으면 그 화면을 바꾸지 않는다
+            if (!isHere.current) return;
             router.replace({
                 pathname: '/me/reservations/[reservationId]',
                 params: { reservationId: reservation_id },

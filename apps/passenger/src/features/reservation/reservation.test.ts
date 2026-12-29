@@ -7,7 +7,7 @@ import {
     canCancel,
     canChange,
     clockOf,
-    getCancelFee,
+    nameTime,
     readTime,
     REASONS,
     suggestTime,
@@ -59,16 +59,30 @@ test('바뀐 것만 보낸다', () => {
     assert.deepEqual(buildChanges(old, { origin: place, destination }, same), {
         origin: { ...place, address: '가락시장역' },
     });
+    const renamed = { ...origin, address: '송파대로 지하 257' };
+    assert.deepEqual(
+        buildChanges(old, { origin: renamed, destination }, same),
+        { origin: renamed },
+    );
     const later = '2026-12-28T20:00:00+09:00';
     assert.deepEqual(buildChanges(old, old, later), { scheduled_at: later });
 });
 
-test('기사를 찾기 전에만 바꾸고, 배정된 뒤 취소하면 수수료가 있다', () => {
+test('기기 시간대와 상관없이 한국 시간으로 보여 준다', () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+        assert.match(nameTime(old.scheduled_at), /28.*7:30/);
+    } finally {
+        if (zone === undefined) delete process.env.TZ;
+        else process.env.TZ = zone;
+    }
+});
+
+test('기사를 찾기 전에만 바꾸고, 출발하기 전까지 취소한다', () => {
     assert.equal(canChange(old), true);
     assert.equal(canChange({ status: 'CONFIRMED' }), false);
-    assert.equal(getCancelFee(old), 0);
-    assert.equal(getCancelFee({ status: 'PROVISIONAL' }), 0);
-    assert.equal(getCancelFee({ status: 'CONFIRMED' }), 2000);
+    assert.equal(canCancel({ status: 'CONFIRMED' }), true);
     assert.equal(canCancel({ status: 'BOARDED' }), false);
     for (const [code] of REASONS) assert.match(code, /^[A-Z][A-Z_]{0,49}$/);
 });

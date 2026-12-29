@@ -46,7 +46,8 @@ export type CreatedCall = { callId: string; stateVersion: number | null };
 type Params = Record<string, string | string[] | undefined>;
 type Href = { pathname: string; params: Record<string, string> };
 
-const placeParams = (which: 'origin' | 'destination', { name, address, lat, lng }: Place) => ({
+type Which = 'origin' | 'destination' | 'via';
+const placeParams = (which: Which, { name, address, lat, lng }: Place) => ({
   [`${which}Name`]: name,
   [`${which}Address`]: address,
   [`${which}Lat`]: String(lat),
@@ -58,8 +59,13 @@ const filled = (values: Record<string, string | number | undefined>) =>
   Object.fromEntries(Object.entries(values).flatMap(([name, value]) => (value === undefined ? [] : [[name, String(value)]])));
 
 export const pickupZoneHref = (route: RideRoute): Href => ({ pathname: PATHS.pickupZone, params: routeParams(route) });
-/** P02 → 시간 예약. 끝난 예약을 이어서 다시 예약하면 그 호출의 번호도 넘긴다. */
-export const reservationHref = (route: RideRoute, parentCallId?: string): Href => ({ pathname: PATHS.reservation, params: { ...routeParams(route), ...filled({ parentCallId }) } });
+/** P02 → 시간 예약 */
+export const reservationHref = (route: RideRoute): Href => ({ pathname: PATHS.reservation, params: routeParams(route) });
+/** 끝난 예약 → 시간 예약. 경유지, 차종, 인원과 그 호출의 번호도 넘긴다. */
+export const rebookHref = ({ via, taxi_type, headcount, call_id, ...route }: RideRoute & { via: Place | null; taxi_type: string; headcount: number; call_id: string }): Href => ({
+  pathname: PATHS.reservation,
+  params: { ...routeParams(route), ...(via ? placeParams('via', via) : null), ...filled({ taxiType: taxi_type, headcount, parentCallId: call_id }) },
+});
 export const conditionsHref = (plan: RidePlan): Href => ({ pathname: PATHS.conditions, params: planParams(plan) });
 export const confirmHref = (plan: RidePlan, conditions: RideConditions): Href => ({ pathname: PATHS.confirm, params: { ...planParams(plan), ...filled(conditions) } });
 /** P07 → P06. 신청하는 사이 일행 경로가 바뀌었다. 옛 routePlanId는 넘기지 않는다. P06이 groupId로 최신 경로를 불러온다. */
@@ -88,7 +94,7 @@ function oneOf<T extends string>(params: Params, name: string, allowed: readonly
   return allowed.find((one) => one === text);
 }
 
-function readPlace(params: Params, which: 'origin' | 'destination'): Place | null {
+function readPlace(params: Params, which: Which): Place | null {
   const name = textOf(params, `${which}Name`);
   const lat = numberOf(params, `${which}Lat`);
   const lng = numberOf(params, `${which}Lng`);
@@ -101,6 +107,14 @@ export function readRideRoute(params: Params): RideRoute | null {
   const destination = readPlace(params, 'destination');
   return origin && destination ? { origin, destination } : null;
 }
+
+/** 시간 예약 화면의 처음 값. 다시 예약하는 것이 아니면 경유지 없이 일반 택시, 1명이다. */
+export const readReservation = (params: Params) => ({
+  via: readPlace(params, 'via'),
+  taxiType: oneOf(params, 'taxiType', ['MEDIUM', 'DELUXE']) ?? 'MEDIUM',
+  headcount: [1, 2, 3, 4].find((one) => one === countOf(params, 'headcount')) ?? 1,
+  parentCallId: textOf(params, 'parentCallId'),
+});
 
 export function readRidePlan(params: Params): RidePlan | null {
   const route = readRideRoute(params);

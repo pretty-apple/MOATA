@@ -26,6 +26,7 @@ export type ReservationDetail = Reservation & {
     trip_id: string | null;
     leave_at: string; // 승차장까지 걸을 시간을 뺀 시각
     fail_reason: string | null;
+    cancel_fee_krw: number | null; // 지금 취소하면 낼 수수료. 취소할 수 없으면 null
 };
 export type ReservationPage = {
     items: Reservation[];
@@ -72,14 +73,23 @@ export async function getFares(query: FareQuery): Promise<Fares> {
     );
 }
 
-export function listReservations(
-    page: number,
-    status?: ReservationStatus,
-): Promise<ReservationPage> {
-    return api.request<ReservationPage>(
-        'GET',
-        `${PATH}?page=${page}${status ? `&status=${status}` : ''}`,
-    );
+export function listReservations(page: number): Promise<ReservationPage> {
+    return api.request<ReservationPage>('GET', `${PATH}?page=${page}`);
+}
+
+/** 한 상태의 예약을 모두 받는다. */
+export async function listByStatus(
+    status: ReservationStatus,
+): Promise<Reservation[]> {
+    const items: Reservation[] = [];
+    for (let page = 1; ; page++) {
+        const found = await api.request<ReservationPage>(
+            'GET',
+            `${PATH}?status=${status}&page=${page}&size=100`,
+        );
+        items.push(...found.items);
+        if (page * found.size >= found.total_count) return items;
+    }
 }
 
 export function getReservation(id: string): Promise<ReservationDetail> {
@@ -94,12 +104,12 @@ export function createReservation(
 }
 
 /** 기사를 찾기 전에만 바뀐다. 거절되면 예약은 그대로다. */
-export async function updateReservation(
+export function updateReservation(
     id: string,
     changes: ReservationChanges,
     confirmedFare: number,
-): Promise<void> {
-    await api.request('PATCH', pathOf(id), {
+): Promise<Reservation> {
+    return api.request<Reservation>('PATCH', pathOf(id), {
         body: { ...changes, confirmed_fare_estimate_krw: confirmedFare },
     });
 }

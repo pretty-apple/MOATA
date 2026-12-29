@@ -47,6 +47,11 @@ export function createRoute({ request, getTripId, recheck, tick }: Options) {
     timer = setTimeout(() => void read(isUrgent), wait);
   };
 
+  const expire = (wait: number) => {
+    clearTimeout(staleTimer);
+    staleTimer = setTimeout(() => set({ isStale: true }), wait);
+  };
+
   function clear(isDenied = false) {
     clearTimeout(staleTimer);
     fitted = { places: '', hasLine: false };
@@ -60,8 +65,7 @@ export function createRoute({ request, getTripId, recheck, tick }: Options) {
     const needsFit = !isSamePlaces || (hasLine && !fitted.hasLine);
     fitted = { places, hasLine: hasLine || (isSamePlaces && fitted.hasLine) };
     readAt = { tick: tick(), date: Date.now() };
-    clearTimeout(staleTimer);
-    staleTimer = setTimeout(() => set({ isStale: true }), FRESH_MS);
+    expire(FRESH_MS);
     set({ route, isFailed: false, isStale: false, isDenied: false, fit: state.fit + (needsFit ? 1 : 0) });
   }
 
@@ -102,6 +106,7 @@ export function createRoute({ request, getTripId, recheck, tick }: Options) {
     turn++;
     isWaiting = false;
     clearTimeout(timer);
+    clearTimeout(staleTimer);
   };
 
   return {
@@ -126,7 +131,11 @@ export function createRoute({ request, getTripId, recheck, tick }: Options) {
       isShown = next;
       stop();
       if (!next) return;
-      if (state.route && !state.isStale && Math.max(tick() - readAt.tick, Date.now() - readAt.date) > FRESH_MS) set({ isStale: true });
+      if (state.route && !state.isStale) {
+        const left = FRESH_MS - Math.max(tick() - readAt.tick, Date.now() - readAt.date);
+        if (left > 0) expire(left);
+        else set({ isStale: true });
+      }
       void read(true);
     },
   };

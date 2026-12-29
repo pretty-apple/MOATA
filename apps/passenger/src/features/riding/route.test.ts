@@ -371,3 +371,41 @@ test('점이 하나이거나 모두 같거나 없어도 지도가 깨지지 않�
   assert.equal(overviewCamera([], 390), null);
   assert.ok(overviewCamera([one, { lat: 37.4, lng: 127.2 }], 390)!.zoom < overviewCamera([one], 390)!.zoom);
 });
+
+test('화면을 숨기면 만료 타이머도 멈춰서 숨은 동안 상태를 바꾸지 않는다', async () => {
+  const { route } = await opened();
+  let changes = 0;
+  route.subscribe(() => void changes++);
+  route.show(false);
+  await pass(120_000);
+  assert.deepEqual([changes, route.get().isStale], [0, false]);
+  route.show(true);
+  assert.equal(route.get().isStale, true);
+});
+
+test('숨겼다 돌아온 뒤 계속 못 읽으면 마지막으로 읽은 때부터 60초에 오래된 것으로 바뀐다', async () => {
+  const { at, route, fail } = await opened();
+  route.show(false);
+  await pass(30_000);
+  at.reply = fail(0);
+  route.show(true);
+  await pass(29_000);
+  assert.equal(route.get().isStale, false);
+  await pass(2_000);
+  assert.equal(route.get().isStale, true);
+});
+
+test('숨은 동안 상태 확인이 끝나면, 돌아와서 경로를 못 읽어도 확인된 하차지를 보여 준다', async () => {
+  const { at, route, fail } = await opened();
+  let done = () => {};
+  at.reply = fail(403);
+  at.recheck = () => new Promise<void>((resolve) => (done = resolve));
+  await pass(10_000);
+  route.show(false);
+  done();
+  await settle();
+  at.reply = fail(0);
+  route.show(true);
+  await settle();
+  assert.deepEqual([route.get().isDenied, route.get().isFailed], [false, true]);
+});

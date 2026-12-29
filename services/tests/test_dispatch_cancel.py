@@ -4,11 +4,12 @@ import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
-from test_boarding import events, key, make_shift
+from test_boarding import events, key, make_call, make_shift
 from test_dispatch_confirm import CONFIRMED
 from test_dispatch_proposal import (  # noqa: F401
     handoffs,
@@ -57,6 +58,8 @@ from dispatch.schemas import CancelIn
 from matching import proposals
 from payments import calls as payment_calls
 from payments.schemas import CallBenefitsIn
+from reservations import cancellation
+from reservations.schemas import CancellationIn
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 
@@ -346,6 +349,120 @@ def confirm_by_hand(w):  # noqa: F811
     return trip
 
 
+# --- 취소 전에 보는 당일 횟수와 이용 제한. 시험 시각 13:04 UTC는 한국 시각 22:04다
+
+def limit(w, who="P2", call="C-1042"):  # noqa: F811
+    """(당일 자진 취소 횟수, 취소하면 제한되는지, 언제까지). 두 번 물어도 같고 아무것도 바꾸지 않는다."""
+    before = everything(w), w.count("sanctions")
+    found, again = (asyncio.run(cancel.estimate(w.member(who), call)) for _ in range(2))
+    assert found == again and (everything(w), w.count("sanctions")) == before
+    return found["today_cancel_count"], found["will_be_restricted"], found["restricted_until"]
+
+
+def canceled_earlier(w, at, before="CONFIRMED", actor="CUSTOMER", other=None):  # noqa: F811
+    """P2 회원이 취소한 지난 호출. other는 같은 운행의 상대 호출이 그보다 먼저 끝난 상태다."""
+    n = w.count("calls")
+    pid = w.add("proposals", shift_id="S-V1", pickup_at=at, expires_at=at, status="CONFIRMED", route_plan="{}", entrance="동문")
+    trip = w.add("trips", shift_id="S-V1", final_proposal_id=pid, plate_shown="서울 1", status="CANCELED", ended_at=at)
+    for person, status in ("P3", other), ("P2", "CANCELED"):
+        if status:
+            call, rep = f"C-{person}-{n}", f"{person}-{n}"
+            w.call(call, f"PA-{person}-{n}", at, None, [(rep, 0)], members={rep: w.member(person)})
+            w.sql("update calls set status = %s where call_id = %s", status, call)
+            w.add("offer_parties", proposal_id=pid, call_id=call, rep_id=rep, solo_est=0, pooled_est=0, detour=0, wait=0)
+            w.add("trip_parties", trip_id=trip, accepted_proposal_id=pid, call_id=call, pin_ref="r", current_rep_id=rep, left_at=at)
+            w.add("call_events", call_id=call, before_status=before, after_status=status, actor=actor, occurred_at=at)
+    return call, trip
+
+
+@pytest.mark.parametrize("past, is_restricted", [(0, False), (1, False), (2, True), (3, True)])
+def test_third_cancellation_of_the_day_is_told_before_it_happens(w, past, is_restricted):  # noqa: F811
+    to_confirmed(w)
+    for _ in range(past):
+        canceled_earlier(w, w.at("03:00:00"))
+    assert limit(w) == (past, is_restricted, w.z("14:00:00") if is_restricted else None)
+    assert limit(w, "P3", "C-1043") == (0, False, None)  # 상대 일행의 횟수는 섞이지 않는다
+
+
+def test_limit_does_not_pass_eleven_or_midnight(w):  # noqa: F811
+    to_confirmed(w)
+    midnight = w.at("00:00:00") - timedelta(hours=9)
+    canceled_earlier(w, midnight - timedelta(seconds=1))
+    assert limit(w) == (0, False, None)
+    canceled_earlier(w, midnight)
+    canceled_earlier(w, w.at("03:00:00"))
+    for clock, expected in (("13:59:59", (2, True, w.z("14:00:00"))), ("14:00:00", (2, False, None)), ("15:00:00", (0, False, None))):
+        w.set(clock)
+        assert limit(w) == expected
+
+
+def test_waiting_call_does_not_add_to_the_count(w):  # noqa: F811
+    """배차 전 신청 취소는 세지 않는다. 이미 세 번 취소했으면 이 취소와 상관없이 막혀 있다."""
+    register(w)
+    for past, expected in ((1, (1, False, None)), (2, (2, False, None)), (3, (3, True, w.z("14:00:00")))):
+        canceled_earlier(w, w.at("03:00:00"))
+        assert limit(w) == expected, past
+
+
+@pytest.mark.parametrize("how", [{"before": "REQUESTED"}, {"before": "PROVISIONAL"}, {"actor": "DRIVER"}, {"other": "CANCELED"}, {"other": "NO_SHOW"}])
+def test_cancellations_that_are_not_the_passengers_own_are_left_out(w, how):  # noqa: F811
+    to_confirmed(w)
+    call, trip = canceled_earlier(w, w.at("03:00:00"), **how)
+    assert limit(w) == (0, False, None)
+    if "other" in how:  # 남은 인원으로 가겠다고 고른 뒤에 취소했으면 상대 때문이 아니다
+        w.add("trip_events", trip_id=trip, event_type="DEPART_WITH_REMAINING", reason=call, actor="CUSTOMER")
+        assert limit(w) == (1, False, None)
+
+
+def test_only_the_one_who_canceled_is_counted(w):  # noqa: F811
+    """대표를 이어받은 사람이 취소했으면 처음 대표의 횟수가 아니다. 누구인지 모르면 0회라고 하지 않는다."""
+    to_confirmed(w)
+    call, _ = canceled_earlier(w, w.at("03:00:00"))
+    w.person("P1-new", call.replace("C-", "PA-"), 1, w.member("P1"))
+    w.sql("update trip_parties set current_rep_id = 'P1-new' where call_id = %s", call)
+    assert limit(w) == (0, False, None)
+    w.sql("update trip_parties set current_rep_id = null where call_id = %s", call)
+    assert limit(w) == (None, None, None)
+
+
+def test_only_the_representative_sees_the_limit(w):  # noqa: F811
+    to_confirmed(w)
+    for who, error in ("P1", "NOT_CALL_REPRESENTATIVE"), ("P3", "CALL_NOT_FOUND"):
+        with pytest.raises(ApiError) as e:
+            limit(w, who)
+        assert e.value.error == error
+
+
+def test_estimate_and_real_cancellations_use_the_same_exemption(w):  # noqa: F811
+    """먼저 취소한 일행은 1회로 세고, 그 때문에 취소한 상대는 세지 않는다. 실제 취소가 남긴 기록으로 확인한다."""
+    trip = to_confirmed(w)
+    for _ in range(2):
+        canceled_earlier(w, w.at("03:00:00"))
+    w.sql("update party_members set member_id = 'M-P3' where participant_id like 'P2-%%'")  # 두 번 취소한 사람은 상대 대표다
+    assert limit(w, "P3", "C-1043") == (2, True, w.z("14:00:00"))
+    leave(w, trip_id=trip)
+    assert limit(w, "P3", "C-1043") == (2, False, None)
+    leave(w, who="P3", call="C-1043", trip_id=trip)
+    for who, count in ("P2", 1), ("P3", 2):
+        w.call(f"C-new-{who}", f"PA-new-{who}", w.at("13:05:00"), None, [(f"{who}-new", 0)], members={f"{who}-new": w.member(who)})
+        assert limit(w, who, f"C-new-{who}") == (count, False, None)
+
+
+def test_canceled_reservation_is_counted(w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cancellation, "db", proposals.db)
+    hold_alone(w)
+    w.sql("update calls set mode = 'SOLO', scheduled_at = %s where call_id = 'C-1042'", w.at("13:15:00"))
+    w.sql("update fare_policies set fare_rule = %s where policy_id = 'FARE-12'", Jsonb(RULE))
+    trip = confirm_by_hand(w)
+    w.add("trip_passengers", trip_party_id=w.one("select trip_party_id from trip_parties where trip_id = %s", trip), participant_id="P2")
+    done = asyncio.run(cancellation.cancel_reservation(
+        w.member("P2"), w.one("select reservation_id from calls where call_id = 'C-1042'"),
+        CancellationIn(reason="CHANGE_OF_PLAN", confirmed_fee_krw=2000), uuid.uuid4(), "hash"))
+    assert done["call_status"] == "CANCELED"
+    w.call("C-new", "PA-new", w.at("13:05:00"), None, [("P2-new", 0)], members={"P2-new": w.member("P2")})
+    assert limit(w, call="C-new") == (1, False, None)
+
+
 # --- 확정 뒤 출발 전
 
 def test_one_party_leaves_and_the_other_keeps_the_car(w):  # noqa: F811
@@ -525,6 +642,14 @@ def approved(api, x):
 def ended(api, x):
     return api.sql("select t.status, t.cancel_reason, r.status, s.duty_status from trips t join reservations r on r.proposal_id = t.final_proposal_id"
                    " join shifts s using (shift_id) where trip_id = %s", x.id)[0]
+
+
+def canceled_today(api, who):
+    """새로 부른 호출에서 보는 당일 자진 취소 횟수."""
+    call = make_call(api, 1)
+    api.sql("update party_members set member_id = %s where participant_id = %s", who.id, call.people[0].participant)
+    api.sql("update calls set status = 'REQUESTED' where call_id = %s", call.id)
+    return api("GET", f"/customer/calls/{call.id}/cancellation-estimate", who.token)["today_cancel_count"]
 
 
 def book_points(api, x):
@@ -780,6 +905,8 @@ def test_one_absent_and_one_canceled_ends_the_trip(server, is_absent_first):
         absent(server, x, gone, gone.people)
     assert ended(server, x) == ("CANCELED", "ALL_NO_SHOW", "RELEASED", "ONLINE") and points_returned(server, x) == [1, 1]
     assert dict(server.sql("select call_id, status from calls where call_id = any(%s)", [gone.id, left.id])) == {gone.id: "NO_SHOW", left.id: "CANCELED"}
+    # 상대가 오지 않아 한 취소는 세지 않는다. 먼저 취소했으면 상대가 나중에 오지 않았어도 1회다
+    assert canceled_today(server, left.people[0]) == int(not is_absent_first)
     assert server.sql("select count(*) from trip_events where trip_id = %s and event_type = 'CANCELED'", x.id) == [(1,)]
 
 

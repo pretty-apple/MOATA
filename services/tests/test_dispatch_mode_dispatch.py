@@ -38,10 +38,11 @@ def test_solo_follow_up_is_left_for_the_worker_to_register(w, caplog):
     assert step.action == "REGISTER"
 
 
-def test_party_only_follow_up_is_logged_and_does_not_break_the_response(w, caplog):
+@pytest.mark.parametrize("mode, is_logged", [("PARTY_ONLY", False), ("EXTERNAL_POOL", True)])
+def test_only_a_follow_up_the_worker_cannot_take_is_logged(w, caplog, mode, is_logged):
     with caplog.at_level(logging.WARNING):
-        run(w, lambda conn: register_follow_up(conn, {"call_id": NEW, "mode": "PARTY_ONLY", "dispatch_generation": 0}))
-    assert NEW in caplog.text and all(w.count(t) == 0 for t in STORED)
+        run(w, lambda conn: register_follow_up(conn, {"call_id": NEW, "mode": mode, "dispatch_generation": 0}))
+    assert (NEW in caplog.text) == is_logged and all(w.count(t) == 0 for t in STORED)
 
 
 def follow_up_of_a_switch(w, reason="MODE_CHANGED", first="13:00:00", limit="13:19:00", is_same_rider=True, mine="13:19:00"):

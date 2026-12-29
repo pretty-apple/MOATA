@@ -138,7 +138,7 @@ def test_ready_input_keeps_the_basis_and_every_bay(w):
 
 @pytest.mark.parametrize("change, outcome, reason", [
     ("update calls set scheduled_at = requested_at where call_id = 'C-S1'", "EXCLUDED", "RESERVATION"),
-    ("update calls set mode = 'PARTY_ONLY' where call_id = 'C-S1'", "EXCLUDED", "NOT_SOLO"),
+    ("update calls set mode = 'EXTERNAL_POOL' where call_id = 'C-S1'", "EXCLUDED", "NOT_SOLO"),
     ("update calls set status = 'CANCELED' where call_id = 'C-S1'", "EXCLUDED", "NOT_REQUESTED"),
     ("insert into dispatch_jobs (job_id, request_body, basis) values ('J9', '{}', '{}');"
      " update calls set dispatch_job_id = 'J9' where call_id = 'C-S1'", "EXCLUDED", "ALREADY_OWNED"),

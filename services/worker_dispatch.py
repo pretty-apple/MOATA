@@ -14,7 +14,7 @@ import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from core.config import database_url
-from dispatch import eta, pipeline, recovery
+from dispatch import eta, pickup_change, pipeline, recovery
 from navigation import service as navigation
 from navigation import traffic
 
@@ -75,7 +75,8 @@ async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str 
         async def start_solo():  # 공급이 느려도 인계를 늦추지 않게 따로 돈다
             _, cursors[3] = await pipeline.start_solo(connect, solo, cursors[3])
 
-        await asyncio.gather(*(_every(stop, interval, step) for step in (lambda: recovery.expire(ports), hand_over, start_solo)))
+        await asyncio.gather(*(_every(stop, interval, step) for step in (
+            lambda: recovery.expire(ports), hand_over, start_solo, lambda: pickup_change.sweep(connect, cost_version))))
 
 
 async def _every(stop: asyncio.Event, interval: float, step) -> None:

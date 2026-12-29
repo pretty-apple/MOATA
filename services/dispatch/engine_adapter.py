@@ -55,7 +55,7 @@ def request_viewer(request_view):
 async def load_request(conn: AsyncConnection, proposal_id: str, attempt_no: int) -> tuple[dict, dict] | None:
     """#106 request_view가 읽는 것만 잠금 없이 읽는다. 하나라도 없으면 None."""
     found = await repo.row(
-        conn, "select p.version, p.pickup_at, p.entrance, x.snapshot, q.attempt_no, q.expires_at, z.zone_id, z.name, b.bay_id,"
+        conn, "select p.version, p.pickup_at, p.entrance, x.snapshot, q.attempt_no, q.expires_at, z.zone_id, z.name, b.bay_id, b.bay_no,"
         " st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng"
         " from proposals p join dispatch_context x using (proposal_id) join driver_requests q using (proposal_id)"
         " join reservations r using (proposal_id) join bays b on b.bay_id = r.bay_id join zones z on z.zone_id = b.zone_id"
@@ -80,6 +80,6 @@ async def load_request(conn: AsyncConnection, proposal_id: str, attempt_no: int)
     if not (is_whole and _is_count(seats) and seats and _is_count(income)):
         return None
     p = {"proposal_id": proposal_id, "version": found["version"], "pickup_at": found["pickup_at"], "entrance": found["entrance"],
-         "place": {**{k: found[k] for k in ("zone_id", "name", "lat", "lng")}, "bay": {"bay_id": found["bay_id"]}},
+         "place": {**{k: found[k] for k in ("zone_id", "name", "lat", "lng")}, "bay": {"bay_id": found["bay_id"], "bay_no": found["bay_no"]}},
          "snapshot": {"seat_count": seats, "quote": {"estimated_income_krw": income}}, "calls": calls, "route_plan": plan}
     return p, {"attempt_no": found["attempt_no"], "expires_at": found["expires_at"]}

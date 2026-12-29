@@ -10,4 +10,5 @@ npm run dev   # http://localhost:5173/admin/  (/api 요청은 로컬 서버 loca
 
 - 운영자 계정은 저장소 맨 위에서 만든다: `docker compose exec api python tools/create_operator.py OP-14 이하늘 ADMIN`
 - 배포할 때는 서버 이미지에 함께 들어가고 api가 `/admin/`으로 보여 준다. 로컬에서는 `docker compose up --build -d` 뒤 http://localhost:8000/admin/.
+- 검사: `web`에서 `npm test`. CI도 같은 명령을 실행한다.
 - 토큰은 그 탭에만 남고 8시간이 지나면 다시 로그인한다.

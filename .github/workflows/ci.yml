@@ -9,7 +9,11 @@ permissions:
   contents: read
 
 jobs:
-  services:
+  services_tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [matching, remaining]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -33,11 +37,31 @@ jobs:
           cache: pip
           cache-dependency-path: services/requirements.txt
       - run: pip install -r services/requirements.txt -r services/prediction/requirements.txt
-      - run: pytest -q
+      - name: Run services tests
+        run: |
+          case "$SUITE" in
+            matching) pytest -q "$MATCHING_FILE" ;;
+            remaining) pytest -q --ignore="$MATCHING_FILE" ;;
+            *) exit 1 ;;
+          esac
         working-directory: services
         env:
+          SUITE: ${{ matrix.suite }}
+          MATCHING_FILE: tests/test_matching_api.py
           DATABASE_URL: postgresql://nmm:nmm_local@localhost:5432/nmm
           REDIS_URL: redis://localhost:6379/0
+
+  # 기존 필수 검사 이름을 유지하고 두 묶음이 모두 성공해야 통과한다.
+  services:
+    needs: services_tests
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Require both test suites
+        env:
+          RESULT: ${{ needs.services_tests.result }}
+        run: test "$RESULT" = success
 
   image:
     if: github.event_name == 'pull_request' # 배포 때는 deploy job이 빌드한다
@@ -62,6 +86,22 @@ jobs:
           cache-dependency-path: apps/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
+
+  web: # 빌드는 image가 확인한다
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
       - run: npm test
 
   manifests:

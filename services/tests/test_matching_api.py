@@ -1690,14 +1690,29 @@ def test_receipt_is_judged_by_dispatch_when_it_can(api, pair, monkeypatch):
     from dispatch import rules
     x, asked = pair(), []
     first = reply(api, x, x.a.rep)
+    receipt = {"version": 1, "rep_id": x.a.rep.participant, "decision": "ACCEPTED", "response": first}
+    expected = json.dumps((receipt, x.id, x.a.id, 1, x.a.rep.participant, "ACCEPTED"), sort_keys=True)
+
+    before = traces(api, x)
+    assert close(api, x) == 0 and traces(api, x) == before
+    assert state(api, x) == ("REP_PENDING", None) and holds(api, x) == 1
 
     def is_receipt(*args):
-        asked.append(args)
+        asked.append(json.dumps(args, sort_keys=True))
         return False
-    monkeypatch.setattr(rules, "is_receipt", is_receipt, raising=False)  # 아직 이 저장소에 없다
+
+    monkeypatch.setattr(rules, "is_receipt", is_receipt)
     assert close(api, x) == 1 and details(api, x) == ["OFFER_INVALID"]
-    receipt = {"version": 1, "rep_id": x.a.rep.participant, "decision": "ACCEPTED", "response": first}
-    assert asked == [(receipt, x.id, x.a.id, 1, x.a.rep.participant, "ACCEPTED")]
+    assert asked
+    assert state(api, x) == ("CLOSED", "RECHECK_FAILED") and holds(api, x) == 0
+    assert closed_events(api, x.a, x.b) == [1, 1]
+    assert "DRIVER_SEARCH_REQUESTED" not in kinds(api, x) and rounds(api, x) == []
+
+    after = traces(api, x)
+    assert close(api, x) == 0 and traces(api, x) == after
+    assert owners(api, x.a, x.b) == [("REQUESTED", None)] * 2
+    for args in asked:
+        assert args == expected
 
 
 def test_trip_is_hidden_until_the_call_is_confirmed(api, agreed):

@@ -642,3 +642,20 @@ def test_the_way_to_my_stop_includes_the_waypoint_until_it_is_passed(api, nav):
     assert ([s["sequence"] for s in data["stops"]], data["my_dropoff"]["remaining_distance_meters"]) == ([2], 2000)
     api.sql("insert into trip_events (trip_id, event_type, actor) values (%s, 'VIA_PASSED', 'SYSTEM')", x.id)
     assert look(api, x, me)["my_dropoff"]["remaining_distance_meters"] == 1000 and nav.asked[-1].waypoints == []
+
+
+def test_a_route_through_a_waypoint_passed_meanwhile_is_not_used(api, nav, monkeypatch):
+    x = on_the_way(api, [2])
+    me, call = x.people[0], x.calls[0].id
+    make_solo(api, call, 1)
+    api.sql("update calls set via = 'SRID=4326;POINT(127.09 37.52)', via_name = '잠실역' where call_id = %s", call)
+
+    async def calculate(*args, **kw):
+        found = await nav(*args, **kw)
+        if len(nav.asked) == 1:
+            api.sql("insert into trip_events (trip_id, event_type, actor) values (%s, 'VIA_PASSED', 'SYSTEM')", x.id)
+        return found
+    monkeypatch.setattr("navigation.service.calculate_route", calculate)
+    data = look(api, x, me)
+    assert (data["polyline"], data["my_dropoff"]["remaining_distance_meters"]) == ([], None)
+    assert look(api, x, me)["my_dropoff"]["remaining_distance_meters"] == 1000

@@ -184,3 +184,11 @@ test('운행 중에 아직 지나지 않은 경유지만 기다린다', () => {
   for (const one of [now, { ...now, via: null }, { ...now, via: via(true) }, { ...now, status: 'ASSIGNED' as const, via: via(false) }]) assert.equal(waitsForVia(one), false);
   assert.deepEqual([via(true), via(false), null].map((one) => isDone({ type: 'via' }, { ...now, via: one })), [true, false, false]);
 });
+
+test('경유지를 지나기 전에 읽은 상세가 늦게 와도 되돌리지 않는다', () => {
+  const at = (is_passed: boolean, state_version = 5) => ({ ...riding(['a', 'c1', 'BOARDED', 2]), state_version, via: { name: '잠실역', lat: 37.5, lng: 127, is_passed } });
+  const [before, passed, later] = [at(false), at(true), at(true, 6)];
+  assert.equal(newer(passed, before), passed);
+  assert.equal(newer(before, passed), passed);
+  assert.equal(newer(passed, later), later);
+});

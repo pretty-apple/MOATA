@@ -257,3 +257,17 @@ def test_the_waypoint_is_not_shown_as_a_stop(api, monkeypatch):
     assert data["legs"] == [{"from": "start", "to": x.stops[1], "distance_meters": 100, "duration_seconds": 10},
                             {"from": x.stops[1], "to": x.stops[2], "distance_meters": 500, "duration_seconds": 50}]
     assert [m["point_id"] for m in data["maneuvers"]] == [x.stops[1], x.stops[2]] and data["distance_meters"] == 600
+
+
+def test_the_waypoint_is_passed_once_even_when_the_driver_says_so_meanwhile(api, monkeypatch):
+    x = riding(api, [2])
+    go_via(api, x)
+    assert report(api, x) == 0
+    row = via.repo.row
+
+    async def slow(*args):
+        found = await row(*args)
+        api.sql("insert into trip_events (trip_id, event_type, actor) values (%s, 'VIA_PASSED', 'DRIVER')", x.id)
+        return found
+    monkeypatch.setattr(via.repo, "row", slow)
+    assert report(api, x, lat=VIA[0] + 0.002) == 1

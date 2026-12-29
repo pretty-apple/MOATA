@@ -45,6 +45,7 @@ class SavedRoute(BaseModel):
     computed_at: AwareDatetime
     origin_at: AwareDatetime
     legs: list[SavedLeg]
+    goes_via: bool = False
     polyline: Annotated[list[Coordinate], Field(min_length=1)]
 
 
@@ -113,7 +114,7 @@ def _is_fresh(view: dict) -> bool:
 
 def _is_usable(route: SavedRoute | None, view: dict) -> bool:
     now = _now()
-    return (route is not None and _is_fresh(view) and view["boarded_at"] <= route.origin_at
+    return (route is not None and route.goes_via == bool(view["via"]) and _is_fresh(view) and view["boarded_at"] <= route.origin_at
             and now - route.origin_at <= FRESH and route.origin_at - CLOCK_SKEW <= route.computed_at <= now + CLOCK_SKEW
             and [(leg.stop_id, leg.lat, leg.lng) for leg in route.legs] == [(stop["stop_id"], stop["lat"], stop["lng"]) for stop in view["stops"]])
 
@@ -136,7 +137,7 @@ async def _calculate(cache: _Cache, view: dict) -> SavedRoute | None:
         waypoints=[*([via.point(view["via"])] if view["via"] else []), *points[:-1]], destination=points[-1])))
     if found.status != "OK" or not found.polyline:
         return None
-    return SavedRoute(computed_at=now, origin_at=view["recorded_at"], polyline=found.polyline,
+    return SavedRoute(computed_at=now, origin_at=view["recorded_at"], polyline=found.polyline, goes_via=bool(view["via"]),
                       legs=[SavedLeg(stop_id=leg.to, lat=point.lat, lng=point.lng, meters=leg.distance_meters, seconds=leg.duration_seconds)
                             for leg, point in zip(found.legs, points)])
 

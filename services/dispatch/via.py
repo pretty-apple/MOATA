@@ -39,8 +39,11 @@ async def note_passed(conn: AsyncConnection, shift_id: str, sample: dict) -> Non
         else:
             kind = NEAR if trip["meters"] <= NEAR_METERS else None
         if kind:
-            await conn.execute("insert into trip_events (trip_id, event_type, occurred_at, actor) values (%s, %s, %s, 'SYSTEM')",
-                               (trip["trip_id"], kind, sample["recorded_at"]))
+            # 기사가 같은 때 직접 알렸을 수 있어 운행을 잠근 뒤 다시 본다
+            await conn.execute("select 1 from trips where trip_id = %s for update", (trip["trip_id"],))
+            await conn.execute("insert into trip_events (trip_id, event_type, occurred_at, actor) select %s, %s, %s, 'SYSTEM'"
+                               " where not exists (select 1 from trip_events where trip_id = %s and event_type in (%s, %s))",
+                               (trip["trip_id"], kind, sample["recorded_at"], trip["trip_id"], kind, PASSED))
 
 
 def point(stopover: dict) -> RoutePoint:

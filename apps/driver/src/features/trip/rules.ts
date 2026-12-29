@@ -106,7 +106,9 @@ export const waitsForVia = (trip: Trip) => trip.status === 'IN_PROGRESS' && trip
 
 export const names = (members: Passenger[]) => members.map((p) => p.display_name).join(', ');
 
-export const newer = (old: Trip | null, next: Trip) => (old && old.state_version > next.state_version ? old : next);
+// 경유지 통과는 순번을 올리지 않는다. 순번이 같으면 통과 전에 읽은 상세를 버린다.
+const isBeforeVia = (old: Trip, next: Trip) => old.state_version === next.state_version && !!old.via?.is_passed && next.via?.is_passed === false;
+export const newer = (old: Trip | null, next: Trip) => (old && (old.state_version > next.state_version || isBeforeVia(old, next)) ? old : next);
 
 export function isDone(saving: Saving, trip: Trip): boolean {
   if (saving.type === 'alight') return saving.ids.every((id) => people(trip).some((p) => p.participant_id === id && isAlighted(p)));

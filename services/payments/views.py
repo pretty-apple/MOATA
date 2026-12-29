@@ -517,7 +517,8 @@ async def get_trip_receipt(member_id: str, trip_id: str) -> dict:
 async def list_my_trips(member_id: str, query: TripQuery) -> dict:
     """끝난 호출(이용·취소)을 미결제, 최신순으로(P15).
 
-    취소에는 배차 실패와 미탑승도 들어간다.
+    취소에는 배차 실패와 미탑승도 들어간다. 호출 방식을 바꾸느라 취소한 호출은 새 호출에
+    함께 있는 사람에게 보이지 않는다. 새 호출이 끝나면 그것만 보인다.
 
     order_id는 명세에 없다. 명세의 이용 상세를 만들기 전까지 앱이 여기서 주문을 찾아 내
     분담금을 본다.
@@ -546,7 +547,11 @@ async def list_my_trips(member_id: str, query: TripQuery) -> dict:
         " left join trip_stops e on e.stop_id = r.dropoff_stop_id left join"
         " order_shares s on s.ride_id = r.ride_id cross join"
         f" {build_money_sql('p.share_id = s.share_id')} w where m.member_id = %s and"
-        " m.invite_status = 'ACCEPTED' and c.status = any(%s)"
+        " m.invite_status = 'ACCEPTED' and c.status = any(%s) and not exists (select 1"
+        " from calls n join party_members x using (party_id) join call_events v on"
+        " v.call_id = c.call_id where n.parent_call_id = c.call_id and x.member_id ="
+        " m.member_id and x.invite_status = 'ACCEPTED' and v.after_status = 'CANCELED'"
+        " and v.reason = 'MODE_CHANGED')"
     )
     ended = {
         "COMPLETED": ["COMPLETED"],

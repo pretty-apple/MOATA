@@ -1,8 +1,9 @@
+import { randomUUID } from 'expo-crypto';
 import { ApiError, Button, Check, Failure, Field, Note, useIdempotencyKey, useTask } from '@moata/shared';
 import { useState } from 'react';
 
 import { api } from '../auth/api';
-import { canCancel, canEnd, endPath, preferencesPath, reasons, type Preferences } from './controls';
+import { canCancel, canEnd, endShift, preferencesPath, reasons, type Preferences } from './controls';
 import { useDuty } from './provider';
 
 export function ShiftSettings() {
@@ -10,8 +11,9 @@ export function ShiftSettings() {
   const request = api.inSession(api.getSession());
   const task = useTask();
   const [prefs, setPrefs] = useState<Preferences>();
-  const [ending, setEnding] = useState(false);
+  const [ending, setEnding] = useState<{ duty: typeof duty; driver: string; shift: string }>();
   const shiftId = me?.shift?.shift_id;
+  const confirming = ending?.duty === duty && ending.shift === shiftId && ending.driver === me?.driver_id;
 
   function update(change?: Partial<Preferences>) {
     void task.run(async () => {
@@ -23,19 +25,9 @@ export function ShiftSettings() {
 
   function finish() {
     void task.run(async () => {
-      setEnding(false);
-      await duty.sync();
-      const latest = duty.get();
-      if (!latest.me || !shiftId || !canEnd(latest.me, latest.current) || latest.me?.shift?.shift_id !== shiftId)
-        throw new ApiError(409, 'STALE_SHIFT', '근무가 바뀌었어요. 다시 확인해 주세요.');
-      try {
-        // 이 경로에는 근무 ID가 없으므로 인증 갱신 뒤 새 근무에 재전송하지 않는다.
-        const result = await request<{ shift_id: string; duty_status: string }>('POST', endPath, { canResend: () => false });
-        if (result.shift_id === shiftId && result.duty_status === 'OFFLINE' && duty.get().me?.shift?.shift_id === shiftId)
-          duty.set({ me: { ...latest.me, shift: null }, current: null });
-      } finally {
-        await duty.load();
-      }
+      setEnding(undefined);
+      if (ending && confirming)
+        await endShift(duty, request, ending.shift, randomUUID);
     });
   }
 
@@ -49,11 +41,12 @@ export function ShiftSettings() {
       <Note title="다음 요청부터 적용돼요">알림을 꺼도 영업 중에는 앱에 요청이 표시돼요.</Note>
       <Button kind="plain" title="설정 닫기" disabled={task.busy} onPress={() => setPrefs(undefined)} />
     </> : <Button kind="soft" title="배차 설정" busy={task.busy} onPress={() => update()} />}
-    {shiftId && !error && canEnd(me, current) ? ending ? <>
+    {error ? <Button kind="soft" title="영업 상태 다시 확인" disabled={task.busy} onPress={() => void duty.load()} /> : null}
+    {shiftId && me && !error && canEnd(me, current) ? confirming ? <>
       <Note title="영업을 마칠까요?">배차 요청과 위치 공유가 중단돼요.</Note>
       <Button title="영업 종료 확인" busy={task.busy} onPress={finish} />
-      <Button kind="plain" title="계속 영업하기" onPress={() => setEnding(false)} />
-    </> : <Button kind="plain" title="영업 종료" disabled={task.busy} onPress={() => setEnding(true)} /> : null}
+      <Button kind="plain" title="계속 영업하기" onPress={() => setEnding(undefined)} />
+    </> : <Button kind="plain" title="영업 종료" disabled={task.busy} onPress={() => setEnding({ duty, driver: me.driver_id, shift: shiftId })} /> : null}
   </>;
 }
 

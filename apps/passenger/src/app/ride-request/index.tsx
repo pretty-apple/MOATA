@@ -3,7 +3,8 @@ import { useRouter } from 'expo-router';
 import { useContext, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { pickupZoneHref, type Place, type RideRoute } from '../../features/ride-request/handoff';
+import { SavedPlaces } from '../../features/places/SavedPlaces';
+import { pickupZoneHref, reservationHref, type Place, type RideRoute } from '../../features/ride-request/handoff';
 import { PlaceSearch } from '../../features/ride-request/place-search';
 import { RideEstimates } from '../../features/ride-request/ride-estimates';
 
@@ -33,7 +34,12 @@ export default function RideRequest() {
   return (
     <Screen
       title="어디로 갈까요?" onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-      footer={<Button title="같이 타기 시작하기" disabled={!route || !!refusal} onPress={() => route && router.push(pickupZoneHref(route))} />}>
+      footer={
+        <>
+          <Button title="같이 타기 시작하기" disabled={!route || !!refusal} onPress={() => route && router.push(pickupZoneHref(route))} />
+          <Button kind="soft" title="오늘 탈 시각 예약하기" disabled={!route || !!refusal} onPress={() => route && router.push(reservationHref(route))} />
+        </>
+      }>
       <View style={styles.ends}>
         {(['origin', 'destination'] as const).map((end) => (
           <Pressable
@@ -49,6 +55,7 @@ export default function RideRequest() {
         {route ? <Button small kind="plain" title="출발지와 목적지 바꾸기" onPress={() => setEnds({ origin: destination, destination: origin })} /> : null}
       </View>
       {finding ? <PlaceSearch key={finding} label={LABEL[finding]} canUseHere={finding === 'origin'} onChoose={(place) => choose(finding, place)} /> : null}
+      {finding ? <SavedPlaces onChoose={(place) => choose(finding, place)} /> : null}
       <Failure>{refusal}</Failure>
       {route && !isSamePlace ? <RideEstimates key={routeKey} route={route} onRefuse={(reason) => setRefused({ route: routeKey, reason })} /> : null}
     </Screen>

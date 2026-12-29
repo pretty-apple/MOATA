@@ -42,6 +42,21 @@ export type Proposal = {
   state_version: number;
 };
 
+export type FareSegment = { sequence: number; fare_estimate_krw: number; rider_count: number; my_amount_krw: number };
+
+export type FareEstimates = {
+  proposal_id: string;
+  version: number; // 제안의 version이다. state_version이 아니다
+  call_id: string;
+  quote_id: string;
+  solo_fare_estimate_krw: number;
+  party_fare_estimate_krw: number;
+  party_fare_cap_krw: number;
+  saving_krw: number;
+  my_fare_estimate_krw: number;
+  segments: FareSegment[];
+};
+
 export type Trip = {
   trip_id: string;
   status: string;
@@ -77,6 +92,7 @@ export const createPoolApi = (client: Client) => ({
   changeMatching: (callId: string, version: number, changes: LimitChanges, idempotencyKey: string) =>
     client.request<MatchingReceipt>('PATCH', callPath(callId, 'preferences'), { body: { version, ...changes }, idempotencyKey }),
   readProposal: (proposalId: string) => client.request<Proposal>('GET', proposalPath(proposalId)),
+  readFareEstimates: (proposalId: string) => client.request<FareEstimates>('GET', `${proposalPath(proposalId)}/fare-estimates`),
   readDispatch: (callId: string) => client.request<Dispatch>('GET', callPath(callId, 'dispatch')),
   respond: (proposalId: string, version: number, decision: Decision, idempotencyKey: string) =>
     client.request<unknown>('POST', `${proposalPath(proposalId)}/responses`, { body: { version, decision }, idempotencyKey }),

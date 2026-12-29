@@ -1,4 +1,4 @@
-import type { Dispatch, LimitChanges, LimitName, Limits, Matching, MatchingReceipt, Preferences, Proposal, Stop } from './api';
+import type { Dispatch, FareEstimates, LimitChanges, LimitName, Limits, Matching, MatchingReceipt, Preferences, Proposal, Stop } from './api';
 
 export const OPTIONS: Record<LimitName, number[]> = {
   walk_limit_minutes: [3, 5, 7, 8, 10],
@@ -564,6 +564,70 @@ export function phaseOf({ proposal: p, dispatch: d, isMatched }: Confirmed, entr
 
 export const isOngoing = ({ proposal: p, dispatch: d, isMatched }: Confirmed, entry: Entry) =>
   isMatched && p.status !== 'CLOSED' && d.dispatch_status !== 'ENDED' && !isAssigned(entry, p, d);
+
+const isAmount = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+const isCount = (value: unknown): value is number => isAmount(value) && value > 0;
+
+// 예상 분담금은 답을 기다리거나 기사를 찾는 동안, 마감 전의 맞는 제안에만 보인다
+export const canShowFare = (entry: Entry, { proposal: p, dispatch: d, isMatched }: Confirmed, now: number): boolean =>
+  isMatched && isAgreed(entry, p, d) && ['REP_PENDING', 'DRIVER_PENDING'].includes(p.status) && isCount(p.version) && now < Date.parse(p.expires_at);
+
+// 이 제안의 견적이고 금액끼리 맞는지 본다. 제안에는 견적 번호가 없어 quote_id는 형식만 볼 수 있다
+// ID와 version이 같아도 금액은 다를 수 있다. 제안의 금액과 한 화면에 보이므로 서로 같아야 하고, 제안에 금액이 없으면 확인하지 못한 견적이다
+export function isFareOf(fare: FareEstimates | null | undefined, p: Proposal): fare is FareEstimates {
+  if (!fare || fare.proposal_id !== p.proposal_id || fare.call_id !== p.call_id || fare.version !== p.version) return false;
+  const { quote_id, solo_fare_estimate_krw: solo, party_fare_estimate_krw: party, party_fare_cap_krw: cap, my_fare_estimate_krw: mine, segments } = fare;
+  if (solo !== p.solo_fare_est || party !== p.pooled_fare_est || cap !== p.fare_cap) return false;
+  if (typeof quote_id !== 'string' || !/^q_[0-9a-f]{32}$/.test(quote_id)) return false;
+  if (![solo, party, cap, mine].every(isAmount) || mine > party || party > cap || fare.saving_krw !== solo - party) return false;
+  if (!Array.isArray(segments) || !segments.length) return false;
+  let [last, sum] = [0, 0];
+  for (const one of segments) {
+    if (!one || !isCount(one.sequence) || one.sequence <= last || !isCount(one.rider_count) || !isAmount(one.fare_estimate_krw) || !isAmount(one.my_amount_krw)) return false;
+    last = one.sequence;
+    sum += one.my_amount_krw;
+  }
+  return Number.isSafeInteger(sum) && sum === mine;
+}
+
+// 견적을 받는 사이 제안이 그대로였는지 본다. 번호가 같아도 금액이 바뀌었으면 다른 제안이다. 두 조회끼리 맞는지는 isAgreed가 본다
+const isUnchanged = ({ proposal, dispatch }: Confirmed, p: Proposal, d: Dispatch): boolean =>
+  ([
+    'proposal_id', 'call_id', 'version', 'status', 'expires_at', 'is_representative', 'is_response_required', 'decision', 'state_version',
+    'solo_fare_est', 'pooled_fare_est', 'fare_cap',
+  ] as const).every((name) => proposal[name] === p[name]) &&
+  (['call_id', 'call_status', 'dispatch_status', 'state_version'] as const).every((name) => dispatch[name] === d[name]);
+
+// basis는 견적을 조회할 때 쓸 수 있던 제안이다. 실패도 basis에 묶어 다음 제안의 실패로 보이지 않게 한다
+export type FareRead = { basis: Seen<Confirmed>; fare: FareEstimates | null };
+type FareReads = { fare: () => Promise<FareEstimates>; pair: () => Promise<[Proposal, Dispatch]> };
+
+// 맞는 제안이 있을 때만 견적을 조회하고, 받은 뒤 제안을 다시 읽어 그대로일 때만 쓴다. 실패해도 던지지 않아 제안과 답에는 영향을 주지 않는다
+// pair는 견주기만 하고 accept에 넘기지 않는다. 그 번호를 기억하면 늦게 온 견적 때문에 보여 주던 제안과 답을 거두게 된다
+// accept에는 제안 조회가 이미 기억한 basis만 넘긴다. 번호를 올리지 않고 지금도 가장 높은 번호인지만 본다
+export async function readFare(entry: Entry, reads: FareReads, current: () => Seen<Confirmed> | null, accept: Accept, { isCurrent }: Pick<Turn, 'isCurrent'>): Promise<FareRead | null> {
+  const basis = current();
+  if (!basis || !canShowFare(entry, basis.value, Date.now())) return null;
+  const isLatest = () => accept(basis.value.proposal, basis.value.dispatch);
+  if (!isLatest()) return null;
+  const isSameTurn = () => isCurrent() && current() === basis;
+  try {
+    const fare = await reads.fare();
+    if (!isSameTurn() || !isFareOf(fare, basis.value.proposal)) return { basis, fare: null };
+    const [p, d] = await reads.pair();
+    const isRight = isSameTurn() && isLatest() && isUnchanged(basis.value, p, d) && canShowFare(entry, { proposal: p, dispatch: d, isMatched: true }, Date.now());
+    return { basis, fare: isRight ? fare : null };
+  } catch {
+    return { basis, fare: null };
+  }
+}
+
+// 예상 분담금 줄에 보일 것. null이면 줄도 오류도 두지 않는다. 다른 제안에서 받은 견적은 아직 받지 못한 것으로 본다
+export function fareLine(entry: Entry, shown: Seen<Confirmed> | null, top: number, read: FareRead | null, isIdle: boolean, now: number): number | 'loading' | 'failed' | null {
+  if (!isIdle || !shown || !canShowFare(entry, latestConfirmed(shown.value, top), now)) return null;
+  if (!read || read.basis !== shown) return 'loading';
+  return read.fare ? read.fare.my_fare_estimate_krw : 'failed';
+}
 
 export const won = (amount: number) => `${amount.toLocaleString('ko-KR')}원`;
 export const savingText = (solo: number, pooled: number) => (solo > pooled ? won(solo - pooled) : '없음');

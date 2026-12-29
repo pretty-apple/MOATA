@@ -57,7 +57,7 @@ services/
 ├─ saved_places/          ✅ 즐겨찾는 장소, 최근 이용 장소
 ├─ dispatch/              🔜 기사 위치, 배차 수락
 ├─ fares/                 ✅ 요금 분할과 정산. docs/payments.md 참고
-├─ payments/              ✅ 결제, 재확인, 카드 변경, 이중 결제 신고, 환불, 쿠폰·포인트. calls.py(호출 담당이 부르는 함수), pg.py(가짜) / portone.py(진짜)
+├─ payments/              ✅ 결제, 재확인, 카드 변경, 이중 결제 신고, 환불, 쿠폰·포인트. calls.py(호출 담당이 부르는 함수), finalized.py(요금 확정 이벤트), pg.py(가짜) / portone.py(진짜)
 ├─ places/                ✅ 장소 검색 (카카오 로컬)
 ├─ notifications/         ✅ 알림 목록·설정, Android 푸시(FCM)
 ├─ backoffice/            운영자 조회

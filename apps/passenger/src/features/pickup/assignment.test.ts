@@ -17,7 +17,7 @@ function setup() {
     trip: { trip_id: 'T-1', status: 'ASSIGNED', pickup_at: '2026-12-24T13:15:00Z', entrance: '동문', driver: { name: '김도현' }, vehicle: { plate_number: '서울 32바 4829', model: '쏘나타', color: '파란색' } },
   };
   const detail: Detail = {
-    call_id: CALL, call_status: 'CONFIRMED', state_version: 7, trip_id: 'T-1', proposal_id: 'PR-5', trip_status: 'ASSIGNED', pickup: { pickup_zone_id: 'B', name: 'B구역', bay_id: 'B-3' },
+    call_id: CALL, call_status: 'CONFIRMED', state_version: 7, trip_id: 'T-1', proposal_id: 'PR-5', trip_status: 'ASSIGNED', pickup: { pickup_zone_id: 'B', name: 'B구역', bay_id: 'B-3', bay_name: '3번 칸' }, party_pin: '0427',
     pickup_at: '2026-12-24T13:15:00Z', boarding_deadline_at: null, driver: { display_name: '김**' }, vehicle: { plate_number: '서울 32바 4829', model: '쏘나타', color: '파란색' }, stops: [{ sequence: 2, name: '송파구 문정동', eta: null }],
   };
   /** 배정이 풀린 뒤 확인하는 current와 호출 상세. */
@@ -52,12 +52,37 @@ function setup() {
   return { server, store, move, search, breakOn, callOf, currentOf, trip: () => store.get().trip?.trip_id ?? null };
 }
 
+test('평점·출발 권장·도착 예상은 상세가 준 값만 보여 주고 다시 읽을 때마다 바뀐다', async () => {
+  const { server, store } = setup();
+  const shown = () => {
+    const { trip } = store.get();
+    return [trip?.driver_rating, trip?.leave_at, trip?.driver_eta_seconds];
+  };
+  server.detail = { ...server.detail, driver: { display_name: '김**', rating: 4.7 }, leave_at: '2026-12-24T13:08:00Z', driver_eta_seconds: 420 };
+  await store.load();
+  assert.deepEqual(shown(), [4.7, '2026-12-24T13:08:00Z', 420]);
+  server.detail = { ...server.detail, driver: { display_name: '김**', rating: null }, leave_at: null, driver_eta_seconds: null };
+  await store.load();
+  assert.deepEqual(shown(), [null, null, null]);
+});
+
 test('요약과 상세가 같은 배정이면 차량·칸·시각·내 하차를 보여 준다', async () => {
   const { store } = setup();
   await store.load();
   const { stage, trip } = store.get();
   assert.equal(stage, 'ASSIGNED');
   assert.deepEqual([trip?.trip_id, trip?.vehicle.plate_number, trip?.pickup?.bay_id, trip?.driver_name, trip?.stops.length], ['T-1', '서울 32바 4829', 'B-3', '김**', 1]);
+});
+
+test('첫 일행이 타기 전에도 기사에게 말할 일행 PIN과 칸 이름을 준다', async () => {
+  const { server, store } = setup();
+  await store.load();
+  assert.deepEqual([store.get().trip?.party_pin, store.get().trip?.pickup?.bay_name], ['0427', '3번 칸']);
+  server.onGet = async (path) => {
+    if (path.endsWith('/assignment')) throw fail(403);
+  };
+  await store.load();
+  assert.equal(store.get().trip, null);
 });
 
 test('탐색·대표 동의·기사 탐색 중이거나 끝난 호출이면 배정을 보이지 않고 상세도 조회하지 않는다', async () => {

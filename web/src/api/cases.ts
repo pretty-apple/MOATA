@@ -1,4 +1,4 @@
-import { ApiError, hasToken, request, type Operator } from './client.ts'
+import { ApiError, getToken, hasToken, request, type Operator } from './client.ts'
 
 export type CaseItem = {
   case_id: string; case_no: string; kind: string; category: string; summary: string
@@ -10,10 +10,14 @@ export type CaseDetail = CaseItem & {
   reported_plate_number: string | null
   links: { link_id: string; type: string; target_id: string }[]
   replies: { reply_id: string; body: string; sent_at: string | null }[]
+  reply_statuses?: ReplyStatus[]
   resolution: { evidence: string; result: string; resolved_at: string } | null
 }
 export type CaseEvent = { entry_id: string; type: string; operator_id: string; note: string | null; previous_entry_id: string | null; occurred_at: string }
 export type LoadedCase = { detail: CaseDetail; events: CaseEvent[] }
+export type ReplyStatus = { reply_id: string; status: 'QUEUED' | 'SENT' | 'FAILED'; sent_at: string | null }
+export type Reply = ReplyStatus & { case_id: string; body: string }
+export type ReplyCardData = ReplyStatus & { case_id: string; body?: string }
 export type Result<T> = { data: T; error?: undefined } | { data?: undefined; error: string }
 
 export const casePath = (id: string) => `/cases/${encodeURIComponent(id)}`
@@ -26,12 +30,15 @@ const isForbidden = (e: unknown) => e instanceof ApiError && e.status === 403
 
 /** 상세와 이력을 함께 읽는다. 다른 실패가 먼저 와도 둘 중 하나가 권한 거부(403)면 그것을 알린다. */
 export async function readCase(id: string): Promise<LoadedCase> {
+  const token = getToken()
   const jobs = [
     request<CaseDetail>('GET', casePath(id)),
     request<{ items: CaseEvent[] }>('GET', `${casePath(id)}/events`),
   ] as const
   try {
     const [detail, events] = await Promise.all(jobs)
+    if (getToken() !== token) throw new ApiError(0, CHANGED)
+    if (detail.case_id !== id) throw new ApiError(0, '문의 번호가 일치하지 않습니다.')
     return { detail, events: events.items }
   } catch (e) {
     if (isForbidden(e)) throw e
@@ -43,11 +50,80 @@ export async function readCase(id: string): Promise<LoadedCase> {
 export type CasePage = { items: CaseItem[]; page: number; size: number; total_count: number }
 export const readCases = (query: string) => request<CasePage>('GET', `/cases?${query}`)
 
+/** 접수한 답변의 상태. 기다리는 동안 로그인이 바뀌었으면 자료를 주지 않는다. */
+export async function readReply(caseId: string, replyId: string): Promise<ReplyStatus> {
+  const token = getToken()
+  const status = await request<ReplyStatus>('GET', `${casePath(caseId)}/replies/${encodeURIComponent(replyId)}`)
+  if (getToken() !== token) throw new ApiError(0, '로그인이 바뀌었습니다. 다시 확인해 주세요.')
+  if (status.reply_id !== replyId) throw new ApiError(0, '답변 번호가 일치하지 않습니다.')
+  return { reply_id: replyId, status: status.status, sent_at: status.sent_at }
+}
+
+/** 본문은 이 방문의 접수 결과에서만 이어 쓴다. 상세의 보낸 답변은 별도 카드로 다시 표시하지 않는다. */
+export function restoreReplies(detail: CaseDetail, now: ReplyCardData[]): ReplyCardData[] {
+  const sent = new Set(detail.replies.map((item) => item.reply_id))
+  const cards = new Map<string, ReplyCardData>()
+  for (const item of now) {
+    if (item.case_id === detail.case_id && item.body !== undefined && !sent.has(item.reply_id)) cards.set(item.reply_id, item)
+  }
+  for (const { reply_id, status, sent_at } of detail.reply_statuses ?? []) {
+    if (sent.has(reply_id) || (status !== 'QUEUED' && status !== 'FAILED')) continue
+    const known = cards.get(reply_id)
+    if (known?.status === 'SENT') continue
+    cards.set(reply_id, { ...known, case_id: detail.case_id, reply_id, status, sent_at })
+  }
+  return [...cards.values()]
+}
+
+/** 접수한 답변을 더한다. 같은 키로 다시 보내면 최초 접수 결과(QUEUED)가 오므로, 이미 아는 답변의 상태는 덮지 않는다. */
+export const addReply = (now: ReplyCardData[], made: Reply): ReplyCardData[] => (now.some((reply) => reply.reply_id === made.reply_id) ? now : [...now, made])
+
+/** 조회한 상태를 그 답변에만 반영한다. */
+export const updateReply = (now: ReplyCardData[], next: ReplyStatus): ReplyCardData[] =>
+  now.map((reply) => (reply.reply_id === next.reply_id && reply.status !== 'SENT' ? { ...reply, ...next } : reply))
+
+/** 문의 상세 화면의 상태. error가 있거나 data가 없으면 답변을 하나도 그리지 않는다. */
+export type CaseScreen = { data?: LoadedCase; error?: string; loading: boolean; replies: ReplyCardData[] }
+
+/** 조회가 끝난 상세 화면. 실패하면 이전 내용과 카드를 모두 지운다. */
+export const nextLoaded = (now: CaseScreen, result: Result<LoadedCase | undefined>): CaseScreen =>
+  ({ ...result, loading: false, replies: result.data ? restoreReplies(result.data.detail, now.replies) : [] })
+
+/** 접수 결과를 상세 화면에 더한다. 이미 보낸 답변에 있으면 카드를 따로 만들지 않는다. */
+export const acceptReply = (now: CaseScreen, made: Reply): CaseScreen =>
+  now.data?.detail.replies.some((reply) => reply.reply_id === made.reply_id) ? now : { ...now, replies: addReply(now.replies, made) }
+
+/** 이 상태를 그린 화면에 답변의 번호와 상태가 보이는지. 카드와 보낸 답변 중 어느 쪽이든 된다. */
+export const isReplyShown = ({ data, error, replies }: CaseScreen, replyId: string): boolean =>
+  !error && !!data && [...data.detail.replies, ...replies].some((reply) => reply.reply_id === replyId)
+
 /** 서버가 저장하지 않았다고 분명히 답한 실패. */
 const isRefused = (e: unknown) => e instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(e.status)
 
+type CaseWriteMethod = 'POST' | 'PATCH'
+
+async function patchLinks<T>(path: string, body: unknown, key: string): Promise<T> {
+  const token = getToken()
+  if (!token) throw new ApiError(401, '다시 로그인해 주세요.')
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/admin${path}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch {
+    throw new ApiError(0, '인터넷 연결을 확인하고 같은 내용으로 다시 시도해 주세요.')
+  }
+  const envelope = await response.json().catch(() => null)
+  if (response.status === 401 && token === getToken()) window.dispatchEvent(new Event('moata-expired'))
+  if (!response.ok || !envelope) throw new ApiError(response.status, envelope?.message ?? '잠시 후 다시 시도해 주세요.')
+  return envelope.data
+}
+
 /**
- * POST를 한 번에 하나만 보낸다. 결과를 모르는 내용을 그대로 다시 보내면 같은 키를 써서 두 번 저장되지 않는다.
+ * 문의 쓰기를 한 번에 하나만 보낸다. 결과를 모르는 내용을 그대로 다시 보내면 같은 키를 써서 두 번 저장되지 않는다.
  * 본문은 결과를 모르는 동안만 기억한다. 한 번이라도 결과를 몰랐던 내용은 나중에 거절돼도 성공할 때까지 키를 지킨다.
  * 보내는 중에 또 부르면 보내지 않고 undefined를 준다. subscribe는 보내기 시작과 끝을 알린다.
  * wasDenied는 마지막 POST가 권한 거부(403)로 끝났는지 알려 준다. 끝을 알리기 전에 정해진다.
@@ -63,11 +139,11 @@ export function createSender(newKey: () => string = () => crypto.randomUUID()) {
     busy = next
     listeners.forEach((listener) => listener())
   }
-  async function post<T>(key: string, path: string, body: unknown, ended: (data: T | undefined, error?: unknown) => void): Promise<T> {
+  async function sendRequest<T>(method: CaseWriteMethod, key: string, path: string, body: unknown, ended: (data: T | undefined, error?: unknown) => void): Promise<T> {
     denied = false
     setBusy(true)
     try {
-      const data = await request<T>('POST', path, body, key)
+      const data = await (method === 'PATCH' ? patchLinks<T>(path, body, key) : request<T>(method, path, body, key))
       ended(data)
       return data
     } catch (e) {
@@ -86,18 +162,18 @@ export function createSender(newKey: () => string = () => crypto.randomUUID()) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    async send<T>(path: string, body: unknown): Promise<T | undefined> {
+    async send<T>(path: string, body: unknown, method: CaseWriteMethod = 'POST'): Promise<T | undefined> {
       if (busy) return undefined
-      const content = `${path}\n${JSON.stringify(body)}`
+      const content = `${method}\n${path}\n${JSON.stringify(body)}`
       const unsettled = keys.get(content)
       const key = unsettled ?? newKey()
       keys.set(content, key)
-      return post<T>(key, path, body, (_, error) => {
+      return sendRequest<T>(method, key, path, body, (_, error) => {
         if (error === undefined || (!unsettled && isRefused(error))) keys.delete(content)
       })
     },
     async sendWith<T>(key: string, path: string, body: unknown, ended: (data: T | undefined, error?: unknown) => void): Promise<T | undefined> {
-      return busy ? undefined : post<T>(key, path, body, ended)
+      return busy ? undefined : sendRequest<T>('POST', key, path, body, ended)
     },
   }
 }
@@ -115,6 +191,10 @@ const REFUSED = '이전 대리 접수가 거절돼 저장되지 않았습니다.
 const DIFFERENT = '결과를 모르는 이전 접수와 내용이 달라 보내지 않았습니다. 접수자, 접수자 ID, 분류, 중요도, 문의 내용을 그때와 똑같이 입력해 주세요.'
 const UNPROVABLE = '이 브라우저에서는 중복 접수를 막을 수 없어 보내지 않았습니다.'
 const UNSAVED = '중복 접수를 막을 기록을 이 탭에 저장하지 못해 보내지 않았습니다.'
+const REPLY_UNPROVABLE = '이 브라우저에서는 중복 답변을 막을 수 없어 접수하지 않았습니다.'
+const REPLY_UNSAVED = '중복 답변을 막을 기록을 이 탭에 저장하지 못해 접수하지 않았습니다.'
+const REPLY_BROKEN = '이전 답변의 기록이 손상되거나 사라져, 중복을 막기 위해 접수하지 않았습니다. 처리 이력에 답변이 있는지 먼저 확인해 주세요.'
+const REPLY_DIFFERENT = '결과를 모르는 이전 답변과 내용이 달라 접수하지 않았습니다. 이전 답변을 그때와 똑같이 입력해 결과를 먼저 확인해 주세요.'
 
 const RECEIVE = '/cases' // 대리 접수 주소
 
@@ -140,15 +220,17 @@ function readSlot(operatorId: string): Slot | null | undefined {
   }
 }
 
-function writeSlot(operatorId: string, slot: Slot): boolean {
-  const text = JSON.stringify(slot)
+/** 저장한 그대로 다시 읽힐 때만 true다. */
+function writeText(name: string, text: string): boolean {
   try {
-    sessionStorage.setItem(slotName(operatorId), text)
-    return sessionStorage.getItem(slotName(operatorId)) === text
+    sessionStorage.setItem(name, text)
+    return sessionStorage.getItem(name) === text
   } catch {
     return false
   }
 }
+
+const writeSlot = (operatorId: string, slot: Slot) => writeText(slotName(operatorId), JSON.stringify(slot))
 
 /** 지우지 못하면 기록이 남아 같은 내용만 원래 키로 다시 보내게 되므로 중복 저장되지 않는다. */
 function eraseSlot(operatorId: string, key: string) {
@@ -170,6 +252,36 @@ async function proofOf(key: string, operatorId: string, content: string): Promis
   }
 }
 
+/**
+ * 화면이 결과를 받지 못한 답변의 복구 기록. 대리 접수와 따로, 운영자·문의마다 하나만 이 탭의 sessionStorage에 둔다.
+ * 본문마다 두면 결과를 모르는 답변을 고쳐 보낼 때 새 키가 생겨 둘 다 저장될 수 있다.
+ * proof는 proofOf로 만든 비가역 값이라 본문을 남기지 않는다. 같은 본문을 다시 제출할 때만 이 키로 보낸다.
+ */
+type ReplySlot = { key: string; proof: string; retried: boolean }
+
+const replySlotName = (operatorId: string, caseId: string) => `moata-admin-reply:${operatorId}:${caseId}`
+
+/** 기록이 없으면 null, 읽지 못하거나 손상됐으면 undefined다. */
+function readReplySlot(name: string): ReplySlot | null | undefined {
+  try {
+    const text = sessionStorage.getItem(name)
+    if (text === null) return null
+    const { key, proof, retried } = JSON.parse(text) as ReplySlot
+    const valid = typeof key === 'string' && key !== '' && /^[0-9a-f]{64}$/.test(proof) && typeof retried === 'boolean'
+    return valid ? { key, proof, retried } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 지우지 못하면 기록이 남아 같은 답변만 원래 키로 다시 보내게 되므로 중복 저장되지 않는다. */
+function eraseReplySlot(name: string, key: string) {
+  if (readReplySlot(name)?.key !== key) return
+  try {
+    sessionStorage.removeItem(name)
+  } catch { /* 위 설명대로 남겨 둔다 */ }
+}
+
 /** 확인한 로그인이 보내는 순간에도 그대로인지 비교하는 데만 쓴다. client.ts가 로그인을 저장하는 이름과 같아야 하고, 다르면 접수를 보내지 않는다. */
 const currentToken = () => sessionStorage.getItem('moata-admin-token')
 
@@ -184,7 +296,7 @@ type Open = { operator: Operator; sender: Sender; notice?: string; receive: Rece
  * round가 바뀌면 이전 요청의 결과가 달라졌으므로, 화면은 입력을 비우고 그 뒤에 새로 조회한 내용만 써야 한다.
  */
 export type GateState = { place: string | null; checking: boolean; error?: string; open?: Open }
-type Held = { access: string; operatorId: string; sender: Sender }
+type Held = { access: string; operatorId: string; sender: Sender; token: string | null }
 type Passed = { operator: Operator; access: string; token: string | null; turn: number; proof?: string }
 
 /**
@@ -207,6 +319,7 @@ export function createGate(newKey: () => string = () => crypto.randomUUID()) {
   let dropped: string | null = null // 보내지 못했거나 결과를 모르는 채 버린 요청의 운영자
   const leftovers = new Set<Held>() // 버렸지만 요청이 아직 진행 중인 접근
   const seen = new Map<string, string>() // 운영자마다 이 화면이 아는 복구 기록의 키
+  const unsettledReplies = new Map<string, string>() // 답변 기록 이름마다 이 화면이 보냈지만 결과를 모르는 키
   let round = 0
 
   const set = (next: GateState) => {
@@ -288,11 +401,11 @@ export function createGate(newKey: () => string = () => crypto.randomUUID()) {
     }
   }
 
-  function admit(place: string, { operator, access }: Passed) {
+  function admit(place: string, { operator, access, token }: Passed) {
     const me = operator.operator_id
-    const same = held?.access === access ? held : null
+    const same = held?.access === access && held.token === token ? held : null
     if (!same) discard()
-    const now = same ?? { access, operatorId: me, sender: createSender(newKey) }
+    const now = same ?? { access, operatorId: me, sender: createSender(newKey), token }
     held = now
     const { receive, ending } = receivable(operator)
     if (ending) round += 1
@@ -381,17 +494,27 @@ export function createGate(newKey: () => string = () => crypto.randomUUID()) {
       set({ place: null, checking: false })
     },
     /**
-     * 문의를 조회한다. 403이면 이 조회를 시작한 접근을 버린다. 조건을 바꾸거나 화면을 옮긴 뒤에 온 403도 같은 접근이면 버린다.
+     * 문의를 조회한다. 목록 403은 같은 접근 전체를 닫는다. 상세와 답변은 같은 방문·문의·로그인에서만 응답을 받는다.
      * 이미 버린 접근의 늦은 응답은 자료도 오류도 전하지 않고 undefined를 준다. 새 화면에는 영향이 없다.
      */
-    async look<T>(job: () => Promise<T>): Promise<T | undefined> {
+    async look<T>(job: () => Promise<T>, caseId?: string): Promise<T | undefined> {
       const mine = held
       if (!mine) return undefined
+      const from = visit
+      const current = () => {
+        if (held !== mine) return false
+        if (caseId === undefined) return true
+        if (from !== visit || state.place !== caseId || !state.open?.operator.permissions.includes('CASE_READ')) return false
+        if (mine.token && currentToken() === mine.token) return true
+        close(CHANGED)
+        return false
+      }
+      if (!current()) return undefined
       try {
         const data = await job()
-        return held === mine ? data : undefined
+        return current() ? data : undefined
       } catch (e) {
-        if (held !== mine) return undefined
+        if (!current()) return undefined
         if (!isForbidden(e)) throw e
         close(messageOf(e)) // 화면이 닫혀 있으면 진행 중인 확인이 새 키로 연다
         return undefined
@@ -401,22 +524,90 @@ export function createGate(newKey: () => string = () => crypto.randomUUID()) {
      * 확인한 뒤 한 번 보낸다. 보내지 않았으면 undefined를 주고, 대리 접수를 보내지 않은 까닭을 입력에서 고쳐야 하면 오류를 던진다.
      * accept는 대리 접수에만 쓴다. 결과를 화면에 보인 뒤 true를 줘야 하고, 주지 않으면 결과를 모르는 접수로 남는다.
      */
-    async write<T>(path: string, body: unknown, accept?: (data: T) => boolean): Promise<T | undefined> {
+    async write<T>(path: string, body: unknown, accept?: (data: T) => boolean, method: CaseWriteMethod = 'POST'): Promise<T | undefined> {
       const { place, checking, open } = state
       if (place === null || !open || checking || open.draining || open.sender.isBusy()) return undefined
       if (path === RECEIVE) return receive<T>(place, open, body, accept)
+      const from = visit
       dropped = open.operator.operator_id
       const passed = await check(place, open)
       if (!passed) return undefined
+      if (method === 'PATCH' && (from !== visit || passed.turn !== turn)) return undefined
+      const mine = held
+      if (!mine || mine.access !== passed.access) {
+        admit(place, passed)
+        return undefined
+      }
+      if (method === 'PATCH' && (!passed.token || currentToken() !== passed.token)) {
+        close(CHANGED)
+        return undefined
+      }
+      dropped = null
+      const sending = open.sender.send<T>(path, body, method) // 화면을 다시 열기 전에 보내는 중으로 바꾼다
+      admit(place, passed)
+      if (method === 'POST') return settle(mine, sending)
+      return settle(mine, sending.finally(() => {
+        if (held === mine && currentToken() !== passed.token) close(CHANGED)
+      }), from)
+    },
+    /**
+     * 열려 있는 문의에 답변을 한 번 접수한다. 화면 방문과 로그인이 확인 전과 같을 때만 보내고, 보내지 않았으면 undefined를 준다.
+     * 결과를 모르는 답변이 있으면 본문이 같을 때만 원래 키로 보내고, 다르거나 기록을 믿을 수 없으면 보내지 않고 오류를 던진다.
+     * 결과는 accept로 화면에 바로 넘긴다. 화면이 받았다고(true) 답하거나 처음 요청이 거절됐을 때만 복구 기록을 지운다.
+     */
+    async reply(caseId: string, body: string, accept: (reply: Reply) => boolean): Promise<Reply | undefined> {
+      const { place, checking, open } = state
+      if (place !== caseId || !open || checking || open.draining || open.sender.isBusy()) return undefined
+      const { operator_id: me, permissions } = open.operator
+      if (!permissions.includes('CASE_READ') || !permissions.includes('CASE_WRITE')) return undefined
+      const from = visit
+      const path = `${casePath(caseId)}/replies`
+      dropped = me
+      const passed = await check(place, open, proofOf(path, me, body))
+
+      // 여기부터 보낼 때까지는 기다리지 않는다
+      if (!passed || from !== visit || passed.turn !== turn) return undefined
+      const { token, proof } = passed
+      if (!token || currentToken() !== token || held?.token !== token) {
+        close(CHANGED)
+        return undefined
+      }
       const mine = held
       if (!mine || mine.access !== passed.access) {
         admit(place, passed)
         return undefined
       }
       dropped = null
-      const sending = open.sender.send<T>(path, body) // 화면을 다시 열기 전에 보내는 중으로 바꾼다
+      const refuse = (message: string) => {
+        admit(place, passed)
+        return new ApiError(0, message)
+      }
+      if (!proof) throw refuse(REPLY_UNPROVABLE)
+      const name = replySlotName(me, caseId)
+      const slot = readReplySlot(name)
+      const known = unsettledReplies.get(name)
+      // 결과를 모르는데 기록이 사라지거나 바뀌었으면 새 키를 만들지 않는다
+      if (slot === undefined || (known !== undefined && slot?.key !== known)) throw refuse(REPLY_BROKEN)
+      if (slot && slot.proof !== proof) throw refuse(REPLY_DIFFERENT)
+      const key = slot?.key ?? newKey()
+      if (!writeText(name, JSON.stringify({ key, proof, retried: slot !== null } satisfies ReplySlot))) {
+        if (!slot) eraseReplySlot(name, key)
+        throw refuse(REPLY_UNSAVED)
+      }
+      unsettledReplies.set(name, key)
+
+      const sending = mine.sender.sendWith<Reply>(key, path, { body }, (data, error) => {
+        if (held === mine && currentToken() !== token) close(CHANGED)
+        // 다시 보낸 적이 없는 첫 요청의 거절만 저장되지 않았다는 증거다
+        const refused = !slot && isRefused(error) && readReplySlot(name)?.retried === false
+        if (data && (data.case_id !== caseId || !data.reply_id)) throw new ApiError(0, '답변 접수 결과를 확인할 수 없습니다.')
+        const received = canGet(mine, from) && !!data && accept(data) === true
+        if (!received && !refused) return
+        unsettledReplies.delete(name)
+        eraseReplySlot(name, key)
+      })
       admit(place, passed)
-      return settle(mine, sending)
+      return settle(mine, sending, from)
     },
   }
 }
@@ -455,5 +646,6 @@ export function actionsFor(item: Pick<CaseItem, 'status' | 'assignee_id'>, opera
     note: working && mine,
     resolve: working && mine,
     reopen: can && item.status === 'RESOLVED' && mine,
+    reply: can && mine, // 완료한 문의에도 답변할 수 있다
   }
 }

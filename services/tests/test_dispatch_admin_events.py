@@ -12,7 +12,7 @@ from test_dispatch_admin import dsn, run, w  # noqa: F401
 
 from core import auth, http, permissions
 from core.auth import create_token
-from dispatch import admin, admin_api
+from dispatch import admin, admin_api, reregistration
 
 T0 = datetime(2026, 12, 29, 4, 0, tzinfo=timezone.utc)
 KEYS = {"proposal_id", "attempt_no", "kind", "actor", "reason", "occurred_at", "created_at", "notified_at", "version"}
@@ -270,3 +270,40 @@ def test_a_pending_change_does_not_replace_the_confirmed_proposal(w):  # noqa: F
     w.sql("update calls set status = 'CONFIRMED', active_proposal_id = null where call_id = 'C-1042'")
     pages = [run(w, admin.dispatch_events, "C-1042", page=n, size=2) for n in (1, 2, 3)]
     assert [p["valid_proposal_id"] for p in pages] == [w.proposal] * 3
+
+
+def release_record(w, proposal, at):
+    w.add("dispatch_events", proposal_id=proposal, call_id="C-1042", kind="CALL_RELEASED", actor="SYSTEM", version=1, reason="3",
+          created_at=w.at(at), notified_at=w.at(at))
+
+
+def test_the_internal_release_record_is_dropped_before_counting_and_paging():
+    events_source = " ".join(admin.HISTORY.split()).split("union all")[0]
+    assert "from dispatch_events where call_id = %s and kind <> 'CALL_RELEASED'" in events_source
+
+
+def test_the_filtered_kind_is_the_one_reregistration_writes():
+    assert f"kind <> '{reregistration.RELEASED}'" in admin.HISTORY
+
+
+@needs_db
+def test_release_records_change_neither_the_items_nor_the_total_nor_the_pages(w):  # noqa: F811
+    old = replaced(w)
+    before = read(w)
+    pages = [read(w, page=n, size=2) for n in (1, 2, 3)]
+    for proposal, at in ((old, "12:59:00"), (old, "13:01:00"), (w.proposal, "13:30:00")):  # 맨 앞, 같은 시각, 맨 뒤
+        release_record(w, proposal, at)
+    after = read(w)
+    assert after == before and after["total_count"] == 6
+    assert [read(w, page=n, size=2) for n in (1, 2, 3)] == pages
+    assert read(w, page=4, size=2)["items"] == []
+    assert {"RELEASED", "REP_REJECTED", "HELD"} <= {i["kind"] for i in after["items"]}
+
+
+@needs_db
+def test_a_call_with_only_a_release_record_has_an_empty_history(w):  # noqa: F811
+    w.sql("delete from dispatch_events where call_id = 'C-1042'")
+    w.sql("delete from driver_requests where proposal_id = %s", w.proposal)
+    release_record(w, w.proposal, "13:01:00")
+    out = read(w)
+    assert (out["items"], out["total_count"]) == ([], 0)

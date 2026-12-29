@@ -1,6 +1,8 @@
 """배차 복구 워커: 만료 정리, 첫 기사 요청 인계, 다음 기사 요청. 아직 배포 설정에 넣지 않았다.
 
 DISPATCH_ETA_BASE_URL(길찾기 내부 원점)과 DISPATCH_ROUTE_COST_VERSION이 없거나 틀리면 만료 정리만 되고 기사 요청은 미뤄진다.
+즉시 단독·일행 전용 시작은 run의 solo로 공급자를 받을 때만 돈다. 시연 환경에서 DISPATCH_SOLO_VENUE_ID(행사장 ID)를 주면 켜진다.
+이때 API 프로세스와 DISPATCH_ROUTE_COST_VERSION이 같아야 하고, 이 프로세스에도 NAV_GRAPH_FILE이 있어야 한다.
 """
 import asyncio
 import contextlib
@@ -13,7 +15,9 @@ import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from core.config import database_url
-from dispatch import eta, pipeline, recovery
+from dispatch import eta, pickup_change, pipeline, recovery, reservation_registration, solo_sources as sources
+from navigation import service as navigation
+from navigation import traffic
 
 INTERVAL = 1
 log = logging.getLogger("uvicorn.error")
@@ -40,12 +44,39 @@ async def eta_source(url: str | None, transport: httpx.AsyncBaseTransport | None
         yield eta.http_estimator(client)
 
 
+@contextlib.asynccontextmanager
+async def navigation_lifecycle():
+    """이 프로세스의 도로망과 교통 갱신. 비용 버전은 프로세스마다 달라 비용을 계산하는 프로세스가 직접 연다."""
+    try:
+        await navigation.prepare()
+        yield
+    finally:
+        await traffic.stop()
+
+
+def solo_sources() -> pipeline.SoloPerCall | None:
+    """시연용 공급자(#453). 행사장을 지정하지 않으면 단독 시작은 차단된다. 운영 기준은 #287에서 정한다."""
+    venue_id = os.getenv("DISPATCH_SOLO_VENUE_ID", "").strip()
+    version = os.getenv("DISPATCH_ROUTE_COST_VERSION", "")  # API와 글자 그대로 같아야 해서 다듬지 않는다
+    if venue_id and not version.strip():
+        log.warning("DISPATCH_ROUTE_COST_VERSION이 없어 혼자 타기 배차를 켜지 않음")
+    return sources.venue_sources(venue_id, version) if venue_id and version.strip() else None
+
+
+def reservation_sources() -> pipeline.SoloSources | None:
+    """예약 확보의 공급자를 조립하는 곳. 보행·비용 공급이 없으면 등록과 마감 해제만 돌고 확보는 하지 않는다."""
+    return None
+
+
 async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str | None = None, interval: float = INTERVAL,
-              is_resuming: bool = False) -> None:
+              is_resuming: bool = False, solo: pipeline.SoloSources | pipeline.SoloPerCall | None = None,
+              reservation: pipeline.SoloSources | None = None) -> None:
     """stop이 켜지면 돌던 회차를 마치고 끝낸다. 만료 정리는 느린 길찾기를 기다리지 않게 따로 돈다."""
-    async with pipeline.process(estimate, cost_version):
+    # solo를 받으면 비용 버전의 근거는 그 공급자 하나다. 시작 때 값으로 고정하지 않는다
+    supplied = solo or reservation
+    async with pipeline.process(estimate, supplied.cost_version if supplied and supplied.cost_version else cost_version):
         ports = pipeline.recovery_ports(connect)
-        cursors = ["", "", ""]
+        cursors = ["", "", "", 0, "", ""]
 
         async def hand_over():
             _, cursors[0] = await recovery.hand_off(ports, cursors[0])
@@ -53,7 +84,18 @@ async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str 
             if is_resuming and cost_version:  # 시험에서만 켠다
                 _, cursors[2] = await pipeline.resume(connect, cost_version, cursors[2])
 
-        await asyncio.gather(_every(stop, interval, lambda: recovery.expire(ports)), _every(stop, interval, hand_over))
+        async def start_solo():  # 공급이 느려도 인계를 늦추지 않게 따로 돈다
+            _, cursors[3] = await pipeline.start_solo(connect, solo, cursors[3])
+
+        async def register_reservations():  # 마감 해제와 등록은 공급이 없거나 멈춰도 돈다
+            _, cursors[4] = await reservation_registration.advance(connect, cursors[4])
+
+        async def hold_reservations():
+            _, cursors[5] = await pipeline.hold_reservations(connect, reservation, cursors[5])
+
+        await asyncio.gather(*(_every(stop, interval, step) for step in (
+            lambda: recovery.expire(ports), hand_over, start_solo, register_reservations, hold_reservations,
+            lambda: pickup_change.sweep(connect, cost_version))))
 
 
 async def _every(stop: asyncio.Event, interval: float, step) -> None:
@@ -71,9 +113,10 @@ async def main():
     for name in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(name, stop.set)
     async with AsyncConnectionPool(database_url(), min_size=1, max_size=4, open=False) as db:
-        async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate:
+        async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate, navigation_lifecycle():
             print("배차 복구 워커 시작", flush=True)
-            await run(db.connection, stop, estimate=estimate, cost_version=os.getenv("DISPATCH_ROUTE_COST_VERSION"))
+            await run(db.connection, stop, estimate=estimate, cost_version=os.getenv("DISPATCH_ROUTE_COST_VERSION"),
+                      solo=solo_sources(), reservation=reservation_sources())
 
 
 if __name__ == "__main__":

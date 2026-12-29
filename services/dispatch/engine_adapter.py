@@ -14,8 +14,11 @@ def proposer(selected_type, propose):
 
 
 def eta_source(estimate, cost_version):
-    """#106 supply.source에 넣을 값. 비용 버전을 모르면 None이라 연결을 보류한다."""
-    if not (estimate and isinstance(cost_version, str) and cost_version.strip()):
+    """#106 supply.source에 넣을 값. 비용 버전을 모르면 None이라 연결을 보류한다.
+
+    cost_version이 함수(async () -> str | None)면 supply.load가 조회할 때마다 지금 값을 읽는다.
+    """
+    if not (estimate and (callable(cost_version) or isinstance(cost_version, str) and cost_version.strip())):
         return None
 
     async def ask(pickup, candidates, depart_at):
@@ -52,7 +55,7 @@ def request_viewer(request_view):
 async def load_request(conn: AsyncConnection, proposal_id: str, attempt_no: int) -> tuple[dict, dict] | None:
     """#106 request_view가 읽는 것만 잠금 없이 읽는다. 하나라도 없으면 None."""
     found = await repo.row(
-        conn, "select p.version, p.pickup_at, p.entrance, x.snapshot, q.attempt_no, q.expires_at, z.zone_id, z.name, b.bay_id,"
+        conn, "select p.version, p.pickup_at, p.entrance, x.snapshot, q.attempt_no, q.expires_at, z.zone_id, z.name, b.bay_id, b.bay_no,"
         " st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng"
         " from proposals p join dispatch_context x using (proposal_id) join driver_requests q using (proposal_id)"
         " join reservations r using (proposal_id) join bays b on b.bay_id = r.bay_id join zones z on z.zone_id = b.zone_id"
@@ -71,12 +74,14 @@ async def load_request(conn: AsyncConnection, proposal_id: str, attempt_no: int)
         plan, seats, income = snapshot["route_plan"], snapshot["seat_count"], snapshot["quote"]["estimated_income_krw"]
         stops = [s["alight"] for s in plan["stops"]]
         riders = [i for alight in stops for i in alight]
-        is_whole = all(stops) and len(riders) == len(set(riders)) == seats and set(riders) <= {p["participant_id"] for p in people}
+        is_whole = all(stops) and len(riders) == len(set(riders)) and set(riders) <= {p["participant_id"] for p in people}
+        # 단독 호출은 대표 한 명만 저장하고 좌석은 저장한 인원이라 하차하는 사람 수와 다를 수 있다
+        is_whole = is_whole and (len(riders) == seats or len(people) == 1)
     except (KeyError, TypeError):
         return None
     if not (is_whole and _is_count(seats) and seats and _is_count(income)):
         return None
     p = {"proposal_id": proposal_id, "version": found["version"], "pickup_at": found["pickup_at"], "entrance": found["entrance"],
-         "place": {**{k: found[k] for k in ("zone_id", "name", "lat", "lng")}, "bay": {"bay_id": found["bay_id"]}},
+         "place": {**{k: found[k] for k in ("zone_id", "name", "lat", "lng")}, "bay": {"bay_id": found["bay_id"], "bay_no": found["bay_no"]}},
          "snapshot": {"seat_count": seats, "quote": {"estimated_income_krw": income}}, "calls": calls, "route_plan": plan}
     return p, {"attempt_no": found["attempt_no"], "expires_at": found["expires_at"]}

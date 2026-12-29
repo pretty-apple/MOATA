@@ -23,6 +23,7 @@ from fares.rules import (
 )
 from payments import pg
 from payments.benefits import apply_call_benefits
+from payments.finalized import add_finalized_event
 
 # 1이면 같이 타다가 먼저 내린 사람도 원래 목적지까지 간 만큼 낸다. 규칙 정의서 FEE-03과
 # 달라서 팀이 정하기 전에는 끈다
@@ -363,3 +364,5 @@ async def _insert_order(
                 " base_amount, remainder_won) values (%s, %s, %s, %s, %s)",
                 (segment_id, ride_id, share_id, base, left),
             )
+        if not is_held:
+            await add_finalized_event(conn, share_id)

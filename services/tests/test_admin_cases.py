@@ -1,4 +1,5 @@
 """운영자 문의 처리. 대부분 따로 만든 앱과 연결 풀로 시험하고, 실제 서버(api.py) 연결은 server로 확인한다."""
+import asyncio
 import os
 import time
 import uuid
@@ -7,10 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from itertools import count
+from threading import Event
 
 import psycopg
 import pytest
 from conftest import SECRET, Api
+from test_accounts import new_phone
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 
@@ -143,7 +146,8 @@ def test_server_registers_case_routes_once(server):
     found = sorted((method.upper(), path.removeprefix(prefix)) for path, methods in paths.items() if path.startswith(prefix) for method in methods)
     assert found == sorted([
         ("GET", ""), ("GET", "/{case_id}"), ("GET", "/{case_id}/events"), ("POST", ""), ("POST", "/{case_id}/assignments"), ("POST", "/{case_id}/notes"),
-        ("POST", "/{case_id}/notes/{entry_id}/corrections"), ("POST", "/{case_id}/resolution"), ("POST", "/{case_id}/reopen")])
+        ("POST", "/{case_id}/notes/{entry_id}/corrections"), ("POST", "/{case_id}/resolution"), ("POST", "/{case_id}/reopen"),
+        ("PATCH", "/{case_id}/links"), ("POST", "/{case_id}/replies"), ("GET", "/{case_id}/replies/{reply_id}")])
     server("GET", "/admin/cases", None, 401, "UNAUTHORIZED")
     get(server, operator(server, "DRIVER_REVIEWER"), "", 403, "PERMISSION_DENIED")
 
@@ -152,7 +156,7 @@ def test_role_change_is_seen_only_by_auth_me(server):
     """C-D1 재현: 로그인을 유지한 채 관리자가 되면 읽기와 이전 키의 쓰기가 모두 성공해, 화면은 /auth/me로만 바뀐 것을 안다."""
     op, h = operator(server), key()
     reporter, = server.sql("insert into members (phone, name, gender, birth_date) values (%s, '김윤서', 'FEMALE', '2001-03-15') returning member_id",
-                           f"010{uuid.uuid4().int % 10**8:08d}")[0]
+                           new_phone())[0]
     case = started(server, op, reporter_id=reporter)
     note = post(server, op, case, "notes", 201, headers=h, note="확인")
     before = server("GET", "/admin/auth/me", op["token"])
@@ -283,6 +287,215 @@ def test_detail_links_show_single_targets_and_customer_trip():
     ]
 
 
+def patch_links(desk, op, case, status=200, error=None, headers=None, **changes):
+    return desk("PATCH", f"/admin/cases/{case['case_id']}/links", op["token"], status, error,
+                json={"version": case["version"], "reason": "기록 대조", **changes}, headers=headers or {})
+
+
+def test_links_update_and_replay_with_current_assignee(desk):
+    from tools.payments_demo import make_trip
+
+    trip = make_trip(desk.conn, parties=[{"A": 1}, {"B": 1}], fares=(9000,))
+    rider, other_party = (trip.people[name] for name in "AB")
+    op, other_op = operator(desk), operator(desk)
+    case = started(desk, op, reporter_id=rider.member)
+    h = key()
+    patch_links(desk, other_op, case, 403, "NOT_CASE_ASSIGNEE", call_id=rider.call)
+    patch_links(desk, op, case, 422, "RECORD_OWNER_MISMATCH", call_id=other_party.call, trip_id=trip.id)
+    for field in ("order_id", "share_id", "ride_id"):
+        patch_links(desk, op, case, 400, "INVALID_REQUEST", call_id=rider.call, **{field: None})
+    saved = patch_links(desk, op, case, headers=h, call_id=rider.call, trip_id=trip.id)
+    assert {link["target_id"] for link in saved["links"]} == {rider.call, trip.id}
+    assert saved == patch_links(desk, op, case, headers=h, call_id=rider.call, trip_id=trip.id)
+    patch_links(desk, op, case, 409, "IDEMPOTENCY_KEY_REUSED", h, call_id=rider.call)
+    patch_links(desk, op, case, 409, "VERSION_CONFLICT", call_id=None)
+    assert saved == patch_links(desk, op, saved, trip_id=trip.id)
+    assert get(desk, op, f"/{case['case_id']}")["links"] == saved["links"]
+    next_trip = make_trip(desk.conn, parties=[{"A": 1}], fares=(8000,))
+    next_rider = next_trip.people["A"]
+    desk.sql("update party_members set member_id=%s where member_id=%s", rider.member, next_rider.member)
+    replaced = patch_links(desk, op, saved, call_id=next_rider.call, trip_id=next_trip.id)
+    cleared = patch_links(desk, op, replaced, call_id=None)
+    assert cleared["links"] == [next(link for link in replaced["links"] if link["type"] == "TRIP")]
+    history = events(desk, op, case)
+    assert [event["type"] for event in history] == ["ASSIGN", "LINK", "LINK", "LINK"]
+    logs = audits(desk, case)
+    assert [log[0] for log in logs] == ["CASE_RECEIVE", "CASE_ASSIGN", "CASE_LINK", "CASE_LINK", "CASE_LINK"]
+    assert [(before["links"], after["links"], after["entry_id"]) for _, _, before, after in logs[2:]] == [
+        ({"call_id": None, "trip_id": None}, {"call_id": rider.call, "trip_id": trip.id}, history[1]["entry_id"]),
+        ({"call_id": rider.call, "trip_id": trip.id}, {"call_id": next_rider.call, "trip_id": next_trip.id}, history[2]["entry_id"]),
+        ({"call_id": next_rider.call, "trip_id": next_trip.id}, {"call_id": None, "trip_id": next_trip.id}, history[3]["entry_id"]),
+    ]
+    assign(desk, op, case, other_op, version=cleared["version"])
+    patch_links(desk, op, case, 403, "NOT_CASE_ASSIGNEE", h, call_id=rider.call, trip_id=trip.id)
+
+
+@pytest.mark.parametrize("invite_status", ["PENDING", "DECLINED", "EXPIRED"])
+def test_links_requires_an_accepted_member_of_the_same_party(desk, invite_status):
+    from tools.payments_demo import make_trip
+
+    trip = make_trip(desk.conn, parties=[{"A": 1, "B": 1}], fares=(9000,))
+    rider = trip.people["B"]
+    op = operator(desk)
+    case = started(desk, op, reporter_id=rider.member)
+    desk.sql("update party_members set invite_status=%s where member_id=%s", invite_status, rider.member)
+    before = audits(desk, case)
+
+    patch_links(desk, op, case, 422, "RECORD_OWNER_MISMATCH", call_id=rider.call)
+
+    assert get(desk, op, f"/{case['case_id']}")["version"] == case["version"]
+    assert get(desk, op, f"/{case['case_id']}")["links"] == []
+    assert audits(desk, case) == before
+
+
+def wait_for_blocker(desk, backend_pid):
+    for _ in range(250):
+        if desk.sql("select 1 from pg_stat_activity where datname=current_database() and %s=any(pg_blocking_pids(pid))", backend_pid):
+            return
+        time.sleep(0.02)
+    raise AssertionError("다른 트랜잭션이 구성원 잠금을 기다리지 않았어요")
+
+
+@pytest.mark.parametrize("membership_first", [True, False])
+def test_links_serializes_with_member_status_change(desk, url, monkeypatch, membership_first):
+    from support import admin_cases
+    from tools.payments_demo import make_trip
+
+    trip = make_trip(desk.conn, parties=[{"A": 1, "B": 1}], fares=(9000,))
+    rider = trip.people["B"]
+    op = operator(desk)
+    case = started(desk, op, reporter_id=rider.member)
+    change_membership = "update party_members set invite_status='CANCELED' where member_id=%s"
+
+    with ThreadPoolExecutor(2) as pool, psycopg.connect(url) as membership:
+        if membership_first:
+            membership.execute(change_membership, (rider.member,))
+            linking = pool.submit(patch_links, desk, op, case, 422, "RECORD_OWNER_MISMATCH", call_id=rider.call)
+            wait_for_blocker(desk, membership.info.backend_pid)
+            membership.commit()
+            linking.result(timeout=15)
+        else:
+            ready, resume = Event(), Event()
+            backend_pids = []
+            add_event = admin_cases._add_event
+
+            async def hold_before_event(conn, *args, **kwargs):
+                backend_pids.append(conn.info.backend_pid)
+                ready.set()
+                assert await asyncio.to_thread(resume.wait, 10)
+                return await add_event(conn, *args, **kwargs)
+
+            monkeypatch.setattr(admin_cases, "_add_event", hold_before_event)
+            linking = pool.submit(patch_links, desk, op, case, call_id=rider.call)
+            try:
+                assert ready.wait(timeout=10)
+                leaving = pool.submit(membership.execute, change_membership, (rider.member,))
+                wait_for_blocker(desk, backend_pids[0])
+            finally:
+                resume.set()
+            linking.result(timeout=15)
+            leaving.result(timeout=15)
+            membership.commit()
+
+    assert desk.sql("select invite_status from party_members where member_id=%s", rider.member) == [("CANCELED",)]
+    detail = get(desk, op, f"/{case['case_id']}")
+    assert [link["target_id"] for link in detail["links"]] == ([] if membership_first else [rider.call])
+    assert detail["version"] == case["version"] + (not membership_first)
+
+
+@pytest.mark.parametrize("kind,category", [("LOST", "LOST_ITEM"), ("FOUND", "FOUND_ITEM"), ("REPORT", "NO_SHOW"), ("INQUIRY", "FARE")])
+def test_links_guard_protected_trip_and_keep_ledger(desk, kind, category):
+    from tools.payments_demo import make_trip
+
+    trip = make_trip(desk.conn, parties=[{"A": 1}, {"B": 1}], fares=(9000,))
+    rider, other_party = (trip.people[name] for name in "AB")
+    op = operator(desk)
+    case = started(desk, op, reporter_id=rider.member)
+    case_id = case["case_id"]
+    desk.sql("update cases set kind=%s, category=%s where case_id=%s", kind, category, case_id)
+    ride = rider.ride if kind == "INQUIRY" else None
+    desk.sql("insert into case_links (case_id, trip_id, ride_id, relation) values (%s,%s,%s,'TRIP')", case_id, trip.id, ride)
+    if kind in ("LOST", "FOUND"):
+        desk.sql("insert into lost_items (case_id, trip_id, kind, item_name) values (%s,%s,%s,'합성 우산')", case_id, trip.id, kind)
+    order, = desk.sql("insert into orders (trip_party_id, policy_id, base_fare, final_fare)"
+                      " select tp.trip_party_id, c.policy_id, 9000, 9000 from trip_parties tp join calls c using (call_id)"
+                      " where tp.call_id=%s returning order_id", rider.call)[0]
+    share, = desk.sql("insert into order_shares (order_id, ride_id, amount, effective_amount, basis)"
+                      " values (%s,%s,4500,4500,'{}') returning share_id", order, rider.ride)[0]
+    desk.sql("insert into case_links (case_id, order_id, share_id, relation) values (%s,%s,%s,'PAYMENT')", case_id, order, share)
+    def stored():
+        return (
+            desk.sql("select to_jsonb(l) from case_links l where case_id=%s and relation<>'CALL' order by link_id", case_id),
+            desk.sql("select to_jsonb(l) from lost_items l where case_id=%s", case_id),
+            desk.sql("select to_jsonb(o) from orders o where order_id=%s", order),
+            desk.sql("select to_jsonb(s) from order_shares s where share_id=%s", share),
+        )
+    before = stored()
+    for trip_id in (None, "unrelated_trip"):
+        patch_links(desk, op, case, 409, "INVALID_CASE_STATUS", trip_id=trip_id)
+    patch_links(desk, op, case, 422, "RECORD_OWNER_MISMATCH", call_id=other_party.call)
+    saved = patch_links(desk, op, case, call_id=rider.call, trip_id=trip.id)
+    assert saved["version"] == case["version"] + 1
+    assert stored() == before
+
+
+def test_links_roll_back_and_serialize(desk, monkeypatch):
+    from support import admin_cases
+    from tools.payments_demo import make_trip
+
+    trip = make_trip(desk.conn, parties=[{"A": 1}], fares=(9000,))
+    rider = trip.people["A"]
+    op = operator(desk)
+    case = started(desk, op, reporter_id=rider.member)
+    case_id = case["case_id"]
+    verify = admin_cases._verify
+
+    async def fail_on_exit(conn, who):
+        await verify(conn, who)
+        if await (await conn.execute("select 1 from case_links where case_id=%s", (case_id,))).fetchone():
+            raise admin_cases.unauthorized()
+
+    h = key()
+    before_audits = audits(desk, case)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(admin_cases, "_verify", fail_on_exit)
+        patch_links(desk, op, case, 401, "UNAUTHORIZED", h, call_id=rider.call)
+    assert desk.sql("select * from case_links where case_id=%s", case_id) == []
+    assert desk.sql("select version from cases where case_id=%s", case_id) == [(case["version"],)]
+    assert desk.sql("select * from idempotency_keys where key=%s", h["Idempotency-Key"]) == []
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN"]
+    assert audits(desk, case) == before_audits
+
+    def submit():
+        return desk.client.patch(f"/api/v1/admin/cases/{case_id}/links", headers={"Authorization": f"Bearer {op['token']}"},
+                                 json={"version": case["version"], "reason": "동시 접수", "trip_id": trip.id})
+
+    with ThreadPoolExecutor(2) as pool:
+        left, right = (future.result() for future in [pool.submit(submit), pool.submit(submit)])
+    assert sorted([left.status_code, right.status_code]) == [200, 409]
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN", "LINK"]
+    assert desk.sql("select trip_id from case_links where case_id=%s", case_id) == [(trip.id,)]
+
+
+def test_links_preserve_subject_with_existing_trip(desk):
+    from tools.payments_demo import make_trip
+
+    subject = make_trip(desk.conn, parties=[{"Subject": 1}], fares=(9000,))
+    linked = make_trip(desk.conn, parties=[{"Reporter": 1}], fares=(9000,))
+    reporter = linked.people["Reporter"]
+    op = operator(desk)
+    case = started(desk, op, reporter_id=reporter.member)
+    case_id = case["case_id"]
+    link_id, = desk.sql("insert into case_links (case_id,trip_id,driver_id,relation) values (%s,%s,%s,'SUBJECT') returning link_id",
+                       case_id, subject.id, subject.driver)[0]
+    for trip_id in (linked.id, None):
+        patch_links(desk, op, case, 409, "INVALID_CASE_STATUS", trip_id=trip_id)
+    assert patch_links(desk, op, case, trip_id=subject.id)["version"] == case["version"]
+    saved = patch_links(desk, op, case, call_id=reporter.call)
+    assert [(link["type"], link["target_id"]) for link in saved["links"]] == [("CALL", reporter.call)]
+    assert desk.sql("select trip_id,driver_id,relation from case_links where link_id=%s", link_id) == [(subject.id, subject.driver, "SUBJECT")]
+
+
 def test_detail_hides_internal_records(desk):
     op = operator(desk)
     case = started(desk, op, original="  원문이에요.  ")
@@ -290,7 +503,10 @@ def test_detail_hides_internal_records(desk):
     for body, status, sent in (("보낸 답변", "SENT", "2026-12-24T13:00:00Z"), ("보내는 중", "QUEUED", None), ("못 보냄", "FAILED", None)):
         desk.sql("insert into replies (case_id, operator_id, body, status, sent_at) values (%s, %s, %s, %s, %s)", case["case_id"], op["id"], body, status, sent)
     seen = get(desk, op, f"/{case['case_id']}")
-    assert set(seen) == ITEM | {"original", "reported_plate_number", "links", "replies", "resolution"}
+    assert set(seen) == ITEM | {"original", "reported_plate_number", "links", "replies", "reply_statuses", "resolution"}
+    assert seen["reply_statuses"] == [{"reply_id": rid, "status": status, "sent_at": None} for rid, status in desk.sql(
+        "select reply_id, status from replies where case_id = %s and status <> 'SENT' order by reply_id", case["case_id"])]
+    assert all(body not in str(seen) for body in ("보내는 중", "못 보냄"))
     assert (seen["original"], seen["reported_plate_number"], seen["links"], seen["resolution"]) == ("원문이에요.", None, [], None)
     assert [(set(r), r["body"], r["sent_at"]) for r in seen["replies"]] == [({"reply_id", "body", "sent_at"}, "보낸 답변", "2026-12-24T13:00:00Z")]
     assert "내부 메모예요" not in str(seen)
@@ -306,8 +522,9 @@ def test_permission(desk):
     get(desk, reviewer, "", 403, "PERMISSION_DENIED")
     get(desk, reviewer, f"/{case['case_id']}", 403, "PERMISSION_DENIED")
     get(desk, reviewer, f"/{case['case_id']}/events", 403, "PERMISSION_DENIED")
+    get(desk, reviewer, f"/{case['case_id']}/replies/reply_1", 403, "PERMISSION_DENIED")
     receive(desk, reviewer, 403, "PERMISSION_DENIED")
-    for action in ("assignments", "notes", "notes/evt_1/corrections", "resolution", "reopen"):
+    for action in ("assignments", "notes", "notes/evt_1/corrections", "replies", "resolution", "reopen"):
         post(desk, reviewer, case, action, 403, "PERMISSION_DENIED")
         desk("POST", f"/admin/cases/{case['case_id']}/{action}", None, 401, "UNAUTHORIZED", json={})
     desk("GET", "/admin/cases", None, 401, "UNAUTHORIZED")
@@ -499,3 +716,158 @@ def test_new_assignee_disabled_while_waiting(desk, url):
                  lambda: assign(desk, op, case, to, 2, 422, "ASSIGNEE_NOT_AVAILABLE"),
                  lambda: desk.sql("update operators set status = 'DISABLED' where operator_id = %s", to["id"]))
     assert get(desk, op, f"/{case['case_id']}")["assignee_id"] == op["id"]
+
+
+def reply(desk, op, case, status=202, error=None, headers=None, body="확인하고 안내드릴게요."):
+    return post(desk, op, case, "replies", status, error, headers or key(), body=body)
+
+
+def replies(desk, case):
+    return desk.sql("select reply_id, operator_id, body, status, sent_at from replies where case_id = %s", case["case_id"])
+
+
+@pytest.mark.parametrize("reporter_type, reporter", [("CUSTOMER", member), ("DRIVER", driver)])
+def test_reply_is_queued_once_and_keeps_the_case(desk, reporter_type, reporter):
+    op, h = operator(desk), key()
+    case = started(desk, op, reporter_type=reporter_type, reporter_id=reporter(desk)[0])
+    before = get(desk, op, f"/{case['case_id']}")
+    made = reply(desk, op, case, headers=h, body="  비밀답변 ")
+    assert made == {"reply_id": made["reply_id"], "case_id": case["case_id"], "body": "비밀답변", "status": "QUEUED", "sent_at": None}
+    assert replies(desk, case) == [(made["reply_id"], op["id"], "비밀답변", "QUEUED", None)]
+    assert before["reply_statuses"] == []
+    assert get(desk, op, f"/{case['case_id']}") == {
+        **before, "reply_statuses": [{"reply_id": made["reply_id"], "status": "QUEUED", "sent_at": None}]}
+
+    history = events(desk, op, case)
+    assert [(e["type"], e["operator_id"], e["note"]) for e in history] == [("ASSIGN", op["id"], None), ("REPLY", op["id"], None)]
+    assert audits(desk, case)[-1] == ("CASE_REPLY", op["id"], None, {"reply_id": made["reply_id"], "entry_id": history[1]["entry_id"]})
+    assert "비밀답변" not in str(desk.sql("select * from audit_logs where target_key = %s", case["case_id"]))
+
+    desk.sql("update replies set status = 'SENT', sent_at = '2026-12-24T13:00:00Z' where reply_id = %s", made["reply_id"])
+    assert reply(desk, op, case, headers=h, body="  비밀답변 ") == made  # 그사이 보냈어도 처음 결과를 그대로 준다
+    reply(desk, op, case, 409, "IDEMPOTENCY_KEY_REUSED", h, "다른 답변")
+    other = started(desk, op)
+    reply(desk, op, other, 409, "IDEMPOTENCY_KEY_REUSED", h, "  비밀답변 ")
+    assert (len(replies(desk, case)), replies(desk, other)) == (1, [])
+    assert events(desk, op, case) == history
+
+
+def test_reply_checks_current_assignee_before_key(desk):
+    op, next_op, h = operator(desk), operator(desk), key()
+    case = receive(desk, op)
+    reply(desk, op, case, 403, "NOT_CASE_ASSIGNEE")
+    assign(desk, op, case, op)
+    made = reply(desk, op, case, headers=h)
+    reply(desk, next_op, case, 403, "NOT_CASE_ASSIGNEE")
+    assign(desk, op, case, next_op, 2)
+    reply(desk, op, case, 403, "NOT_CASE_ASSIGNEE", h)
+    reply(desk, op, case, 403, "NOT_CASE_ASSIGNEE", h, "다른 답변")  # 키를 먼저 봤다면 409다
+    assert [r[0] for r in replies(desk, case)] == [made["reply_id"]]
+    assign(desk, next_op, case, op, 3)
+    assert reply(desk, op, case, headers=h) == made
+
+
+def test_reply_to_resolved_case(desk):
+    op = operator(desk)
+    case = started(desk, op)
+    post(desk, op, case, "resolution", evidence="영수증", result="안내", version=2)
+    reply(desk, op, case)
+    seen = get(desk, op, f"/{case['case_id']}")
+    assert (seen["status"], seen["version"], len(replies(desk, case))) == ("RESOLVED", 3, 1)
+
+
+def test_reply_errors(desk):
+    op = operator(desk)
+    case = started(desk, op)
+    for bad in ({}, {"body": None}, {"body": " "}, {"body": "가\x00"}, {"body": "가" * 2001}, {"body": "답변", "version": 2},
+                {"body": "답변", "recipient_id": case["reporter_id"]}):
+        post(desk, op, case, "replies", 400, "INVALID_REQUEST", key(), **bad)
+    for headers in ({}, {"Idempotency-Key": "not-uuid"}):
+        post(desk, op, case, "replies", 400, "INVALID_REQUEST", headers, body="답변")
+    reply(desk, op, {"case_id": "case_none"}, 404, "CASE_NOT_FOUND")
+    assert replies(desk, case) == []
+    assert len(reply(desk, op, case, body="가" * 2000)["body"]) == 2000
+
+
+def test_reply_rolls_back_with_its_key(desk, monkeypatch):
+    from support import admin_cases
+    op, h = operator(desk), key()
+    case = started(desk, op)
+
+    async def broken(*args, **kw):
+        raise RuntimeError("감사 저장 실패")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(admin_cases, "audit", broken)
+        reply(desk, op, case, 500, "INTERNAL_SERVER_ERROR", h)
+    assert replies(desk, case) == []
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN"]
+    assert desk.sql("select count(*) from idempotency_keys where key = %s", uuid.UUID(h["Idempotency-Key"])) == [(0,)]
+    reply(desk, op, case, headers=h)
+    assert len(replies(desk, case)) == 1
+
+
+def test_reply_with_same_key_at_once(desk):
+    op, h = operator(desk), key()
+    case = started(desk, op)
+    with ThreadPoolExecutor(3) as pool:
+        made = list(pool.map(lambda _: reply(desk, op, case, headers=h), range(3)))
+    assert made == [made[0]] * 3
+    assert [r[0] for r in replies(desk, case)] == [made[0]["reply_id"]]
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN", "REPLY"]
+
+
+def test_reply_is_not_saved_when_logged_out_while_waiting(desk, url):
+    op = operator(desk)
+    case = started(desk, op)
+    while_locked(desk, url, "select 1 from cases where case_id = %s for update", (case["case_id"],),
+                 lambda: reply(desk, op, case, 401, "UNAUTHORIZED"),
+                 lambda: desk.sql("update admin_sessions set revoked_at = now() where admin_session_id = %s", op["session"]))
+    assert replies(desk, case) == []
+
+
+def test_reply_status(desk):
+    """자동으로 만들지 않는 FAILED도 기존 상태 조회에서 읽을 수 있다."""
+    op, reader = operator(desk), operator(desk)
+    case, other = started(desk, op), started(desk, op)
+    for status, sent in (("QUEUED", None), ("SENT", "2026-12-24T13:00:00Z"), ("FAILED", None)):
+        reply_id, = desk.sql("insert into replies (case_id, operator_id, body, status, sent_at) values (%s, %s, '답변', %s, %s) returning reply_id",
+                             case["case_id"], op["id"], status, sent)[0]
+        for who in (op, reader):
+            assert get(desk, who, f"/{case['case_id']}/replies/{reply_id}") == {"reply_id": reply_id, "status": status, "sent_at": sent}
+        for path in (f"/{other['case_id']}/replies/{reply_id}", f"/{case['case_id']}/replies/reply_none", f"/case_none/replies/{reply_id}"):
+            get(desk, op, path, 404, "REPLY_NOT_FOUND")
+    desk.sql("update admin_sessions set revoked_at = now() where admin_session_id = %s", reader["session"])
+    get(desk, reader, f"/{case['case_id']}/replies/{reply_id}", 401, "UNAUTHORIZED")
+    get(desk, reader, f"/{case['case_id']}", 401, "UNAUTHORIZED")
+
+
+def test_reply_snapshot_during_delivery_and_after_transfer(desk, url):
+    from support.reply_delivery import Sweep, deliver_one
+    op, other = operator(desk), operator(desk)
+    case = started(desk, op)
+    rid = reply(desk, op, case, body="인계 전 답변")["reply_id"]
+    assign(desk, op, case, other, 2)
+    post(desk, other, case, "resolution", evidence="확인", result="완료", version=3)
+    history, log = events(desk, other, case), audits(desk, case)
+    path = f"/{case['case_id']}"
+    before = get(desk, other, path)
+    assert before["replies"] == [] and before["reply_statuses"] == [{"reply_id": rid, "status": "QUEUED", "sent_at": None}]
+
+    async def deliver():
+        async with await psycopg.AsyncConnection.connect(url) as conn:
+            async with conn.transaction():
+                # 같은 모듈의 다른 시험에서 남긴 접수는 잠금으로 제외한다.
+                assert await deliver_one(conn, Sweep(end=rid))
+                assert get(desk, other, path) == before
+
+    with psycopg.connect(url) as locks:
+        locks.execute("select reply_id from replies where status = 'QUEUED' and reply_id <> %s for update", (rid,))
+        asyncio.run(deliver())
+    sent = get(desk, other, f"{path}/replies/{rid}")
+    assert sent["status"] == "SENT" and sent["sent_at"]
+    assert get(desk, other, path) == {**before, "reply_statuses": [], "replies": [
+        {"reply_id": rid, "body": "인계 전 답변", "sent_at": sent["sent_at"]}]}
+    assert (events(desk, other, case), audits(desk, case)) == (history, log)
+    desk.sql("update operators set role = 'DRIVER_REVIEWER' where operator_id = %s", other["id"])
+    get(desk, other, path, 403, "PERMISSION_DENIED")
+    get(desk, other, f"{path}/replies/{rid}", 403, "PERMISSION_DENIED")

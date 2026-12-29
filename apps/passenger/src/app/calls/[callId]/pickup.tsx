@@ -11,6 +11,7 @@ import { BenefitsLink } from '../../../features/benefits/BenefitsLink';
 import { AiCall } from '../../../features/pickup/ai-call';
 import { arrivalInbox } from '../../../features/pickup/arrival-received';
 import { createAssignment, watchOf, type Assigned } from '../../../features/pickup/assignment';
+import { CarPanel } from '../../../features/pickup/car-panel';
 import { DriverMessages } from '../../../features/pickup/driver-messages';
 import { createGuide, isMoveBlocked } from '../../../features/pickup/guide';
 import { ShareLocation } from '../../../features/pickup/share-location';
@@ -94,7 +95,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
         </>
       ) : null}
       {isHeld || isBlocked ? null : (
-        <Rows items={[['승차 시각', koreaTime(trip.pickup_at)], ...(trip.boarding_deadline_at ? [['승차 마감', koreaTime(trip.boarding_deadline_at)] as Row] : [])]} />
+        <Rows items={[...(trip.leave_at ? [['출발 권장', koreaTime(trip.leave_at)] as Row] : []), ['승차 시각', koreaTime(trip.pickup_at)], ...(trip.boarding_deadline_at ? [['승차 마감', koreaTime(trip.boarding_deadline_at)] as Row] : [])]} />
       )}
       {guide ? (
         <>
@@ -111,6 +112,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
             {guide.driver?.photo_url ? <Image source={{ uri: fileUrl(guide.driver.photo_url) }} accessibilityLabel={`${guide.driver.name} 기사님 사진`} style={styles.photo} /> : null}
             <View style={styles.driverText}>
               <Text style={styles.name}>{guide.driver?.name ?? trip.driver_name} 기사님</Text>
+              {trip.driver_rating ? <Text style={styles.sub}>평점 {trip.driver_rating.toFixed(1)}</Text> : null}
               {guide.driver ? <Text style={styles.sub}>{guide.driver.photo_url ? '타기 전에 얼굴을 확인해 주세요.' : '등록된 사진이 없어요.'}</Text> : null}
             </View>
           </View>
@@ -120,7 +122,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
               ['차량', [guide.vehicle.color, guide.vehicle.model, TAXI[guide.vehicle.taxi_type]].filter(Boolean).join(' · ')],
             ]}
           />
-          {guide.vehicle_location || isBlocked ? null : <Note title="차량 위치는 아직 볼 수 없어요">승차 지점에서 차량 번호를 확인해 주세요.</Note>}
+          <CarPanel trip={failure ? { ...trip, driver_eta_seconds: null } : trip} isBlocked={isBlocked} onRefresh={async () => void (await Promise.all([recheck(), store.load()]))} />
           <AiCall key={ride} callId={encodeURIComponent(callId)} ride={ride} />
           <ShareLocation callId={encodeURIComponent(callId)} />
           <BenefitsLink callId={callId} />

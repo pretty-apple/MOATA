@@ -1,6 +1,6 @@
 """기사 도착 시각을 길찾기(C)에 물어 배차 규칙이 쓰는 모양으로 바꾼다. DB 트랜잭션 밖에서 부른다.
 
-source = (estimate, 비용 버전). estimate(pickup, candidates, depart_at)는 후보마다 {vehicle_id, status, eta}를 한 건씩 준다.
+source = (estimate, 비용 버전 또는 그것을 읽는 함수). estimate(pickup, candidates, depart_at)는 후보마다 {vehicle_id, status, eta}를 한 건씩 준다.
 답이 없거나 겹치거나 깨진 차만 모르는 것으로 두고, 나머지 차는 계속 쓴다.
 shortcut: 연결 전에는 None이고, 그동안 기사 요청과 확정은 미뤄진다. 도착 시각을 지어내지 않는다.
 """
@@ -27,6 +27,7 @@ async def load(conn: AsyncConnection, zone_ids: Collection[str] = (), proposal_i
     if source is None:
         return {"route_cost_version": None, "etas": {}}
     estimate, cost_version = source
+    version = await _current(cost_version)
     async with conn.transaction():
         now = await repo.clock(conn)
         zones = await repo.rows(
@@ -46,7 +47,18 @@ async def load(conn: AsyncConnection, zone_ids: Collection[str] = (), proposal_i
         asked = [{k: d[k] for k in ("driver_id", "vehicle_id", "lat", "lng", "recorded_at")} for d in cars.values()]
         for car, status, eta in _read(await _ask(estimate, zone, asked, now), zone, cars, now):
             etas[car["shift_id"], zone["zone_id"]] = {"status": status, "eta": eta, "computed_at": now, "recorded_at": car["recorded_at"], "seq": car["seq"]}
-    return read_supply({"route_cost_version": cost_version, "etas": etas})
+    if callable(cost_version) and await _current(cost_version) != version:
+        version = None  # 도착 시각을 묻는 사이 비용이 바뀌었다. 어느 버전의 값인지 모른다
+    return read_supply({"route_cost_version": version, "etas": etas})
+
+
+async def _current(cost_version) -> str | None:
+    if not callable(cost_version):
+        return cost_version
+    try:
+        return await cost_version()
+    except Exception:
+        return None
 
 
 def read_supply(supply: dict) -> dict:

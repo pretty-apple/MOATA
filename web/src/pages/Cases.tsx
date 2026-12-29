@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { accessOf, actionsFor, addReply, casePath, createGate, createLatest, isStale, messageOf, nextLoading, nextSearch, readCase, readCases, readReply, restoreReplies, updateReply, type CaseEvent, type CaseItem, type CasePage, type Gate, type LoadedCase, type Receive, type Reply, type ReplyCardData, type ReplyStatus, type Sender } from '../api/cases.ts'
-import type { Operator } from '../api/client.ts'
+import { acceptReply, accessOf, actionsFor, casePath, createGate, createLatest, isReplyShown, isStale, messageOf, nextLoaded, nextLoading, nextSearch, readCase, readCases, readReply, updateReply, type CaseEvent, type CaseItem, type CasePage, type CaseScreen, type Gate, type LoadedCase, type Receive, type Reply, type ReplyCardData, type ReplyStatus, type Sender } from '../api/cases.ts'
+import { ApiError, type Operator } from '../api/client.ts'
 import { Facts, Failed, Filter, Period, Table } from '../components.tsx'
 import { label, time } from '../labels.ts'
 
@@ -24,6 +24,7 @@ const NOTE: Field = { name: 'note', title: '메모', max: 2000, rows: 4 }
 const REPLY: Field = { name: 'body', title: '답변 내용', max: 2000, rows: 5 }
 // 접수 응답의 QUEUED는 최초 접수 결과라, 다시 보내 받은 때에는 이미 발송됐을 수 있다
 const REPLIES: Record<ReplyStatus['status'], string> = { QUEUED: '접수됨 (실제 발송 여부는 상태 새로고침으로 확인)', SENT: '보냄', FAILED: '보내지 못함' }
+const REPLY_UNSEEN = '답변 접수 응답을 받았지만 화면에 표시하지 못해 확인을 끝내지 않았습니다. 문의가 다시 열리면 같은 내용으로 한 번 더 접수해 주세요. 중복으로 접수되지 않고, 그 전에는 다른 답변을 접수할 수 없어요.'
 
 const options = (codes: string[]) => codes.map((code) => <option key={code} value={code}>{label(code)}</option>)
 const categoryOptions = (codes: string[]) => codes.map((code) => <option key={code} value={code}>{CATEGORIES[code]}</option>)
@@ -236,15 +237,15 @@ function ReceiveForm({ sender, gate, busy, recover, onStart, onDone, onDenied }:
   )
 }
 
-type Loading = { data?: LoadedCase; error?: string; loading: boolean; replies: ReplyCardData[] }
-
 function useCase(id: string, sender: Sender, gate: Gate) {
-  const [state, setState] = useState<Loading>({ loading: true, replies: [] })
+  const [state, setState] = useState<CaseScreen>({ loading: true, replies: [] })
+  const drawn = useRef(state) // 마지막으로 화면에 실제로 그린 상태
+  useLayoutEffect(() => { drawn.current = state })
   const [latest] = useState(createLatest)
   const load = useCallback(() => {
     // 조회에 실패하면 이전 내용도 지운다. 권한을 잃은 사람에게 원문을 계속 보이지 않는다
     void latest.run(() => gate.look(() => readCase(id), id), (result) => {
-      setState((now) => ({ ...result, loading: false, replies: result.data ? restoreReplies(result.data.detail, now.replies) : [] }))
+      setState((now) => nextLoaded(now, result))
     })
   }, [id, gate, latest])
   useLayoutEffect(() => {
@@ -256,8 +257,11 @@ function useCase(id: string, sender: Sender, gate: Gate) {
     setState((now) => ({ ...nextLoading(now, denied), replies: denied ? [] : now.replies }))
     load()
   }, [load, sender])
-  const accepted = (made: Reply) => setState((now) => now.data?.detail.replies.some((r) => r.reply_id === made.reply_id)
-    ? now : { ...now, replies: addReply(now.replies, made) })
+  /** 접수 결과를 바로 그리고, 번호와 상태가 실제로 그려졌을 때만 true를 준다. 조회 실패나 첫 조회 중이면 그려지지 않는다. */
+  const accepted = (made: Reply) => {
+    flushSync(() => setState((now) => acceptReply(now, made)))
+    return isReplyShown(drawn.current, made.reply_id)
+  }
   const showReply = useCallback((next: ReplyStatus) => {
     setState((now) => ({ ...now, replies: updateReply(now.replies, next) }))
     if (next.status === 'SENT') reload()
@@ -291,12 +295,17 @@ function CaseView({ id, operator, sender, gate, draining }: { id: string; operat
   }
   const send: Send = (action, body, done) =>
     submit(() => gate.write(`${casePath(id)}/${action}`, body, undefined, action === 'links' ? 'PATCH' : 'POST'), done)
-  const sendReply = (body: string) => submit(() => gate.reply(id, body, (made) => {
-    if (!alive.current) return false
-    // 답변 ID를 화면에 바로 반영한 뒤에만 받았다고 알린다. 그 전에 화면이 닫히면 복구 기록이 남아야 한다
-    flushSync(() => accepted(made))
-    return alive.current
-  }), '답변을 접수했습니다. 실제 발송 여부는 아래에서 상태를 새로고침해 확인해 주세요.')
+  const sendReply = (body: string) => submit(async () => {
+    let shown = false
+    const saved = await gate.reply(id, body, (made) => {
+      // 답변 번호와 상태가 화면에 그려진 뒤에만 받았다고 알린다. 화면이 닫혔거나 상세를 못 불러왔으면 복구 기록이 남아야 한다
+      shown = alive.current && accepted(made) && alive.current
+      return shown
+    })
+    if (!saved || shown || !alive.current) return saved
+    reload()
+    throw new ApiError(0, REPLY_UNSEEN)
+  }, '답변을 접수했습니다. 실제 발송 여부는 아래에서 상태를 새로고침해 확인해 주세요.')
 
   return (
     <>
@@ -338,7 +347,7 @@ function Summary({ data: { detail }, operator }: { data: LoadedCase; operator: O
       {detail.replies.length > 0 && (
         <section className="card narrow">
           <h2>보낸 답변</h2>
-          <ul>{detail.replies.map((reply) => <li key={reply.reply_id}><pre>{reply.body}</pre><span className="sub">{time(reply.sent_at)}</span></li>)}</ul>
+          <ul>{detail.replies.map((reply) => <li key={reply.reply_id}><pre>{reply.body}</pre><span className="sub">답변 번호 {reply.reply_id} · {REPLIES.SENT} · {time(reply.sent_at)}</span></li>)}</ul>
         </section>
       )}
       {detail.resolution && (

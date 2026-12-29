@@ -82,6 +82,21 @@ export const addReply = (now: ReplyCardData[], made: Reply): ReplyCardData[] => 
 export const updateReply = (now: ReplyCardData[], next: ReplyStatus): ReplyCardData[] =>
   now.map((reply) => (reply.reply_id === next.reply_id && reply.status !== 'SENT' ? { ...reply, ...next } : reply))
 
+/** 문의 상세 화면의 상태. error가 있거나 data가 없으면 답변을 하나도 그리지 않는다. */
+export type CaseScreen = { data?: LoadedCase; error?: string; loading: boolean; replies: ReplyCardData[] }
+
+/** 조회가 끝난 상세 화면. 실패하면 이전 내용과 카드를 모두 지운다. */
+export const nextLoaded = (now: CaseScreen, result: Result<LoadedCase | undefined>): CaseScreen =>
+  ({ ...result, loading: false, replies: result.data ? restoreReplies(result.data.detail, now.replies) : [] })
+
+/** 접수 결과를 상세 화면에 더한다. 이미 보낸 답변에 있으면 카드를 따로 만들지 않는다. */
+export const acceptReply = (now: CaseScreen, made: Reply): CaseScreen =>
+  now.data?.detail.replies.some((reply) => reply.reply_id === made.reply_id) ? now : { ...now, replies: addReply(now.replies, made) }
+
+/** 이 상태를 그린 화면에 답변의 번호와 상태가 보이는지. 카드와 보낸 답변 중 어느 쪽이든 된다. */
+export const isReplyShown = ({ data, error, replies }: CaseScreen, replyId: string): boolean =>
+  !error && !!data && [...data.detail.replies, ...replies].some((reply) => reply.reply_id === replyId)
+
 /** 서버가 저장하지 않았다고 분명히 답한 실패. */
 const isRefused = (e: unknown) => e instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(e.status)
 

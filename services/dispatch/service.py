@@ -60,6 +60,7 @@ async def register_job(conn: AsyncConnection, request: dict, expected: dict[str,
     근거가 없으면 지금 값으로 대신하지 않고 거절한다. 이미 등록한 요청을 다시 보낼 때는 근거가 필요 없다.
     """
     basis = getattr(request, "basis", None) if basis is None else basis
+    found = getattr(request, "found", None)  # 즉시 단독의 후보 입력. 다시 시작해도 고를 수 있게 근거와 함께 남긴다
     # 기다리는 동안 부른 쪽이 고쳐도 검사한 것과 저장하는 것이 같도록, 처음에 떼어 낸 사본만 쓴다
     job_id, body, expected = request.get("job_id"), canonical(request), {i: tuple(v) for i, v in expected.items()}
     if not isinstance(job_id, str):
@@ -91,7 +92,10 @@ async def register_job(conn: AsyncConnection, request: dict, expected: dict[str,
         if error := _find_basis_change(was, calls):
             return rejected(error)
         # 회원 ID와 좌표는 A에 보내는 원 요청에 넣지 않고 따로 남긴다. 견적과 확보 전에 다시 대조한다
-        await conn.execute("insert into dispatch_jobs (job_id, request_body, basis) values (%s, %s, %s)", (job_id, Jsonb(request), Jsonb(repo.basis_of(calls))))
+        stored = repo.basis_of(calls)
+        if found:
+            stored[found["call_id"]]["resume"] = found
+        await conn.execute("insert into dispatch_jobs (job_id, request_body, basis) values (%s, %s, %s)", (job_id, Jsonb(request), Jsonb(stored)))
         await conn.execute("update calls set dispatch_job_id = %s, dispatch_generation = dispatch_generation + 1 where call_id = any(%s)",
                            (job_id, list(calls)))
         return result("APPLIED", {"job_id": job_id})

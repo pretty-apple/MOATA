@@ -1,0 +1,372 @@
+"""#278 즉시 단독 호출의 다음 단계 판정. 단위 테스트는 조회를 대신하고, DB 사례는 Postgres가 있는 CI에서 돈다."""
+import asyncio
+import os
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+from test_dispatch_solo_inputs import CALL, Sources, add_solo, area
+from test_dispatch_solo_registration import prepare, register
+from test_dispatch_store import dsn, hold_alone, run, w  # noqa: F401
+from test_fare_estimates import RULE
+
+from dispatch import pipeline, quoting, recovery, service, solo_resume
+from dispatch import repository as repo
+from dispatch.solo_candidate import builder
+from dispatch.solo_resume import decide
+from fares import quotes
+
+NOW = datetime(2026, 12, 29, 7, 0, tzinfo=timezone.utc)
+LATER, PAST = NOW + timedelta(minutes=5), NOW - timedelta(seconds=1)
+needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
+
+
+def call(status="REQUESTED", **changes):
+    return {"call_id": "C-1", "status": status, "mode": "SOLO", "scheduled_at": None, "wait_limit_at": LATER,
+            "dispatch_job_id": None, "dispatch_generation": 0, "active_proposal_id": None} | changes
+
+
+def job(**changes):
+    return {"job_id": "J-1", "request_body": {"job_id": "J-1", "deadline": LATER.isoformat(), "calls": [{"call_id": "C-1"}]}} | changes
+
+
+def proposal(status="DRIVER_PENDING", **changes):
+    return {"proposal_id": "P-1", "status": status, "expires_at": LATER} | changes
+
+
+def attempt(no=1, decision=None, closed_at=None, expires_at=LATER):
+    return {"attempt_no": no, "decision": decision, "closed_at": closed_at, "expires_at": expires_at}
+
+
+def step(c=None, **kw):
+    found = decide({"call": c or call(), "job": None, "proposal": None, "attempt": None, "trip_id": None} | kw, NOW)
+    return found.action, found.reason
+
+
+def held(**changes):
+    return call("PROVISIONAL", active_proposal_id="P-1", dispatch_generation=2, **changes)
+
+
+def test_saved_but_unregistered_call_is_registered():
+    assert step() == ("REGISTER", None)
+
+
+def test_a_current_job_goes_to_the_hold():
+    found = decide({"call": call(dispatch_job_id="J-1", dispatch_generation=3), "job": job(), "proposal": None,
+                    "attempt": None, "trip_id": None}, NOW)
+    assert (found.action, found.job_id, found.generation) == ("HOLD", "J-1", 3)
+
+
+@pytest.mark.parametrize("deadline", [NOW, PAST], ids=["정각", "지남"])
+def test_an_expired_job_is_replaced_while_the_call_still_waits(deadline):
+    old = job(request_body={"job_id": "J-1", "deadline": deadline.isoformat(), "calls": [{"call_id": "C-1"}]})
+    assert step(call(dispatch_job_id="J-1"), job=old) == ("REGISTER", "JOB_EXPIRED")
+
+
+def body(**changes):
+    return job()["request_body"] | changes
+
+
+@pytest.mark.parametrize("found", [
+    None, job(job_id="J-OTHER"), job(request_body={"job_id": "J-1", "calls": [{"call_id": "C-1"}]}),
+    job(request_body=body(deadline="bad")), job(request_body=body(deadline="2026-12-29T07:05:00")),
+    job(request_body=body(calls=[{"call_id": "C-9"}])), job(request_body=body(job_id="J-OTHER")),
+    job(request_body={k: v for k, v in body().items() if k != "job_id"}),
+    job(request_body=body(calls=[{"call_id": "C-1"}, {"call_id": "C-2"}])), job(request_body=body(calls=[])),
+], ids=["작업 없음", "다른 작업", "마감 없음", "마감 형식", "시간대 없음", "다른 호출", "본문 ID 불일치", "본문 ID 없음", "호출 둘", "호출 없음"])
+def test_a_job_that_cannot_be_trusted_is_held_back(found):
+    assert step(call(dispatch_job_id="J-1"), job=found) == ("BLOCKED", "JOB_MISMATCH")
+
+
+@pytest.mark.parametrize("limit, reason", [
+    (None, "MISSING_LIMIT"), (NOW, "WAIT_EXPIRED"), (PAST, "WAIT_EXPIRED"), (LATER - timedelta(seconds=1), "WAIT_SHORTENED"),
+], ids=["한도 소실", "정각", "지남", "확보 마감보다 앞당겨짐"])
+@pytest.mark.parametrize("last", [None, attempt()], ids=["요청 전", "응답 대기"])
+def test_a_held_call_is_cleaned_when_its_wait_limit_changed(limit, reason, last):
+    found = decide({"call": held(wait_limit_at=limit), "job": None, "proposal": proposal(), "attempt": last, "trip_id": None}, NOW)
+    assert (found.action, found.reason, found.proposal_id) == ("EXPIRE", reason, "P-1")
+
+
+@pytest.mark.parametrize("limit", [NOW, PAST], ids=["정각", "지남"])
+def test_the_wait_limit_ends_the_search_before_anything_else(limit):
+    assert step(call(wait_limit_at=limit)) == ("EXPIRE", "WAIT_EXPIRED")
+    assert step(call(wait_limit_at=limit, dispatch_job_id="J-1"), job=job()) == ("EXPIRE", "WAIT_EXPIRED")
+
+
+def test_no_wait_limit_is_held_back():
+    assert step(call(wait_limit_at=None)) == ("BLOCKED", "MISSING_LIMIT")
+
+
+@pytest.mark.parametrize("last", [None, attempt(closed_at=PAST), attempt(decision="DECLINED", closed_at=PAST)],
+                         ids=["첫 요청 전", "무응답", "거절"])
+def test_a_live_hold_without_an_open_request_asks_a_driver(last):
+    assert step(held(), proposal=proposal(), attempt=last) == ("REQUEST", None)
+
+
+def test_an_open_request_is_left_to_be_answered():
+    assert step(held(), proposal=proposal(), attempt=attempt()) == ("WAIT_DRIVER", None)
+
+
+@pytest.mark.parametrize("kw", [
+    {"proposal": proposal(expires_at=NOW)}, {"proposal": proposal(), "attempt": attempt(expires_at=NOW)},
+], ids=["확보 만료 정각", "요청 만료 정각"])
+def test_expired_resources_are_cleaned_before_anything_else(kw):
+    assert step(held(), **kw)[0] == "EXPIRE"
+
+
+@pytest.mark.parametrize("kw, reason", [
+    ({}, "PROPOSAL_MISSING"), ({"proposal": proposal(proposal_id="P-OLD")}, "PROPOSAL_MISSING"),
+    ({"proposal": proposal("CLOSED")}, "PROPOSAL_STATE"), ({"proposal": proposal("REP_PENDING")}, "PROPOSAL_STATE"),
+    ({"proposal": proposal(), "attempt": attempt(decision="ACCEPTED", closed_at=PAST)}, "ACCEPTED_NOT_CONFIRMED"),
+], ids=["제안 없음", "교체된 제안", "닫힘", "대표 대기", "수락 후 미확정"])
+def test_contradicting_evidence_is_held_back(kw, reason):
+    assert step(held(), **kw) == ("BLOCKED", reason)
+
+
+def test_after_acceptance_the_same_trip_is_returned():
+    found = decide({"call": call("CONFIRMED"), "job": None, "proposal": None, "attempt": None, "trip_id": "T-1"}, NOW)
+    assert (found.action, found.trip_id) == ("ASSIGNED", "T-1")
+    assert step(call("BOARDED")) == ("BLOCKED", "TRIP_MISSING")
+
+
+@pytest.mark.parametrize("status", ["CANCELED", "UNMATCHED", "COMPLETED", "NO_SHOW"])
+def test_an_ended_call_is_never_restarted(status):
+    assert step(call(status, wait_limit_at=PAST), job=job(), proposal=proposal()) == ("ENDED", status)
+
+
+@pytest.mark.parametrize("changes", [{"mode": "PARTY_ONLY"}, {"mode": "EXTERNAL_POOL"}, {"scheduled_at": LATER}])
+def test_only_immediate_solo_calls_are_taken(changes):
+    assert step(call(**changes)) == ("SKIP", "NOT_IMMEDIATE_SOLO")
+
+
+def test_read_asks_only_for_what_the_call_points_to(monkeypatch):
+    asked = []
+
+    async def rows(conn, query, *values):
+        asked.append((query, values))
+        return {solo_resume.CALL: [held()], solo_resume.PROPOSAL: [proposal()], solo_resume.ATTEMPT: [attempt()]}.get(query, [])
+
+    async def clock(conn):
+        return NOW
+    monkeypatch.setattr(repo, "rows", rows)
+    monkeypatch.setattr(repo, "clock", clock)
+    found = asyncio.run(solo_resume.read(Conn(), "C-1"))
+    assert (found.action, found.proposal_id) == ("WAIT_DRIVER", "P-1")
+    assert [q for q, _ in asked] == [solo_resume.CALL, solo_resume.PROPOSAL, solo_resume.ATTEMPT]
+    assert asked[1][1] == ("C-1", "P-1")
+
+
+def test_read_of_a_missing_call(monkeypatch):
+    async def rows(conn, query, *values):
+        return []
+    monkeypatch.setattr(repo, "rows", rows)
+    found = asyncio.run(solo_resume.read(Conn(), "none"))
+    assert (found.action, found.reason) == ("BLOCKED", "CALL_NOT_FOUND")
+
+
+class Conn:
+    def transaction(self):
+        class Tx:
+            async def __aenter__(_):
+                return None
+
+            async def __aexit__(_, *args):
+                return False
+        return Tx()
+
+    async def execute(self, query, values=None):
+        assert query == "set transaction isolation level repeatable read read only"
+
+
+def test_queries_only_read():
+    for query in (solo_resume.CALL, solo_resume.JOB, solo_resume.PROPOSAL, solo_resume.ATTEMPT, solo_resume.TRIP,
+                  solo_resume.PENDING):
+        assert query.lstrip().startswith("select") and "for update" not in query
+
+
+@needs_db
+def test_one_call_moves_through_the_steps(w):  # noqa: F811
+    def now():
+        return run(w, lambda c: solo_resume.read(c, "C-1042"))
+    w.sql("update calls set mode = 'SOLO' where call_id = 'C-1042'")
+    assert now().action == "REGISTER"
+    assert [i for _, i in run(w, lambda c: solo_resume.pending(c, 0, 20))] == ["C-1042"]
+    hold_alone(w)
+    w.sql("update calls set mode = 'SOLO' where call_id = 'C-1042'")
+    assert now().action == "REQUEST"
+    assert now() == now() and w.count("proposals") == 1
+    w.sql("update calls set status = 'CANCELED', active_proposal_id = null where call_id = 'C-1042'")
+    assert now().action == "ENDED"
+    assert run(w, lambda c: solo_resume.pending(c, 0, 20)) == []
+
+
+FOUND = {"outcome": "READY", "call_id": "C-1", "pickups": []}
+
+
+def stored_basis(monkeypatch, basis):
+    async def row(conn, query, *values):
+        return None if basis == "no job" else {"basis": basis}
+    monkeypatch.setattr(repo, "row", row)
+    return asyncio.run(solo_resume.load_input(None, "J-1"))
+
+
+def test_the_saved_input_is_read_back(monkeypatch):
+    assert stored_basis(monkeypatch, {"C-1": {"members": {}, "dropoffs": {}, "resume": FOUND}}) == FOUND
+
+
+@pytest.mark.parametrize("basis", [
+    "no job", None, {"C-1": {"members": {}}}, {"C-1": {"resume": "bad"}}, {"C-1": {"resume": FOUND | {"call_id": "C-9"}}},
+    {"C-1": {"resume": FOUND}, "C-2": {"resume": FOUND | {"call_id": "C-2"}}},
+], ids=["작업 없음", "근거 없음", "이전에 등록한 작업", "모양 다름", "다른 호출", "두 호출"])
+def test_nothing_is_guessed_when_the_input_is_missing(monkeypatch, basis):
+    assert stored_basis(monkeypatch, basis) is None
+
+
+@needs_db
+def test_the_same_candidate_is_chosen_after_memory_is_lost(w):  # noqa: F811
+    add_solo(w)
+    ready = prepare(w)
+    ready["request"].found = ready["found"]
+    assert register(w, ready) == ("APPLIED", None)
+    restored = run(w, lambda c: solo_resume.load_input(c, "J-S1"))
+    assert restored == ready["found"]
+    chosen = run(w, lambda c: builder(restored)(c, "J-S1"))
+    assert chosen is not None and chosen == run(w, lambda c: builder(ready["found"])(c, "J-S1"))
+    ready["request"].found = ready["found"] | {"pickups": []}
+    assert register(w, ready) == ("REPLAY", None)  # 처음 근거를 덮지 않는다
+    assert run(w, lambda c: solo_resume.load_input(c, "J-S1")) == restored
+
+
+# 워커가 부를 결합: 등록 → 확보 → 기존 기사 요청
+
+
+@pytest.mark.parametrize("sources, source", [(None, object()), ("일부", object()), ("모두", None)], ids=["공급 없음", "일부 없음", "ETA 없음"])
+def test_nothing_starts_without_every_supplier(monkeypatch, sources, source):
+    given = sources and pipeline.SoloSources(1, 1, None if sources == "일부" else 1, 1, 60)
+    monkeypatch.setattr(pipeline.supply, "source", source)
+
+    def connect():
+        raise AssertionError("공급이 없으면 읽지도 않는다")
+    assert asyncio.run(pipeline.start_solo(connect, given, 7)) == ({}, 7)
+
+
+@pytest.fixture
+def worker(w, monkeypatch):  # noqa: F811
+    """워커가 쓰는 연결과 공급자 대역. 기사 V1은 B구역에서 기다린다."""
+    add_solo(w)
+    w.sql("update fare_policies set fare_rule = %s", Jsonb(RULE))  # 실제 견적기를 쓴다
+    sources = Sources(w, walk=120)
+
+    @asynccontextmanager
+    async def connect():
+        async with await psycopg.AsyncConnection.connect(w.dsn) as conn:
+            yield conn
+
+    async def load(conn, zones=(), **kw):
+        return w.supply()
+
+    async def within(call_id):
+        return area(w, "B")
+    monkeypatch.setattr(pipeline.supply, "source", object())
+    monkeypatch.setattr(pipeline.supply, "load", load)
+    given = pipeline.SoloSources(within, sources.walks, sources.legs, sources.cost_version, 60)
+    return SimpleNamespace(start=lambda: asyncio.run(pipeline.start_solo(connect, given)),
+                           cycle=lambda: asyncio.run(recovery.run_once(pipeline.recovery_ports(connect))))
+
+
+def written(w):  # noqa: F811
+    return tuple(w.count(t) for t in ("dispatch_jobs", "proposals", "reservations", "driver_requests", "trips"))
+
+
+def stop_before_hold(monkeypatch):
+    """등록한 직후 멈춘 것처럼 확보만 실패시킨다. 되돌리는 함수를 준다."""
+    hold = quoting.hold_single
+
+    async def stopped(*args, **kw):
+        raise RuntimeError("등록 직후 중단")
+    monkeypatch.setattr(quoting, "hold_single", stopped)
+    return lambda: monkeypatch.setattr(quoting, "hold_single", hold)
+
+
+@needs_db
+def test_a_saved_call_reaches_one_driver_request(w, worker):  # noqa: F811
+    worker.start()
+    assert written(w) == (1, 1, 1, 0, 0)
+    for _ in range(2):  # 중복 주기
+        worker.start()
+        worker.cycle()
+    assert written(w) == (1, 1, 1, 1, 0)
+
+
+@needs_db
+def test_a_stop_after_registration_resumes_the_same_job(w, worker, monkeypatch):  # noqa: F811
+    resume = stop_before_hold(monkeypatch)
+    worker.start()
+    assert written(w) == (1, 0, 0, 0, 0)
+    resume()
+    worker.start()
+    assert written(w) == (1, 1, 1, 0, 0)
+
+
+@needs_db
+def test_an_expired_job_is_dropped_and_registered_again(w, worker, monkeypatch):  # noqa: F811
+    resume = stop_before_hold(monkeypatch)
+    worker.start()
+    resume()
+    w.set("13:05:30")  # 작업 마감(60초)은 지났고 대기 한도는 남았다
+    w.seen("V1", "13:05:30")  # 기사 위치는 살아 있다
+    worker.start()
+    assert written(w) == (2, 1, 1, 0, 0)
+
+
+@needs_db
+def test_the_wait_limit_closes_once_and_nothing_restarts(w, worker):  # noqa: F811
+    w.set("13:19:00")
+    worker.start()
+    for _ in range(2):
+        worker.cycle()
+    worker.start()
+    assert w.sql("select status from calls where call_id = %s", CALL) == [("UNMATCHED",)]
+    assert written(w) == (0, 0, 0, 0, 0) and [e[2] for e in w.events("call.unmatched")].count(CALL) == 1
+
+
+@needs_db
+def test_an_accepted_request_becomes_one_trip_and_stays_one(w, worker):  # noqa: F811
+    worker.start()
+    worker.cycle()
+    pid = w.one("select proposal_id from proposals")
+    body = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED", "decline_reason": None}
+    assert run(w, lambda c: service.reply_driver(c, "D-V1", pid, body, uuid.uuid4(), "accept", w.supply()))["outcome"] == "APPLIED"
+    worker.start()
+    worker.cycle()
+    assert written(w) == (1, 1, 1, 1, 1)
+    assert run(w, lambda c: solo_resume.read(c, CALL)).action == "ASSIGNED"
+
+
+@needs_db
+def test_a_call_canceled_after_registration_is_not_held(w, worker, monkeypatch):  # noqa: F811
+    resume = stop_before_hold(monkeypatch)
+    worker.start()
+    resume()
+    w.sql("update calls set status = 'CANCELED', dispatch_job_id = null, dispatch_generation = dispatch_generation + 1 where call_id = %s", CALL)
+    worker.start()
+    assert written(w) == (1, 0, 0, 0, 0)
+
+
+@needs_db
+def test_a_call_canceled_while_quoting_gets_no_hold(w, worker, monkeypatch):  # noqa: F811
+    make_quote = quotes.make_quote
+
+    async def canceled_meanwhile(conn, basis):
+        quote = await make_quote(conn, basis)
+        w.sql("update calls set status = 'CANCELED', dispatch_job_id = null, dispatch_generation = dispatch_generation + 1"
+              " where call_id = %s", CALL)
+        return quote
+    monkeypatch.setattr(quotes, "make_quote", canceled_meanwhile)
+    worker.start()
+    assert written(w) == (1, 0, 0, 0, 0)
+    assert w.sql("select status from calls where call_id = %s", CALL) == [("CANCELED",)]

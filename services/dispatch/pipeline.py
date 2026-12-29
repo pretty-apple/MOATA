@@ -1,15 +1,18 @@
-"""dev의 배차 엔진을 순서대로 부르는 내부 경로. 워커와 라우터는 아직 이 모듈을 부르지 않는다.
+"""dev의 배차 엔진을 순서대로 부르는 내부 경로. 라우터는 아직 이 모듈을 부르지 않고, start_solo는 워커에도 연결하지 않았다.
 
 connect()는 새 연결을 주는 async context manager다(db.connection).
 """
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from functools import partial
-from uuid import UUID
+from typing import NamedTuple
+from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 
 from dispatch import cancel, commands, engine_adapter, expiry, finalize, match_state, matching_port, quoting, recovery, registration, search, service
-from dispatch import supply, views
+from dispatch import solo_candidate, solo_resume, supply, views
 from dispatch import repository as repo
 from dispatch.selection import PREPARE_PROPOSAL
 from fares import quotes
@@ -134,6 +137,68 @@ async def _still_ours(conn: AsyncConnection, job_id: str, job: dict) -> dict | N
     kept = [chosen for chosen in selection["selected"]
             if {c["call_id"] for c in service.find_selected(job, chosen["candidate_id"])[0]["calls"]} <= owned.keys()]
     return {**job, "selection_body": {**selection, "selected": kept}} if kept else None
+
+
+class SoloSources(NamedTuple):
+    """즉시 단독의 운영 공급자. 하나라도 없으면 시작하지 않는다. 시연값으로 채우지 않는다."""
+    area: Callable[[str], Awaitable[dict | None]]  # 호출 → {zone_ids, until}
+    walks: Callable
+    legs: Callable
+    cost_version: Callable
+    seconds: int  # 작업 수명
+
+
+async def start_solo(connect, sources: SoloSources | None, after: int | str = 0, limit: int = 20) -> tuple[dict, int | str]:
+    """저장만 됐거나 등록만 된 즉시 단독 호출을 확보까지 잇는다. 기사 요청과 만료 정리는 기존 recovery 주기가 한다."""
+    if sources is None or None in sources or supply.source is None:
+        return {}, after
+
+    async def fetch(after, limit):
+        async with connect() as conn:
+            return await solo_resume.pending(conn, after or 0, limit)
+
+    async def handle(item):
+        async with connect() as conn:
+            return await _solo_step(conn, item[1], sources)
+    return await recovery.each(fetch, handle, lambda item: item[0], after, limit)
+
+
+async def _solo_step(conn: AsyncConnection, call_id: str, sources: SoloSources) -> dict | None:
+    """저장된 상태에서 다음 한 걸음. 등록했으면 확보까지 간다."""
+    step = await solo_resume.read(conn, call_id)
+    if step.action == "REGISTER":
+        if step.reason == "JOB_EXPIRED":
+            await _drop_expired_job(conn, call_id)
+        ready = await registration.prepare_solo(
+            conn, f"job_solo_{uuid4().hex}", call_id, area=await sources.area(call_id), walks=sources.walks, legs=sources.legs,
+            cost_version=sources.cost_version, seconds=sources.seconds)
+        if ready["outcome"] != "READY":
+            return ready
+        ready["request"].found = ready["found"]
+        done = await registration.register_solo(conn, ready["request"], ready["expected"], sources.cost_version)
+        if done["outcome"] != "APPLIED":
+            return done
+        step = await solo_resume.read(conn, call_id)
+    if step.action != "HOLD":
+        return None
+    async with conn.transaction():
+        found = await solo_resume.load_input(conn, step.job_id)
+    if not found:
+        return None  # 남긴 근거가 없으면 지어내지 않는다. 작업 마감 뒤에 다시 모은다
+    job = await _job(conn, step.job_id)
+    return await quoting.hold_single(
+        conn, step.job_id, solo_candidate.builder(found), quotes.make_quote,
+        await supply.load(conn, await _zones(conn, job["request_body"])), cost_until=datetime.fromisoformat(found["valid_until"]))
+
+
+async def _drop_expired_job(conn: AsyncConnection, call_id: str) -> None:
+    """마감이 지난 작업이 붙어 있으면 등록이 거절하므로 먼저 뗀다. 잠금 안에서 다시 확인한다."""
+    async with conn.transaction():
+        await repo.lock(conn)
+        if await repo.row(conn, "select 1 from calls c join dispatch_jobs j on j.job_id = c.dispatch_job_id"
+                                " where c.call_id = %s and c.status = 'REQUESTED'"
+                                " and (j.request_body->>'deadline')::timestamptz <= clock_timestamp()", call_id):
+            await repo.leave_job(conn, [call_id])
 
 
 def recovery_ports(connect) -> recovery.Ports:

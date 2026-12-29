@@ -9,9 +9,13 @@ permissions:
   contents: read
 
 jobs:
-  services:
+  services_tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [matching, dispatch, remaining]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     services:
       postgres:
         image: postgis/postgis:16-3.4 # docker-compose.yml과 같은 버전
@@ -33,11 +37,32 @@ jobs:
           cache: pip
           cache-dependency-path: services/requirements.txt
       - run: pip install -r services/requirements.txt -r services/prediction/requirements.txt
-      - run: pytest -q
+      - name: Run services tests
+        run: |
+          case "$SUITE" in
+            matching) pytest -q "$MATCHING_FILE" ;;
+            dispatch) pytest -q tests/test_dispatch_*.py ;;
+            remaining) pytest -q --ignore="$MATCHING_FILE" --ignore-glob="tests/test_dispatch_*.py" ;;
+            *) exit 1 ;;
+          esac
         working-directory: services
         env:
+          SUITE: ${{ matrix.suite }}
+          MATCHING_FILE: tests/test_matching_api.py
           DATABASE_URL: postgresql://nmm:nmm_local@localhost:5432/nmm
           REDIS_URL: redis://localhost:6379/0
+
+  # 기존 필수 검사 이름을 유지하고 모든 묶음이 성공해야 통과한다.
+  services:
+    needs: services_tests
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Require every test suite
+        env:
+          RESULT: ${{ needs.services_tests.result }}
+        run: test "$RESULT" = success
 
   image:
     if: github.event_name == 'pull_request' # 배포 때는 deploy job이 빌드한다

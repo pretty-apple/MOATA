@@ -1,12 +1,13 @@
 import { Button, Failure, Note, Rows, Screen } from '@moata/shared';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import type { Decision } from './api';
 import { LoadFailure } from './controls';
-import { CallSession, acceptFor, pool, useLive, useNow, useRecheck, useReloadAt, useTop, useWrite } from './session';
+import { CallSession, acceptFor, pool, useLive, useNow, useRecheck, useReloadAt, useTop } from './session';
 import {
-  checkAnswer, dropoffText, isOngoing, latestConfirmed, minutesText, phaseOf, proposalDeadline, readBoth, readConfirmed, routeId, savingText, timeText, won,
-  type Entry, type Phase,
+  checkAnswer, dropoffText, fareLine, isOngoing, latestConfirmed, minutesText, phaseOf, proposalDeadline, readBoth, readConfirmed, readFare, routeId, savingText,
+  timeText, won, type Entry, type FareRead, type Phase, type ProposalWrite,
 } from './state';
 
 const PHASE: Record<Phase, [string, string?]> = {
@@ -26,13 +27,13 @@ const PHASE: Record<Phase, [string, string?]> = {
 };
 const DONE: Phase[] = ['expired', 'declined', 'canceled', 'closed', 'ended'];
 
-type Props = Entry & { onChange: () => void };
+type Props = Entry & { onChange: () => Promise<void>; writer: ProposalWrite };
 
-export function ProposalScreen({ callId, proposalId, onChange }: Props) {
+export function ProposalScreen({ callId, proposalId, onChange, writer }: Props) {
   return (
     <CallSession id={JSON.stringify([callId, proposalId])}>
       {routeId(callId) && routeId(proposalId) ? (
-        <ProposalStatus callId={callId} proposalId={proposalId} onChange={onChange} />
+        <ProposalStatus callId={callId} proposalId={proposalId} onChange={onChange} writer={writer} />
       ) : (
         <Screen title="동승 제안">
           <Note title="어느 호출의 제안인지 알 수 없어요">호출 화면에서 다시 열어 주세요.</Note>
@@ -42,7 +43,7 @@ export function ProposalScreen({ callId, proposalId, onChange }: Props) {
   );
 }
 
-function ProposalStatus({ callId, proposalId, onChange }: Props) {
+function ProposalStatus({ callId, proposalId, onChange, writer }: Props) {
   const entry: Entry = { callId, proposalId };
   const now = useNow();
   // 조회에 실패하면 앞의 제안을 버린다. 끝난 제안인지는 알 수 없으므로 실패만 알린다
@@ -52,11 +53,27 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
   }, true);
   const { seen, failure, busy, isReady, load, current, drop } = live;
   const { notify, refresh } = useRecheck(onChange, live);
-  const answering = useWrite(load, drop, notify);
+  const answering = useSyncExternalStore(writer.subscribe, writer.get);
+  const reads = useRef({ load, drop });
+  reads.current = { load, drop };
+  useEffect(() => writer.bind({ reload: () => reads.current.load(), drop: () => reads.current.drop() }), [writer]);
   // 화면에는 이 값만 쓴다. 답할 때는 checkAnswer가 조회한 자료 그대로인지 보므로 seen을 넘긴다
   const top = useTop(callId);
   const value = seen && latestConfirmed(seen.value, top);
   useReloadAt(value && proposalDeadline(value), now, callId, live, notify);
+
+  // 예상 분담금은 따로 조회해 실패해도 제안과 답을 막지 않는다. 제안을 새로 받을 때마다 다시 조회하고, 제안이 아직 없으면 요청하지 않는다
+  // 견적을 확인하려고 다시 읽은 제안은 견주기만 하고 번호를 기억하지 않는다. 답하는 동안에는 곧 바뀔 제안이라 견적을 쓰지 않고, 답이 끝난 뒤에 조회한다
+  const fare = useLive<FareRead | null>((turn) => {
+    const accept = acceptFor(callId);
+    const usable = () => (writer.get().busy ? null : current());
+    const pair = () => Promise.all([pool.readProposal(proposalId), pool.readDispatch(callId)]);
+    return readFare(entry, { fare: () => pool.readFareEstimates(proposalId), pair }, usable, accept, turn);
+  });
+  useEffect(() => {
+    if (isReady && !answering.busy) void fare.load();
+  }, [seen, answering.busy]);
+  const myFare = fareLine(entry, seen, top, fare.isReady && fare.seen ? fare.seen.value : null, isReady && !answering.busy, now);
 
   const phase = value ? phaseOf(value, entry, now) : null;
 
@@ -65,7 +82,7 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
     if (check === 'reload') void refresh();
     if (check !== 'send' || !seen) return;
     const { version } = seen.value.proposal;
-    void answering.write([version, decision], (key) => pool.respond(proposalId, version, decision, key));
+    void writer.write([version, decision], (key) => pool.respond(proposalId, version, decision, key), onChange);
   };
 
   const proposal = value?.isMatched ? value.proposal : null;
@@ -108,6 +125,7 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
             ['타는 시각', timeText(proposal.pickup_at)],
             ['함께 타는 상대 인원', `${proposal.companion_count}명`],
             ['내 일행 예상 요금', won(proposal.pooled_fare_est)],
+            ...(myFare === null || myFare === 'failed' ? [] : [['내 예상 분담금', myFare === 'loading' ? '확인 중' : won(myFare)] as [string, string]]),
             ['따로 탈 때보다 절약', savingText(proposal.solo_fare_est, proposal.pooled_fare_est)],
             ['내 일행 요금 상한', proposal.fare_cap === null ? '정해지지 않음' : won(proposal.fare_cap)],
             ['내 일행 하차 순서', dropoffText(proposal.stops)],
@@ -116,6 +134,7 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
           ]}
         />
       ) : null}
+      <Failure>{myFare === 'failed' ? '예상 요금을 확인할 수 없어요.' : ''}</Failure>
       <Failure>{answering.error}</Failure>
     </Screen>
   );

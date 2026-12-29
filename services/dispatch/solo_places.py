@@ -58,8 +58,8 @@ def walk_source(route: Callable[[dict, dict], Awaitable[dict | None]]) -> Callab
             async with turn:
                 try:
                     found = await asyncio.wait_for(route(*({k: at[k] for k in ("lat", "lng")} for at in (origin, place))), TIME_LIMIT_SECONDS)
-                except Exception as e:
-                    log.warning("도보 경로 조회 실패 %s: %s", point, type(e).__name__)
+                except Exception:
+                    log.exception("도보 경로를 조회하지 못함: %s", point)
                     return None
             found = found if isinstance(found, dict) else {}
             status, seconds = found.get("status", "OK"), found.get("walk_seconds")

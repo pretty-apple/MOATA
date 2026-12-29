@@ -3,6 +3,7 @@ import type { DutyStatus } from '../shift/duty.ts';
 
 const EVERY_MS: Partial<Record<DutyStatus, number>> = { ONLINE: 5000, ASSIGNED: 2500, ON_TRIP: 2500 };
 const TOO_OLD_MS = 10_000;
+const SILENT_MS = 15_000;
 const RESERVED = 100;
 const KEPT_SHIFTS = 10;
 
@@ -57,6 +58,7 @@ export function createReporter({ send, now, phoneNow, current, saved }: Links) {
   let isLoaded = false;
   let stuckAt: number | null = null; // 저장소를 쓰지 못하기 시작한 때
   let sentAt = -Infinity;
+  let heardAt = 0;
   let measuredAt = -Infinity;
   let fixedAt = -Infinity; // 휴대폰 시계로 잰 마지막 측정. 서버 시각이 다듬어져도 같은 측정을 새것으로 보지 않는다
   /** 휴대폰 시계로 `at`보다 먼저 잰 측정인지. 시계를 크게 되돌렸으면 견주지 않는다. */
@@ -81,12 +83,13 @@ export function createReporter({ send, now, phoneNow, current, saved }: Links) {
     /** 근무를 알게 됐을 때 부른다. 그 전에 잰 위치는 이전 근무의 것일 수 있어 보내지 않는다. */
     begin(shiftId: string | undefined) {
       shift = shiftId;
-      beganAt = phoneNow();
+      beganAt = heardAt = phoneNow();
       seq = reserved = 0;
       isLoaded = false;
       stuckAt = null;
       sentAt = measuredAt = -Infinity;
     },
+    isSilent: () => !!shift && phoneNow() - heardAt > SILENT_MS,
     push({ lat, lng, accuracy, time }: Omit<Position, 'heading'>) {
       const { shiftId, duty } = current();
       const at = now();
@@ -98,6 +101,7 @@ export function createReporter({ send, now, phoneNow, current, saved }: Links) {
       if (!send({ type: 'driver.location.report', data })) return;
       seq++;
       sentAt = at;
+      heardAt = phoneNow();
       measuredAt = at - age;
       fixedAt = time;
     },

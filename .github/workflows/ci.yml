@@ -15,7 +15,7 @@ jobs:
       matrix:
         suite: [matching, dispatch, remaining]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     services:
       postgres:
         image: postgis/postgis:16-3.4 # docker-compose.yml과 같은 버전

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 import pytest
+from core.http import utc_z
 from test_accounts import PW, get_proof, join_driver, key, new_phone, ready_proof, sms  # noqa: F401
 from test_boarding import add, board, events, make_shift, person, ride  # noqa: F401
 from test_drivers import applied, approved, decide, folder, operator  # noqa: F401
@@ -233,6 +234,53 @@ def test_guardian_page(api, ride):  # noqa: F811
         api("GET", ended, None, 410, "SHARE_LINK_EXPIRED")
     api.sql("update trip_passengers set status = 'ALIGHTED', alighted_at = now() where ride_id = %s", a.ride)
     api("GET", live, None, 410, "SHARE_LINK_EXPIRED")
+
+
+def test_guardian_sees_the_taxi_only_while_the_passenger_rides(api, ride):  # noqa: F811
+    x, other = ride(), ride()
+    a, b = x.people[0], x.people[1]
+    now = datetime.now(timezone.utc)
+    boarded = now - timedelta(minutes=10)
+
+    def link(scope=("MY_LOCATION", "VEHICLE"), **kw):
+        ref = uuid.uuid4().hex
+        add(api, "share_links", ride_id=a.ride, expires_at=now + timedelta(hours=1), scope=list(scope), link_ref=ref, **kw)
+        return f"/public/share-links/{ref}"
+
+    def place(shift, at, lng=127.05, seq=1):
+        api.sql("insert into dispatch_presence (shift_id, recorded_at, seq, received_at, position, phase) values (%s, %s, %s, now(),"
+                " st_setsrid(st_makepoint(%s, 37.5), 4326)::geography, 'NEARBY') on conflict (shift_id) do update"
+                " set recorded_at = excluded.recorded_at, position = excluded.position", shift, at, seq, lng)
+
+    def status(person, value, **kw):
+        api.sql("update trip_passengers set status = %s, boarded_at = %s, alighted_at = %s where ride_id = %s",
+                value, kw.get("boarded"), kw.get("alighted"), person.ride)
+
+    def seen(path):
+        return api("GET", path)["passenger_location"]
+    live = link()
+    shift, = api.sql("select shift_id from trips where trip_id = %s", x.trip.id)[0]
+    elsewhere, = api.sql("select shift_id from trips where trip_id = %s", other.trip.id)[0]
+    place(elsewhere, now, lng=126.9)
+    status(a, "PIN_VERIFIED")
+    status(b, "BOARDED", boarded=boarded)
+    place(shift, now)
+    assert seen(live) is None
+    status(a, "BOARDED", boarded=boarded)
+    place(shift, boarded - timedelta(seconds=1))
+    assert seen(live) is None
+    place(shift, boarded)
+    assert seen(live) == {"lat": 37.5, "lng": 127.05, "recorded_at": utc_z(boarded)}
+    assert seen(link(scope=["VEHICLE"])) is None
+    for ended in (link(revoked_at=now), link(started_at=now - timedelta(hours=4))):
+        api.sql("update share_links set expires_at = now() - interval '1 second' where link_ref = %s and revoked_at is null", ended.rsplit("/", 1)[1])
+        assert api("GET", ended, None, 410, "SHARE_LINK_EXPIRED") is None
+    api.sql("delete from dispatch_presence where shift_id = %s", shift)
+    assert seen(live) is None
+    place(shift, now)
+    status(a, "ALIGHTED", boarded=boarded, alighted=now)
+    assert api.sql("select status from trips where trip_id = %s", x.trip.id)[0][0] in ("ASSIGNED", "IN_PROGRESS")
+    assert api("GET", live, None, 410, "SHARE_LINK_EXPIRED") is None
 
 
 def test_admin_pickup_zones(api, operator):  # noqa: F811

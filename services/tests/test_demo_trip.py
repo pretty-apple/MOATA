@@ -45,3 +45,11 @@ def test_driver_goes_from_arrival_to_completion(api, made):
                 "trip_id": made["trip_id"], "stop_sequence": stop["sequence"], "participant_ids": ids, "meter_total_krw": meter})
     done = api("POST", f"{path}/completion", token, headers=key(), json={"state_version": read()["state_version"], "meter_total_krw": 12000})
     assert (done["status"], len(done["parties"])) == ("COMPLETED", 2)
+
+
+def test_passengers_can_log_in_and_see_the_trip(api, made):
+    from tools import demo
+    for login_id, participant in zip(made["login_ids"], made["parties"][0]["participant_ids"], strict=True):
+        token = api("POST", "/customer/auth/sessions", json={"login_id": login_id, "password": demo.PASSWORD})["access_token"]
+        now = api("GET", "/customer/calls/current", token)
+        assert (now["trip"]["trip_id"], now["my_ride"]["participant_id"]) == (made["trip_id"], participant)

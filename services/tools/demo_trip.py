@@ -51,7 +51,7 @@ def create(conn: psycopg.Connection) -> dict:
                       trip, proposal, call, pin_ref, participant)
         conn.execute("insert into trip_passengers (trip_party_id, participant_id, pickup_stop_id, dropoff_stop_id, status) values (%s, %s, %s, %s, 'WAITING')",
                      (second, participant, pickup, shared))
-    return {"trip_id": trip, "driver_phone": made["driver_phone"], "parties": [
+    return {"trip_id": trip, "driver_phone": made["driver_phone"], "login_ids": [made["login_id"], f"{made['login_id'][:-1]}2"], "parties": [
         {"call_id": first, "pin": made["pin"], "participant_ids": made["participant_ids"]},
         {"call_id": call, "pin": boarding_pin(pin_ref), "participant_ids": [participant]}]}
 
@@ -68,4 +68,6 @@ if __name__ == "__main__":
 기사 앱 전화번호 {trip['driver_phone']}   비밀번호 {demo.PASSWORD}
   moata-driver://trip/{trip['trip_id']}
   PIN 일행 {trip['parties'][0]['call_id']}: {trip['parties'][0]['pin']}
-  PIN 일행 {trip['parties'][1]['call_id']}: {trip['parties'][1]['pin']}""")
+  PIN 일행 {trip['parties'][1]['call_id']}: {trip['parties'][1]['pin']}
+승객 앱 아이디 민지 {trip['login_ids'][0]}, 윤서 {trip['login_ids'][1]}   비밀번호 {demo.PASSWORD}
+  moata-passenger://calls/{trip['parties'][0]['call_id']}""")

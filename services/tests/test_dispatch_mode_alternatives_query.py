@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import pytest
 
+from dispatch.mode_alternatives import select as select_modes
 from dispatch.mode_alternatives_query import query
 
 NOW = datetime(2026, 12, 29, 4, 5, tzinfo=timezone.utc)
@@ -103,3 +104,24 @@ def test_old_or_non_integer_version_never_gets_an_empty_answer(before, state_ver
     None, {}, [], {"candidates": None, "scope": (), "known_units": set()}, {"candidates": {}, "scope": ()}])
 def test_malformed_supply_is_a_supply_failure(supplied):
     assert ask(supplied=supplied) == ("SUPPLY_FAILED", [], {})
+
+
+@pytest.mark.parametrize("over, expected", [
+    ({}, (None, ["SOLO"], {})),
+    ({"within_limits": False}, (None, [], {})),
+    ({"amount": None}, ("SUPPLY_FAILED", [], {"SOLO": "INCOMPLETE"})),
+    ({"quote_expires_at": NOW}, ("SUPPLY_FAILED", [], {"SOLO": "EXPIRED"})),
+], ids=["대안 있음", "제한에 걸림", "금액 없음", "견적 만료"])
+def test_the_real_selection_accepts_what_the_query_gives(over, expected):
+    scope, later = ("E", "Z", "T"), NOW + timedelta(minutes=1)
+    quote = {"ref": "Q1", "duration_seconds": 900, "amount": 12000, "amount_unit": "PARTY_TOTAL", "quote_expires_at": later,
+             "forecast_expires_at": later, "forecast_scope": scope, "within_limits": True} | over
+
+    async def load():
+        return facts(), NOW
+
+    async def supply(basis_by_mode):
+        return {"candidates": {"SOLO": quote}, "scope": scope, "known_units": {"PARTY_TOTAL"}}
+
+    answer = asyncio.run(query(load, supply, select_modes, "M1", 3))
+    assert (answer.reason, [offer["mode"] for offer in answer.offers], answer.shortages) == expected

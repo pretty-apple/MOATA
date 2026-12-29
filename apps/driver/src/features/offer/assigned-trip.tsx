@@ -1,8 +1,11 @@
-import { Button, Note, Rows, koreaTime } from '@moata/shared';
-import { useRouter } from 'expo-router';
+import { Button, Failure, Note, Rows, koreaTime, useTask } from '@moata/shared';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useRef } from 'react';
 
 import { CancelTrip } from '../shift/settings';
 import { beforeBoarding } from '../shift/controls';
+import { useDuty } from '../shift/provider';
+import { openTrip } from './entry';
 import { isRiding, type Current, type Trip } from './offer';
 
 export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }) {
@@ -10,6 +13,15 @@ export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }
   const dropoffs = trip.stops.filter((stop) => stop.kind === 'DROPOFF');
   const pickupAt = trip.pickup_at ? koreaTime(trip.pickup_at) : null;
   const riding = isRiding(current);
+  const { duty } = useDuty();
+  const opening = useTask();
+  const isFocused = useRef(false);
+  useFocusEffect(useCallback(() => {
+    isFocused.current = true;
+    return () => void (isFocused.current = false);
+  }, []));
+  const open = () => opening.run(() =>
+    openTrip(duty, trip.trip_id, () => isFocused.current, () => router.push({ pathname: '/trip/[id]', params: { id: trip.trip_id } })));
   return (
     <>
       {riding ? (
@@ -31,6 +43,8 @@ export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }
         ]}
       />
       <Rows items={dropoffs.map((stop, i) => [`${i + 1}. ${stop.name}`, stop.eta ? `${koreaTime(stop.eta)} 예정` : ''])} />
+      <Failure>{opening.error}</Failure>
+      <Button title="운행 화면 열기" busy={opening.busy} onPress={() => void open()} />
       {riding ? (
         <Button kind="plain" title="차에서 물건을 찾았어요" onPress={() => router.push({ pathname: '/found-items', params: { tripId: trip.trip_id } })} />
       ) : (

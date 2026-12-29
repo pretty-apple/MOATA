@@ -247,6 +247,7 @@ def test_detail_before_and_after_a_driver_is_found(api, me):
     booked = book(api, me)
     seen = look(api, me, booked)
     assert seen["trip_id"] is None and seen["fail_reason"] is None
+    assert seen["cancel_fee_krw"] == 0
     x = confirm(api, booked)
     seen = look(api, me, booked)
     assert (seen["status"], seen["trip_id"]) == ("CONFIRMED", x.trip.id)
@@ -255,6 +256,26 @@ def test_detail_before_and_after_a_driver_is_found(api, me):
     path, other = f"{PATH}/{booked['reservation_id']}", person(api, "customer").token
     api("GET", path, other, 404, "RESERVATION_NOT_FOUND")
     api("GET", f"{PATH}/rsv_none", me.token, 404, "RESERVATION_NOT_FOUND")
+
+
+def test_detail_tells_the_fee_to_cancel_now(api, me):
+    """앱이 보여 주고 확인받을 금액이다. 정책이 바뀌어도 맞아야 한다."""
+    booked = book(api, me)
+    confirm(api, booked)
+    [(policy, terms)] = api.sql(
+        "select policy_id, fare_rule from fare_policies join calls using (policy_id)"
+        " where call_id = %s",
+        booked["call_id"],
+    )
+    change = "update fare_policies set fare_rule = %s where policy_id = %s"
+    api.sql(change, Jsonb({**terms, "cancel_fee_krw": 3000}), policy)
+    try:
+        assert look(api, me, booked)["cancel_fee_krw"] == 3000
+        cancel(api, me, booked, 2000, 409, "CANCEL_FEE_CHANGED")
+        assert cancel(api, me, booked, 3000)["fee_krw"] == 3000
+    finally:
+        api.sql(change, Jsonb(terms), policy)
+    assert look(api, me, booked)["cancel_fee_krw"] is None
 
 
 def test_failed_reservation_tells_why(api, me):

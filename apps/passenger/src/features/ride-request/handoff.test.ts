@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  conditionsHref, confirmHref, matchingHref, partyRouteHref, pickupZoneHref, readCreatedCall, readRideConditions, readRidePlan, readRideRoute,
+  conditionsHref, confirmHref, matchingHref, partyRouteHref, pickupZoneHref, readCreatedCall, readRideConditions, readRidePlan, readReservation, readRideRoute, rebookHref, reservationHref,
   type RideConditions, type RidePlan,
 } from './handoff.ts';
 
@@ -20,6 +20,16 @@ test('P02 → P03 → P04로 출발지, 목적지, 승차 구역이 그대로 �
   assert.equal(href.pathname, '/ride-request/conditions');
   assert.ok(Object.values(href.params).every((value) => typeof value === 'string'));
   assert.deepEqual(readRidePlan(href.params), plan);
+});
+
+test('다시 예약할 때 경유지, 차종, 인원이 넘어가고, 새 예약은 처음 값이다', () => {
+  const via = { name: '선릉역', address: '서울 강남구 테헤란로 340', lat: 37.5045, lng: 127.049 };
+  const { params } = rebookHref({ origin, destination, via, taxi_type: 'DELUXE', headcount: 3, call_id: 'call_1' });
+  assert.deepEqual(readRideRoute(params), { origin, destination });
+  assert.deepEqual(readReservation(params), { via, taxiType: 'DELUXE', headcount: 3, parentCallId: 'call_1' });
+  const fresh = { via: null, taxiType: 'MEDIUM', headcount: 1, parentCallId: undefined };
+  assert.deepEqual(readReservation(reservationHref({ origin, destination }).params), fresh);
+  assert.deepEqual(readReservation({ taxiType: 'LARGE', headcount: '9' }), fresh);
 });
 
 test('승차 구역을 고르지 않아도 넘어가고, 받는 쪽은 null을 받는다', () => {

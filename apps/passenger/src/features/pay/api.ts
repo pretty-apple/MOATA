@@ -176,15 +176,6 @@ export async function listCards(): Promise<Card[]> {
     ).items;
 }
 
-export async function listFinishedTrips(): Promise<Trip[]> {
-    return (
-        await api.request<{ items: Trip[] }>(
-            'GET',
-            '/customer/trips?filter=COMPLETED',
-        )
-    ).items;
-}
-
 export function listTrips(filter: TripFilter, page: number): Promise<TripPage> {
     return api.request<TripPage>(
         'GET',

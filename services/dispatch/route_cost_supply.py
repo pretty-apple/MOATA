@@ -6,7 +6,8 @@ supply(queries, depart_at) -> [{from, to, origin, destination, depart_at, status
 cost_version() -> 지금 믿을 수 있는 비용 버전
 clock() -> 믿을 수 있는 지금 시각(DB 시각). 답을 받은 뒤에 묻고, 이보다 뒤에 발급됐거나 이미 끝난 값은 버린다.
 
-버전·발급 시각·유효기한은 공급자가 발급한 값만 쓰고 여기서 만들지 않는다. 지금 길찾기 응답에는 이 값이 없어 실제 공급은 연결 전이다.
+버전·발급 시각·유효기한은 공급자가 발급한 값만 쓰고 여기서 만들지 않는다. route_supply는 길찾기의 실제 응답을 supply로 바꾸는데,
+지금 RouteOut에는 이 값이 없어 모두 차단된다. traffic_at은 교통 기준 시각이라 발급 시각으로 쓰지 않는다.
 NO_ROUTE는 확인한 답이라 그대로 넘기고, 믿을 수 없는 공급은 planning.CostsUnavailable로 올린다.
 """
 from collections.abc import Awaitable, Callable
@@ -14,6 +15,7 @@ from copy import deepcopy
 from datetime import datetime
 
 from dispatch import planning
+from navigation.schemas import RouteIn, RouteOut, RoutePoint
 
 
 def legs_source(supply: Callable[..., Awaitable[list]] | None, cost_version: Callable[[], Awaitable[str | None]] | None,
@@ -50,6 +52,21 @@ def legs_source(supply: Callable[..., Awaitable[list]] | None, cost_version: Cal
         return answers
 
     return legs
+
+
+def route_supply(calculate: Callable[[RouteIn], Awaitable[RouteOut]]) -> Callable[[list[dict], datetime], Awaitable[list[dict]]]:
+    """calculate는 navigation.service.calculate_route처럼 한 구간을 계산한다. 지도를 읽은 프로세스에서 넘긴다."""
+    async def supply(queries: list[dict], depart_at: datetime) -> list[dict]:
+        rows = []
+        for query in queries:
+            found = await calculate(RouteIn(depart_at=depart_at, origin=RoutePoint(point_id=query["from"], **query["origin"]),
+                                            destination=RoutePoint(point_id=query["to"], **query["destination"])))
+            rows.append({**query, "depart_at": depart_at, "status": found.status, "distance_meters": found.distance_meters,
+                         "duration_seconds": found.duration_seconds,
+                         **{name: getattr(found, name, None) for name in ("route_cost_version", "issued_at", "valid_until")}})
+        return rows
+
+    return supply
 
 
 def _answers(queries: list[dict], rows, depart_at: datetime, now: datetime) -> list[dict]:

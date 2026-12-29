@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from dispatch import planning
-from dispatch.route_cost_supply import legs_source
+from dispatch.route_cost_supply import legs_source, route_supply
+from navigation.schemas import RouteOut
 
 NOW = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
 P, D = {"lat": 37.1, "lng": 127.1}, {"lat": 37.2, "lng": 127.2}
@@ -125,3 +126,42 @@ def test_a_cost_that_ended_while_waiting_is_held_back():
 @pytest.mark.parametrize("at", [RuntimeError(), None, NOW.replace(tzinfo=None)], ids=["조회 실패", "없음", "시간대 없음"])
 def test_without_a_trusted_time_nothing_is_accepted(at):
     held("CLOCK_UNKNOWN", at=at)
+
+
+class IssuedRoute(RouteOut):
+    """길찾기가 발급 근거를 붙였을 때의 모양. 지금 RouteOut에는 없다."""
+    route_cost_version: str
+    issued_at: datetime
+    valid_until: datetime
+
+
+def through_navigation(answer):
+    asked = []
+
+    async def calculate(req):
+        asked.append(req)
+        return answer
+
+    async def cost_version():
+        return "V1"
+
+    async def clock():
+        return NOW
+    return asyncio.run(legs_source(route_supply(calculate), cost_version, clock)(QUERIES, NOW)), asked
+
+
+def test_each_direction_is_asked_of_navigation_as_it_was_queried():
+    answer = IssuedRoute(status="OK", distance_meters=5200, duration_seconds=900, route_cost_version="V1",
+                         issued_at=NOW - timedelta(seconds=1), valid_until=NOW + timedelta(minutes=1))
+    got, asked = through_navigation(answer)
+    assert [(a["from"], a["to"], a["distance_m"]) for a in got] == [("P1", "S1", 5200), ("P2", "S1", 5200)]
+    assert [(r.origin.point_id, r.destination.point_id, r.depart_at) for r in asked] == [("P1", "S1", NOW), ("P2", "S1", NOW)]
+    assert (asked[0].origin.lat, asked[0].destination.lng) == (P["lat"], D["lng"])
+
+
+@pytest.mark.parametrize("status, reason", [("OK", "INVALID"), ("NO_ROUTE", "INVALID"), ("TIMEOUT", "SUPPLY_FAILED")])
+def test_todays_navigation_answer_has_no_issue_basis_so_it_is_held_back(status, reason):
+    answer = RouteOut(status=status, distance_meters=5200, duration_seconds=900, traffic_at="2026-12-29T10:00:00Z")
+    with pytest.raises(planning.CostsUnavailable) as e:
+        through_navigation(answer)
+    assert str(e.value) == reason

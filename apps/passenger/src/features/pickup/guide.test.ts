@@ -7,19 +7,19 @@ import { createGuide, isGuideOf, isMoveBlocked, type Guide } from './guide.ts';
 
 const ASSIGNMENT = { call_id: 'C 1', is_pickup_blocked: false, pickup: { pickup_zone_id: 'B', name: 'B구역', bay_id: 'B-3' }, vehicle: { plate_number: '서울 32바 4829' } } as Assigned;
 const GUIDE: Guide = {
-  pickup: { pickup_zone_id: 'B', name: 'B구역', bay_id: 'B-3', bay_name: '3번 칸' }, sign_text: 'B', walk_seconds: 240,
+  pickup: { pickup_zone_id: 'B', name: 'B구역', bay_id: 'B-3', bay_name: '3번 칸', lat: 37.5154, lng: 127.0731 }, sign_text: 'B', walk_seconds: 240, walk_polyline: null,
   vehicle: { plate_number: '서울 32바 4829', model: null, taxi_type: 'MEDIUM', color: null }, vehicle_location: null, is_path_blocked: false,
 };
 
 function setup() {
-  const server = { answer: GUIDE as Guide | ApiError, paths: [] as string[], rechecks: 0 };
+  const server = { answer: GUIDE as Guide | ApiError, paths: [] as string[], rechecks: 0, locate: async (): Promise<{ lat: number; lng: number } | null> => null };
   const guide = createGuide({
     request: (async (_: string, path: string) => {
       server.paths.push(path);
       if (server.answer instanceof Error) throw server.answer;
       return server.answer;
     }) as never,
-    assignment: ASSIGNMENT, onDoubt: () => void server.rechecks++,
+    assignment: ASSIGNMENT, onDoubt: () => void server.rechecks++, locate: () => server.locate(),
   });
   guide.open();
   return { server, guide };
@@ -43,6 +43,18 @@ test('다시 조회해 막힘이 풀리면 안내가 돌아온다', async () => 
   await guide.refresh();
   assert.equal(isMoveBlocked(ASSIGNMENT, guide.get().guide), false);
   assert.equal(server.paths[0], '/customer/calls/C%201/pickup-guide');
+});
+
+test('위치를 알면 함께 보내고, 모르거나 찾지 못해도 안내는 받는다', async () => {
+  const { server, guide } = setup();
+  await guide.load();
+  server.locate = async () => ({ lat: 37.5164, lng: 127.0731 });
+  await guide.load();
+  server.locate = async () => { throw new Error('위치 꺼짐'); };
+  await guide.load();
+  const path = '/customer/calls/C%201/pickup-guide';
+  assert.deepEqual(server.paths, [path, `${path}?lat=37.5164&lng=127.0731`, path]);
+  assert.deepEqual([guide.get().guide, guide.get().error], [GUIDE, '']);
 });
 
 test('안내가 배정과 다르거나 권한·배정이 없으면 안내를 보류하고 배정부터 다시 확인한다', async () => {

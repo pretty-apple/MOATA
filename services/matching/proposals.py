@@ -587,33 +587,58 @@ async def _end(conn: AsyncConnection, locked: Locked, reason: str, close_reason:
 
 
 async def _close(conn: AsyncConnection, locked: Locked, reason: str, canceled: "Canceled | None" = None) -> None:
-    """매칭이 스스로 닫는다. 이미 다른 제안으로 간 호출에는 알리지 않는다."""
+    """매칭이 닫고 proposal.updated를 보낸다. 이미 다른 제안으로 간 호출에는 알리지 않는다."""
     proposal, ids = locked.proposal, [o.call_id for o in locked.offers if o.is_owned or o.is_canceled]
-    close_reason = reason if reason in (REP_REJECTED, REP_TIMEOUT, CALL_CANCELED) else RECHECK_FAILED
+    close_reason = reason if reason in (REP_REJECTED, REP_TIMEOUT, CALL_CANCELED, NO_DRIVER) else RECHECK_FAILED
     await _end(conn, locked, reason, close_reason, canceled)
     await _announce(conn, "proposal.updated", proposal.proposal_id, "CLOSED", proposal.expires_at, ids, close_reason)
 
 
 async def _close_failed(conn: AsyncConnection, locked: Locked, reason: str) -> None:
     """B가 기사를 더 찾을 수 없다고 한 제안을 닫는다. reason은 B가 준 상세 사유다. 대기 한도가 지난 호출의 call.unmatched는 release가 따로 알린다."""
-    proposal, close_reason = locked.proposal, NO_DRIVER if reason == NO_DRIVER else RECHECK_FAILED
-    await _end(conn, locked, reason, close_reason)
+    if reason == NO_DRIVER:
+        await _close(conn, locked, reason)
+        return
+    proposal = locked.proposal
+    await _end(conn, locked, reason, RECHECK_FAILED)
     for call in await repository.read_owners(conn, [o.call_id for o in locked.offers]):  # 풀려난 뒤의 상태를 알린다
         state_version = await repository.bump_state(conn, call.call_id)
         await add_event(conn, "dispatch.failed", "CALL", call.call_id,
-                        {"proposal_id": proposal.proposal_id, "close_reason": close_reason, "call_status": call.status,
+                        {"proposal_id": proposal.proposal_id, "close_reason": RECHECK_FAILED, "call_status": call.status,
                          "wait_limit_at": call.wait_limit_at and utc_z(call.wait_limit_at)}, state_version,
                         f"dispatch.failed:{proposal.proposal_id}:{proposal.version}:CALL:{call.call_id}")
 
 
-async def _close_ended(conn: AsyncConnection, proposal_id: str, is_allowed: Check | None = None, is_shortening_kept: bool = True) -> bool:
-    """더 진행할 수 없는 제안을 닫는다. is_shortening_kept가 False면 멀쩡한 제안에서 앞당긴 마감은 남기지 않고 되돌린다.
+async def _lock_if_free(conn: AsyncConnection, proposal_id: str, is_allowed: Check | None = None) -> Locked | None:
+    """_lock과 같되 매칭과 B의 어느 잠금도 기다리지 않는다. 남이 쥐고 있으면 여기서 쓴 것과 잠근 것을 모두 되돌리고 None이다.
 
-    할 일을 남이 쥐고 있으면 B가 푼 것까지 되돌리고 False다. 다음에 다시 닫는다.
+    구역, 정책, 칸, 예약은 B가 잠그므로 잠금을 기다릴 시간을 줄여 부른다. 잠금이 아닌 오류는 그대로 낸다.
     """
     try:
         async with conn.transaction():
-            locked = await _lock(conn, proposal_id, is_allowed=is_allowed)
+            before = await repository.set_lock_timeout(conn, "1ms")
+            locked = await _lock(conn, proposal_id, skip_locked=True, is_allowed=is_allowed)
+            # 건너뛴 줄은 오류가 아니므로 직접 되돌린다. 그냥 나가면 먼저 얻은 잠금이 부른 쪽의 트랜잭션에 남는다.
+            # 전원이 동의했는데 할 일이 비었으면 남이 쥔 것이다. 대표 응답을 기다리는 제안은 할 일이 없는 것이 정상이다
+            if locked is None or locked.is_agreed and locked.handoffs == []:
+                raise Rollback
+            await repository.set_lock_timeout(conn, before)  # 잃은 것이 드러났으면 닫는 일은 전처럼 기다린다
+            return locked
+    except LockNotAvailable:
+        pass
+    return None
+
+
+async def _close_ended(conn: AsyncConnection, proposal_id: str, is_allowed: Check | None = None, is_shortening_kept: bool = True,
+                       skip_locked: bool = False) -> bool:
+    """더 진행할 수 없는 제안을 닫는다. is_shortening_kept가 False면 멀쩡한 제안에서 앞당긴 마감은 남기지 않고 되돌린다.
+
+    할 일을 남이 쥐고 있으면 B가 푼 것까지 되돌리고 False다. 다음에 다시 닫는다.
+    skip_locked면 확인할 잠금을 남이 쥐고 있을 때 기다리지 않고 False다. 확인한 뒤에 닫는 일은 기다린다.
+    """
+    try:
+        async with conn.transaction():
+            locked = await (_lock_if_free(conn, proposal_id, is_allowed) if skip_locked else _lock(conn, proposal_id, is_allowed=is_allowed))
             if not locked or locked.proposal.status not in ("REP_PENDING", "DRIVER_PENDING"):
                 return False
             proposal = locked.proposal
@@ -635,13 +660,20 @@ async def _close_ended(conn: AsyncConnection, proposal_id: str, is_allowed: Chec
     return False
 
 
+async def _is_repair_needed(conn: AsyncConnection, proposal_id: str) -> bool:
+    """B에 묻지 않고 DB만 읽어도 닫거나 마감을 옮겨야 하는 제안인지. 아무것도 잠그지 않는다."""
+    async with conn.transaction():
+        return bool(await repository.ended_proposals(conn, proposal_id, None, 1))
+
+
 async def close_expired(conn: AsyncConnection, proposal_id: str | None = None, call_id: str | None = None, limit: int = 100,
-                        is_allowed: ProposalCheck | None = None) -> int:
+                        is_allowed: ProposalCheck | None = None, is_view: bool = False) -> int:
     """대표 응답을 기다리거나 B에 넘기기 전인 제안 가운데 더 진행할 수 없는 것을 닫고, 앞당겨진 마감은 제안에 옮긴다. 닫은 수를 준다.
 
     바로 커밋되도록 다른 SQL을 쓰기 전의 연결을 준다. 승객의 요청이면 권한을 확인한 다음에 is_allowed와 함께 부른다.
     제안이나 호출을 지정하면 멀쩡해 보이는 제안도 B에 점유를 물어, 잃었으면 닫는다. B가 아직 없으면 묻지 않고 그대로 둔다.
     지정하지 않은 정리는 멀쩡한 제안을 잠그지 않는다.
+    조회(is_view)면 멀쩡해 보이는 제안의 확인은 남이 잠금을 쥐고 있을 때 거른다. 이미 정리해야 하는 제안은 조회여도 기다려 정리한다.
     한 건이 오류로 되돌아가도 나머지를 마저 정리한 뒤 처음 오류를 낸다. 풀 수 없는 제안 하나가 뒤의 제안을 계속 막지 않게 한다.
     """
     is_single = proposal_id is not None or call_id is not None
@@ -652,7 +684,8 @@ async def close_expired(conn: AsyncConnection, proposal_id: str | None = None, c
         check = is_allowed and partial(is_allowed, ended)
         try:
             if check is None or await check():  # 권한이 없으면 잠그지도 않는다. 잠근 뒤에 한 번 더 본다
-                closed += await _close_ended(conn, ended, check)
+                # 앞의 제안을 기다린 사이 마감이 지났을 수 있으므로 건마다 잠그기 직전에 가린다
+                closed += await _close_ended(conn, ended, check, skip_locked=is_view and not await _is_repair_needed(conn, ended))
         except Exception as e:
             failed = failed or e
     if failed:
@@ -822,7 +855,7 @@ async def _can_close_for_call(conn: AsyncConnection, member_id: str, call_id: st
 
 async def _close_for_call(conn: AsyncConnection, member_id: str, call_id: str, is_writing: bool = False) -> None:
     if await _can_use_call(conn, member_id, call_id, is_writing):
-        await close_expired(conn, call_id=call_id, is_allowed=partial(_can_close_for_call, conn, member_id, call_id, is_writing))
+        await close_expired(conn, call_id=call_id, is_allowed=partial(_can_close_for_call, conn, member_id, call_id, is_writing), is_view=not is_writing)
 
 
 async def respond(member_id: str, proposal_id: str, decision: str, version: int, key: UUID, request_hash: str) -> dict:
@@ -919,7 +952,7 @@ async def read_proposal(member_id: str, proposal_id: str) -> dict:
     async with db.connection() as conn:
         is_allowed = partial(_can_use_proposal, conn, member_id)
         if await is_allowed(proposal_id):
-            await close_expired(conn, proposal_id=proposal_id, is_allowed=is_allowed)
+            await close_expired(conn, proposal_id=proposal_id, is_allowed=is_allowed, is_view=True)
         async with _snapshot(conn):
             proposal = await repository.read_proposal(conn, proposal_id)
             offers = await repository.read_offers(conn, proposal_id, member_id)

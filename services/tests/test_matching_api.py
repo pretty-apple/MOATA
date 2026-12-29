@@ -1770,16 +1770,24 @@ def test_closed_hand_over_tells_each_call_once(api, agreed, dispatch, reason):
     assert state(api, x) == ("CLOSED", close_reason) and details(api, x) == [reason]
     assert rounds(api, x) == [] and holds(api, x) == unfinished(api, x) == exclusions(api, x) == 0
     assert owners(api, x.a, x.b) == [("UNMATCHED", None), ("REQUESTED", None)] and numbers(api, x.a, x.b) == [(2, 22), (1, 41)]
-    limit = utc_z(api.sql("select wait_limit_at from calls where call_id = %s", x.a.id)[0][0])
 
     def new_events(call):
         return [(e[0], e[2], e[3]) for e in events(api, call.id)[old[call.id]:]]
 
-    def failed(status, wait_limit_at):
-        return {"proposal_id": x.id, "close_reason": close_reason, "call_status": status, "wait_limit_at": wait_limit_at}
-    assert [e[:2] for e in new_events(x.a)] == [("call.unmatched", 21), ("dispatch.failed", 22)]
-    assert new_events(x.a)[1][2] == failed("UNMATCHED", limit)
-    assert new_events(x.b) == [("dispatch.failed", 41, failed("REQUESTED", None))]
+    assert new_events(x.a)[0][:2] == ("call.unmatched", 21)
+    if reason == "NO_DRIVER":
+        expires_at = utc_z(api.sql("select expires_at from proposals where proposal_id = %s", x.id)[0][0])
+        for call, state_version, offset in ((x.a, 22, 1), (x.b, 41, 0)):
+            payload = {"call_id": call.id, "proposal_id": x.id, "status": "CLOSED", "expires_at": expires_at, "close_reason": "NO_DRIVER"}
+            assert new_events(call)[offset:] == [("proposal.updated", state_version, payload)]
+    else:
+        limit = utc_z(api.sql("select wait_limit_at from calls where call_id = %s", x.a.id)[0][0])
+
+        def failed(status, wait_limit_at):
+            return {"proposal_id": x.id, "close_reason": close_reason, "call_status": status, "wait_limit_at": wait_limit_at}
+
+        assert new_events(x.a)[1:] == [("dispatch.failed", 22, failed("UNMATCHED", limit))]
+        assert new_events(x.b) == [("dispatch.failed", 41, failed("REQUESTED", None))]
     before = traces(api, x)
     assert consume(api, x) is None and close(api, x) == 0 and traces(api, x) == before
 
@@ -1792,13 +1800,16 @@ def test_closed_hand_over_rolls_back_as_a_whole(api, agreed, dispatch, monkeypat
     dispatch.is_broken = case == "release"
     with monkeypatch.context() as patch:
         if case == "event":
-            fail_event(patch, 2)
+            written = fail_event(patch, 2)
         with pytest.raises(HandoffClosed if case == "reason" else RuntimeError):
             consume(api, x)
+    if case == "event":
+        assert sorted(has_event for _, _, has_event in written.values()) == [False, True]
     assert (traces(api, x), owners(api, x.a, x.b)) == before and rounds(api, x) == [] and unfinished(api, x) == 1
     dispatch.is_broken = False
     refuse_driver(dispatch, HandoffClosed("NO_DRIVER"))
     assert consume(api, x) is None and state(api, x) == ("CLOSED", "NO_DRIVER") and unfinished(api, x) == 0
+    assert closed_events(api, x.a, x.b) == [1, 1]
 
 
 def make_proposal(api, *calls, status="REP_PENDING", left=1, plan="{}"):
@@ -4542,3 +4553,154 @@ def test_cancel_locks_in_the_shared_order(api, port, basis, monkeypatch):
         follow(target, name)
     assert cancel_pending(api, x, x.a)[0] is True
     assert steps == ["lock_dispatch", "lock_proposal", "lock_calls", "release", "lock_handoffs"]
+
+
+# 아래는 조회가 남의 잠금을 만났을 때: 멀쩡한 제안의 확인은 거르고, 이미 정리해야 하는 제안은 기다려 정리한다
+
+
+COMMON_LOCK = "select pg_advisory_xact_lock(2, 1) where %s <> ''"
+VIEWS = ["proposal", "matching", "dispatch"]
+
+
+def look(api, x, path, status=200, error=None):
+    """b의 대표가 조회한다. 부를 때마다 달라지는 초는 뺀다."""
+    url = f"/customer/dispatch-proposals/{x.id}" if path == "proposal" else f"/customer/calls/{x.b.id}/{path}"
+    seen = api("GET", url, x.b.rep.token, status, error)
+    return seen and {name: value for name, value in seen.items() if name not in ("elapsed_seconds", "remaining_seconds")}
+
+
+@pytest.mark.parametrize("path", VIEWS)
+@pytest.mark.parametrize("accepted", [0, 2])
+@pytest.mark.parametrize("held", [COMMON_LOCK, *PLACE_ROWS])
+def test_view_of_a_sound_proposal_does_not_wait(api, port, basis, monkeypatch, held, accepted, path):
+    """배차 공통 잠금이나 B가 잠글 줄을 남이 쥐고 있어도 바로 같은 내용을 주고 아무것도 쓰지 않는다. 놓아주면 다시 B에 묻는다."""
+    x, is_held, asked = basis(accepted, later=300), port.is_held, []
+
+    async def lock_first(conn, proposal_id):
+        asked.append(proposal_id)
+        for query in PLACE_ROWS:
+            await conn.execute(query, (proposal_id,))
+        return await is_held(conn, proposal_id)
+    monkeypatch.setattr(port, "is_held", lock_first)
+    usual = look(api, x, path)
+    assert asked == [x.id] and x.id not in due(api)
+    before = held_state(api, x), times(api, x)
+    with psycopg.connect(api.conn.info.dsn, password=api.conn.info.password) as other, ThreadPoolExecutor(1) as pool:
+        other.execute(held, (x.id,))
+        seen = pool.submit(look, api, x, path)
+        try:
+            assert seen.result(timeout=5) == usual
+        finally:
+            other.rollback()
+    assert (held_state(api, x), times(api, x)) == before
+    asked.clear()
+    assert look(api, x, path) == usual and asked == [x.id]
+
+
+@pytest.mark.parametrize("path", VIEWS)
+@pytest.mark.parametrize("damage, detail", [("EXPIRED", ["REP_TIMEOUT"]), ("ZONE", ["HOLD_LOST"]), ("SHORTENED", [])])
+@pytest.mark.parametrize("held", [COMMON_LOCK, "select 1 from reservations where proposal_id = %s for update"])
+def test_view_still_waits_to_repair_a_known_broken_proposal(api, basis, held, damage, detail, path):
+    x, until = basis(later=300), None
+    if damage == "EXPIRED":
+        expire(api, x)
+    elif damage == "ZONE":
+        api.sql(f"update zones set status = 'CLOSED' {OF_ZONE}", x.id)
+    else:
+        until = limit_from_hold(api, x, 30)
+    assert x.id in due(api)
+    with psycopg.connect(api.conn.info.dsn, password=api.conn.info.password) as other, ThreadPoolExecutor(1) as pool:
+        other.execute(held, (x.id,))
+        seen = pool.submit(look, api, x, path)
+        try:
+            with pytest.raises(TimeoutError):
+                seen.result(timeout=1)
+        finally:
+            other.rollback()
+        seen.result(timeout=10)
+    assert details(api, x) == detail and x.id not in due(api)
+    if until:  # 마감만 앞당겨졌으면 닫지 않고 옮긴다
+        assert state(api, x) == ("REP_PENDING", None) and deadlines(api, x) == (until, until)
+    else:
+        assert state(api, x)[0] == "CLOSED" and holds(api, x) == 0 and closed_events(api, x.a, x.b) == [1, 1]
+
+
+@pytest.mark.parametrize("path", VIEWS)
+def test_view_passes_over_only_a_busy_lock(api, port, basis, monkeypatch, path):
+    """잠금이 아닌 DB 오류는 멀쩡해 보이는 제안을 확인하다 났어도 전처럼 드러난다."""
+    x = basis()
+
+    async def is_held(conn, proposal_id):
+        await conn.execute("select 1 / 0")
+    monkeypatch.setattr(port, "is_held", is_held)
+    before = held_state(api, x), times(api, x)
+    look(api, x, path, 500, "INTERNAL_SERVER_ERROR")
+    assert (held_state(api, x), times(api, x)) == before
+
+
+def test_view_check_gives_back_the_lock_timeout(api, port, basis, monkeypatch):
+    """확인을 거르든 마치든 부른 쪽의 잠금 설정은 그대로다. 확인하다 잃은 것이 드러나면 B가 푸는 일은 그 설정대로 기다린다."""
+    from matching import proposals
+    x, release, waits = basis(later=300), port.release, []
+
+    async def lock_timeout(conn):
+        return (await (await conn.execute("show lock_timeout")).fetchone())[0]
+
+    async def work(conn):
+        async with conn.transaction():
+            await conn.execute("set local lock_timeout = '7s'")
+            return await proposals.close_expired(conn, proposal_id=x.id, is_view=True), await lock_timeout(conn)
+
+    async def watch(conn, proposal_id, reason):
+        waits.append(await lock_timeout(conn))
+        await release(conn, proposal_id, reason)
+    monkeypatch.setattr(port, "release", watch)
+    before = held_state(api, x), times(api, x)
+    with psycopg.connect(api.conn.info.dsn, password=api.conn.info.password) as other:
+        other.execute("select 1 from reservations where proposal_id = %s for update", (x.id,))
+        assert run(api, work) == (0, "7s")
+        other.rollback()
+    assert run(api, work) == (0, "7s") and (held_state(api, x), times(api, x)) == before and waits == []
+    lose_hold(port, monkeypatch)
+    assert run(api, work) == (1, "7s") and waits == ["7s"] and details(api, x) == ["HOLD_LOST"]
+
+
+@pytest.mark.parametrize("busy, accepted", [("PARTY", 0), ("HANDOFF", 2)])
+def test_view_check_gives_back_the_locks_when_a_row_is_busy(api, port, basis, monkeypatch, busy, accepted):
+    """a의 일행이나 지금 version의 할 일을 남이 쥐고 있어 확인을 걸렀으면, 먼저 얻은 잠금을 부른 쪽의 트랜잭션이 끝나기 전에 놓는다.
+
+    할 일은 B가 점유를 멀쩡하다고 확인한 뒤에 잠근다. 끝까지 확인한 제안의 잠금은 전처럼 부른 쪽의 트랜잭션이 끝날 때까지 쥔다.
+    """
+    from matching import proposals
+    x, is_held, asked = basis(accepted, later=300), port.is_held, []
+    held, value = {"PARTY": ("select 1 from parties where party_id = (select party_id from calls where call_id = %s) for update", x.a.id),
+                   "HANDOFF": (f"select 1 {JOB_ROWS} for update", x.id)}[busy]
+
+    async def noted(conn, proposal_id):
+        asked.append((proposal_id, await is_held(conn, proposal_id)))
+        return asked[-1][1]
+    monkeypatch.setattr(port, "is_held", noted)
+    assert x.id not in due(api)  # 이미 정리해야 하는 제안이면 기다리는 길로 간다
+    before = held_state(api, x), times(api, x)
+
+    async def work(conn):
+        async with conn.transaction():
+            await conn.execute("set local lock_timeout = '7s'")
+            closed = await proposals.close_expired(conn, proposal_id=x.id, is_view=True)
+            kept = (await (await conn.execute("show lock_timeout")).fetchone())[0]
+            async with await connect(api) as contender:  # 바깥 트랜잭션은 아직 열려 있다
+                is_free = (await (await contender.execute("select pg_try_advisory_xact_lock(2, 1)")).fetchone())[0]
+                rows = []
+                for query in ("select call_id from calls where active_proposal_id = %s", "select proposal_id from proposals where proposal_id = %s",
+                              "select proposal_id from reservations where proposal_id = %s"):
+                    cur = await contender.execute(f"{query} for update skip locked", (x.id,))
+                    rows.append({found for found, in await cur.fetchall()})
+                return closed, kept, is_free, rows
+    with psycopg.connect(api.conn.info.dsn, password=api.conn.info.password) as other:
+        other.execute(held, (value,))
+        assert run(api, work) == (0, "7s", True, [{x.a.id, x.b.id}, {x.id}, {x.id}])
+        assert asked == ([] if busy == "PARTY" else [(x.id, True)]) and (held_state(api, x), times(api, x)) == before
+        other.rollback()
+    asked.clear()
+    assert run(api, work) == (0, "7s", False, [set(), set(), set()]) and asked == [(x.id, True)]
+    assert (held_state(api, x), times(api, x)) == before

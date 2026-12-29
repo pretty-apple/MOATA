@@ -23,10 +23,13 @@ export type Detail = {
   proposal_id: string;
   trip_status: string;
   is_pickup_blocked?: boolean; // 서버가 줄 때만 있다
-  pickup: { pickup_zone_id: string; name: string; bay_id: string };
+  pickup: { pickup_zone_id: string; name: string; bay_id: string; bay_name: string; lat?: number; lng?: number };
+  party_pin: string;
   pickup_at: string;
+  leave_at?: string | null;
+  driver_eta_seconds?: number | null;
   boarding_deadline_at: string | null;
-  driver: { display_name: string };
+  driver: { display_name: string; rating?: number | null };
   vehicle: Vehicle;
   stops: Stop[];
 };
@@ -36,7 +39,11 @@ export type Assigned = {
   trip_id: string;
   proposal_id: string | null;
   pickup: Detail['pickup'] | null;
+  party_pin: string | null;
   pickup_at: string;
+  leave_at?: string | null;
+  driver_eta_seconds?: number | null;
+  driver_rating?: number | null;
   boarding_deadline_at: string | null;
   is_pickup_blocked: boolean;
   driver_name: string;
@@ -101,9 +108,9 @@ export function createAssignment({ request, callId }: { request: Api['request'];
     if (state_version < sequence.latest('CALL', callId) || !isAsNotified(state_version, trip.trip_id, detail ? detail.proposal_id : proposalId)) return undefined;
     const { vehicle, pickup_at } = trip;
     const base = { call_id, trip_id: trip.trip_id, vehicle, pickup_at };
-    if (!detail) return { stage: 'ASSIGNED', trip: { ...base, proposal_id: proposalId ?? null, pickup: null, boarding_deadline_at: null, is_pickup_blocked: false, driver_name: trip.driver.name, stops: [] } };
-    const { proposal_id, pickup, boarding_deadline_at, is_pickup_blocked, driver, stops } = detail;
-    return { stage: 'ASSIGNED', trip: { ...base, proposal_id, pickup, boarding_deadline_at, is_pickup_blocked: !!is_pickup_blocked, driver_name: driver.display_name, stops } };
+    if (!detail) return { stage: 'ASSIGNED', trip: { ...base, proposal_id: proposalId ?? null, pickup: null, party_pin: null, boarding_deadline_at: null, is_pickup_blocked: false, driver_name: trip.driver.name, stops: [] } };
+    const { proposal_id, pickup, party_pin, boarding_deadline_at, is_pickup_blocked, driver, stops, leave_at, driver_eta_seconds } = detail;
+    return { stage: 'ASSIGNED', trip: { ...base, proposal_id, pickup, party_pin, boarding_deadline_at, is_pickup_blocked: !!is_pickup_blocked, driver_name: driver.display_name, driver_rating: driver.rating, leave_at, driver_eta_seconds, stops } };
   }
 
   async function read(isCurrent: () => boolean) {

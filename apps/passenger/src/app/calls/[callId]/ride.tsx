@@ -2,13 +2,14 @@ import { Button, Failure, Note, useLive, useStream } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator } from 'react-native';
+import { ActivityIndicator, AppState } from 'react-native';
 
 import { api, useSession } from '../../../features/auth/api';
 import { EmergencyScreen, ReportScreen } from '../../../features/riding/help-screens';
 import { createReport, reportText, type Report } from '../../../features/riding/help';
 import { Page } from '../../../features/riding/parts';
-import { canReport, confirmedMe, createRide, watchOf } from '../../../features/riding/ride';
+import { canReport, confirmedMe, createRide, tripOf, watchOf } from '../../../features/riding/ride';
+import { createRoute, isRouteVisible } from '../../../features/riding/route';
 import { BoardingScreen, OverScreen, RidingScreen } from '../../../features/riding/screens';
 import { createShare } from '../../../features/riding/share';
 import { ShareScreen } from '../../../features/riding/share-screen';
@@ -26,22 +27,41 @@ export default function RidePage() {
 
 function Riding({ callId, session }: { callId: string; session: number }) {
   const router = useRouter();
-  const { store, share, report } = useMemo(() => {
+  const { store, route, share, report } = useMemo(() => {
     const request = api.inSession(session);
     const ride = createRide({ request, callId });
     const getMe = () => (ride.isOpen() && api.getSession() === session ? confirmedMe(ride.get()) : null);
-    return { store: ride, share: createShare({ request, shelf, getMe, now }), report: createReport({ request, callId, newKey: randomUUID }) };
+    const drive = createRoute({
+      request, recheck: ride.sync, tick: api.clock.tick,
+      getTripId: () => (ride.isOpen() && api.getSession() === session ? tripOf(ride.get()) : null),
+    });
+    return { store: ride, route: drive, share: createShare({ request, shelf, getMe, now }), report: createReport({ request, callId, newKey: randomUUID }) };
   }, [callId, session]);
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const drive = useSyncExternalStore(route.subscribe, route.get, route.get);
   const { record } = useSyncExternalStore(share.subscribe, share.get, share.get);
   const { view, me, error } = state;
-  const [isFocused, setFocused] = useState(true);
+  const [isFocused, setFocused] = useState(false);
+  const [appState, setAppState] = useState(AppState.currentState);
   const [panel, setPanel] = useState<Panel>(null);
   const [text, setText] = useState('');
   const [reported, setReported] = useState<Report | null>(null);
   const watch = watchOf(view);
   useLive(store, api.clock, isFocused ? watch : { every: null, deadline: null });
   useStream('customer', api, store.onEvent);
+  useEffect(() => {
+    const change = AppState.addEventListener('change', setAppState);
+    setAppState(AppState.currentState);
+    return () => change.remove();
+  }, []);
+  useEffect(() => {
+    route.follow();
+    return store.subscribe(route.follow);
+  }, [store, route]);
+  useEffect(() => {
+    route.show(isRouteVisible(isFocused, appState, panel));
+    return () => route.show(false);
+  }, [route, isFocused, appState, panel]);
   useFocusEffect(
     useCallback(() => {
       setFocused(true);
@@ -89,7 +109,7 @@ function Riding({ callId, session }: { callId: string; session: number }) {
     return <BoardingScreen ride={ride} failure={failure} report={reporting} onBack={view.stage === 'BOARDING' ? goHome : close} />;
   return (
     <RidingScreen
-      ride={ride} now={now()} failure={failure} report={reporting} onBack={goHome}
+      ride={ride} drive={drive} now={now()} failure={failure} report={reporting} onBack={goHome}
       onBoarding={() => setPanel('boarding')} onShare={() => setPanel('share')} onEmergency={() => setPanel('emergency')}
     />
   );

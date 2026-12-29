@@ -1,6 +1,6 @@
 import { Button, Check, color, Note, Rows, Screen } from '@moata/shared';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { api, useSession } from '../../features/auth/api';
@@ -11,9 +11,7 @@ import { LoadFailure } from '../../features/pool/controls';
 import { useLive } from '../../features/pool/session';
 import { LABELS, OPTIONS, limitText } from '../../features/pool/state';
 import { rideFlow } from '../../features/ride-request/api';
-import {
-  choiceOf, conditionsOf, forget, isSameRide, pendingOf, readParty, readPartyPlan, readSaved, readyNote, watchFlows, type Choice,
-} from '../../features/ride-request/conditions';
+import { choiceOf, conditionsOf, heldOf, isSameRide, readPartyPlan, readStart, readyNote, watchFlows, type Choice } from '../../features/ride-request/conditions';
 import { confirmHref, partyRouteHref, PATHS, pickupZoneHref, type RideConditions, type RidePlan, type RideRoute } from '../../features/ride-request/handoff';
 import { openParty, PartyStop, RestartRide } from '../../features/ride-request/restart';
 
@@ -38,31 +36,30 @@ function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) 
   const [mode, setMode] = useState<RideConditions['mode']>('PARTY_ONLY');
   const [picked, setPicked] = useState<Partial<Choice>>({}); // 직접 고른 값만. 일행을 만들고 돌아와도 남는다
   useSyncExternalStore(watchFlows, () => flow.sent); // 앞에서 보낸 신청의 답이 이 화면을 보는 동안 올 수 있다
-  const live = useLive(async () => {
-    const before = flow.sent;
-    const check = await readParty(party);
-    // 진행 중인 호출이 있거나 접수된 호출이 이미 끝났으면 보낸 신청의 결과를 더 물을 것이 없다
-    if (check.kind === 'CALL' || before?.kind === 'ACCEPTED') forget(flow, before);
-    return check.kind === 'CALL' ? { check, saved: null } : { check, saved: readSaved(await pool.readPreferences()) };
-  }, true);
+  const live = useLive(() => readStart(party, flow, () => pool.readPreferences()), true);
 
   const goBack = () => (router.canGoBack() ? router.back() : router.replace(PATHS.route));
   const { check, saved } = live.seen?.value ?? {};
-  if (!check || !saved) {
-    return (
-      <Screen title="같이 타기 설정" onBack={goBack}>
-        <LoadFailure failure={live.failure} busy={live.busy} onRetry={live.load} />
-        {check && check.kind !== 'READY' ? <PartyStop block={check} plan={plan} /> : null}
-        {live.busy && !check ? <ActivityIndicator accessibilityLabel="일행과 동승 조건을 불러오는 중" /> : null}
-      </Screen>
-    );
-  }
-  const pending = pendingOf(flow);
+  const pending = heldOf(flow, check);
+  // 결과를 기다리던 신청이 이 화면을 보는 동안 거절되면 읽지 않고 둔 기본 조건이 필요하다
+  const isSavedMissing = !!check && check.kind !== 'CALL' && !pending && !saved;
+  useEffect(() => {
+    if (isSavedMissing) void live.load();
+  }, [isSavedMissing]);
   if (pending) {
     return (
       <Screen title="같이 타기 설정" onBack={goBack}>
         <Note title={flow.sent?.kind === 'SENDING' ? '앞에서 보낸 신청의 결과를 기다리고 있어요' : '앞에서 보낸 신청의 결과를 확인하지 못했어요'}>이미 접수됐을 수 있어요. 결과를 확인한 뒤에 새로 신청할 수 있어요.</Note>
         <Button title="신청 결과 확인하기" onPress={() => router.push(confirmHref(pending.plan, pending.conditions))} />
+      </Screen>
+    );
+  }
+  if (!check || !saved) {
+    return (
+      <Screen title="같이 타기 설정" onBack={goBack}>
+        <LoadFailure failure={live.failure} busy={live.busy} onRetry={live.load} />
+        {check?.kind === 'CALL' ? <PartyStop block={check} plan={plan} /> : null}
+        {live.busy && check?.kind !== 'CALL' ? <ActivityIndicator accessibilityLabel="일행과 동승 조건을 불러오는 중" /> : null}
       </Screen>
     );
   }

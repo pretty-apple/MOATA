@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { callBody, createApply, createdCall, isRouteConflict, newTicket, recover, recoveryOf, resend, sendTicket } from './call.ts';
-import { checkRoute, createFlows, forget, pendingOf, readRideParty, reviewOf, setSent, watchFlows, type Review } from './conditions.ts';
+import { createApi } from '../../../../packages/shared/src/api.ts';
+import { callBody, createApply, createdCall, createVisit, isRouteConflict, newTicket, recover, recoveryOf, resend, sendTicket } from './call.ts';
+import {
+  checkRoute, createFlows, forget, heldOf, pendingOf, readRideParty, readStart, reviewOf, setSent, watchFlows, type Review, type RideFlow,
+} from './conditions.ts';
 import { confirmHref, readRideConditions, readRidePlan, type RideConditions, type RidePlan } from './handoff.ts';
 
 const plan: RidePlan = {
@@ -551,6 +554,201 @@ test('로그인이 바뀐 뒤 온 답과 조회는 앞 로그인에도 새 로�
   slow.release();
   assert.equal(await late, null);
   assert.deepEqual([before, next, posts.length], [empty, empty, 0]);
+});
+
+// ---- POST가 401을 받아 토큰을 갱신하는 사이. 실제 공유 API로 보낸다
+
+/** 토큰이 만료된 로그인. 첫 POST는 401을 받고, refresh를 부를 때까지 갱신이 끝나지 않는다. 갱신한 뒤의 POST에는 넘겨받은 답을 준다 */
+async function expiredLogin(status = 201, data: unknown = created, error: string | null = null) {
+  const posts: string[] = [];
+  const [asked, refreshed] = [held(), held()];
+  const tokens = (n: number) => ({ access_token: `a${n}`, refresh_token: `r${n}` });
+  const reply = (code: number, value: unknown, reason: string | null = null) =>
+    new Response(JSON.stringify({ data: value, error: reason, message: '안내' }), { status: code });
+  const api = createApi({
+    app: 'customer', baseUrl: '', store: { read: async () => tokens(1), write: async () => {} },
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/auth/tokens')) {
+        asked.release();
+        await refreshed.answer;
+        return reply(200, tokens(2));
+      }
+      const headers = new Headers(init!.headers);
+      posts.push(`${headers.get('Idempotency-Key')} ${init!.body}`);
+      return headers.get('Authorization') === 'Bearer a2' ? reply(status, data, error) : reply(401, null, 'UNAUTHORIZED');
+    },
+  });
+  await api.load();
+  const request = api.inSession(api.getSession());
+  const send = (body: unknown, idempotencyKey: string, canResend: () => boolean) =>
+    request<typeof created>('POST', '/customer/calls', { body, idempotencyKey, canResend });
+  return { posts, send, refreshing: asked.answer, refresh: refreshed.release };
+}
+
+/** P07에서 눌러 갱신을 기다리는 신청. isAgain이면 답을 잃은 신청을 다시 보내는 것이다. done은 성공이면 null, 실패면 그 오류다 */
+async function pressed(isAgain: boolean, ...answer: Parameters<typeof expiredLogin>) {
+  const wire = await expiredLogin(...answer);
+  const visit = createVisit();
+  const leave = visit.enter();
+  const isHere = visit.press();
+  let flow = createFlows(() => 1)(1);
+  let ticket = newTicket(review, 'pm_1', 'k1', PRESSED);
+  let sending: Promise<unknown>;
+  if (isAgain) {
+    ({ flow, ticket } = await lostFlow(review));
+    sending = resend(serverWith(), flow, wire.send, after(2), isHere);
+  } else {
+    flow.review = review;
+    sending = sendTicket(flow, ticket, wire.send, isHere);
+  }
+  const done = sending.then(() => null, (e) => e);
+  await wire.refreshing;
+  assert.deepEqual([wire.posts.length, flow.sent!.kind], [1, 'SENDING']);
+  return { ...wire, visit, leave, flow, ticket, done };
+}
+
+test('갱신하는 동안 그대로 머물렀으면 같은 본문과 키로 한 번만 더 보낸다', async () => {
+  for (const isAgain of [false, true]) {
+    const { posts, refresh, flow, ticket, done } = await pressed(isAgain);
+    refresh();
+    assert.equal(await done, null);
+    assert.deepEqual([posts.length, posts[0], posts[1]], [2, `k1 ${JSON.stringify(ticket.body)}`, posts[0]]);
+    assert.equal(flow.sent!.kind, 'ACCEPTED');
+  }
+});
+
+test('갱신하는 사이 화면을 떠났거나 다시 확인했으면 더 보내지 않고, 처음 신청과 최신 확인을 남긴다', async () => {
+  type Pressed = Awaited<ReturnType<typeof pressed>>;
+  const confirm = (changes: Partial<typeof WAITING>) => async ({ flow }: Pressed) => void (flow.review = await confirmAgain(changes));
+  const cases: [string, (now: Pressed) => unknown, Partial<typeof WAITING> | null][] = [
+    ['떠남', ({ leave }) => leave(), null],
+    ['떠났다가 같은 화면으로 돌아옴', ({ leave, visit }) => (leave(), visit.enter()), null],
+    ['같은 경로를 다시 확인', confirm({}), null],
+    ['경로 버전이 바뀜', confirm({ version: 5 }), { version: 5 }],
+    ['경로 ID가 바뀜', confirm({ routePlanId: 'rtp_9', version: 5 }), { routePlanId: 'rtp_9', version: 5 }],
+  ];
+  for (const isAgain of [false, true]) {
+    for (const [what, act, moved] of cases) {
+      const name = `${isAgain ? '재전송' : '첫 신청'}: ${what}`;
+      const now = await pressed(isAgain);
+      const { posts, refresh, flow, ticket, done, visit } = now;
+      await act(now);
+      const latest = flow.review;
+      refresh();
+      assert.equal((await done)?.code, 'NOT_RESENT', name);
+      // 상태는 409여도 서버의 거절이 아니다
+      assert.deepEqual([posts.length, flow.sent!.kind, pendingOf(flow) === ticket, flow.review === latest], [1, 'UNKNOWN', true, true], name);
+
+      // 돌아온 화면에서 다시 누른다. 경로가 그대로면 처음 본문과 키로, 바뀌었으면 옛 신청을 버리고 새 확인만 남긴다
+      visit.enter();
+      const next = sender(created);
+      const call = await resend(serverWith(moved ?? {}), flow, next.send, after(3), visit.press());
+      if (moved) assert.deepEqual([call, next.posts.length, pendingOf(flow), flow.review === latest], [null, 0, null, true], name);
+      else assert.deepEqual([call?.callId, next.posts, flow.sent!.kind], ['call_1', [posts[0]], 'ACCEPTED'], name);
+    }
+  }
+});
+
+test('다시 보내지 않은 신청도 진행 중인 호출을 찾으면 잊고, 일행이 없으면 처음 본문과 키로 결과를 받는다', async () => {
+  for (const isAgain of [false, true]) {
+    for (const callId of ['call_1', null]) {
+      const { posts, refresh, flow, done, leave, visit } = await pressed(isAgain);
+      leave();
+      refresh();
+      await done;
+      visit.enter();
+      const next = sender(created);
+      const call = await resend(serverWith({ hasGroup: false, callId }), flow, next.send, after(300), visit.press());
+      if (callId) assert.deepEqual([call, next.posts.length, flow.sent], [null, 0, null]);
+      else assert.deepEqual([call, next.posts], [{ callId: 'call_1', stateVersion: 0 }, [posts[0]]]);
+    }
+  }
+});
+
+test('갱신하는 사이 신청이 바뀌었으면 옛 신청을 더 보내지 않고, 늦은 답이 새 신청의 상태를 덮지 않는다', async () => {
+  for (const isAgain of [false, true]) {
+    const { posts, refresh, flow, done } = await pressed(isAgain);
+    forget(flow, flow.sent); // P04가 진행 중인 호출을 찾았다
+    flow.review = review;
+    await sendTicket(flow, newTicket(review, 'pm_1', 'k2', PRESSED + 60_000), sender(created).send);
+    const newest = flow.sent;
+    refresh();
+    assert.equal((await done)?.code, 'NOT_RESENT');
+    assert.deepEqual([posts.length, flow.sent === newest, newest!.kind], [1, true, 'ACCEPTED']);
+  }
+});
+
+test('갱신한 뒤 서버가 준 409는 그대로 거절이다', async () => {
+  for (const isAgain of [false, true]) {
+    const { posts, refresh, flow, done } = await pressed(isAgain, 409, null, 'ROUTE_VERSION_CONFLICT');
+    refresh();
+    assert.equal((await done)?.code, 'ROUTE_VERSION_CONFLICT');
+    const { sent } = flow;
+    assert.ok(sent?.kind === 'REJECTED');
+    assert.deepEqual([posts.length, sent.recovery, flow.review, pendingOf(flow)], [2, 'ROUTE', null, null]);
+  }
+});
+
+test('누른 때부터 떠나지 않았을 때만 같은 방문이다', () => {
+  const visit = createVisit();
+  assert.equal(visit.press()(), false); // 아직 들어오지 않았다
+  const leave = visit.enter();
+  const first = visit.press();
+  assert.equal(first(), true);
+  leave();
+  assert.equal(first(), false);
+  visit.enter();
+  const second = visit.press();
+  leave(); // 지난 방문을 두 번 끝내도 지금 방문은 그대로다
+  assert.deepEqual([first(), second()], [false, true]);
+});
+
+// ---- P04를 열 때 무엇이 먼저인지
+
+const PREFERENCES = { walk_limit_minutes: 8, wait_limit_minutes: 15, detour_limit_minutes: 10, max_size: 3 };
+const SAVED = { walkLimitMinutes: 8, waitLimitMinutes: 15, detourLimitMinutes: 10, maxSize: 3 };
+/** 기본 동승 조건 조회가 503이면 isDown이다 */
+function openStart(flow: RideFlow, changes: Partial<typeof WAITING>, isDown: boolean) {
+  return readStart(serverWith(changes), flow, async () => {
+    if (isDown) throw failure(503);
+    return PREFERENCES as Awaited<ReturnType<Parameters<typeof readStart>[2]>>;
+  });
+}
+
+test('P04는 결과를 모르는 신청이 있으면 기본 조건을 읽지 못해도 그 신청을 이어 주고, 진행 중인 호출이 있으면 그 호출이 먼저다', async () => {
+  for (const isDown of [false, true]) {
+    for (const changes of [{}, { hasGroup: false }]) {
+      const { flow, ticket } = await lostFlow(review);
+      const { check } = await openStart(flow, changes, isDown);
+      const found = heldOf(flow, check);
+      assert.equal(found, ticket);
+      const { params } = confirmHref(found!.plan, found!.conditions);
+      assert.deepEqual([readRidePlan(params), readRideConditions(params)?.routePlanId], [plan, 'rtp_8']);
+      await assert.rejects(sendTicket(flow, newTicket(review, 'pm_1', 'k2', PRESSED), sender(created).send)); // 새 신청은 여전히 막힌다
+    }
+    const { flow } = await lostFlow(review);
+    const { check, saved } = await openStart(flow, { callId: 'call_1' }, isDown);
+    assert.deepEqual([check, saved, heldOf(flow, check), flow.sent], [{ kind: 'CALL', callId: 'call_1' }, null, null, null]);
+  }
+});
+
+test('P04는 남은 신청이 없으면 기본 조건까지 읽어야 열리고, 일행을 읽지 못하면 신청을 남긴 채 다시 시도하게 한다', async () => {
+  const refused = await lostFlow(review, failure(400));
+  await assert.rejects(sendTicket(refused.flow, refused.ticket, refused.send));
+  for (const flow of [createFlows(() => 1)(1), refused.flow]) {
+    await assert.rejects(openStart(flow, {}, true), { status: 503 });
+    const { check, saved } = await openStart(flow, {}, false);
+    assert.deepEqual([check.kind, saved, heldOf(flow, check)], ['READY', SAVED, null]);
+  }
+
+  const { flow, ticket } = await lostFlow(review);
+  await assert.rejects(openStart(flow, { isDown: true }, false));
+  assert.deepEqual([pendingOf(flow) === ticket, heldOf(flow, undefined)], [true, null]);
+
+  // 접수된 호출이 이미 끝났으면 잊고 새 조건을 고른다
+  const done = await lostFlow(review, created);
+  await sendTicket(done.flow, done.ticket, done.send);
+  assert.deepEqual([(await openStart(done.flow, { hasGroup: false }, false)).saved, done.flow.sent], [SAVED, null]);
 });
 
 test('거절 이유마다 고칠 곳이 다르다', () => {

@@ -239,6 +239,20 @@ export function forget(flow: RideFlow, sent: Sent | null) {
   setSent(flow, null);
 }
 
+/**
+ * P04를 열 때의 조회. 진행 중인 호출이 있거나 접수된 호출이 이미 끝났으면 보낸 신청의 결과를 더 물을 것이 없다.
+ * 결과를 모르는 신청이 있으면 새 조건을 고르지 않으므로 기본 동승 조건을 읽지 않는다. 그 조회가 실패해도 결과를 확인하러 갈 수 있다.
+ */
+export async function readStart(api: Reads, flow: RideFlow, readPreferences: () => Promise<Preferences>): Promise<{ check: PartyCheck; saved: Saved | null }> {
+  const before = flow.sent;
+  const check = await readParty(api);
+  if (check.kind === 'CALL' || before?.kind === 'ACCEPTED') forget(flow, before);
+  return { check, saved: check.kind === 'CALL' || pendingOf(flow) ? null : readSaved(await readPreferences()) };
+}
+
+/** P04가 조건 대신 보여 줄 신청. 진행 중인 호출이 먼저다. */
+export const heldOf = (flow: RideFlow, check: PartyCheck | undefined): Ticket | null => (check && check.kind !== 'CALL' ? pendingOf(flow) : null);
+
 /** 지난 로그인으로 찾으면 어디에도 이어지지 않는 빈 기억을 준다. */
 export function createFlows(current: () => number) {
   let session = current();

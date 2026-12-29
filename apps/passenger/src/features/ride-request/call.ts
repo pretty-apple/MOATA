@@ -83,8 +83,32 @@ export function createdCall(call: { call_id: string; state_version: number }): C
   return { callId: call.call_id, stateVersion: call.state_version };
 }
 
+/** 토큰을 갱신하는 사이 canResend가 막아 앱이 다시 보내지 않았다. 상태는 409지만 서버의 거절이 아니다. */
+export const isNotResent = (e: unknown) => e instanceof Error && 'code' in e && e.code === 'NOT_RESENT';
+
 /** 서버가 이 키의 신청을 보고 거절했다. 401은 키를 보기 전의 답이고, 408·429와 나머지는 접수됐는지 알 수 없다. */
-const isRejected = (e: unknown) => isRefused(e) && ![401, 408, 429].includes(statusOf(e));
+const isRejected = (e: unknown) => isRefused(e) && !isNotResent(e) && ![401, 408, 429].includes(statusOf(e));
+
+/**
+ * 화면에 머문 한 번의 방문. enter는 포커스를 받을 때 부르고, 돌려받은 함수는 떠날 때 부른다.
+ * press는 버튼을 누를 때 부른다. 돌려받은 함수는 그때부터 한 번도 떠나지 않았을 때만 참이다. 떠났다가 돌아왔어도 거짓이다.
+ */
+export function createVisit() {
+  let now: object | null = null;
+  return {
+    enter() {
+      const mine = {};
+      now = mine;
+      return () => {
+        if (now === mine) now = null;
+      };
+    },
+    press() {
+      const mine = now;
+      return () => mine !== null && now === mine;
+    },
+  };
+}
 
 /** P07에서 신청을 누르고 다시 확인한 뒤에 만든다. now는 준비 시각을 셀 기준이다. */
 export const newTicket = (review: Review, methodId: string, key: string, now: number): Ticket => ({
@@ -96,21 +120,25 @@ export const newTicket = (review: Review, methodId: string, key: string, now: nu
  *
  * 결과는 flow.sent에 남기고 화면은 그것을 구독한다. 보낸 화면을 떠났다가 새로 열어도 같은 상태를 본다. 보내는 동안에는 어느 화면도 더 보내지
  * 못하고, 결과를 모르면 그 신청만 다시 보낼 수 있다. 로그인이 바뀌어 flow를 비웠으면 늦은 답은 아무것도 쓰지 않는다.
+ *
+ * 401이면 공유 API가 토큰을 갱신하고 같은 본문과 키로 한 번 더 보낸다. 그사이 이 신청이나 P06의 확인이 바뀌었거나 누른 화면을 떠났으면
+ * 보내지 않는다. 먼저 보낸 적이 있는 신청일 수 있어 거절로 보지 않고 결과를 모르는 채로 남긴다.
  */
-export async function sendTicket(flow: RideFlow, ticket: Ticket, send: SendCall): Promise<CreatedCall> {
+export async function sendTicket(flow: RideFlow, ticket: Ticket, send: SendCall, isHere: () => boolean = () => true): Promise<CreatedCall> {
   if (isClosed(ticket)) throw new Error('이미 결과가 정해진 신청이다');
   if (flow.sent?.kind === 'SENDING') throw new Error('신청을 보내고 있다');
   if ((pendingOf(flow) ?? ticket) !== ticket) throw new Error('먼저 보낸 신청의 결과를 모른다');
   const sending: Sent = { kind: 'SENDING', ticket };
   setSent(flow, sending);
+  const { review } = flow;
   const isMine = () => flow.sent === sending;
   try {
-    const call = createdCall(await send(ticket.body, ticket.key));
+    const call = createdCall(await send(ticket.body, ticket.key, () => isMine() && flow.review === review && isHere()));
     if (isMine()) setSent(flow, { kind: 'ACCEPTED', ticket, call });
     return call;
   } catch (e) {
     if (isMine()) {
-      const { message } = failureOf(e);
+      const message = isNotResent(e) ? '화면이나 경로가 바뀌어 신청을 다시 보내지 않았어요.' : failureOf(e).message;
       const recovery = recoveryOf(e);
       if (!isRejected(e)) setSent(flow, { kind: 'UNKNOWN', ticket, message });
       else {
@@ -121,7 +149,7 @@ export async function sendTicket(flow: RideFlow, ticket: Ticket, send: SendCall)
     throw e;
   }
 }
-type SendCall = (body: CallBody, key: string) => Promise<{ call_id: string; state_version: number }>;
+type SendCall = (body: CallBody, key: string, canResend: () => boolean) => Promise<{ call_id: string; state_version: number }>;
 
 // 서버가 준비 시각을 봐주는 범위(calls/create.py의 READY_DELAY, READY_AHEAD)와 같다.
 // 서버는 0, 5, 10분 가운데 맞는 것을 고르므로 5분 뒤로 신청한 본문이 5분 늦게 닿으면 "지금"으로 접수된다. 처음 고른 분에 맞을 때만 다시 보낸다
@@ -160,20 +188,20 @@ export async function recover(api: Parameters<typeof readConfirm>[0], flow: Ride
 
 /**
  * "같은 신청 다시 보내기". 먼저 확인하고, 처음 본문과 키가 아직 그대로 맞을 때만 보낸다. 보내지 않았으면 null이다.
- * 확인하는 사이 누른 화면을 떠났으면 보내지 않는다. 신청은 남아 있어 다시 들어온 화면에서 보낼 수 있다.
+ * 확인하거나 토큰을 갱신하는 사이 누른 화면을 떠났으면 보내지 않는다. 신청은 남아 있어 다시 들어온 화면에서 보낼 수 있다.
  */
 export async function resend(
-  api: Parameters<typeof readConfirm>[0], flow: RideFlow, send: SendCall, now: () => number, isActive: () => boolean = () => true,
+  api: Parameters<typeof readConfirm>[0], flow: RideFlow, send: SendCall, now: () => number, isHere: () => boolean = () => true,
 ): Promise<CreatedCall | null> {
   const { sent: asked, review } = flow;
   const check = await recover(api, flow, now);
   // recover가 끝나고 여기로 돌아오는 사이에도 P06의 확인이 끼어들 수 있어 다시 견준다. 여기부터 보낼 때까지는 기다리지 않는다
-  if (asked?.kind !== 'UNKNOWN' || flow.sent !== asked || flow.review !== review || !isActive()) return null;
+  if (asked?.kind !== 'UNKNOWN' || flow.sent !== asked || flow.review !== review || !isHere()) return null;
   const { ticket } = asked;
   // 일행이 남아 있으면 새로 접수될 수 있으므로 마지막으로 확인한 버전의 신청만 보낸다. 일행이 없으면 처음 답을 받거나 거절될 뿐이다
   const isLatest = !review || JSON.stringify(review.checked) === JSON.stringify(ticket.checked);
   if (check?.kind !== 'NONE' && !(check?.kind === 'READY' && isLatest)) return null;
-  return sendTicket(flow, ticket, send);
+  return sendTicket(flow, ticket, send, isHere);
 }
 
 export type Recovery = 'ROUTE' | 'CONDITIONS' | 'CARD' | 'CALL' | 'UNPAID';

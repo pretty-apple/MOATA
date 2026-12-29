@@ -65,5 +65,6 @@ export const getPoolEstimate = (route: RideRoute, passengerCount: number, taxiTy
 
 export const listCards = async (send = request) => (await send<{ items: Card[] }>('GET', '/customer/payment-methods')).items;
 
-export const createCall = (body: ReturnType<typeof callBody>, idempotencyKey: string, send = request) =>
-  send<{ call_id: string; state_version: number }>('POST', '/customer/calls', { body, idempotencyKey });
+/** canResend는 401로 토큰을 갱신한 뒤 다시 보내기 직전에 불린다. false면 보내지 않고 NOT_RESENT를 던진다. */
+export const createCall = (body: ReturnType<typeof callBody>, idempotencyKey: string, send = request, canResend?: () => boolean) =>
+  send<{ call_id: string; state_version: number }>('POST', '/customer/calls', { body, idempotencyKey, canResend });

@@ -9,7 +9,7 @@ import { createPartyApi, timeText } from '../../features/party/api';
 import { LoadFailure } from '../../features/pool/controls';
 import { useLive } from '../../features/pool/session';
 import { createCall, getPoolEstimate, inSession, listCards, listZoneEstimates, rideFlow, type Card, type PoolEstimate } from '../../features/ride-request/api';
-import { newTicket, recover, resend, sendTicket } from '../../features/ride-request/call';
+import { createVisit, isNotResent, newTicket, recover, resend, sendTicket } from '../../features/ride-request/call';
 import {
   dropReview, forget, pendingOf, readConfirm, readPartyConditions, readPartyPlan, readyNote, reviewOf, watchFlows,
   type PartyBlock, type PartyCheck, type Review, type RideFlow,
@@ -41,6 +41,11 @@ type Seen = { check: PartyCheck | null; cards: Card[] | null }; // null은 읽�
 
 const now = () => api.clock.past() ?? Date.now();
 
+/** 다시 보내지 않은 이유는 flow.sent에 남는다. 이 화면의 오류로도 남기면 그다음에 읽은 상태를 가린다. */
+const skipNotResent = (e: unknown) => {
+  if (!isNotResent(e)) throw e;
+};
+
 function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlow; review: Review }) {
   const { plan, conditions } = review;
   const { origin, destination, pickupZone } = plan;
@@ -54,7 +59,9 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
   const [methodId, setMethodId] = useState(pending?.body.method_id ?? '');
   const estimating = useTask();
   const applying = useTask();
-  const post = (body: Parameters<typeof createCall>[0], key: string) => createCall(body, key, send);
+  const post = (body: Parameters<typeof createCall>[0], key: string, canResend: () => boolean) => createCall(body, key, send, canResend);
+  const [visit] = useState(createVisit);
+  useFocusEffect(useCallback(() => visit.enter(), []));
 
   const live = useLive(async (): Promise<Seen> => {
     if (flow.sent?.kind === 'UNKNOWN') {
@@ -99,19 +106,24 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
   const { check = null, cards = null } = live.seen?.value ?? {};
   const card = cards?.find((one) => one.method_id === methodId) ?? cards?.find((one) => one.is_default) ?? cards?.[0];
 
-  // 누를 때 일행, 경로 버전, 카드를 다시 읽고, 보고 있던 그대로일 때만 새 신청을 만든다
-  const apply = () =>
-    applying.run(async () => {
+  // 누를 때 일행, 경로 버전, 카드를 다시 읽고, 보고 있던 그대로일 때만 새 신청을 만든다. 읽는 사이 떠났으면 돌아왔어도 보내지 않는다
+  const apply = () => {
+    const isHere = visit.press();
+    return applying.run(async () => {
       await live.load();
       const fresh = live.current()?.value;
-      if (pendingOf(flow) || !card || fresh?.check?.kind !== 'READY' || !fresh.cards) return;
+      if (!isHere() || pendingOf(flow) || !card || fresh?.check?.kind !== 'READY' || !fresh.cards) return;
       if (!fresh.cards.some((one) => one.method_id === card.method_id)) throw new ApiError(0, 'CARD_CHANGED', '고른 카드를 더는 쓸 수 없어요. 카드를 다시 골라 주세요.');
-      await sendTicket(flow, newTicket(review, card.method_id, randomUUID(), now()), post);
+      await sendTicket(flow, newTicket(review, card.method_id, randomUUID(), now()), post, isHere).catch(skipNotResent);
     });
-  const sendAgain = () =>
-    applying.run(async () => {
-      if (!(await resend(party, flow, post, now, live.isActive))) await live.load(); // 보내지 않았으면 그 이유를 보여 준다
+  };
+  const sendAgain = () => {
+    const isHere = visit.press();
+    return applying.run(async () => {
+      // null이면 보내지 않은 것이라 그 이유를 보여 준다. 갱신하다 멈췄으면 flow.sent가 바뀌어 저절로 다시 읽는다
+      if ((await resend(party, flow, post, now, isHere).catch(skipNotResent)) === null) await live.load();
     });
+  };
 
   const goBack = () => (router.canGoBack() ? router.back() : router.replace(PATHS.route));
   const isSending = applying.busy || sent?.kind === 'SENDING';

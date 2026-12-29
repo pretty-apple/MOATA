@@ -1,7 +1,8 @@
-"""끝난 외부 동승 제안의 대상 호출을 다음 세대에 한 번만 등록할지 판정한다 (#291). DB에 쓰지 않는다.
+"""끝난 외부 동승 제안의 대상 호출을 다음 세대에 한 번만 등록한다 (#291).
 
-reread는 A가 대표 거절·무응답으로 닫고 해제 기록까지 커밋한 뒤에, 지금 값을 잠금 안에서 다시 읽어 plan에 넘긴다.
-해제 직후 세대는 저장하는 곳이 없어 released로 받으며 현재 세대로 채우지 않는다.
+record_release는 A가 대표 거절·무응답으로 닫는 트랜잭션에서 부른다. 해제 직후 세대는 그때만 알 수 있어 dispatch_events에 남긴다.
+reread는 그 커밋 뒤에 지금 값을 잠금 안에서 다시 읽어 plan에 넘긴다. 남은 기록이 없으면 현재 세대로 채우지 않는다.
+register는 다시 판정한 뒤에만 register_open으로 등록한다. 중단된 것은 pending이 다시 찾는다.
 plan은 #289 judge와 같은 값을 받아 대상마다 아래 judge를 적용한다. closed의 저장 확인값은 제안을 닫은 쪽이 넘긴다.
 
 누구를 다시 찾을지는 #289가 정하고, 해제는 제안을 닫은 쪽이 한다. 등록하는 쪽은 잠금 안에서 읽은 값으로 다시 판정해야 한다.
@@ -18,10 +19,26 @@ from typing import NamedTuple
 from psycopg import AsyncConnection
 
 from dispatch import repository as repo
-from dispatch import research_eligibility, search
+from dispatch import registration, research_eligibility, search, service
+from dispatch.basis import JobBasis
 
 ENDED = ("CANCELED", "UNMATCHED", "COMPLETED", "NO_SHOW")
 HOLDS = ("has_member_hold", "has_bay_hold", "has_assignment")
+# reason은 해제 직후 dispatch_generation, version은 끝난 제안의 것이다. 할 일이 아니라 기록이라 notified_at을 바로 채운다
+RELEASED = "CALL_RELEASED"
+RECORD = ("insert into dispatch_events (proposal_id, call_id, kind, actor, version, reason, created_at, notified_at)"
+          " select p.proposal_id, c.call_id, %s, 'SYSTEM', p.version, c.dispatch_generation::text, clock_timestamp(), clock_timestamp()"
+          " from proposals p join offer_parties o using (proposal_id) join calls c using (call_id)"
+          " where p.proposal_id = %s and p.status = 'CLOSED' and p.close_reason = any(%s) and c.call_id = any(%s)"
+          " and c.status = 'REQUESTED' and c.active_proposal_id is null and c.dispatch_job_id is null"
+          " and not exists (select 1 from dispatch_events e where e.proposal_id = p.proposal_id and e.call_id = c.call_id"
+          " and e.version = p.version and e.kind = %s)")
+STORED = ("select e.call_id, e.reason from dispatch_events e join proposals p using (proposal_id)"
+          " where e.proposal_id = %s and e.kind = %s and e.version = p.version")
+PENDING = ("select distinct e.proposal_id from dispatch_events e join calls c using (call_id)"
+           " where e.kind = %s and e.reason = c.dispatch_generation::text and c.status = 'REQUESTED'"
+           " and c.active_proposal_id is null and c.dispatch_job_id is null and c.wait_limit_at > clock_timestamp()"
+           " order by e.proposal_id")
 # 같은 제안·버전의 해제 기록이 처리 완료로 남아야 A의 종료가 끝난 것이다
 CLOSED = ("select status, close_reason, version from proposals p where proposal_id = %s and status = 'CLOSED' and exists"
           " (select 1 from dispatch_events e where e.proposal_id = p.proposal_id and e.version = p.version"
@@ -68,8 +85,54 @@ def plan(closed: Mapping, calls: Mapping[str, Mapping], jobs: Mapping, excluded,
     return Plan(None, steps, skipped)
 
 
-async def reread(conn: AsyncConnection, proposal_id: str, released: Mapping[str, int]) -> Plan:
-    """부르는 쪽이 종료 커밋 뒤 새 트랜잭션을 열고 repo.lock을 얻는다."""
+async def record_release(conn: AsyncConnection, proposal_id: str, call_ids: list[str]) -> None:
+    """닫고 점유를 푼 트랜잭션 안에서, 이 제안이 쥐고 있던 호출을 넘겨 부른다. 거절·무응답이 아니거나 아직 쥔 호출은 남기지 않는다."""
+    await repo.change(conn, RECORD, RELEASED, proposal_id, list(research_eligibility.REFUSED), list(call_ids), RELEASED)
+
+
+async def released_generations(conn: AsyncConnection, proposal_id: str) -> dict[str, int]:
+    return {r["call_id"]: int(r["reason"]) for r in await repo.rows(conn, STORED, proposal_id, RELEASED)}
+
+
+async def pending(conn: AsyncConnection) -> list[str]:
+    """해제 직후 세대 그대로 기다리는 호출이 남은 제안. 등록 전에 멈췄던 것을 다시 찾는다."""
+    async with conn.transaction():
+        return [r["proposal_id"] for r in await repo.rows(conn, PENDING, RELEASED)]
+
+
+async def register(conn: AsyncConnection, proposal_id: str, request: dict, expected: dict, *, basis: JobBasis | None = None) -> dict:
+    """request와 expected는 registration.prepare가 만든 것이다. 일반 동승의 다른 대기 호출이 함께 들어 있어도 된다.
+
+    이 제안의 호출은 해제 직후 세대 그대로일 때만 등록한다. 모두 이미 다음 단계로 갔으면 REPLAY다.
+    그때 다른 호출이 섞여 있으면 그 호출은 등록되지 않았으므로 성공으로 답하지 않고 PARTLY_REGISTERED로 거절한다.
+    """
+    async with conn.transaction():
+        await repo.lock(conn)
+        if await repo.row(conn, "select 1 from dispatch_jobs where job_id = %s", request.get("job_id")):
+            return await service.register_job(conn, request, expected, basis=basis)
+        found = await reread(conn, proposal_id)
+        if found.blocked:
+            return service.rejected(found.blocked)
+        ids = {c["call_id"] for c in request["calls"]}
+        ours = {i: s for i, s in found.steps.items() if i in ids}
+        if ids & set(found.skipped):
+            return service.rejected(found.skipped[min(ids & set(found.skipped))])
+        if not ours:
+            return service.rejected("NOT_A_TARGET")
+        if all(s.action == "REPLAY" for s in ours.values()):
+            if ids - set(ours):
+                return service.rejected("PARTLY_REGISTERED")
+            return service.result("REPLAY", {"job_ids": sorted({s.job_id for s in ours.values() if s.job_id})})
+        for call_id, s in sorted(ours.items()):
+            if s.action != "REGISTER":
+                return service.rejected(s.reason or s.action)
+            if expected[call_id][2] != s.generation:
+                return service.rejected("STALE_GENERATION")
+        return await registration.register_open(conn, request, expected, search.waiting_groups, basis=basis)
+
+
+async def reread(conn: AsyncConnection, proposal_id: str, released: Mapping[str, int] | None = None) -> Plan:
+    """부르는 쪽이 종료 커밋 뒤 새 트랜잭션을 열고 repo.lock을 얻는다. released를 안 주면 record_release가 남긴 것을 읽는다."""
     saved = await repo.rows(conn, CLOSED, proposal_id)
     if not saved:
         return Plan("CLOSE_NOT_SAVED", {}, {})
@@ -84,6 +147,8 @@ async def reread(conn: AsyncConnection, proposal_id: str, released: Mapping[str,
             "has_assignment": bool(await repo.rows(conn, ASSIGNMENT, call_id, call_id))}
     jobs = {r["call_id"]: r for r in await repo.rows(conn, JOBS, ids)}
     excluded = [(r["call_lo"], r["call_hi"]) for r in await repo.rows(conn, EXCLUDED, ids, ids)]
+    if released is None:
+        released = await released_generations(conn, proposal_id)
     closed = saved[0] | {"proposal_id": proposal_id, "call_ids": ids, "canceled_call_id": None, "released": released}
     groups = await search.waiting_groups(conn)
     return plan(closed, calls, jobs, excluded, groups, await repo.clock(conn))

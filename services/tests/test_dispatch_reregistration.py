@@ -1,4 +1,5 @@
-"""#291 끝난 제안의 대상 호출을 다음 세대에 한 번만 등록할지 판정. DB를 쓰지 않는다."""
+"""#291 끝난 제안의 대상 호출을 다음 세대에 한 번만 등록한다. 판정은 DB 없이, 저장과 등록은 실제 Postgres로 본다."""
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -10,9 +11,10 @@ from test_dispatch_proposal import reply, to_proposed
 from test_dispatch_research_eligibility import A, B, EXCLUDED, GROUPS, NOW as ENDED_AT, calls, closed
 from test_dispatch_store import dsn, run, w  # noqa: F401
 
+from dispatch import registration, reregistration
 from dispatch import repository as repo
 from dispatch.matching_port import DispatchPort
-from dispatch.reregistration import judge, plan, reread
+from dispatch.reregistration import Plan, Step, judge, pending, plan, record_release, register, reread
 from matching import proposals
 
 NOW = datetime(2026, 12, 29, 7, 0, tzinfo=timezone.utc)
@@ -223,3 +225,129 @@ def test_a_passed_generation_is_not_registered_twice(a_side):
     got = reread_plan(a_side, released)
     assert got.steps.get("C-1042") is None and got.skipped["C-1042"] == "STALE_GENERATION"
     assert got.steps["C-1043"].action == "REGISTER"
+
+
+# 해제 직후 세대 저장과 한 번 등록. A의 종료 거래가 record_release를 부르는 연결은 proposals.py 등록 뒤에 잇는다
+
+BOTH_IDS = ["C-1042", "C-1043"]
+
+
+def record_after_close(w, ids=BOTH_IDS):  # noqa: F811
+    pid = w.pid()
+
+    async def go(conn):
+        async with conn.transaction():
+            await record_release(conn, pid, ids)
+    run(w, go)
+    return pid
+
+
+def recorded(w):  # noqa: F811
+    return w.sql("select call_id, reason from dispatch_events where kind = 'CALL_RELEASED' order by call_id")
+
+
+def prepared(w, job_id="J-291"):  # noqa: F811
+    source = w.j["request"]
+    places = {c["call_id"]: c["pickup_candidates"] for c in source["calls"]}
+    costs = {"route_cost_version": source["route_cost_version"], "route_costs": source["route_costs"],
+             "dropoff_ids": {r["participant_id"]: r["dropoff_id"] for s in source["party_snapshots"] for r in s["participants"]}}
+    return run(w, lambda c: registration.prepare(c, job_id, BOTH_IDS, places, costs, 30))
+
+
+def register_with(w, pid, request, expected):  # noqa: F811
+    return run(w, lambda c: register(c, pid, request, expected))
+
+
+def owners(w):  # noqa: F811
+    return w.sql("select call_id, dispatch_job_id, dispatch_generation from calls order by call_id")
+
+
+@needs_db
+def test_the_generation_right_after_the_release_is_saved_once(a_side):
+    declined(a_side)
+    record_after_close(a_side)
+    record_after_close(a_side)
+    current = a_side.sql("select call_id, dispatch_generation::text from calls order by call_id")
+    assert recorded(a_side) == current
+
+
+@needs_db
+def test_nothing_is_saved_while_the_proposal_is_open(a_side):
+    to_proposed(a_side)
+    record_after_close(a_side)
+    assert recorded(a_side) == []
+
+
+@needs_db
+def test_the_saved_generation_registers_both_calls_once(a_side):
+    declined(a_side)
+    pid = record_after_close(a_side)
+    assert run(a_side, pending) == [pid]
+    request, expected = prepared(a_side)
+
+    assert register_with(a_side, pid, request, expected)["outcome"] == "APPLIED"
+    after = owners(a_side)
+
+    assert [job for _, job, _ in after] == ["J-291", "J-291"]
+    assert register_with(a_side, pid, request, expected)["outcome"] == "REPLAY"
+    assert owners(a_side) == after and run(a_side, pending) == []
+
+
+@needs_db
+def test_a_second_job_after_registration_is_a_replay(a_side):
+    declined(a_side)
+    pid = record_after_close(a_side)
+    assert register_with(a_side, pid, *prepared(a_side))["outcome"] == "APPLIED"
+    after = owners(a_side)
+
+    got = register_with(a_side, pid, *prepared(a_side, "J-291-again"))
+
+    assert (got["outcome"], got["data"]) == ("REPLAY", {"job_ids": ["J-291"]})
+    assert owners(a_side) == after
+
+
+@needs_db
+def test_a_call_that_moved_to_a_later_generation_is_not_registered(a_side):
+    declined(a_side)
+    pid = record_after_close(a_side)
+    a_side.sql("update calls set dispatch_generation = dispatch_generation + 1 where call_id = 'C-1042'")
+    before = owners(a_side)
+
+    got = register_with(a_side, pid, *prepared(a_side))
+
+    assert (got["outcome"], got["error"]) == ("REJECTED", "STALE_GENERATION")
+    assert owners(a_side) == before
+
+
+@needs_db
+def test_without_a_record_nothing_is_registered(a_side):
+    declined(a_side)
+    before = owners(a_side)
+
+    got = register_with(a_side, a_side.pid(), *prepared(a_side))
+
+    assert got["error"] == "BASIS_INSUFFICIENT" and owners(a_side) == before
+
+
+@pytest.mark.parametrize("call_ids, outcome, error", [
+    (["C-1"], "REPLAY", None), (["C-1", "C-3"], "REJECTED", "PARTLY_REGISTERED"),
+], ids=["대상만", "다른 대기 호출이 섞임"])
+def test_a_replay_never_hides_an_unregistered_call(monkeypatch, call_ids, outcome, error):
+    class Conn:
+        @asynccontextmanager
+        async def transaction(self):
+            yield
+
+    async def nothing(*args):
+        return None
+
+    async def done(conn, proposal_id, released=None):
+        return Plan(None, {"C-1": Step("REPLAY", generation=5, job_id="J-1")}, {})
+    monkeypatch.setattr(repo, "lock", nothing)
+    monkeypatch.setattr(repo, "row", nothing)
+    monkeypatch.setattr(reregistration, "reread", done)
+    request = {"job_id": "J-2", "calls": [{"call_id": i} for i in call_ids]}
+
+    got = asyncio.run(register(Conn(), "P-1", request, {}))
+
+    assert (got["outcome"], got["error"]) == (outcome, error)

@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
 from psycopg import AsyncConnection
 
@@ -62,7 +63,7 @@ async def driver_current(conn: AsyncConnection, driver_id: str, request_view, tr
             "state_version": shift and shift["state_version"], "server_time": utc_z(now), "pending_request": pending, "trip": shown}
 
 
-async def assignment(conn: AsyncConnection, member_id: str, call_id: str, driver_eta_seconds: int | None = None) -> dict:
+async def assignment(conn: AsyncConnection, member_id: str, call_id: str) -> dict:
     async with _snapshot(conn):
         now = await repo.clock(conn)
         call = await repo.row(conn, "select party_id, status, state_version from calls where call_id = %s", call_id)
@@ -73,7 +74,13 @@ async def assignment(conn: AsyncConnection, member_id: str, call_id: str, driver
             raise ViewError("NOT_CALL_MEMBER")
         found = call["status"] in ("CONFIRMED", "BOARDED") and await repo.row(
             conn, "select t.trip_id, t.status as trip_status, t.boarding_deadline_at, t.plate_shown, y.accepted_proposal_id, y.pin_ref,"
-            " f.proposal_id, f.pickup_at, f.entrance, x.seat_no, d.name, v.model, v.color, z.zone_id, z.name as zone_name, b.bay_id, b.bay_no"
+            " f.proposal_id, f.pickup_at, f.entrance, x.seat_no, d.name, v.model, v.color, v.taxi_type, z.zone_id, z.name as zone_name, b.bay_id, b.bay_no,"
+            " st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng,"
+            " (select round(avg(w.rating), 1)::float from reviews w join trip_passengers using (ride_id) join trip_parties using (trip_party_id)"
+            " join trips using (trip_id) join shifts o using (shift_id) where o.driver_id = d.driver_id) as rating,"
+            " (select (c.snapshot -> 'calls' -> y.call_id ->> 'walk_seconds')::int from dispatch_context c"
+            " join calls k on k.call_id = y.call_id and k.scheduled_at is not null"
+            " where c.proposal_id = f.proposal_id and c.zone_id = z.zone_id) as walk_seconds"
             " from trip_parties y join trips t using (trip_id) join shifts s using (shift_id) join drivers d using (driver_id)"
             " join vehicles v on v.vehicle_id = s.vehicle_id join proposals f on f.proposal_id = t.final_proposal_id"
             " join reservations r on r.proposal_id = f.proposal_id join bays b on b.bay_id = r.bay_id join zones z on z.zone_id = b.zone_id"
@@ -88,16 +95,17 @@ async def assignment(conn: AsyncConnection, member_id: str, call_id: str, driver
             conn, "select distinct s.sequence, s.name, s.eta from trip_passengers x join trip_parties y using (trip_party_id)"
             " join trip_stops s on s.stop_id = x.dropoff_stop_id where y.trip_id = %s and y.call_id = %s and y.left_at is null"
             " and x.status <> 'NO_SHOW' order by s.sequence", found["trip_id"], call_id)
-    deadline = found["boarding_deadline_at"]
+    deadline, walk = found["boarding_deadline_at"], found["walk_seconds"]
     return {"call_id": call_id, "trip_id": found["trip_id"], "proposal_id": found["accepted_proposal_id"],
             "call_status": call["status"], "state_version": call["state_version"], "trip_status": found["trip_status"],
             "stops": [{"sequence": s["sequence"], "name": s["name"], "eta": s["eta"] and utc_z(s["eta"])} for s in stops],
-            "driver": {"display_name": found["name"][0] + "*" if len(found["name"]) > 1 else "*", "rating": None},
-            "vehicle": {"plate_number": found["plate_shown"], "model": found["model"], "color": found["color"]},
+            "driver": {"display_name": found["name"][0] + "*" if len(found["name"]) > 1 else "*", "rating": found["rating"]},
+            "vehicle": {"plate_number": found["plate_shown"], "model": found["model"], "taxi_type": found["taxi_type"], "color": found["color"]},
             "seat_no": found["seat_no"], "pickup": {"pickup_zone_id": found["zone_id"], "name": found["zone_name"], "bay_id": found["bay_id"], "bay_name": f"{found['bay_no']}번 칸",
-                                        "entrance_name": found["entrance"]},
-            "pickup_at": utc_z(found["pickup_at"]), "boarding_deadline_at": deadline and utc_z(deadline), "leave_at": None,
-            "driver_eta_seconds": driver_eta_seconds, "party_pin": boarding_pin(found["pin_ref"]), "is_pickup_blocked": blocked}
+                                        "entrance_name": found["entrance"], "lat": found["lat"], "lng": found["lng"]},
+            "pickup_at": utc_z(found["pickup_at"]), "boarding_deadline_at": deadline and utc_z(deadline),
+            "leave_at": None if walk is None else utc_z(found["pickup_at"] - timedelta(seconds=walk)),
+            "driver_eta_seconds": None, "party_pin": boarding_pin(found["pin_ref"]), "is_pickup_blocked": blocked}
 
 
 async def trip_view(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:

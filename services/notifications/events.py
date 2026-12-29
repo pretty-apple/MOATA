@@ -35,14 +35,16 @@ INSERT = """
              when 'proposal.created' then exists (select 1 from proposals p where p.proposal_id = f.payload->>'proposal_id'
                                                      and p.status = 'REP_PENDING' and p.expires_at > clock_timestamp())
              when 'proposal.updated' then f.payload->>'status' = 'CLOSED' and c.status <> 'CANCELED'
-             when 'pickup.change_proposed' then f.payload->>'status' = 'HELD'
+             when 'pickup.change_proposed' then exists (select 1 from proposals p where p.proposal_id = f.payload->>'proposal_id'
+                                                           and p.status = 'HELD' and p.expires_at > clock_timestamp())
              when 'trip.interrupted' then f.payload->'participant_ids' ? m.participant_id
              when 'message.received' then not f.payload ? 'kind'
              else true end
       union all
       select f.outbox_id, f.dedupe_key, null, s.driver_id, f.category, f.title, null, null, true
         from found f join shifts s on f.entity_kind = 'SHIFT' and s.shift_id = f.entity_key
-       where f.event_type <> 'pickup.change_proposed' or f.payload->>'status' = 'HELD')
+       where f.event_type <> 'pickup.change_proposed' or exists (select 1 from proposals p where p.proposal_id = f.payload->>'proposal_id'
+                                                                    and p.status = 'HELD' and p.expires_at > clock_timestamp()))
     insert into notices (outbox_id, member_id, driver_id, category, title, target_type, target_id, channel, result, recipient_dedupe_key)
     select outbox_id, member_id, driver_id, category, title, target_type, target_id, case when is_pushed then 'PUSH' else 'APP' end,
            case when is_pushed then 'PENDING' else 'SENT' end, dedupe_key || ':' || coalesce(member_id, driver_id)

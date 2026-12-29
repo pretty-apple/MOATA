@@ -169,6 +169,8 @@ async def _save(conn: AsyncConnection, trip: dict, held: dict, root: dict, place
     await conn.execute("select 1 from drivers where driver_id = %s for key share", (trip["driver_id"],))
     now = await repo.clock(conn)
     until = min(now + REPLY, place["valid_until"])
+    if place["pickup_at"] < until + timedelta(seconds=max(place["walks"].values())):
+        return
     quote, candidate = place["quote"], place["basis"]["candidate"]
     await conn.execute(
         "insert into dispatch_quotes (quote_request_id, job_id, candidate_id, basis, requested_at, quote_id, quote_body, received_at)"
@@ -252,9 +254,11 @@ async def _close(conn: AsyncConnection, change: dict, reason: str, actor: str, n
     await _tell(conn, change, actor, now)
 
 
-def _result(change: dict, decision: str) -> str:
+def _result(change: dict, decision: str, now: datetime) -> str:
     if decision == "DECLINED":
         return decision
+    if change["status"] == "HELD" and now >= change["expires_at"]:
+        return "CLOSED"
     if change["status"] != "HELD":
         return change["status"]
     if any(change["offers"][i]["decision"] is None for i in change["asked"]):
@@ -300,7 +304,7 @@ async def _answer_offer(conn: AsyncConnection, member_id: str, proposal_id: str,
         else:
             await repo.bump(conn, call_id)
     return {"proposal_id": proposal_id, "version": version, "decision": decision, "replied_at": utc_z(offer["replied_at"]), "call_id": call_id,
-            "status": change["status"], "result": _result(change, decision), "expires_at": utc_z(change["expires_at"]), "close_reason": change["close_reason"],
+            "status": change["status"], "result": _result(change, decision, now), "expires_at": utc_z(change["expires_at"]), "close_reason": change["close_reason"],
             "is_all_accepted": all(change["offers"][i]["decision"] == "ACCEPTED" for i in change["asked"])}
 
 
@@ -328,7 +332,7 @@ async def _answer_request(conn: AsyncConnection, driver_id: str, proposal_id: st
         if decision == "DECLINED":
             await _close(conn, change, "NO_DRIVER", "DRIVER", now)
     shift = await repo.row(conn, "select duty_status, state_version from shifts where shift_id = %s", request["shift_id"])
-    return {"proposal_id": proposal_id, "decision": decision, "result": _result(change, decision), "trip_id": change["target_trip_id"], **shift}
+    return {"proposal_id": proposal_id, "decision": decision, "result": _result(change, decision, now), "trip_id": change["target_trip_id"], **shift}
 
 
 def _check_open(change: dict, reason: str | None, now: datetime, closed: str, expired_status: int) -> None:

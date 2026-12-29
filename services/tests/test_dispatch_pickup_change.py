@@ -111,6 +111,19 @@ def test_the_new_pickup_leaves_time_to_answer_and_walk(ride):
     assert until <= asked + pickup_change.REPLY and pickup - until >= timedelta(seconds=240)
 
 
+def test_a_pickup_too_soon_to_walk_to_is_not_saved(ride, monkeypatch):
+    find = pickup_change._find_places
+
+    async def late(*args):
+        places = await find(*args)
+        monkeypatch.setattr(pickup_change, "REPLY", pickup_change.REPLY + timedelta(minutes=10))
+        return [{**p, "valid_until": p["valid_until"] + timedelta(hours=1)} for p in places]
+    monkeypatch.setattr(pickup_change, "_find_places", late)
+    close_zone(ride)
+    sweep(ride)
+    assert changes(ride) == [] and held_bays(ride) == [("INITIAL", "RESERVED")]
+
+
 def test_only_the_party_that_loses_out_is_asked(ride):
     make_dearer(ride)
     proposal, _ = proposed(ride)
@@ -167,6 +180,16 @@ def test_a_late_repeat_does_not_look_ready(ride):
     answer(ride, "P2", proposal)
     drive(ride, proposal, "DECLINED")
     assert answer(ride, "P2", proposal)["result"] == "CLOSED"
+
+
+def test_a_repeat_after_the_time_is_up_does_not_look_ready(ride):
+    make_dearer(ride)
+    proposal, _ = proposed(ride)
+    ride.w.sql("update proposals set route_plan = jsonb_set(route_plan, '{change,reasons,C-1043}', '[]') where kind = 'CHANGE'")
+    answer(ride, "P2", proposal)
+    assert drive(ride, proposal)["result"] == "READY"
+    ride.w.sql("update proposals set expires_at = clock_timestamp() where proposal_id = %s", proposal)
+    assert (answer(ride, "P2", proposal)["result"], drive(ride, proposal)["result"]) == ("CLOSED", "CLOSED")
 
 
 def test_a_place_that_closes_while_asking_is_withdrawn(ride):
@@ -315,15 +338,19 @@ def test_the_driver_sees_the_change(ride):
     assert found["current"]["bay_id"] != found["pickup"]["bay_id"] and now["pending_request"] is None
 
 
-def test_only_a_new_change_is_notified(ride):
+@pytest.mark.parametrize("ending, told", [(None, (3, 1)), ("DECLINED", (0, 0)), ("EXPIRED", (0, 0))])
+def test_only_an_open_change_is_notified(ride, ending, told):
     proposal, _ = proposed(ride)
-    drive(ride, proposal, "DECLINED")
+    if ending == "DECLINED":
+        drive(ride, proposal, "DECLINED")
+    if ending == "EXPIRED":
+        ride.w.sql("update proposals set expires_at = clock_timestamp() where proposal_id = %s", proposal)
 
     async def notify():
         async with ride.connect() as conn:
             await make_notices(conn, [r[0] for r in ride.w.sql("select outbox_id from outbox where event_type = 'pickup.change_proposed'")])
     asyncio.run(notify())
-    assert ride.w.sql("select count(*) filter (where member_id is not null), count(*) filter (where driver_id is not null) from notices") == [(3, 1)]
+    assert ride.w.sql("select count(*) filter (where member_id is not null), count(*) filter (where driver_id is not null) from notices") == [told]
 
 
 def test_a_changed_pickup_is_told_apart(ride):

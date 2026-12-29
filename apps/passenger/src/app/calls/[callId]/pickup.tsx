@@ -84,7 +84,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   const { guide, isHeld, error } = useSyncExternalStore(store.subscribe, store.get, store.get);
   const changes = useMemo(() => createChanges({ request: api.inSession(session), callId }), [session, callId]);
   const change = useSyncExternalStore(changes.subscribe, changes.get, changes.get);
-  const isBlocked = isMoveBlocked(trip, guide) || isPending(change.data);
+  const isBlocked = isMoveBlocked(trip, guide) || isPending(change.data) || !!change.data?.current?.is_closed;
   useLive(store, api.clock, GUIDE_WATCH);
   useLive(changes, api.clock, watchChanges(change.data, isBlocked));
   useStream('customer', api, changes.onEvent);

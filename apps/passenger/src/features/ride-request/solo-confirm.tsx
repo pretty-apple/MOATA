@@ -3,6 +3,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
+import { api } from '../auth/api';
 import { READY_MINUTES } from '../party/readiness';
 import { createCall, getRouteEstimate, inSession, listCards, listZoneEstimates, type Card, type RouteEstimate } from './api';
 import { createApply, createdCall } from './call';
@@ -11,6 +12,9 @@ import { matchingHref, PATHS, SOLO_HEADCOUNTS, soloConditions, type RideConditio
 import { openOnly } from './restart';
 
 const readyText = (ready: number) => (ready ? `${ready}분 뒤` : '지금');
+
+// 휴대폰 시계가 틀려도 서버가 받는 준비 시각이 되게 한다
+const now = () => api.clock.past() ?? Date.now();
 
 /** P07의 혼자 타기. P04를 거치지 않아 인원과 출발 시각을 여기서 고른다. */
 export function SoloConfirm({ session, plan, conditions: given }: { session: number; plan: RidePlan; conditions: RideConditions }) {
@@ -25,7 +29,7 @@ export function SoloConfirm({ session, plan, conditions: given }: { session: num
   const applying = useTask();
   const keyOf = useIdempotencyKey();
   const [send] = useState(() => inSession(session));
-  const [post] = useState(() => createApply((body) => createCall(body, keyOf(body), send)));
+  const [post] = useState(() => createApply((body) => createCall(body, keyOf(body), send), now));
   const { origin, destination, pickupZone } = plan;
 
   const loadEstimate = () => estimating.run(async () => setPath(await getRouteEstimate(plan)));

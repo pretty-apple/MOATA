@@ -2049,9 +2049,13 @@ def test_each_view_closes_a_live_proposal_whose_hold_is_lost(api, pair, dispatch
 
 
 def due(api):
-    """제안을 지정하지 않은 정리가 고르는 것."""
+    """제안을 지정하지 않은 정리가 고르는 것. 한 번 쓰고 닫는 이 연결에서만 JIT를 끈다. 켜 두면 실행보다 컴파일이 오래 걸린다."""
     from matching import repository
-    return run(api, lambda conn: repository.ended_proposals(conn, None, None, 100000))
+
+    async def work(conn):
+        await conn.execute("set local jit = off")
+        return await repository.ended_proposals(conn, None, None, 100000)
+    return run(api, work)
 
 
 def test_only_a_permitted_request_asks_about_a_live_proposal(api, pair, dispatch, monkeypatch):
@@ -4442,6 +4446,61 @@ def test_sound_hold_is_checked_then_the_job_is_locked_then_handed_over_once(api,
     assert (hand_over(api, x), hand_over(api, x)) == (x.id, None)
     assert steps == ["is_held", "lock_handoffs", "request_driver"] and unfinished(api, x) == 0 and holds(api, x) == 1
     assert state(api, x) == ("DRIVER_PENDING", None) and details(api, x) == []
+
+
+# 아래는 HELD 이력을 한 번에 모으는 전체 정리와, 제안이나 호출을 지정한 확인
+
+
+def test_sweep_reads_the_same_held_history_as_a_single_check(api, spot, basis, monkeypatch):
+    """이력이 온전하거나, 겹치거나, 제안에 없는 호출의 것이 섞이거나, 빠진 제안이 함께 있어도 서로 섞이지 않고 한 건씩 볼 때와 같다."""
+    from matching import repository
+    sound, twice, stray, lost = (basis(2) for _ in range(4))  # 확인하는 동안 대표 마감이 지나지 않게 모두 동의해 둔다
+    canceled, outsider = basis(), pool_call(api, spot)
+
+    def without_basis():
+        a, b = pool_call(api, spot), pool_call(api, spot, east=0.06)
+        return SimpleNamespace(a=a, b=b, id=make_proposal(api, a, b, left=4).id)
+    bare, old = without_basis(), without_basis()  # 둘 다 확보 근거가 없고, old에만 한 호출의 HELD 이력이 남아 있다
+
+    def add_held(x, call):
+        add(api, "dispatch_events", proposal_id=x.id, call_id=call.id, kind="HELD", actor="SYSTEM", version=1,
+            created_at=api.sql("select coalesce((select held_at from dispatch_context where proposal_id = %s), now())", x.id)[0][0])
+    add_held(twice, twice.a)
+    add_held(stray, outsider)
+    add_held(old, old.a)
+    api.sql("delete from dispatch_events where proposal_id = %s and call_id = %s and kind = 'HELD'", lost.id, lost.a.id)
+    cancel_old(api, canceled)
+    every = {x.id: x for x in (sound, twice, stray, lost, canceled, bare, old)}
+    calls = {x.id: sorted(c.id for c in found) for x, found in (
+        (sound, [sound.a, sound.b]), (twice, [twice.a, twice.a, twice.b]), (stray, [stray.a, stray.b, outsider]), (lost, [lost.b]),
+        (canceled, [canceled.a, canceled.b]), (bare, []), (old, [old.a]))}
+
+    def read(*scope):
+        """제안마다 (ID, HELD 이력, 판정). 같은 제안이 두 줄로 늘면 두 번 나온다."""
+        rows = run(api, lambda conn: repository.read_basis(conn, *scope))
+        return sorted((e.proposal_id, sorted(e.held_events), repository.judge_basis(e)) for e in rows if e.proposal_id in every)
+    together = read()
+    assert {found: [call for call, _ in events] for found, events, _ in together} == calls and len(together) == len(every)
+    assert {found: flaw for found, _, flaw in together} == {
+        **dict.fromkeys((twice.id, stray.id, lost.id, canceled.id), "DAMAGED"), sound.id: None, bare.id: None, old.id: "UNREADABLE"}
+    for one in together:
+        assert read(one[0]) == read(None, every[one[0]].a.id) == [one]
+
+    def ended(*scope):
+        return run(api, lambda conn: repository.ended_proposals(conn, *scope))
+    broken = {twice.id, stray.id, lost.id, canceled.id, old.id}
+    swept = due(api)
+    assert broken == every.keys() & set(swept)
+    # DB의 기본 설정으로 읽어도 고른 것과 순서가 모두 같다. 다른 시험이 남긴 제안은 두 조회 사이에 마감이 지날 수 있어 여기서 만든 것만 본다
+    assert [i for i in ended(None, None, 100000) if i in every] == [i for i in swept if i in every]
+    for x in every.values():
+        assert ended(x.id, None, 1) == ended(None, x.a.id, 1) == ([x.id] if x.id in broken else [])
+
+    async def nothing(*args):
+        return []
+    monkeypatch.setattr(repository, "read_basis", nothing)  # 첫 SQL만 본다. 근거 없이 HELD 이력만 남은 제안은 대표를 확인할 수 없다
+    assert every.keys() & set(due(api)) == {old.id}
+    assert [x.id for x in every.values() if ended(x.id, None, 1)] == [old.id]
 
 
 # 아래는 B가 호출을 취소하며 부르는 cancel_pending

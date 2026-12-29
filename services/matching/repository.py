@@ -28,17 +28,33 @@ REP_TIMEOUT, DEADLINE_PASSED = "REP_TIMEOUT", "DEADLINE_PASSED"  # 마감이 지
 GENDER_RULES = {"SAME_GENDER": "SAME", "ANY": "ANY"}
 ACTIVE = "('HELD', 'REP_PENDING', 'DRIVER_PENDING')"
 WAIT_LIMIT_AT = "coalesce(c.wait_limit_at, c.requested_at + make_interval(mins => k.wait_limit))"
-# B가 확보할 때 그 참여자 자리에 있던 회원이 지금도 그 자리에 있는지 (o: offer_parties, m: party_members)
-# 근거는 있는데 회원 기록이 없거나 다르면 제안을 받은 사람이 아니다. 근거가 사라졌어도 실제 B가 확보한 기록(HELD 이력이나 회원 점유)이
-# 남아 있으면 누구의 자리였는지 알 수 없으므로 모두 막는다. 그런 기록도 없는 제안(대역이거나 옛 제안)만 가리지 않는다
-SAME_SEAT = ("(exists (select 1 from dispatch_context x where x.proposal_id = o.proposal_id"
-             " and (x.snapshot::jsonb -> 'calls' -> o.call_id -> 'members' ->> m.participant_id) = m.member_id)"
-             " or not exists (select 1 from dispatch_context x where x.proposal_id = o.proposal_id)"
-             " and not exists (select 1 from dispatch_events v where v.proposal_id = o.proposal_id and v.kind::text = 'HELD')"
-             " and not exists (select 1 from dispatch_member_holds h where h.proposal_id = o.proposal_id))")
-# 제안을 받은 대표가 지금도 그 일행의 대표일 때만 나온다 (c: calls, o: offer_parties)
-CURRENT_REP = ("select m.member_id from party_members m where m.party_id = c.party_id and m.participant_id = o.rep_id"
-               f" and m.role = 'REPRESENTATIVE' and m.invite_status = 'ACCEPTED' and {SAME_SEAT}")
+# 이 제안을 확보한 이력(HELD)이 있는지 (o: offer_parties). 둘은 같은 뜻이다. 앞의 것은 제안마다 찾고, 뒤의 것은 이력을 한꺼번에 읽어 두고
+# 찾으므로 제안도 호출도 지정하지 않은 정리에서만 쓴다. 목록에 null이 있으면 없는 제안도 없다고 답하지 못하므로 뺀다
+_HAS_HELD = "exists (select 1 from dispatch_events v where v.proposal_id = o.proposal_id and v.kind::text = 'HELD')"
+_HAS_HELD_IN_ALL = "(o.proposal_id in (select v.proposal_id from dispatch_events v where v.kind::text = 'HELD' and v.proposal_id is not null))"
+
+
+def _same_seat(has_held: str) -> str:
+    """B가 확보할 때 그 참여자 자리에 있던 회원이 지금도 그 자리에 있는지 (o: offer_parties, m: party_members)
+
+    근거는 있는데 회원 기록이 없거나 다르면 제안을 받은 사람이 아니다. 근거가 사라졌어도 실제 B가 확보한 기록(HELD 이력이나 회원 점유)이
+    남아 있으면 누구의 자리였는지 알 수 없으므로 모두 막는다. 그런 기록도 없는 제안(대역이거나 옛 제안)만 가리지 않는다.
+    """
+    return ("(exists (select 1 from dispatch_context x where x.proposal_id = o.proposal_id"
+            " and (x.snapshot::jsonb -> 'calls' -> o.call_id -> 'members' ->> m.participant_id) = m.member_id)"
+            " or not exists (select 1 from dispatch_context x where x.proposal_id = o.proposal_id)"
+            f" and not {has_held}"
+            " and not exists (select 1 from dispatch_member_holds h where h.proposal_id = o.proposal_id))")
+
+
+def _current_rep(same_seat: str) -> str:
+    """제안을 받은 대표가 지금도 그 일행의 대표일 때만 나온다 (c: calls, o: offer_parties)"""
+    return ("select m.member_id from party_members m where m.party_id = c.party_id and m.participant_id = o.rep_id"
+            f" and m.role = 'REPRESENTATIVE' and m.invite_status = 'ACCEPTED' and {same_seat}")
+
+
+SAME_SEAT = _same_seat(_HAS_HELD)
+CURRENT_REP, _CURRENT_REP_IN_ALL = _current_rep(SAME_SEAT), _current_rep(_same_seat(_HAS_HELD_IN_ALL))
 # 요청한 사람이 지금 그 일행인지 (c: calls)
 MEMBER = "select 1 from party_members m where m.party_id = c.party_id and m.member_id = %(member)s and m.invite_status = 'ACCEPTED'"
 # 제안의 지금 version에 한 응답만 인정한다 (p: proposals, o: offer_parties)
@@ -332,8 +348,9 @@ async def ended_proposals(conn: AsyncConnection, proposal_id: str | None, call_i
             "x.secure_by, x.quote_until, p.pickup_at, (select min(c.wait_limit_at) from offer_parties o join calls c on c.call_id = o.call_id"
             " where o.proposal_id = p.proposal_id))))")
     is_walk_late = f"(select h.leave_by from ({HELD_LIMITS}) h) < clock_timestamp()"
+    current_rep = _CURRENT_REP_IN_ALL if proposal_id is None and call_id is None else CURRENT_REP
     broken = (f"(p.expires_at <= clock_timestamp() or not {held} or {OFFER_LOST} or {is_walk_late}"
-              f" or exists ({OFFERS} and (not {OWNED} or not exists ({CURRENT_REP}))) or %(live)s::boolean)")
+              f" or exists ({OFFERS} and (not {OWNED} or not exists ({current_rep}))) or %(live)s::boolean)")
     rows = await _all(
         conn, f"select p.proposal_id, p.expires_at from proposals p where (p.status = 'REP_PENDING' and {OURS} and {broken}"
               f" or p.status = 'DRIVER_PENDING' and (p.expires_at <= clock_timestamp() or exists ({OFFERS} and {CANCELED})"
@@ -353,16 +370,23 @@ async def read_basis(conn: AsyncConnection, proposal_id: str | None = None, call
     통제는 마감이 지난 뒤에 생긴 것을 빼려고 마감과 지금 가운데 이른 때로 본다. 나머지 기준은 dispatch.repository.find_block과 같다.
     is_riding은 두 일행의 회원이 다른 운행의 유효한 승객인지다. dispatch.repository.is_double_booked와 같은 기준이다.
     is_ours가 False인 줄은 두 호출이 모두 취소된 옛 제안이다. is_old_hold로 확인하기 전에는 매칭의 것으로 보지 않는다.
+    제안도 호출도 지정하지 않으면 HELD 이력을 제안마다 찾지 않고 한 번에 모아 붙인다. 겹친 이력도 줄이지 않으므로 held_events는 어느 쪽이든 같다.
     """
     at = "least(clock_timestamp(), p.expires_at)"
+    events, gathered, joined = "jsonb_agg(jsonb_build_array(v.call_id, v.created_at))", "", ""
+    held_events = (f"(select coalesce({events}, '[]'::jsonb) from dispatch_events v"
+                   " where v.proposal_id = p.proposal_id and v.kind::text = 'HELD')")
+    if proposal_id is None and call_id is None:  # materialized가 없으면 계획에 따라 바깥 줄마다 다시 모을 수 있다
+        gathered = (f"with held as materialized (select v.proposal_id, {events} as events from dispatch_events v"
+                    " where v.kind::text = 'HELD' group by v.proposal_id) ")
+        held_events, joined = "coalesce(held.events, '[]'::jsonb)", "left join held on held.proposal_id = p.proposal_id"
     rows = await _all(
-        conn, f"""select p.proposal_id, p.version, p.status, p.pickup_at, p.expires_at, p.route_plan, {OURS} as is_ours,
+        conn, f"""{gathered}select p.proposal_id, p.version, p.status, p.pickup_at, p.expires_at, p.route_plan, {OURS} as is_ours,
                    x.proposal_id is not null as has_context, x.rep_by,
                    x.snapshot, x.candidate_id, x.quote_id, x.zone_id, x.held_at, x.secure_by, x.quote_until, r.expires_at as held_until,
                    r.bay_id, r.start_at, r.end_at, r.seat_count, z.status as zone_status, z.location::text as location, y.revision, y.stop_seconds,
                    y.pickup_point_id, y.cutoff_lead_seconds, b.status as bay_status, q.quote_body,
-                   (select coalesce(jsonb_agg(jsonb_build_array(v.call_id, v.created_at)), '[]'::jsonb)
-                    from dispatch_events v where v.proposal_id = p.proposal_id and v.kind::text = 'HELD') as held_events,
+                   {held_events} as held_events,
                    (select j.request_body -> 'calls' from dispatch_jobs j where j.job_id = x.job_id) as sent_calls,
                    (select a.candidate from dispatch_jobs j cross join lateral jsonb_array_elements(
                       case when jsonb_typeof(j.result_body -> 'candidates') = 'array' then j.result_body -> 'candidates' else '[]'::jsonb end) a(candidate)
@@ -398,7 +422,7 @@ async def read_basis(conn: AsyncConnection, proposal_id: str | None = None, call
             left join reservations r on r.proposal_id = p.proposal_id and r.status = 'HELD'
             left join zones z on z.zone_id = x.zone_id left join dispatch_pickup_policy y on y.zone_id = x.zone_id
             left join bays b on b.bay_id = r.bay_id and b.zone_id = x.zone_id
-            left join dispatch_quotes q on q.quote_id = x.quote_id
+            left join dispatch_quotes q on q.quote_id = x.quote_id {joined}
             where (p.status = 'REP_PENDING' or p.status = 'DRIVER_PENDING' and {NOT_HANDED_OVER}) and ({OURS} or {OLD_CANCELED}) and {PICKED}""",
         {"proposal": proposal_id, "call": call_id, "ended": list(CONTROL_ENDED)})
     return [row._replace(offers=[SimpleNamespace(**o) for o in row.offers]) for row in rows]

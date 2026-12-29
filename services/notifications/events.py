@@ -13,10 +13,13 @@ TITLES = [
     ("CALL", "call.unmatched", "DISPATCH", "택시를 찾지 못했어요", None),
     ("CALL", "driver.arrived", "DISPATCH", "기사님이 승차 지점에 도착했어요", None),
     ("CALL", "pickup.change_proposed", "DISPATCH", "승차장이 통제됐어요. 새 승차장을 확인해 주세요", None),
+    ("CALL", "pickup.changed", "DISPATCH", "승차장이 바뀌었어요. 새 승차장을 확인해 주세요", None),
     ("CALL", "message.received", "DISPATCH", "기사님이 메시지를 보냈어요", None),
     ("CALL", "trip.interrupted", "TRIP", "운행이 중단됐어요", None),
+    ("SHARE", "settlement.finalized", "PAYMENT", "이용 요금이 확정됐어요", None),
     ("SHIFT", "dispatch.requested", "DISPATCH", "새 배차 요청이 왔어요. 시간 안에 답해 주세요", None),
     ("SHIFT", "pickup.change_proposed", "DISPATCH", "승차장이 통제됐어요. 새 승차장에 답해 주세요", None),
+    ("SHIFT", "pickup.changed", "DISPATCH", "승차장이 바뀌었어요. 새 승차장으로 가 주세요", None),
     ("SHIFT", "dispatch.assigned", "DISPATCH", "배차가 확정됐어요", None),
 ]
 COLUMNS = [*map(list, zip(*TITLES))]
@@ -44,7 +47,11 @@ INSERT = """
       select f.outbox_id, f.dedupe_key, null, s.driver_id, f.category, f.title, null, null, true
         from found f join shifts s on f.entity_kind = 'SHIFT' and s.shift_id = f.entity_key
        where f.event_type <> 'pickup.change_proposed' or exists (select 1 from proposals p where p.proposal_id = f.payload->>'proposal_id'
-                                                                    and p.status = 'HELD' and p.expires_at > clock_timestamp()))
+                                                                    and p.status = 'HELD' and p.expires_at > clock_timestamp())
+      union all
+      select f.outbox_id, f.dedupe_key, m.member_id, null, f.category, f.title, 'TRIP', f.payload->>'trip_id', true
+        from found f join order_shares s on f.entity_kind = 'SHARE' and s.share_id = f.entity_key
+        join trip_passengers using (ride_id) join party_members m using (participant_id) where m.member_id is not null)
     insert into notices (outbox_id, member_id, driver_id, category, title, target_type, target_id, channel, result, recipient_dedupe_key)
     select outbox_id, member_id, driver_id, category, title, target_type, target_id, case when is_pushed then 'PUSH' else 'APP' end,
            case when is_pushed then 'PENDING' else 'SENT' end, dedupe_key || ':' || coalesce(member_id, driver_id)

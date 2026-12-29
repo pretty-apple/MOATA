@@ -42,7 +42,7 @@ jobs:
           case "$SUITE" in
             matching) pytest -q "$MATCHING_FILE" ;;
             dispatch) pytest -q tests/test_dispatch_*.py ;;
-            remaining) pytest -q --ignore="$MATCHING_FILE" --ignore-glob="*/tests/test_dispatch_*.py" ;;
+            remaining) pytest -q --ignore="$MATCHING_FILE" --ignore-glob="tests/test_dispatch_*.py" ;;
             *) exit 1 ;;
           esac
         working-directory: services

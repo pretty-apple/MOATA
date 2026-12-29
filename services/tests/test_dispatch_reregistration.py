@@ -1,13 +1,22 @@
 """#291 끝난 제안의 대상 호출을 다음 세대에 한 번만 등록할지 판정. DB를 쓰지 않는다."""
+import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import psycopg
 import pytest
+from test_dispatch_proposal import reply, to_proposed
 from test_dispatch_research_eligibility import A, B, EXCLUDED, GROUPS, NOW as ENDED_AT, calls, closed
+from test_dispatch_store import dsn, run, w  # noqa: F401
 
-from dispatch.reregistration import judge, plan
+from dispatch import repository as repo
+from dispatch.matching_port import DispatchPort
+from dispatch.reregistration import judge, plan, reread
+from matching import proposals
 
 NOW = datetime(2026, 12, 29, 7, 0, tzinfo=timezone.utc)
+needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 LATER, PAST = NOW + timedelta(minutes=5), NOW - timedelta(seconds=1)
 TARGET = SimpleNamespace(call_id="C-1", dispatch_generation=4)  # #289 Target. 세대는 해제 직후 값이다
 
@@ -142,3 +151,75 @@ def test_what_289_leaves_out_stays_out():
 def test_a_blocked_judgement_registers_nothing():
     got = handoff(proposal=closed(status="OPEN"))
     assert (got.blocked, got.steps, got.skipped) == ("CLOSE_NOT_SAVED", {}, {})
+
+
+# 저장된 종료를 잠금 안에서 다시 읽는다. A의 실제 거절 경로를 거친다
+
+
+@pytest.fixture
+def a_side(w, monkeypatch):  # noqa: F811
+    @asynccontextmanager
+    async def connection():
+        async with await psycopg.AsyncConnection.connect(w.dsn) as conn:
+            yield conn
+    monkeypatch.setattr(proposals, "db", SimpleNamespace(connection=connection))
+    proposals.connect_dispatch(DispatchPort())
+    yield w
+    proposals.connect_dispatch(None)
+
+
+def reread_plan(w, released=None):  # noqa: F811
+    pid = w.pid()
+    if released is None:  # 해제 직후 값을 넘겨받은 것으로 둔다
+        released = dict(w.sql("select call_id, dispatch_generation from calls"))
+
+    async def go(conn):
+        async with conn.transaction():
+            await repo.lock(conn)
+            return await reread(conn, pid, released)
+    return run(w, go)
+
+
+def declined(w):  # noqa: F811
+    to_proposed(w)
+    reply(w, "P2")
+    reply(w, "P3", "DECLINED")
+
+
+@needs_db
+def test_a_saved_rejection_registers_each_released_call(a_side):
+    declined(a_side)
+    got = reread_plan(a_side)
+    assert got.blocked is None and {i: s.action for i, s in got.steps.items()} == {"C-1042": "REGISTER", "C-1043": "REGISTER"}
+
+
+@needs_db
+@pytest.mark.parametrize("broken", [
+    None, "delete from dispatch_events where kind = 'HOLD_RELEASE_REQUESTED'",
+    "update dispatch_events set version = version + 1 where kind = 'HOLD_RELEASE_REQUESTED'",
+    "update dispatch_events set notified_at = null where kind = 'HOLD_RELEASE_REQUESTED'",
+], ids=["아직 열림", "해제 기록 없음", "버전 다름", "미완료"])
+def test_nothing_is_planned_before_both_records_are_saved(a_side, broken):
+    if broken:
+        declined(a_side)
+        a_side.sql(broken)
+    else:
+        to_proposed(a_side)
+    got = reread_plan(a_side)
+    assert (got.blocked, got.steps) == ("CLOSE_NOT_SAVED", {})
+
+
+@needs_db
+def test_without_the_released_generation_nothing_is_planned(a_side):
+    declined(a_side)
+    assert reread_plan(a_side, {}).blocked == "BASIS_INSUFFICIENT"
+
+
+@needs_db
+def test_a_passed_generation_is_not_registered_twice(a_side):
+    declined(a_side)
+    released = dict(a_side.sql("select call_id, dispatch_generation from calls"))
+    a_side.sql("update calls set dispatch_generation = dispatch_generation + 1 where call_id = 'C-1042'")
+    got = reread_plan(a_side, released)
+    assert got.steps.get("C-1042") is None and got.skipped["C-1042"] == "STALE_GENERATION"
+    assert got.steps["C-1043"].action == "REGISTER"

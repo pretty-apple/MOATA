@@ -1,4 +1,7 @@
-"""끝난 외부 동승 제안의 대상 호출을 다음 세대에 한 번만 등록할지 판정한다 (#291). DB를 읽거나 쓰지 않는다.
+"""끝난 외부 동승 제안의 대상 호출을 다음 세대에 한 번만 등록할지 판정한다 (#291). DB에 쓰지 않는다.
+
+reread는 A가 대표 거절·무응답으로 닫고 해제 기록까지 커밋한 뒤에, 지금 값을 잠금 안에서 다시 읽어 plan에 넘긴다.
+해제 직후 세대는 저장하는 곳이 없어 released로 받으며 현재 세대로 채우지 않는다.
 plan은 #289 judge와 같은 값을 받아 대상마다 아래 judge를 적용한다. closed의 저장 확인값은 제안을 닫은 쪽이 넘긴다.
 
 누구를 다시 찾을지는 #289가 정하고, 해제는 제안을 닫은 쪽이 한다. 등록하는 쪽은 잠금 안에서 읽은 값으로 다시 판정해야 한다.
@@ -12,10 +15,24 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import NamedTuple
 
-from dispatch import research_eligibility
+from psycopg import AsyncConnection
+
+from dispatch import repository as repo
+from dispatch import research_eligibility, search
 
 ENDED = ("CANCELED", "UNMATCHED", "COMPLETED", "NO_SHOW")
 HOLDS = ("has_member_hold", "has_bay_hold", "has_assignment")
+# 같은 제안·버전의 해제 기록이 처리 완료로 남아야 A의 종료가 끝난 것이다
+CLOSED = ("select status, close_reason, version from proposals p where proposal_id = %s and status = 'CLOSED' and exists"
+          " (select 1 from dispatch_events e where e.proposal_id = p.proposal_id and e.version = p.version"
+          " and e.kind = 'HOLD_RELEASE_REQUESTED' and e.notified_at is not null)")
+PAIR = "select call_id from offer_parties where proposal_id = %s order by call_id"
+BAY_HOLD = "select 1 from reservations r join offer_parties o using (proposal_id) where o.call_id = %s and r.status <> 'RELEASED' limit 1"
+ASSIGNMENT = ("select 1 from driver_requests d join offer_parties o using (proposal_id) where o.call_id = %s and d.closed_at is null"
+              " union all select 1 from trip_parties y join trips t using (trip_id) where y.call_id = %s and y.left_at is null"
+              " and t.status in ('ASSIGNED', 'IN_PROGRESS') limit 1")
+JOBS = "select c.call_id, j.job_id, j.request_body from calls c join dispatch_jobs j on j.job_id = c.dispatch_job_id where c.call_id = any(%s)"
+EXCLUDED = "select call_lo, call_hi from dispatch_exclusions where call_lo = any(%s) and call_hi = any(%s)"
 
 
 class Step(NamedTuple):
@@ -49,6 +66,27 @@ def plan(closed: Mapping, calls: Mapping[str, Mapping], jobs: Mapping, excluded,
         else:
             skipped[call_id] = reason
     return Plan(None, steps, skipped)
+
+
+async def reread(conn: AsyncConnection, proposal_id: str, released: Mapping[str, int]) -> Plan:
+    """부르는 쪽이 종료 커밋 뒤 새 트랜잭션을 열고 repo.lock을 얻는다."""
+    saved = await repo.rows(conn, CLOSED, proposal_id)
+    if not saved:
+        return Plan("CLOSE_NOT_SAVED", {}, {})
+    if saved[0]["close_reason"] not in research_eligibility.REFUSED:  # 신청 취소는 취소한 호출의 근거가 따로 필요하다
+        return Plan("NOT_RESEARCH_REASON", {}, {})
+    ids = [r["call_id"] for r in await repo.rows(conn, PAIR, proposal_id)]
+    calls = {}
+    for call_id, c in (await repo.load_calls(conn, ids)).items():
+        calls[call_id] = {name: c[name] for name in ("status", "dispatch_generation", "wait_limit_at", "active_proposal_id", "dispatch_job_id")} | {
+            "has_member_hold": bool(await repo.find_member_holders(conn, {call_id: c})),
+            "has_bay_hold": bool(await repo.rows(conn, BAY_HOLD, call_id)),
+            "has_assignment": bool(await repo.rows(conn, ASSIGNMENT, call_id, call_id))}
+    jobs = {r["call_id"]: r for r in await repo.rows(conn, JOBS, ids)}
+    excluded = [(r["call_lo"], r["call_hi"]) for r in await repo.rows(conn, EXCLUDED, ids, ids)]
+    closed = saved[0] | {"proposal_id": proposal_id, "call_ids": ids, "canceled_call_id": None, "released": released}
+    groups = await search.waiting_groups(conn)
+    return plan(closed, calls, jobs, excluded, groups, await repo.clock(conn))
 
 
 def judge(proposal_id: str, target, call: Mapping, job: Mapping | None, now: datetime) -> Step:

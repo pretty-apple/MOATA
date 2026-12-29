@@ -16,7 +16,7 @@ from core.auth import Customer
 from core.db import db
 from core.http import ApiError, ok, utc_z
 from core.idempotency import IdempotencyKey, fingerprint, once
-from dispatch import bay_change, cancel, party_recovery, pickup_change, pickup_compare
+from dispatch import bay_change, cancel, party_recovery, pickup_change, pickup_change_failure, pickup_compare
 from dispatch import repository as repo
 from dispatch.schemas import CancelIn
 from trips import recovery
@@ -104,10 +104,14 @@ async def _state(conn: AsyncConnection, found: dict, call_id: str) -> tuple[dict
                                 found["trip_id"], call_id)
     now = await repo.clock(conn)
     state = {**facts, "is_representative": found["current_rep_id"] == found["participant_id"],
-             "is_trip_active": found["status"] == "ASSIGNED", "wait_limits": [found["wait_limit_at"]]}
+             "is_trip_active": found["status"] == "ASSIGNED", "wait_limits": [found["wait_limit_at"]],
+             "is_pickup_failed": await pickup_change_failure.is_failed(conn, found["trip_id"], call_id, now)}
     options = _choices(state, now, found["agreed_cap"], is_decided=is_decided)
+    situation = "OTHER_PARTY_CANCELED" if facts["canceled_at"] else "NONE"
+    if state["is_pickup_failed"]:  # 통제된 곳에서 출발하게 두지 않는다. 상대가 먼저 취소했어도 무료 취소만 낸다
+        situation, options = pickup_change_failure.EVENT, ["FREE_CANCEL"] if state["is_representative"] else []
     return state, {"call_id": call_id, "trip_id": found["trip_id"], "state_version": found["state_version"],
-                   "situation": "OTHER_PARTY_CANCELED" if facts["canceled_at"] else "NONE", "remaining_passenger_count": headcount,
+                   "situation": situation, "remaining_passenger_count": headcount,
                    # 일행이 빠진 뒤의 요금은 다시 계산한 근거가 없다
                    "party_fare_estimate_krw": None, "party_fare_cap_krw": found["agreed_cap"], "options": options, "decide_by": None}
 
@@ -151,23 +155,32 @@ async def decide(request: Request, user: Customer, call_id: str, key: Idempotenc
             if body.decision == TAKE_OVER:
                 return ok(request, await _take_over(conn, user, call_id, body), "선택을 저장했습니다.")
             await repo.lock(conn)
+            if body.decision == "FREE_CANCEL":  # 확인한 뒤에 탑승하지 못하게 한다. 다시 찾기는 실행기가 잠근다
+                await cancel.lock_trip(conn, call_id)
             found = await _trip_of(conn, user, call_id)
             state, shown = await _state(conn, found, call_id)
             if not state["is_representative"]:
                 raise ApiError(403, "NOT_CALL_REPRESENTATIVE", "일행 대표만 고를 수 있습니다.")
-            if not state["canceled_at"] or body.decision not in shown["options"]:
+            if body.decision not in shown["options"]:
                 raise ApiError(409, "RECOVERY_OPTION_UNAVAILABLE", "지금은 고를 수 없는 선택입니다.")
+            is_failed = state["is_pickup_failed"]
+            if is_failed and body.state_version != found["state_version"]:
+                raise ApiError(409, "STATE_VERSION_CONFLICT", "상태를 다시 확인해 주세요.")
             internal = {"FREE_CANCEL": "CANCEL_FREE", "REMATCH": "REMATCH_WITH_CAP"}.get(body.decision, body.decision)
             asked = body.model_dump() | {"decision": internal}
             if internal != "DEPART_WITH_REMAINING":  # 앱은 확인값을 보내지 않는다. 잠금 안에서 읽은 값으로 검사한다
                 asked |= {"confirmed_headcount": shown["remaining_passenger_count"], "confirmed_cap_krw": found["agreed_cap"]}
-            if error := party_recovery.check_decision(state, await repo.clock(conn), asked, state_version=found["state_version"],
-                                                      headcount=shown["remaining_passenger_count"], cap_krw=found["agreed_cap"]):
+            if not is_failed and (error := party_recovery.check_decision(
+                    state, await repo.clock(conn), asked, state_version=found["state_version"],
+                    headcount=shown["remaining_passenger_count"], cap_krw=found["agreed_cap"])):
                 raise ApiError(409, error, "상태를 다시 확인해 주세요.")
             data = {"call_id": call_id, "trip_id": found["trip_id"], "decision": body.decision, "call_status": found["status_of_call"]}
             if internal == "CANCEL_FREE":
+                if is_failed:
+                    await conn.execute("insert into trip_events (trip_id, event_type, reason, actor, occurred_at)"
+                                       " values (%s, %s, %s, 'CUSTOMER', clock_timestamp())", (found["trip_id"], pickup_change_failure.EVENT, call_id))
                 await cancel.cancel_free(conn, user, call_id, CancelIn(
-                    reason="ETC", detail="OTHER_PARTY_CANCELED", confirmed_fee_krw=0, trip_id=found["trip_id"],
+                    reason="ETC", detail=shown["situation"], confirmed_fee_krw=0, trip_id=found["trip_id"],
                     state_version=found["state_version"]))
                 data["call_status"] = "CANCELED"
             elif internal == "REMATCH_WITH_CAP":

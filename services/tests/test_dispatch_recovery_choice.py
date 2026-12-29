@@ -13,7 +13,7 @@ NOW = datetime(2026, 12, 29, 8, 0, tzinfo=timezone.utc)
 
 def state(**changes):
     return {"is_representative": True, "is_trip_active": True, "has_boarded": False, "arrived_at": None,
-            "canceled_at": NOW - timedelta(minutes=1), "wait_limits": [NOW + timedelta(minutes=10)]} | changes
+            "canceled_at": NOW - timedelta(minutes=1), "wait_limits": [NOW + timedelta(minutes=10)], "is_pickup_failed": False} | changes
 
 
 def names(cap=30000, now=NOW, **changes):

@@ -14,6 +14,7 @@ from psycopg import AsyncConnection, Rollback
 from dispatch import kept_pair, recovery, registration, search, service
 from dispatch import repository as repo
 from dispatch.basis import JobBasis
+from matching.repository import KEPT_JOB
 
 TRIP = "select trip_id, status, cancel_reason, final_proposal_id, ended_at from trips where trip_id = %s"
 REASONS = "select reason from trip_events where trip_id = %s and event_type = 'DRIVER_CANCEL_REASON'"
@@ -48,7 +49,7 @@ RELEASED = ("select e.call_id, c.dispatch_generation from dispatch_events e join
 LIVE_JOBS = ("select job_id from dispatch_jobs where job_id = any(%s)"
              " and (request_body->>'deadline')::timestamptz > clock_timestamp()")
 
-JOB_PREFIX = "JOB-KP-"  # 이 머리로 시작하는 작업만 유지할 조를 제안까지 잇는다. 조가 되기 전의 일반 작업은 잇지 않는다
+JOB_PREFIX = KEPT_JOB  # 이 머리로 시작하는 작업만 유지할 조를 제안까지 잇는다. 조가 되기 전의 일반 작업은 잇지 않는다
 
 NOT_STORED = ("released_generation", "wait_limit_at")
 

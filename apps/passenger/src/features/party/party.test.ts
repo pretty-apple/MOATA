@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { createApi } from '../../../../packages/shared/src/api.ts';
 import {
   NOT_READY, acceptBlockers, acceptBody, canChangePlan, createGroupSession, createPartyApi, createPlanSession, createResponseSession, failureKind,
   moveStop, readinessFor, type GroupState, type PartyApi, type Plan, type PlanState, type Readiness, type Request, type ResponseState, type Viewer,
@@ -1546,12 +1547,15 @@ test('본인 확인은 보고 있는 버전만 보내고, 저장한 뒤와 409 �
   ]);
 });
 
-test('상세는 보고 있는 ID로 읽고, 버전이 다르거나 사라졌으면 일행의 최신 경로를 읽는다', async () => {
-  const same = planScreen(latest(3), rawPlan(3, ['p1+p2'], { duration_seconds: 400 }));
+test('상세는 보고 있는 ID로 읽고, 같은 버전이어도 일행의 최신 확인 수를 읽는다', async () => {
+  const same = planScreen(latest(3), rawPlan(3, ['p1+p2']), latest(3, {
+    duration_seconds: 400, status: 'CONFIRMED', confirmed_count: 2,
+  }));
   await same.session.load();
   await same.session.detail();
-  assert.deepEqual([same.state().plan!.durationSeconds, same.state().plan!.confirmation], [400, { mine: true, confirmed: 1, total: 2 }]);
-  assert.equal(same.sent[1].path, '/customer/route-plans/r1');
+  assert.deepEqual([same.state().plan!.version, same.state().plan!.durationSeconds, same.state().plan!.confirmation],
+    [3, 400, { mine: true, confirmed: 2, total: 2 }]);
+  assert.deepEqual(same.sent.slice(1).map(({ path }) => path), ['/customer/route-plans/r1', '/customer/groups/g1/route-plan']);
 
   for (const answer of [rawPlan(4, ['p1+p2']), fail(404, 'ROUTE_PLAN_NOT_FOUND')]) {
     const { session, state, sent } = planScreen(latest(3), answer, latest(4, { route_plan_id: 'r2' }));
@@ -1565,6 +1569,24 @@ test('상세는 보고 있는 ID로 읽고, 버전이 다르거나 사라졌으�
   await lost.session.load();
   await lost.session.detail();
   assert.deepEqual([lost.state().plan, lost.state().error, lost.state().canReload, lost.state().isLoading], [null, '안내 NOT_GROUP_MEMBER', true, false]);
+});
+
+test('상세 또는 뒤따르는 최신 조회가 늦으면 새 조회의 확인 상태를 덮지 않는다', async () => {
+  const fresh = latest(3, { status: 'CONFIRMED', confirmed_count: 2 });
+  for (const phase of ['detail', 'latest']) {
+    const slow = held<unknown>();
+    const replies = phase === 'detail' ? [slow.answer] : [rawPlan(3), slow.answer];
+    const { session, state, sent } = routeScreen(latest(3), ...replies, fresh);
+    await session.load();
+    const detail = session.detail();
+    await tick();
+    assert.equal(sent.length, phase === 'detail' ? 2 : 3);
+    await session.load();
+    slow.release(phase === 'detail' ? rawPlan(3) : latest(3));
+    await detail;
+    assert.deepEqual([state().plan!.version, state().plan!.confirmation!.confirmed, state().error, state().isLoading], [3, 2, '', false]);
+    assert.equal(sent.length, phase === 'detail' ? 3 : 4);
+  }
 });
 
 test('대표가 아니어서 만들지 못하면 만들기를 닫고 다시 불러올 수 있게 한다', async () => {
@@ -1614,15 +1636,15 @@ test('상세와 저장의 답에 허용이 적혀 있어도 쓰지 않는다', a
   assert.equal(sent.length, 1);
 });
 
-test('상세를 다시 읽어도 버전이 같을 때만 앞의 허용을 이어 쓰고, 다르면 최신 조회의 답을 따른다', async () => {
-  const opened = routeScreen(editable(3), rawPlan(3), rawPlan(4), editable(4, { can_edit_stops: false }));
+test('상세 응답의 버전과 관계없이 편집 허용은 일행의 최신 조회를 따른다', async () => {
+  const opened = routeScreen(editable(3), rawPlan(3), editable(3, { can_edit_stops: false }), rawPlan(4), editable(4));
   await opened.session.load();
   await opened.session.detail();
-  assert.equal(canChangePlan(opened.state().plan!, {}), true);
+  assert.equal(canChangePlan(opened.state().plan!, {}), false);
   await opened.session.detail();
-  assert.deepEqual([opened.state().plan!.version, canChangePlan(opened.state().plan!, {})], [4, false]);
+  assert.deepEqual([opened.state().plan!.version, canChangePlan(opened.state().plan!, {})], [4, true]);
 
-  const closed = routeScreen(editable(3, { can_edit_stops: false }), rawPlan(3, undefined, { can_edit_stops: true }));
+  const closed = routeScreen(editable(3, { can_edit_stops: false }), rawPlan(3, undefined, { can_edit_stops: true }), editable(3, { can_edit_stops: false }));
   await closed.session.load();
   await closed.session.detail();
   assert.equal(canChangePlan(closed.state().plan!, {}), false);
@@ -1631,7 +1653,7 @@ test('상세를 다시 읽어도 버전이 같을 때만 앞의 허용을 이어
 test('상세 조회 중에는 순서 편집을 열거나 저장할 수 없고 조회가 끝나도 앞 콜백은 쓸 수 없다', async () => {
   for (const answer of [rawPlan(3), fail(503, 'DETAIL')]) {
     const slow = held<unknown>();
-    const { session, state, sent } = routeScreen(editable(3), slow.answer);
+    const { session, state, sent } = routeScreen(editable(3), slow.answer, editable(3));
     await session.load();
     const shown = state();
     const editor = session.stopEditor(shown, EDITOR);
@@ -1653,7 +1675,7 @@ test('상세 조회 중에는 순서 편집을 열거나 저장할 수 없고 �
     assert.equal(editor.canUse(), false);
     await editor.edit(['p2', 'p1']);
     await editor.restore();
-    assert.deepEqual(sent.map(({ method }) => method), ['GET', 'GET']);
+    assert.deepEqual(sent.map(({ method }) => method), answer instanceof Error ? ['GET', 'GET'] : ['GET', 'GET', 'GET']);
     assert.ok(session.stopEditor(state(), EDITOR)?.canUse());
   }
 });
@@ -1718,6 +1740,58 @@ test('같은 하차지라도 계획 ID나 버전이 바뀌면 앞 순서 변경�
     await editor.restore();
     assert.deepEqual(sent.map(({ method }) => method), ['GET']);
     assert.ok(session.stopEditor(state(), EDITOR)?.canUse());
+  }
+});
+
+test('첫 PATCH가 401이면 토큰 갱신 뒤 같은 화면의 같은 경로에서만 같은 키로 다시 보낸다', async () => {
+  for (const operation of ['edit', 'restore'] as const) {
+    for (const transition of ['stay', 'leave', 'reenter', 'other plan', 'new version'] as const) {
+      const refreshing = held<void>();
+      const refreshed = held<void>();
+      const attempts: { body: unknown; key: string | null; auth: string | null }[] = [];
+      const client = createApi({
+        app: 'customer', baseUrl: 'http://test',
+        store: { read: async () => null, write: async () => {} },
+        fetch: async (input, init) => {
+          const path = new URL(String(input)).pathname;
+          if (path.endsWith('/auth/tokens')) {
+            refreshing.release();
+            await refreshed.answer;
+            return Response.json({ data: { access_token: 'new', refresh_token: 'next' } });
+          }
+          if (init?.method === 'PATCH') {
+            const headers = new Headers(init.headers);
+            attempts.push({ body: JSON.parse(String(init.body)), key: headers.get('Idempotency-Key'), auth: headers.get('Authorization') });
+            if (attempts.length === 1) return Response.json({ error: 'UNAUTHORIZED' }, { status: 401 });
+            return Response.json({ data: rawPlan(4) });
+          }
+          return Response.json({ data: editable(attempts.length === 2 ? 4 : 3) });
+        },
+      });
+      await client.setTokens({ access_token: 'old', refresh_token: 'first' });
+      const { session, state, leave } = openPlan(createPartyApi(client.inSession(client.getSession())), []);
+      await session.load();
+      const writing = operation === 'edit' ? session.edit(['p2', 'p1'], EDITOR) : session.restore(EDITOR);
+      await refreshing.answer;
+      assert.equal(state().isSending, true);
+      if (transition === 'leave' || transition === 'reenter') leave();
+      if (transition === 'reenter') {
+        session.enter();
+        await session.load();
+      }
+      if (transition === 'other plan') await session.receive({ ...state().plan!, routePlanId: 'r2' });
+      if (transition === 'new version') await session.receive({ ...state().plan!, version: 4 });
+      const shown = state().plan;
+      refreshed.release();
+      await writing;
+      assert.equal(state().isSending, false);
+      const first = attempts[0];
+      assert.equal(first.key, 'k1');
+      assert.equal(first.auth, 'Bearer old');
+      assert.deepEqual(attempts, transition === 'stay' ? [first, { ...first, auth: 'Bearer new' }] : [first], `${operation}: ${transition}`);
+      if (transition === 'stay') assert.equal(state().plan!.version, 4);
+      else assert.equal(state().plan, shown);
+    }
   }
 });
 

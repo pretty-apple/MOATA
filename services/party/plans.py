@@ -178,9 +178,9 @@ async def _travel(party, stops, at, order):
     return direct, paths
 
 
-async def calculate(party, people, rule, at, taxi_type, limit_seconds, participant_ids):
+async def calculate(party, people, rule, at, taxi_type, limit_seconds, participant_ids, *, editing):
     stops, riders = _points(party, people)
-    order = _ordered_stops(riders, participant_ids) if participant_ids is not None else None
+    order = _ordered_stops(riders, participant_ids) if editing else None
     direct, paths = await _travel(party, stops, at, order)
     feasible = []
     for seq, legs in paths:
@@ -300,7 +300,7 @@ async def save(conn, user, session, body, plan_id=None):
         raise _unavailable()
     now = await clock(conn)
     at = max(now, party["ready_at"] or now)
-    result = await calculate(party, people, rule, at, taxi_type, limit * 60, order)
+    result = await calculate(party, people, rule, at, taxi_type, limit * 60, order, editing=bool(plan_id))
 
     if (party, people, current) != await _snapshot(conn, group_id, user, lock=True):
         raise _conflict()

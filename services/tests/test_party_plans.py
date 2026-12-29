@@ -309,6 +309,8 @@ def test_latest_route_is_not_editable_when_the_edit_would_be_refused(api, change
     before = saved(api, g)
     assert latest(api, g.rep, g)["can_edit_stops"] is False
     edit(api, g, plan, 1, g.people[::-1], status, error)
+    if change == "dropoff":
+        edit(api, g, plan, 1, status=409, error="ROUTE_NOT_EDITABLE")
     assert saved(api, g) == before
 
 
@@ -323,6 +325,20 @@ def test_everyone_confirms_for_themselves_and_pool_consent_stays_separate(api):
     now = latest(api, member, g)
     assert (now["status"], now["confirmed_count"]) == ("CONFIRMED", 2)
     assert api.sql("select count(*) from party_members where party_id = %s and pool_consent_at is not null", g.id) == [(0,)]
+
+
+def test_two_members_confirm_the_same_version_concurrently(api):
+    g = make_group(api, NEAR, FAR)
+    plan = create(api, g)["route_plan_id"]
+    with ThreadPoolExecutor(2) as pool, other_conn(api) as side:
+        side.sql("select 1 from parties where party_id = %s for update", g.id)
+        pending = [pool.submit(confirm, api, who, plan, 1) for who in g.people]
+        wait_blocked(api, side, 2)
+        side.conn.rollback()
+        assert {result.result(10)["status"] for result in pending} == {"DRAFT", "CONFIRMED"}
+    for who in g.people:
+        now = latest(api, who, g)
+        assert (now["route_version"], now["status"], now["confirmed_count"], now["my_confirmed"]) == (1, "CONFIRMED", 2, True)
 
 
 # ---- 다시 보내기

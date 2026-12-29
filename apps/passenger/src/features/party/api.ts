@@ -3,7 +3,9 @@
 // 대표인지, 내가 누구인지, 신청 전인지는 초안 응답에 없어 화면 인자로 받는다. 빠진 값은 0으로 채우지 않고 null로 둔다.
 // 순서를 바꿔도 되는지는 일행의 최신 경로 조회(can_edit_stops)로만 안다.
 
-export type Request = <T>(method: 'GET' | 'POST' | 'PATCH', path: string, options?: { body?: unknown; idempotencyKey?: string }) => Promise<T>;
+export type Request = <T>(method: 'GET' | 'POST' | 'PATCH', path: string, options?: {
+  body?: unknown; idempotencyKey?: string; canResend?: () => boolean;
+}) => Promise<T>;
 
 export type InviteStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED';
 export type Group = {
@@ -128,8 +130,8 @@ export type PartyApi = ReturnType<typeof createPartyApi>;
 // me는 내 참여자 ID다. 경로 조회와 순서 변경의 groupId는 보내지 않고 답이 그 일행의 것인지 볼 때만 쓴다
 export function createPartyApi(request: Request) {
   const id = encodeURIComponent;
-  const changeStops = async (routePlanId: string, body: Raw, idempotencyKey: string, me?: string, groupId?: string) =>
-    toPlan(await request<Raw>('PATCH', `/customer/route-plans/${id(routePlanId)}/stops`, { body, idempotencyKey }), me, routePlanId, groupId);
+  const changeStops = async (routePlanId: string, body: Raw, idempotencyKey: string, me?: string, groupId?: string, canResend?: () => boolean) =>
+    toPlan(await request<Raw>('PATCH', `/customer/route-plans/${id(routePlanId)}/stops`, { body, idempotencyKey, canResend }), me, routePlanId, groupId);
   return {
     // 링크 초대만 만든다. 서버도 앱도 상대에게 보내지 않는다
     async invite(groupId: string, idempotencyKey: string) {
@@ -160,10 +162,10 @@ export function createPartyApi(request: Request) {
     readPlan: async (routePlanId: string, me?: string, groupId?: string) =>
       toPlan(await request<Raw>('GET', `/customer/route-plans/${id(routePlanId)}`), me, routePlanId, groupId),
     // participantIds는 내리는 순서대로 펼친 참여자 전체다
-    editStops: (routePlanId: string, version: number, participantIds: string[], idempotencyKey: string, me?: string, groupId?: string) =>
-      changeStops(routePlanId, { route_version: version, participant_ids: participantIds, is_reset: false }, idempotencyKey, me, groupId),
-    resetStops: (routePlanId: string, version: number, idempotencyKey: string, me?: string, groupId?: string) =>
-      changeStops(routePlanId, { route_version: version, is_reset: true }, idempotencyKey, me, groupId),
+    editStops: (routePlanId: string, version: number, participantIds: string[], idempotencyKey: string, me?: string, groupId?: string, canResend?: () => boolean) =>
+      changeStops(routePlanId, { route_version: version, participant_ids: participantIds, is_reset: false }, idempotencyKey, me, groupId, canResend),
+    resetStops: (routePlanId: string, version: number, idempotencyKey: string, me?: string, groupId?: string, canResend?: () => boolean) =>
+      changeStops(routePlanId, { route_version: version, is_reset: true }, idempotencyKey, me, groupId, canResend),
     // 내가 이 버전을 확인했다는 것만 남긴다. 외부 동승 동의는 따로 받는다
     confirmPlan: async (routePlanId: string, version: number, idempotencyKey: string, me?: string, groupId?: string) =>
       toPlan(await request<Raw>('POST', `/customer/route-plans/${id(routePlanId)}/confirmations`, { body: { route_version: version }, idempotencyKey }), me, routePlanId, groupId),
@@ -516,25 +518,20 @@ export function createPlanSession(api: PartyApi, groupId: string, newKey: () => 
     return taken;
   }
 
-  // 보고 있는 경로를 ID로 다시 읽는다. 상세 답에는 확인 수와 순서 변경 허용이 없어, 버전이 같을 때만 앞서 받은 값을 이어 쓴다.
-  // 버전이 다르거나 사라졌으면 그 ID로 더 묻지 않고 일행의 최신 경로를 읽는다
-  async function readDetail(shown: Plan): Promise<void> {
+  // 다른 구성원의 확인은 경로 버전을 올리지 않는다. 상세를 읽은 뒤 확인 수와 편집 허용은 일행의 최신 경로에서 받는다
+  async function readDetail(routePlanId: string): Promise<void> {
     const isCurrent = scope.mark();
     const mine = ++loads;
     set({ isLoading: true, error: '' });
     try {
-      const plan = await api.readPlan(shown.routePlanId, me, groupId);
+      await api.readPlan(routePlanId, me, groupId);
       if (!isCurrent() || mine !== loads) return;
-      if (plan.version === shown.version) {
-        take({ ...plan, groupId, confirmation: shown.confirmation, canEditStops: shown.canEditStops }, true);
-        return set({ isLoading: false });
-      }
     } catch (error) {
       if (!isCurrent() || mine !== loads) return;
       const kind = failureKind(error);
       if (kind !== 'gone' && kind !== 'conflict') {
         setReadError(failureText(error));
-        lose(kind, shown.routePlanId);
+        lose(kind, routePlanId);
         return set({ isLoading: false });
       }
     }
@@ -547,7 +544,8 @@ export function createPlanSession(api: PartyApi, groupId: string, newKey: () => 
     const target = known;
     set({ isSending: true, error: '' });
     const outcome = (await scope.send(input, call))();
-    if (outcome) { // 없으면 버린 저장이라 다시 읽지도 않는다
+    // 화면이 바뀌어 PATCH를 다시 보내지 않았으면 서버의 409처럼 새 화면을 다시 읽지 않는다
+    if (outcome && (outcome.ok || codeOf(outcome.error) !== 'NOT_RESENT')) {
       set({ error: outcome.ok ? '' : failureText(outcome.error) }); // 다시 읽는 동안 화면을 떠나면 지워지도록 먼저 넣는다
       if (outcome.ok) {
         const result = take(outcome.value);
@@ -589,11 +587,13 @@ export function createPlanSession(api: PartyApi, groupId: string, newKey: () => 
         async edit(order: string[]) {
           if (!canUse() || !plan.hasAllParticipants || !hasSameStops(order, plan)) return;
           const ids = order.flatMap((ref) => plan.stops.find((stop) => stop.ref === ref)!.participantIds);
-          await write(['edit', plan.routePlanId, plan.version, ids], (key) => api.editStops(plan.routePlanId, plan.version, ids, key, me, groupId));
+          await write(['edit', plan.routePlanId, plan.version, ids], (key) =>
+            api.editStops(plan.routePlanId, plan.version, ids, key, me, groupId, isCurrent));
         },
         async restore() {
           if (!canUse()) return;
-          await write(['reset', plan.routePlanId, plan.version], (key) => api.resetStops(plan.routePlanId, plan.version, key, me, groupId));
+          await write(['reset', plan.routePlanId, plan.version], (key) =>
+            api.resetStops(plan.routePlanId, plan.version, key, me, groupId, isCurrent));
         },
       };
     },
@@ -613,7 +613,7 @@ export function createPlanSession(api: PartyApi, groupId: string, newKey: () => 
     async detail() {
       const { plan } = state;
       if (!active || !plan || state.isSending || state.isLoading) return;
-      await readDetail(plan);
+      await readDetail(plan.routePlanId);
     },
     // 신청 전 확인 화면으로 넘어가기 직전 현재 일행에서 같은 경로를 보고 있는지 확인한다.
     // 이 확인이 보낸 조회의 답으로만 넘어간다. 기다리는 사이 다른 조회가 성공해 화면에 경로가 있어도 그것으로 넘어가지 않는다.

@@ -14,11 +14,14 @@ from test_dispatch_solo_registration import prepare, register
 from test_dispatch_store import dsn, hold_alone, run, w  # noqa: F401
 from test_fare_estimates import RULE
 
-from dispatch import pipeline, quoting, recovery, service, solo_resume
+import worker_dispatch
+from dispatch import engine_adapter, pipeline, quoting, recovery, service, solo_resume
 from dispatch import repository as repo
 from dispatch.solo_candidate import builder
 from dispatch.solo_resume import decide
 from fares import quotes
+
+REAL_LOAD = pipeline.supply.load
 
 NOW = datetime(2026, 12, 29, 7, 0, tzinfo=timezone.utc)
 LATER, PAST = NOW + timedelta(minutes=5), NOW - timedelta(seconds=1)
@@ -274,7 +277,8 @@ def worker(w, monkeypatch):  # noqa: F811
     monkeypatch.setattr(pipeline.supply, "source", object())
     monkeypatch.setattr(pipeline.supply, "load", load)
     given = pipeline.SoloSources(within, sources.walks, sources.legs, sources.cost_version, 60)
-    return SimpleNamespace(start=lambda: asyncio.run(pipeline.start_solo(connect, given)),
+    return SimpleNamespace(connect=connect, sources=sources, given=given,
+                           start=lambda: asyncio.run(pipeline.start_solo(connect, given)),
                            cycle=lambda: asyncio.run(recovery.run_once(pipeline.recovery_ports(connect))))
 
 
@@ -370,3 +374,112 @@ def test_a_call_canceled_while_quoting_gets_no_hold(w, worker, monkeypatch):  # 
     worker.start()
     assert written(w) == (1, 0, 0, 0, 0)
     assert w.sql("select status from calls where call_id = %s", CALL) == [("CANCELED",)]
+
+
+def held_back(w):  # noqa: F811
+    return w.sql("select dispatch_job_id is not null, dispatch_generation from calls where call_id = %s", CALL)
+
+
+@needs_db
+def test_the_same_worker_resumes_after_the_cost_version_changes(w, worker, monkeypatch):  # noqa: F811
+    resume = stop_before_hold(monkeypatch)
+    worker.start()
+    resume()
+    monkeypatch.setattr(pipeline.supply, "load", REAL_LOAD)  # 워커가 설정한 원천을 그대로 탄다
+    worker.sources.version = "MAP-3"
+    worker.sources.change = lambda answers: [a | {"route_cost_version": "MAP-3"} for a in answers]
+
+    async def estimate(pickup, candidates, depart_at):
+        return []
+
+    async def main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(worker_dispatch.run(worker.connect, stop, estimate=estimate, cost_version="MAP-2",
+                                                       solo=worker.given, interval=0.01))
+        async with asyncio.timeout(30):
+            while not w.count("reservations"):
+                await asyncio.sleep(0.02)
+            stop.set()
+            await task
+    asyncio.run(main())
+    assert written(w)[:3] == (2, 1, 1)
+    versions = w.sql("select basis -> %s -> 'resume' ->> 'route_cost_version' from dispatch_jobs order by 1", CALL)
+    assert versions == [("MAP-2",), ("MAP-3",)]
+
+
+@pytest.mark.parametrize("answers, expected", [
+    (["MAP-3", "MAP-3"], "MAP-3"), (["MAP-2", "MAP-3"], None), ([" ", " "], None), ([True, True], None), ([RuntimeError()] * 2, None),
+], ids=["그대로", "조회 중 변경", "공백", "불리언", "조회 실패"])
+def test_the_supply_carries_only_a_version_that_held_during_the_eta_lookup(monkeypatch, answers, expected):
+    replies = iter(answers)
+
+    async def cost_version():
+        answer = next(replies)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def nothing(*args):
+        return []
+
+    async def clock(conn):
+        return datetime(2026, 12, 24, tzinfo=timezone.utc)
+
+    @asynccontextmanager
+    async def transaction():
+        yield
+    monkeypatch.setattr(repo, "clock", clock)
+    monkeypatch.setattr(repo, "rows", nothing)
+    monkeypatch.setattr(pipeline.supply, "source", engine_adapter.eta_source(nothing, cost_version))
+    got = asyncio.run(REAL_LOAD(SimpleNamespace(transaction=transaction)))
+    assert got["route_cost_version"] == expected
+
+
+@needs_db
+@pytest.mark.parametrize("version", [" ", True, 3, ""], ids=["공백", "불리언", "숫자", "빈값"])
+def test_a_malformed_cost_version_keeps_the_job(w, worker, monkeypatch, version):  # noqa: F811
+    resume = stop_before_hold(monkeypatch)
+    worker.start()
+    resume()
+    before = held_back(w)
+    worker.sources.version = version
+    worker.start()
+    assert written(w) == (1, 0, 0, 0, 0) and held_back(w) == before
+
+
+@needs_db
+@pytest.mark.parametrize("answer", [None, RuntimeError()], ids=["버전 없음", "조회 실패"])
+def test_without_a_current_cost_version_nothing_is_written(w, worker, monkeypatch, answer):  # noqa: F811
+    resume = stop_before_hold(monkeypatch)
+    worker.start()
+    resume()
+    before = held_back(w)
+
+    async def cost_version():
+        if answer:
+            raise answer
+    asyncio.run(pipeline.start_solo(worker.connect, worker.given._replace(cost_version=cost_version)))
+    assert written(w) == (1, 0, 0, 0, 0) and held_back(w) == before
+    worker.start()
+    assert written(w) == (1, 1, 1, 0, 0)
+
+
+@needs_db
+def test_the_worker_starts_solo_calls_only_when_the_suppliers_are_passed(w, worker):  # noqa: F811
+    async def estimate(pickup, candidates, depart_at):
+        return []
+
+    async def main(solo, rounds):
+        stop = asyncio.Event()
+        task = asyncio.create_task(worker_dispatch.run(worker.connect, stop, estimate=estimate, cost_version="MAP-2", solo=solo, interval=0.01))
+        async with asyncio.timeout(30):
+            while not rounds():
+                await asyncio.sleep(0.02)
+            stop.set()
+            await task
+
+    ticks = iter(range(10))
+    asyncio.run(main(None, lambda: next(ticks, None) is None))
+    assert written(w) == (0, 0, 0, 0, 0)
+    asyncio.run(main(worker.given, lambda: w.count("reservations")))
+    assert written(w)[:3] == (1, 1, 1)  # 첫 기사 요청은 같은 워커의 인계 주기가 이어서 할 수 있다

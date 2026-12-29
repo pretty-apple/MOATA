@@ -185,10 +185,26 @@ async def _solo_step(conn: AsyncConnection, call_id: str, sources: SoloSources) 
         found = await solo_resume.load_input(conn, step.job_id)
     if not found:
         return None  # 남긴 근거가 없으면 지어내지 않는다. 작업 마감 뒤에 다시 모은다
+    try:
+        version = await sources.cost_version()
+    except Exception:
+        version = None
+    if not (isinstance(version, str) and version.strip()):
+        return None  # 지금 버전을 모르면 작업을 그대로 두고 확보하지 않는다
+    if version != found["route_cost_version"]:
+        await _drop_stale_job(conn, call_id, step.job_id)  # 다음 회차에 새 비용으로 다시 모은다
+        return None
     job = await _job(conn, step.job_id)
     return await quoting.hold_single(
         conn, step.job_id, solo_candidate.builder(found), quotes.make_quote,
         await supply.load(conn, await _zones(conn, job["request_body"])), cost_until=datetime.fromisoformat(found["valid_until"]))
+
+
+async def _drop_stale_job(conn: AsyncConnection, call_id: str, job_id: str) -> None:
+    async with conn.transaction():
+        await repo.lock(conn)
+        if await repo.row(conn, "select 1 from calls where call_id = %s and dispatch_job_id = %s and status = 'REQUESTED'", call_id, job_id):
+            await repo.leave_job(conn, [call_id])
 
 
 async def _drop_expired_job(conn: AsyncConnection, call_id: str) -> None:

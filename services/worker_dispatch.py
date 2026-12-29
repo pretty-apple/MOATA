@@ -1,6 +1,7 @@
 """배차 복구 워커: 만료 정리, 첫 기사 요청 인계, 다음 기사 요청. 아직 배포 설정에 넣지 않았다.
 
 DISPATCH_ETA_BASE_URL(길찾기 내부 원점)과 DISPATCH_ROUTE_COST_VERSION이 없거나 틀리면 만료 정리만 되고 기사 요청은 미뤄진다.
+즉시 단독 시작은 run의 solo로 공급자를 받을 때만 돈다. 운영 공급자가 없어 main은 넘기지 않는다.
 """
 import asyncio
 import contextlib
@@ -41,11 +42,12 @@ async def eta_source(url: str | None, transport: httpx.AsyncBaseTransport | None
 
 
 async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str | None = None, interval: float = INTERVAL,
-              is_resuming: bool = False) -> None:
+              is_resuming: bool = False, solo: pipeline.SoloSources | None = None) -> None:
     """stop이 켜지면 돌던 회차를 마치고 끝낸다. 만료 정리는 느린 길찾기를 기다리지 않게 따로 돈다."""
-    async with pipeline.process(estimate, cost_version):
+    # solo를 받으면 비용 버전의 근거는 그 공급자 하나다. 시작 때 값으로 고정하지 않는다
+    async with pipeline.process(estimate, solo.cost_version if solo and solo.cost_version else cost_version):
         ports = pipeline.recovery_ports(connect)
-        cursors = ["", "", ""]
+        cursors = ["", "", "", 0]
 
         async def hand_over():
             _, cursors[0] = await recovery.hand_off(ports, cursors[0])
@@ -53,7 +55,10 @@ async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str 
             if is_resuming and cost_version:  # 시험에서만 켠다
                 _, cursors[2] = await pipeline.resume(connect, cost_version, cursors[2])
 
-        await asyncio.gather(_every(stop, interval, lambda: recovery.expire(ports)), _every(stop, interval, hand_over))
+        async def start_solo():  # 공급이 느려도 인계를 늦추지 않게 따로 돈다
+            _, cursors[3] = await pipeline.start_solo(connect, solo, cursors[3])
+
+        await asyncio.gather(*(_every(stop, interval, step) for step in (lambda: recovery.expire(ports), hand_over, start_solo)))
 
 
 async def _every(stop: asyncio.Event, interval: float, step) -> None:

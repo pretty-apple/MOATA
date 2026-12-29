@@ -14,8 +14,11 @@ def proposer(selected_type, propose):
 
 
 def eta_source(estimate, cost_version):
-    """#106 supply.source에 넣을 값. 비용 버전을 모르면 None이라 연결을 보류한다."""
-    if not (estimate and isinstance(cost_version, str) and cost_version.strip()):
+    """#106 supply.source에 넣을 값. 비용 버전을 모르면 None이라 연결을 보류한다.
+
+    cost_version이 함수(async () -> str | None)면 supply.load가 조회할 때마다 지금 값을 읽는다.
+    """
+    if not (estimate and (callable(cost_version) or isinstance(cost_version, str) and cost_version.strip())):
         return None
 
     async def ask(pickup, candidates, depart_at):

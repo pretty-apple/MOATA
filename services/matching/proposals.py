@@ -20,7 +20,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
-from dispatch import pickup_change, search
+from dispatch import pickup_change, reregistration, search
 from dispatch.repository import lock as lock_dispatch
 from matching import repository
 from matching.engine import Candidate, Request, common_points, ineligible_reason, mismatch
@@ -584,6 +584,8 @@ async def _end(conn: AsyncConnection, locked: Locked, reason: str, close_reason:
         await _complete(conn, handoffs)
     await repository.record(conn, proposal.proposal_id, min(o.call_id for o in locked.offers), repository.HOLD_RELEASE, "SYSTEM", proposal.version,
                             reason, is_done=True)
+    # 풀린 직후의 세대는 이 트랜잭션에서만 알 수 있다. 거절·무응답이 아니면 B가 남기지 않는다
+    await reregistration.record_release(conn, proposal.proposal_id, [o.call_id for o in locked.offers if o.is_owned])
 
 
 async def _close(conn: AsyncConnection, locked: Locked, reason: str, canceled: "Canceled | None" = None) -> None:

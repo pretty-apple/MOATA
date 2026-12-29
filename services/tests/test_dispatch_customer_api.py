@@ -68,6 +68,7 @@ def test_estimate_matches_what_cancel_accepts(client, w, connect):  # noqa: F811
     before = w.count("trip_events")
     found = ask(client, w, "P2", "GET", "/calls/C-1042/cancellation-estimate")
     assert found["trip_id"] == trip and w.count("trip_events") == before
+    assert (found["today_cancel_count"], found["will_be_restricted"], found["restricted_until"]) == (0, False, None)
     body = {"reason": "CHANGE_OF_PLAN", "confirmed_fee_krw": found["fee_krw"], "trip_id": found["trip_id"]}
     done = ask(client, w, "P2", "POST", "/calls/C-1042/cancellations", json=body, headers={"Idempotency-Key": str(uuid.uuid4())})
     assert done["fee_krw"] == found["fee_krw"]

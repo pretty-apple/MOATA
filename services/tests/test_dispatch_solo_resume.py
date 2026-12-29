@@ -141,9 +141,9 @@ def test_an_ended_call_is_never_restarted(status):
     assert step(call(status, wait_limit_at=PAST), job=job(), proposal=proposal()) == ("ENDED", status)
 
 
-@pytest.mark.parametrize("changes", [{"mode": "PARTY_ONLY"}, {"mode": "EXTERNAL_POOL"}, {"scheduled_at": LATER}])
-def test_only_immediate_solo_calls_are_taken(changes):
-    assert step(call(**changes)) == ("SKIP", "NOT_IMMEDIATE_SOLO")
+@pytest.mark.parametrize("changes", [{"mode": "EXTERNAL_POOL"}, {"scheduled_at": LATER}])
+def test_only_immediate_calls_of_one_party_are_taken(changes):
+    assert step(call(**changes)) == ("SKIP", "NOT_IMMEDIATE_ALONE")
 
 
 def test_read_asks_only_for_what_the_call_points_to(monkeypatch):

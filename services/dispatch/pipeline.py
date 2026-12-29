@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 
-from dispatch import cancel, commands, engine_adapter, expiry, finalize, match_state, matching_port, quoting, recovery, registration, search, service
+from dispatch import cancel, commands, engine_adapter, expiry, finalize, match_state, matching_port, party_flow, quoting, recovery, registration, search, service
 from dispatch import reservation_quote, solo_candidate, solo_inputs, solo_resume, supply, views
 from dispatch import repository as repo
 from dispatch.selection import PREPARE_PROPOSAL
@@ -269,7 +269,7 @@ async def _demo_walks(origin_was: tuple, spots: list, origin: dict, places: list
 
 
 async def start_solo(connect, sources: SoloSources | SoloPerCall | None, after: int | str = 0, limit: int = 20) -> tuple[dict, int | str]:
-    """저장만 됐거나 등록만 된 즉시 단독 호출을 확보까지 잇는다. 기사 요청과 만료 정리는 기존 recovery 주기가 한다."""
+    """저장만 됐거나 등록만 된 즉시 단독·일행 전용 호출을 확보까지 잇는다. 기사 요청과 만료 정리는 기존 recovery 주기가 한다."""
     if sources is None or None in sources or supply.source is None:
         return {}, after
 
@@ -332,7 +332,8 @@ async def _solo_step(conn: AsyncConnection, call_id: str, suppliers: SoloSources
         return await sources.is_current(version, until) and await _is_walk_unchanged(conn, sources, call_id, found)
 
     given = {**await supply.load(conn, await _zones(conn, job["request_body"])), "is_current": is_current}
-    return await quoting.hold_single(conn, step.job_id, solo_candidate.builder(found), quotes.make_quote, given, cost_until=until)
+    build = (party_flow if "party" in found else solo_candidate).builder(found)
+    return await quoting.hold_single(conn, step.job_id, build, quotes.make_quote, given, cost_until=until)
 
 
 async def _is_walk_unchanged(conn: AsyncConnection, sources: SoloSources, call_id: str, found: Mapping) -> bool:

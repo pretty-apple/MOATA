@@ -111,10 +111,13 @@ def _judge(origin: Origin, released: Mapping | None, state: Mapping, now: dateti
 
 
 def _first_limits(job_calls: list | None, calls: Mapping) -> dict | None:
-    """두 호출 모두의 시간대 있는 마감. 하나라도 못 읽으면 없다."""
+    """두 호출 모두의 시간대 있는 마감. 하나라도 못 읽거나 같은 호출이 두 번 있으면 없다."""
     try:
-        sent = {c["call_id"]: datetime.fromisoformat(c["wait_limit_at"]) for c in job_calls if c["call_id"] in calls}
+        own = [c for c in job_calls if c["call_id"] in calls]
+        sent = {c["call_id"]: datetime.fromisoformat(c["wait_limit_at"]) for c in own}
     except (KeyError, TypeError, ValueError):
+        return None
+    if len(own) != len(sent):
         return None
     return sent if len(sent) == len(calls) and all(at.utcoffset() is not None for at in sent.values()) else None
 

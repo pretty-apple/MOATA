@@ -153,6 +153,12 @@ def test_an_unreadable_job_request_leaves_the_deadline_missing(stored):
     assert all("wait_limit_at" not in c for c in got.source["calls"].values())
 
 
+@pytest.mark.parametrize("again", ["2026-12-29T07:10:00Z", "2026-12-29T07:20:00Z"], ids=["같은 값", "다른 값"])
+def test_a_repeated_call_in_the_job_request_leaves_the_deadline_missing(again):
+    got = verify(found(job_calls=[*job_calls(), {"call_id": "C-1", "wait_limit_at": again}]))
+    assert got.missing == ("released_generation", "wait_limit_at")
+
+
 def stored_origin():
     """저장 근거가 다 있는 원 운행. 해제 직후 세대만 따로 받는다."""
     people = {A: ("ptc_1", 1), B: ("ptc_2", 2)}

@@ -27,11 +27,9 @@ ZONES = """
       from zones z join dispatch_pickup_policy d using (zone_id) where z.event_venue_id = %s order by z.zone_id"""
 
 
-def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, calculate=navigation.calculate_route,
-                  current=current_traffic) -> SoloPerCall:
-    """venue_id의 승차 구역만 쓴다. 고른 구역이 그 밖이면 보류한다. 고르지 않았으면 걸어서 SEARCH_WALK_SECONDS 안인 구역만 준다."""
+def walker(find: Callable = walking.find_walk_route) -> Callable:
+    """solo_inputs의 walks. 한 번 구한 길은 기억한다."""
     walked: dict[tuple, dict] = {}  # 지도가 바뀌지 않아 같은 두 곳의 답은 같다
-    noted: set[str] = set()
 
     async def walk(origin: dict, place: dict) -> dict | None:
         key = origin["lat"], origin["lng"], place["lat"], place["lng"]
@@ -48,6 +46,14 @@ def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, 
         """계산하지 못한 지점은 답에서 뺀다. 수집이 0초로 채우지 않고 보류한다."""
         found = await asyncio.gather(*(walk(origin, place) for place in places))
         return [{"pickup_point_id": place["pickup_point_id"], **answer} for place, answer in zip(places, found) if answer]
+    return walks
+
+
+def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, calculate=navigation.calculate_route,
+                  current=current_traffic) -> SoloPerCall:
+    """venue_id의 승차 구역만 쓴다. 고른 구역이 그 밖이면 보류한다. 고르지 않았으면 걸어서 SEARCH_WALK_SECONDS 안인 구역만 준다."""
+    noted: set[str] = set()
+    walks = walker(find)
 
     async def cost_version() -> str:
         return version
@@ -86,12 +92,12 @@ def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, 
 
         async def is_current(asked: str, valid_until: datetime) -> bool:
             return asked == version and await clock() < valid_until
-        return SoloSources(within, walks, legs_source(_roads(clock, version, call["wait_limit_at"], calculate, current), cost_version, clock),
+        return SoloSources(within, walks, legs_source(roads(clock, version, call["wait_limit_at"], calculate, current), cost_version, clock),
                            cost_version, JOB_SECONDS, is_current)
     return SoloPerCall(build, cost_version)
 
 
-def _roads(clock: Callable, version: str, wait_limit_at: datetime, calculate: Callable, current: Callable) -> Callable:
+def roads(clock: Callable, version: str, wait_limit_at: datetime, calculate: Callable, current: Callable) -> Callable:
     """한 교통 상황으로 모든 방향을 계산하고 버전과 유효기한을 붙인다. 교통이 없으면 내비처럼 평소 속도로 계산한다."""
     async def supply(queries: list[dict], depart_at: datetime) -> list[dict]:
         valid_until = min(await clock() + timedelta(seconds=UPDATE_SECONDS), wait_limit_at)

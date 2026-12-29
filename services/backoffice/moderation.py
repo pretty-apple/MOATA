@@ -48,7 +48,8 @@ class AppealQuery(Period):
 
 # 만료 배치 실행 여부에 관계없이 종료 시각 이후에는 EXPIRED로 조회한다.
 TARGET = "case when member_id is not null then 'CUSTOMER' when driver_id is not null then 'DRIVER' end"
-STATUS = "case when status = 'ACTIVE' and ends_at <= statement_timestamp() then 'EXPIRED' else status end"
+# read_page의 건수와 목록이 같은 트랜잭션 시작 시각을 기준으로 만료를 판단한다.
+STATUS = "case when status = 'ACTIVE' and ends_at <= transaction_timestamp() then 'EXPIRED' else status end"
 SANCTION = f"sanction_id, source_type, member_id, driver_id, action, {STATUS}, reason, signal_id, operator_id, starts_at, ends_at"
 APPEAL = "a.appeal_id, a.sanction_id, s.member_id, a.grounds, a.status, a.received_at, a.reviewer_id, a.decided_at"
 

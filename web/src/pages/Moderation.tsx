@@ -44,6 +44,24 @@ function Select({ name, title, names, first = '' }: { name: string; title: strin
   )
 }
 
+function useDetail<T>() {
+  const [chosen, setChosen] = useState<T>()
+  const opener = useRef<HTMLButtonElement>(null)
+
+  function openDetail(item: T, button: HTMLButtonElement) {
+    opener.current = button
+    setChosen(item)
+  }
+
+  useEffect(() => {
+    if (chosen !== undefined || !opener.current) return
+    opener.current.focus()
+    opener.current = null
+  }, [chosen])
+
+  return { chosen, openDetail, onBack: () => setChosen(undefined) }
+}
+
 function Detail({ title, onBack, children }: { title: string; onBack: () => void; children: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
@@ -62,7 +80,7 @@ function Detail({ title, onBack, children }: { title: string; onBack: () => void
 
 function Signals() {
   const { query, turn, onSearch } = useSearch('status=NEW')
-  const [chosen, setChosen] = useState<Signal>()
+  const { chosen, openDetail, onBack } = useDetail<Signal>()
   return (
     <>
       {/* 상세를 보는 동안 목록을 가리기만 해서, 돌아왔을 때 조건과 쪽이 그대로다 */}
@@ -78,7 +96,7 @@ function Signals() {
           path="/signals"
           query={query}
           columns={{
-            '징후 ID': (s) => <button className="link" onClick={() => setChosen(s)}>{s.signal_id}</button>,
+            '징후 ID': (s) => <button key={s.signal_id} className="link" onClick={(e) => openDetail(s, e.currentTarget)}>{s.signal_id}</button>,
             대상: targetOf,
             사유: (s) => s.reason || '-',
             상태: (s) => nameOf(SIGNALS, s.status),
@@ -87,7 +105,7 @@ function Signals() {
         />
       </section>
       {chosen && (
-        <Detail title="징후 상세" onBack={() => setChosen(undefined)}>
+        <Detail title="징후 상세" onBack={onBack}>
           <Facts items={{
             '징후 ID': chosen.signal_id,
             대상: targetOf(chosen),
@@ -141,7 +159,7 @@ function Sanctions({ given }: { given: URLSearchParams }) {
   if (target.type) first.set('target_type', target.type)
   if (target.id) first.set('target_id', target.id)
   const { query, turn, onSearch } = useSearch(first.toString())
-  const [chosen, setChosen] = useState<Sanction>()
+  const { chosen, openDetail, onBack } = useDetail<Sanction>()
   return (
     <>
       <section className="card" hidden={!!chosen}>
@@ -157,7 +175,7 @@ function Sanctions({ given }: { given: URLSearchParams }) {
           path="/sanctions"
           query={query}
           columns={{
-            '제재 ID': (s) => <button className="link" onClick={() => setChosen(s)}>{s.sanction_id}</button>,
+            '제재 ID': (s) => <button key={s.sanction_id} className="link" onClick={(e) => openDetail(s, e.currentTarget)}>{s.sanction_id}</button>,
             대상: targetOf,
             조치: actionOf,
             상태: statusOf,
@@ -168,7 +186,7 @@ function Sanctions({ given }: { given: URLSearchParams }) {
         />
       </section>
       {chosen && (
-        <Detail title="제재 상세" onBack={() => setChosen(undefined)}>
+        <Detail title="제재 상세" onBack={onBack}>
           <SanctionFacts sanction={chosen} />
           <p><a href={`#moderation/appeals?${new URLSearchParams({ sanction_id: chosen.sanction_id })}`}>이 제재의 이의 신청 보기</a></p>
         </Detail>
@@ -197,7 +215,7 @@ function Appeals({ given }: { given: URLSearchParams }) {
   // 제재 상세에서 넘어오면 그 제재의 이의를 상태와 관계없이 모두 보인다
   const status = sanctionId ? '' : 'RECEIVED'
   const { query, turn, onSearch } = useSearch(sanctionId ? new URLSearchParams({ sanction_id: sanctionId }).toString() : 'status=RECEIVED')
-  const [chosen, setChosen] = useState<Appeal>()
+  const { chosen, openDetail, onBack } = useDetail<Appeal>()
   return (
     <>
       <section className="card" hidden={!!chosen}>
@@ -211,7 +229,7 @@ function Appeals({ given }: { given: URLSearchParams }) {
           path="/appeals"
           query={query}
           columns={{
-            '이의 ID': (a) => <button className="link" onClick={() => setChosen(a)}>{a.appeal_id}</button>,
+            '이의 ID': (a) => <button key={a.appeal_id} className="link" onClick={(e) => openDetail(a, e.currentTarget)}>{a.appeal_id}</button>,
             '제재 ID': (a) => a.sanction_id,
             '고객 ID': (a) => a.customer_id ?? '-',
             내용: (a) => a.grounds,
@@ -222,7 +240,7 @@ function Appeals({ given }: { given: URLSearchParams }) {
         />
       </section>
       {chosen && (
-        <Detail title="이의 신청 상세" onBack={() => setChosen(undefined)}>
+        <Detail title="이의 신청 상세" onBack={onBack}>
           <Facts items={{
             '이의 ID': chosen.appeal_id,
             '고객 ID': chosen.customer_id,

@@ -3,6 +3,8 @@ import type { Watch } from '@moata/shared/src/deadline.ts';
 import { createSequence, isStateEvent, type StreamEvent } from '@moata/shared/src/sequence.ts';
 import { createSynced } from '@moata/shared/src/synced.ts';
 
+import { decide, type CallDetail, type Current } from '../call-recovery/recovery.ts';
+
 type Vehicle = { plate_number: string; model: string | null; color: string | null };
 type Stop = { sequence: number; name: string; eta: string | null };
 /** 호출의 배차 요약. 배정됐는지는 이것으로만 정한다. */
@@ -68,9 +70,32 @@ export function createAssignment({ request, callId }: { request: Api['request'];
   let notified: { version: number; trip_id: string; proposal_id?: string } | null = null; // 마지막 배정 알림. 확정의 근거가 아니라 조회 결과와 대조할 값이다
 
   let hasDetail = false; // 상세를 준 적이 있는 서버
+  let wasAssigned = false; // 배정을 보인 적이 있다
 
   const isAsNotified = (version: number, tripId: string | undefined, proposalId?: string) =>
     notified?.version !== version || (notified.trip_id === tripId && (!proposalId || !notified.proposal_id || notified.proposal_id === proposalId));
+
+  /**
+   * 보이던 배정이 풀렸는지 current와 호출 상세로 확인한다. 이전 차량·연락은 확인하기 전에 지운다.
+   * 둘이 요약과 같은 버전으로 맞아야 호출 화면으로 돌아간다.
+   */
+  async function isReleased(version: number, show: (stage: Stage) => void, isCurrent: () => boolean) {
+    show('CHECKING');
+    // 응답마다 도착하는 즉시 버전을 기억한다. 다른 쪽이 늦거나 실패해도 옛 배정을 다시 보이지 않는다
+    const remember = (answer: { call_id: string; state_version: number } | undefined) => {
+      if (isCurrent() && answer?.call_id === callId && Number.isInteger(answer.state_version)) sequence.read('CALL', callId, answer.state_version);
+    };
+    const [current, call] = await Promise.all([
+      request<Current | null>('GET', '/customer/calls/current').then((found) => (remember(found?.call), found)),
+      request<CallDetail>('GET', path).then((found) => (remember(found), found)),
+    ]);
+    const mine = current?.call?.call_id === callId ? current : null;
+    if (call?.call_id !== callId) return false;
+    if (call.state_version !== version || version < sequence.latest('CALL', callId) || mine?.trip) return false;
+    const { stage } = decide(call, current);
+    if (stage === 'ENDED') return !mine || (mine.call.status === call.status && mine.call.state_version === call.state_version);
+    return ['SEARCHING', 'WAITING', 'PROPOSAL'].includes(stage) && !call.trip_id;
+  }
 
   /** 요약과 상세가 같은 배정일 때만 돌려준다. 어긋나면 undefined다. */
   async function readOnce(isCurrent: () => boolean, show: (stage: Stage) => void): Promise<Omit<State, 'error'> | undefined> {
@@ -82,7 +107,10 @@ export function createAssignment({ request, callId }: { request: Api['request'];
     const proposalId = confirmedId(summary);
     if (call_id !== callId || !Number.isInteger(state_version) || state_version < sequence.latest('CALL', callId) || !isAsNotified(state_version, trip?.trip_id, proposalId)) return undefined;
     if (isCurrent()) sequence.read('CALL', callId, state_version);
-    if (dispatch_status !== 'ASSIGNED') return { stage: 'NONE', trip: null };
+    if (dispatch_status !== 'ASSIGNED') {
+      if (!wasAssigned) return { stage: 'NONE', trip: null };
+      return (await isReleased(state_version, show, isCurrent)) ? { stage: 'NONE', trip: null } : undefined;
+    }
     if (!trip || !['CONFIRMED', 'BOARDED'].includes(call_status) || !['ASSIGNED', 'IN_PROGRESS'].includes(trip.status)) return undefined;
     if (call_status === 'BOARDED' || trip.status === 'IN_PROGRESS') return { stage: 'RIDING', trip: null };
     const shown = store.get().trip;
@@ -118,7 +146,10 @@ export function createAssignment({ request, callId }: { request: Api['request'];
     }
   }
 
-  const store = createSynced({ stage: 'LOADING', trip: null, error: '' } as State, read, (found) => store.set(found));
+  const store = createSynced({ stage: 'LOADING', trip: null, error: '' } as State, read, (found) => {
+    wasAssigned ||= found.stage === 'ASSIGNED';
+    store.set(found);
+  });
 
   return {
     ...store,

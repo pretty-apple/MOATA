@@ -20,12 +20,17 @@ function setup() {
     call_id: CALL, call_status: 'CONFIRMED', state_version: 7, trip_id: 'T-1', proposal_id: 'PR-5', trip_status: 'ASSIGNED', pickup: { pickup_zone_id: 'B', name: 'B구역', bay_id: 'B-3' },
     pickup_at: '2026-12-24T13:15:00Z', boarding_deadline_at: null, driver: { display_name: '김**' }, vehicle: { plate_number: '서울 32바 4829', model: '쏘나타', color: '파란색' }, stops: [{ sequence: 2, name: '송파구 문정동', eta: null }],
   };
-  const server = { summary, detail, reads: 0, onGet: (async () => {}) as (path: string) => Promise<void> };
+  /** 배정이 풀린 뒤 확인하는 current와 호출 상세. */
+  const callOf = (state_version: number, status: string) => ({ call_id: CALL, mode: 'EXTERNAL_POOL', status, state_version, trip_id: null, end_reason: null });
+  const currentOf = (state_version: number, status: string) => ({ call: callOf(state_version, status), active_proposal: null, trip: null, my_ride: null, server_time: '2026-12-24T13:06:00Z' });
+  const server = { summary, detail, call: callOf(7, 'CONFIRMED') as object, current: null as object | null, paths: [] as string[], reads: 0, onGet: (async () => {}) as (path: string) => Promise<void> };
   const store = createAssignment({
     callId: CALL,
     request: (async (_: string, path: string) => {
       server.reads++;
-      const answer = structuredClone(path === `/customer/calls/${CALL}/dispatch` ? server.summary : server.detail);
+      server.paths.push(path);
+      const answers: Record<string, unknown> = { [`/customer/calls/${CALL}/dispatch`]: server.summary, [`/customer/calls/${CALL}`]: server.call, '/customer/calls/current': server.current };
+      const answer = structuredClone(path in answers ? answers[path] : server.detail);
       await server.onGet(path);
       return answer;
     }) as never,
@@ -36,11 +41,15 @@ function setup() {
     server.summary = { ...server.summary, state_version: version, proposal: { proposal_id, status: 'CONFIRMED' }, trip: { ...server.summary.trip!, trip_id, vehicle: { ...server.summary.trip!.vehicle, plate_number } } };
     server.detail = { ...server.detail, state_version: version, trip_id, proposal_id, vehicle: { ...server.detail.vehicle, plate_number } };
   };
-  const search = (version: number) => void (server.summary = { ...server.summary, call_status: 'REQUESTED', dispatch_status: 'SEARCHING', state_version: version, trip: null });
+  const search = (version: number) => {
+    server.summary = { ...server.summary, call_status: 'REQUESTED', dispatch_status: 'SEARCHING', state_version: version, trip: null };
+    server.call = callOf(version, 'REQUESTED');
+    server.current = currentOf(version, 'REQUESTED');
+  };
   const breakOn = (part: string, e: unknown) => void (server.onGet = async (path) => {
     if (path.endsWith(part)) throw e;
   });
-  return { server, store, move, search, breakOn, trip: () => store.get().trip?.trip_id ?? null };
+  return { server, store, move, search, breakOn, callOf, currentOf, trip: () => store.get().trip?.trip_id ?? null };
 }
 
 test('요약과 상세가 같은 배정이면 차량·칸·시각·내 하차를 보여 준다', async () => {
@@ -366,5 +375,149 @@ test('상세를 기다리는 동안 같은 순번의 다른 배정 알림이 오
       await store.load();
       assert.deepEqual([trip(), store.get().trip?.proposal_id], [trip_id, proposal_id]);
     }
+  }
+});
+
+test('보이던 배정이 풀리면 current와 호출 상세가 맞을 때 호출 화면으로 돌아간다', async () => {
+  const { server, store, search, trip } = setup();
+  await store.load();
+  await store.load(); // 서버가 그대로면 선택했다고 해서 풀렸다고 보지 않는다
+  assert.equal(store.get().stage, 'ASSIGNED');
+  search(8);
+  server.paths = [];
+  await store.load();
+  assert.deepEqual([store.get().stage, trip()], ['NONE', null]);
+  assert.deepEqual([...server.paths].sort(), [`/customer/calls/${CALL}`, `/customer/calls/${CALL}/dispatch`, '/customer/calls/current']);
+});
+
+test('풀린 뒤 조회가 서로 어긋나면 이전 차량만 지우고 돌아가지 않는다', async () => {
+  const { server, store, search, callOf, currentOf, trip } = setup();
+  await store.load();
+  for (const [call, current] of [
+    [callOf(8, 'REQUESTED'), currentOf(7, 'REQUESTED')], [callOf(7, 'CONFIRMED'), currentOf(8, 'REQUESTED')],
+    [callOf(8, 'REQUESTED'), null], [{ ...callOf(8, 'REQUESTED'), call_id: 'C-9' }, currentOf(8, 'REQUESTED')],
+    [callOf(9, 'REQUESTED'), currentOf(9, 'REQUESTED')],
+  ] as const) {
+    search(8);
+    server.call = call;
+    server.current = current;
+    await store.load();
+    assert.deepEqual([store.get().stage, trip()], ['CHECKING', null], JSON.stringify([call, current]));
+    assert.notEqual(store.get().error, '');
+  }
+  search(9);
+  await store.load();
+  assert.equal(store.get().stage, 'NONE');
+});
+
+test('확인 조회가 실패하면 재조회하고, 끝난 호출은 current가 없어도 돌아간다', async () => {
+  for (const [part, error] of [['/current', fail(500)], [CALL, fail(403)], ['/current', fail(0, 'SESSION_CHANGED')]] as const) {
+    const { store, search, breakOn, trip } = setup();
+    await store.load();
+    search(8);
+    breakOn(part, error);
+    await store.load();
+    assert.deepEqual([store.get().stage, trip()], ['CHECKING', null], part);
+    assert.equal(watchOf(store.get()).every, 5000);
+    breakOn('/nothing', error);
+    await store.load();
+    assert.equal(store.get().stage, 'NONE');
+  }
+  const { server, store, search, callOf } = setup();
+  await store.load();
+  search(8);
+  server.call = callOf(8, 'CANCELED');
+  server.current = null;
+  await store.load();
+  assert.equal(store.get().stage, 'NONE');
+});
+
+test('풀린 것을 본 뒤의 늦은 옛 배정은 다시 보이지 않는다', async () => {
+  const { server, store, search, trip } = setup();
+  await store.load();
+  const old = server.summary;
+  search(8);
+  server.current = null;
+  await store.load();
+  server.summary = old;
+  await store.load();
+  assert.deepEqual([store.get().stage, trip()], ['CHECKING', null]);
+});
+
+test('호출 상세나 current에서 본 더 늦은 버전보다 옛 배정은 다시 보이지 않는다', async () => {
+  for (const newer of ['call', 'current'] as const) {
+    const { server, store, move, search, callOf, currentOf, trip } = setup();
+    await store.load();
+    search(8);
+    if (newer === 'call') server.call = callOf(10, 'REQUESTED');
+    else server.current = currentOf(10, 'REQUESTED');
+    await store.load();
+    server.summary = { ...server.summary, call_status: 'CONFIRMED', dispatch_status: 'ASSIGNED', trip: (await setup()).server.summary.trip };
+    move(9);
+    await store.load();
+    assert.deepEqual([store.get().stage, trip()], ['CHECKING', null], newer);
+    move(10, 'T-2');
+    await store.load();
+    assert.deepEqual([store.get().stage, trip()], ['ASSIGNED', 'T-2'], newer);
+  }
+});
+
+test('종료 상세와 current가 충돌하거나 이전 운행이 남아 있으면 돌아가지 않는다', async () => {
+  const { server, store, search, callOf, currentOf } = setup();
+  await store.load();
+  const old = { trip_id: 'T-1', status: 'ASSIGNED' };
+  for (const [call, current] of [
+    [callOf(8, 'CANCELED'), currentOf(8, 'REQUESTED')],
+    [callOf(8, 'CANCELED'), currentOf(7, 'CANCELED')],
+    [callOf(8, 'CANCELED'), { ...currentOf(8, 'CANCELED'), trip: old }],
+    [callOf(8, 'REQUESTED'), { ...currentOf(8, 'REQUESTED'), trip: old }],
+    [{ ...callOf(8, 'REQUESTED'), trip_id: 'T-1' }, currentOf(8, 'REQUESTED')],
+  ] as const) {
+    search(8);
+    server.call = call;
+    server.current = current;
+    await store.load();
+    assert.equal(store.get().stage, 'CHECKING', JSON.stringify([call, current]));
+  }
+  server.call = { ...callOf(8, 'COMPLETED'), trip_id: 'T-1' }; // 끝난 호출은 운행 기록이 남는다
+  server.current = null;
+  await store.load();
+  assert.equal(store.get().stage, 'NONE');
+});
+
+test('확인 조회 한쪽이 실패해도 다른 쪽에서 본 늦은 버전은 기억한다', async () => {
+  for (const [newer, failing] of [['call', '/current'], ['current', CALL]] as const) {
+    const { server, store, move, search, breakOn, callOf, currentOf, trip } = setup();
+    const assignedSummary = server.summary;
+    await store.load();
+    search(8);
+    if (newer === 'call') server.call = callOf(10, 'REQUESTED');
+    else server.current = currentOf(10, 'REQUESTED');
+    breakOn(failing, fail(500));
+    await store.load();
+    breakOn('/nothing', null);
+    server.summary = assignedSummary;
+    move(9, 'T-2');
+    await store.load();
+    assert.deepEqual([store.get().stage, trip()], ['CHECKING', null], newer);
+  }
+});
+
+test('확인 조회 한쪽이 늦어져도 먼저 온 늦은 버전은 바로 기억한다', async () => {
+  for (const [newer, slow] of [['call', '/current'], ['current', CALL]] as const) {
+    const { server, store, move, search, callOf, currentOf, trip } = setup();
+    const assignedSummary = server.summary;
+    await store.load();
+    search(8);
+    if (newer === 'call') server.call = callOf(10, 'REQUESTED');
+    else server.current = currentOf(10, 'REQUESTED');
+    server.onGet = (path) => (path.endsWith(slow) ? new Promise<void>(() => {}) : Promise.resolve());
+    void store.load();
+    await new Promise((done) => setTimeout(done, 10));
+    server.onGet = async () => {};
+    server.summary = assignedSummary;
+    move(9, 'T-2');
+    await store.load();
+    assert.deepEqual([store.get().stage, trip()], ['CHECKING', null], newer);
   }
 });

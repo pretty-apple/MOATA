@@ -10,6 +10,7 @@ from test_dispatch_pickup_change import answer, changes, close_zone, drive, held
 from test_dispatch_pipeline import connect, w  # noqa: F401
 from test_dispatch_store import dsn  # noqa: F401
 
+from boarding import shares
 from dispatch import repository as repo
 from trips import service as trips
 from trips.schemas import ArrivalIn
@@ -180,3 +181,26 @@ def test_a_place_under_control_now_is_not_proposed(ride):
                " where zone_id not in (select zone_id from zone_controls)")
     sweep(ride)
     assert changes(ride) == []
+
+
+def share(ride):
+    ride.w.sql("insert into location_shares (ride_id, location, shared_at) select x.ride_id,"
+               " st_setsrid(st_makepoint(127.1, 37.5), 4326)::geography, clock_timestamp() from trip_passengers x")
+
+
+def seen_locations(ride):
+    call_id = ride.w.one("select call_id from trip_parties order by call_id limit 1")
+    return asyncio.run(shares.read_locations("D-V1", call_id))["items"]
+
+
+def test_a_location_shared_for_the_old_pickup_is_not_shown_after_the_change(ride, monkeypatch):
+    monkeypatch.setattr(shares, "db", SimpleNamespace(connection=ride.connect))
+    ride.w.set("13:04:29")  # 픽스처의 DB 시계는 고정돼 있다
+    share(ride)
+    assert seen_locations(ride)
+    ride.w.set("13:04:30")
+    confirmed(ride)
+    assert seen_locations(ride) == []
+    ride.w.set("13:04:31")
+    share(ride)
+    assert seen_locations(ride)

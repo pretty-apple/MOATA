@@ -19,11 +19,21 @@ import {
     STATUS,
     TAXI,
 } from '../../../features/reservation/reservation';
+import { canCallNow } from '../../../features/reservation/follow-up';
 import { rebookHref } from '../../../features/ride-request/handoff';
 
 export default function ReservationScreen() {
-    const { reservationId } = useLocalSearchParams<{ reservationId: string }>();
-    return <ReservationView key={reservationId} id={reservationId} />;
+    const { reservationId, isEarlier } = useLocalSearchParams<{
+        reservationId: string;
+        isEarlier?: string;
+    }>();
+    return (
+        <ReservationView
+            key={reservationId}
+            id={reservationId}
+            isEarlier={!!isEarlier}
+        />
+    );
 }
 
 function buildRows(r: ReservationDetail): [string, string][] {
@@ -46,8 +56,11 @@ function buildRows(r: ReservationDetail): [string, string][] {
     return rows;
 }
 
-/** 예약 하나. 기사를 찾기 전에는 바꿀 수 있고, 출발하기 전에는 취소할 수 있다. */
-function ReservationView({ id }: { id: string }) {
+/**
+ * 예약 하나. 기사를 찾기 전에는 바꿀 수 있고, 출발하기 전에는 취소할 수 있다.
+ * isEarlier는 이어서 신청했지만 이 예약이 먼저 접수돼 있던 때다.
+ */
+function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) {
     const router = useRouter();
     const [found, setFound] = useState<ReservationDetail | null>(null);
     const [open, setOpen] = useState<'EDIT' | 'CANCEL' | null>(null);
@@ -96,6 +109,12 @@ function ReservationView({ id }: { id: string }) {
             ) : null}
             {found ? (
                 <>
+                    {isEarlier ? (
+                        <Note title="먼저 접수된 예약이 있어요">
+                            한 예약에서는 한 번만 이어서 신청할 수 있어 그 예약을 보여
+                            드려요.
+                        </Note>
+                    ) : null}
                     {found.status === 'UNMATCHED' ? (
                         <Note title="기사를 찾지 못했어요">
                             {describeFailure(found.fail_reason)}
@@ -149,6 +168,17 @@ function ReservationView({ id }: { id: string }) {
                             kind="plain"
                             title="예약 취소"
                             onPress={() => setOpen('CANCEL')}
+                        />
+                    ) : null}
+                    {canCallNow(found) ? (
+                        <Button
+                            title="지금 바로 부르기"
+                            onPress={() =>
+                                router.push({
+                                    pathname: '/me/reservations/call-now',
+                                    params: { reservationId: id },
+                                })
+                            }
                         />
                     ) : null}
                     {isOver ? (

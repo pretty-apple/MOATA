@@ -91,7 +91,7 @@ async def _read(conn: AsyncConnection, call_id: str, area: dict | None) -> dict:
         now = await repo.clock(conn)
         call = await repo.row(
             conn, "select c.status, c.mode, c.version, c.dispatch_generation, c.dispatch_job_id, c.scheduled_at, c.requested_at, c.wait_limit_at,"
-            " c.via::text as via, st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, c.party_id, p.party_status,"
+            " c.via::text as via, c.payment_type, st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, c.party_id, p.party_status,"
             " p.mode as party_mode, p.route_version, k.ready_at, k.headcount, k.taxi_type, k.zone_id as preferred_zone_id"
             " from calls c join parties p using (party_id) left join call_conditions k using (call_id) where c.call_id = %s", call_id)
         if not call:
@@ -162,8 +162,10 @@ def _check(snap: dict, area: dict | None) -> None:
         raise _Stop("EXCLUDED", "WAIT_EXPIRED")
     if now < call["ready_at"]:
         raise _Stop("EXCLUDED", "NOT_READY")
-    if call["taxi_type"] != rules.TAXI_TYPE or call["headcount"] > quoting.SEATS:
+    if call["taxi_type"] not in (rules.TAXI_TYPE, "DELUXE") or call["headcount"] > quoting.SEATS:
         raise _Stop("EXCLUDED", "UNSUPPORTED_VEHICLE")
+    if call["taxi_type"] == "DELUXE" and call["payment_type"] != "CARD":
+        raise _Stop("EXCLUDED", "UNSUPPORTED_CALL")
     if call["via"]:
         raise _held("VIA_UNSUPPORTED")
     until = _until(area)

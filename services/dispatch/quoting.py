@@ -55,6 +55,7 @@ async def _held(conn: AsyncConnection, job_id: str, candidate_id: str | None = N
 
 
 async def _refuse_alone(conn: AsyncConnection, job_id: str) -> str | None:
+    """단독은 지금 호출의 방식·차종·인원이 작업과 같아야 한다. 모범은 즉시 카드·무경유만 받는다."""
     async with conn.transaction():
         job = await repo.row(conn, "select request_body from dispatch_jobs where job_id = %s", job_id)
         if not job:
@@ -64,8 +65,20 @@ async def _refuse_alone(conn: AsyncConnection, job_id: str) -> str | None:
             return "NOT_ALONE"
         if await repo.row(conn, "select 1 from calls where call_id = %s and scheduled_at is not null", calls[0]["call_id"]):
             return "RESERVATION_CALL"
-    if parties[0]["taxi_type"] != rules.TAXI_TYPE or parties[0]["headcount"] > SEATS:
-        return "UNSUPPORTED_VEHICLE"
+        taxi, headcount = parties[0]["taxi_type"], parties[0]["headcount"]
+        allowed = (rules.TAXI_TYPE, "DELUXE") if parties[0]["mode"] == "SOLO" else (rules.TAXI_TYPE,)
+        if taxi not in allowed or headcount > SEATS:
+            return "UNSUPPORTED_VEHICLE"
+        if parties[0]["mode"] == "SOLO":
+            call = await repo.row(conn, "select c.status, c.mode, c.payment_type, c.via is not null as has_via, k.taxi_type, k.headcount"
+                                        " from calls c join call_conditions k using (call_id) where c.call_id = %s", calls[0]["call_id"])
+            if not call or (call["mode"], call["taxi_type"], call["headcount"]) != ("SOLO", taxi, headcount):
+                return "CALL_CHANGED"
+            if taxi == "DELUXE":
+                if call["status"] != "REQUESTED":
+                    return "CALL_CHANGED"
+                if call["payment_type"] != "CARD" or call["has_via"]:
+                    return "UNSUPPORTED_CALL"
     return None
 
 

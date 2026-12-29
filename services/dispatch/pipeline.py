@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 from psycopg import AsyncConnection
 
 from dispatch import cancel, commands, engine_adapter, expiry, finalize, match_state, matching_port, quoting, recovery, registration, search, service
-from dispatch import solo_candidate, solo_inputs, solo_resume, supply, views
+from dispatch import reservation_quote, solo_candidate, solo_inputs, solo_resume, supply, views
 from dispatch import repository as repo
 from dispatch.selection import PREPARE_PROPOSAL
 from fares import quotes
@@ -95,6 +95,42 @@ async def _zones(conn: AsyncConnection, request: dict) -> list[str]:
     async with conn.transaction():
         return [z["zone_id"] for z in await repo.rows(
             conn, "select zone_id from dispatch_pickup_policy where pickup_point_id = any(%s) order by zone_id", points)]
+
+
+HELD_BACK = """
+    select j.job_id, c.call_id from dispatch_jobs j join calls c on c.dispatch_job_id = j.job_id
+     where j.job_id > %s and j.request_body ? 'reservation' and c.status = 'REQUESTED' and c.active_proposal_id is null
+       and clock_timestamp() < c.scheduled_at
+     order by j.job_id limit %s"""
+
+
+async def hold_reservations(connect, sources: "SoloSources | SoloPerCall | None", after: str = "", limit: int = 20) -> tuple[dict, str]:
+    """등록해 둔 예약 작업(#343)을 견적·확보까지 잇는다 (#347). 기사 요청과 만료 정리는 기존 recovery 주기가 한다.
+
+    sources는 즉시 단독과 같은 모양이지만 area.until이 승차 시각의 정차 끝까지 닿아야 한다.
+    """
+    if sources is None or None in sources or supply.source is None:
+        return {}, after
+
+    async def fetch(after, limit):
+        async with connect() as conn, conn.transaction():
+            return [(r["job_id"], r["call_id"]) for r in await repo.rows(conn, HELD_BACK, after, limit)]
+
+    async def handle(item):
+        job_id, call_id = item
+        async with connect() as conn:
+            made = await sources.build(conn, call_id) if isinstance(sources, SoloPerCall) else sources
+            if made is None or None in made:
+                return None
+
+            async def make_quote(basis):
+                async with conn.transaction():
+                    return await quotes.make_quote(conn, basis)
+
+            area = await made.area(call_id)
+            given = await supply.load(conn, (area or {}).get("zone_ids") or [])
+            return await reservation_quote.hold(conn, job_id, area, made.walks, made.legs, made.cost_version, make_quote, given, made.is_current)
+    return await recovery.each(fetch, handle, lambda item: item[0], after, limit)
 
 
 async def resume(connect, cost_version: str, after: str = "", limit: int = 20) -> tuple[dict, str]:

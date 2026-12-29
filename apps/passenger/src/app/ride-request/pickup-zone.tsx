@@ -5,7 +5,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { listPickupZones, listZoneEstimates, messageOf } from '../../features/ride-request/api';
 import { koreanTime } from '../../features/ride-request/format';
-import { conditionsHref, PATHS, readRideRoute, type PickupZone, type RideRoute } from '../../features/ride-request/handoff';
+import { conditionsHref, PATHS, readIsSolo, readRideRoute, soloHref, type PickupZone, type RideRoute } from '../../features/ride-request/handoff';
 import { RestartRide } from '../../features/ride-request/restart';
 import { ZoneCard } from '../../features/ride-request/zone-card';
 import { chooseZone, type Zone, type ZoneEstimate, type ZoneTime } from '../../features/ride-request/zones';
@@ -15,11 +15,13 @@ type Board = { measuredAt: string | null; zones: Zone[]; estimates: ZoneEstimate
 
 /** P03 실시간 승차장 비교 */
 export default function PickupZoneScreen() {
-  const route = readRideRoute(useLocalSearchParams());
-  return route ? <PickupZones key={JSON.stringify(route)} route={route} /> : <RestartRide />;
+  const params = useLocalSearchParams();
+  const route = readRideRoute(params);
+  const isSolo = readIsSolo(params);
+  return route ? <PickupZones key={JSON.stringify([route, isSolo])} route={route} isSolo={isSolo} /> : <RestartRide />;
 }
 
-function PickupZones({ route }: { route: RideRoute }) {
+function PickupZones({ route, isSolo }: { route: RideRoute; isSolo: boolean }) {
   const router = useRouter();
   const theme = useContext(Theme);
   const [board, setBoard] = useState<Board | null>(null);
@@ -43,7 +45,7 @@ function PickupZones({ route }: { route: RideRoute }) {
 
   const chosen = board?.zones.find((zone) => zone.pickup_zone_id === chosenId);
   const canChoose = !!board?.zones.some((zone) => !zone.is_closed);
-  const go = (pickupZone: PickupZone | null) => router.push(conditionsHref({ ...route, pickupZone }));
+  const go = (pickupZone: PickupZone | null) => router.push((isSolo ? soloHref : conditionsHref)({ ...route, pickupZone }));
 
   return (
     <Screen

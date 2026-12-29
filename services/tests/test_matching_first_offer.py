@@ -6,10 +6,12 @@ from datetime import timedelta
 
 import pytest
 from dispatch_world import DROPOFFS, J17
+from psycopg import Rollback
 from test_dispatch_pipeline import connect, recover  # noqa: F401
 from test_dispatch_store import dsn, race, w  # noqa: F401
 
-from dispatch import supply
+from dispatch import repository as repo
+from dispatch import service, supply
 from matching import first_offer, proposals
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
@@ -47,6 +49,9 @@ class Sources:
 
     async def cost_version(self):
         return self.version
+
+    async def is_current(self, version, until):
+        return version == self.version and self.w.one("select clock_timestamp()") < until
 
 
 @pytest.fixture
@@ -297,3 +302,195 @@ def test_only_two_waiting_pool_calls(w, connect, sources):  # noqa: F811
     w.sql("update calls set mode = 'PARTY_ONLY' where call_id = 'C-1042'")
     assert_refused(w, offer(w, connect, sources), "CALL_NOT_WAITING")
     assert sources.asked == []
+
+
+# --- 검증용 진입점. 저장 단계(B)는 아래 대역이고, 근거를 읽고 되돌리는 DB는 실제다
+
+class Guarded:
+    """B의 저장 단계 대역. 배차 잠금 안에서 세대를 올리는 쓰기 하나를 하고, 그 직전과 직후에 근거를 본다. 어긋나면 되돌린다."""
+
+    def __init__(self, connect):  # noqa: F811
+        self.connect, self.given = connect, []
+        self.before = self.after = lambda: None
+
+    async def __call__(self, job_id, call_ids, places, costs, seconds, *, evidence):
+        self.given.append((job_id, call_ids, places, costs, seconds, evidence))
+        moved = {**evidence.basis, "calls": [{**c, "dispatch_generation": c["dispatch_generation"] + 1} for c in evidence.basis["calls"]]}
+        async with self.connect() as conn:
+            async with conn.transaction() as tx:
+                await repo.lock(conn)
+                self.before()
+                if error := await self.find_error(conn, evidence, evidence.basis):
+                    raise Rollback(tx)
+                await conn.execute("update calls set dispatch_generation = dispatch_generation + 1 where call_id = any(%s)", (call_ids,))
+                self.after()
+                if error := await self.find_error(conn, evidence, moved):
+                    raise Rollback(tx)
+        return service.rejected(error) if error else service.result("APPLIED")
+
+    async def find_error(self, conn, evidence, expected):
+        if await evidence.read(conn) != expected:
+            return "CHANGED"
+        if await repo.clock(conn) >= evidence.cost_until:
+            return "EXPIRED"
+        return None if await evidence.is_current() else "STALE"
+
+
+@pytest.fixture
+def guarded(connect):  # noqa: F811
+    return Guarded(connect)
+
+
+def offer_guarded(w, connect, sources, submit, call_ids=IDS, **kw):  # noqa: F811
+    return asyncio.run(first_offer.offer_guarded(connect, call_ids, points(w), walks=sources.walks, **{"cost": sources, "submit": submit, **kw}))
+
+
+def generations(w):  # noqa: F811
+    return [n for n, in w.sql("select dispatch_generation from calls order by call_id")]
+
+
+def test_each_calculation_submits_once_with_its_own_grounds(w, connect, sources, guarded):  # noqa: F811
+    sources.change = lambda rows: [*rows[:-1], {**rows[-1], "valid_until": w.at("13:06:00")}]
+    started = generations(w)
+    assert offer_guarded(w, connect, sources, guarded, call_ids=IDS[::-1])["outcome"] == "APPLIED"
+    assert offer_guarded(w, connect, sources, guarded)["outcome"] == "APPLIED"
+    assert generations(w) == [n + 2 for n in started] and len(sources.asked) == 2
+    first, second = guarded.given
+    assert first[0] != second[0]
+    for job_id, call_ids, places, costs, seconds, evidence in guarded.given:
+        assert uuid.UUID(job_id.removeprefix("A290-")).version == 4 and job_id.startswith("A290-")
+        assert (evidence.job_id, list(evidence.call_ids), call_ids, list(places)) == (job_id, IDS, IDS, IDS)
+        assert (evidence.route_cost_version, evidence.cost_until, seconds) == (costs["route_cost_version"], w.at("13:06:00"), 5)
+        assert [c["call_id"] for c in evidence.basis["calls"]] == IDS and [p["participant_id"] for p in evidence.basis["people"]] == ["P1", "P2", "P3"]
+        assert [z["pickup_point_id"] for z in evidence.basis["zones"]] == list(evidence.point_ids) == ["POINT-01"]
+        assert "127.0" not in repr(evidence) and "M-P1" not in repr(evidence)
+    assert [w.count(t) for t in WRITTEN] == [0] * len(WRITTEN)  # A는 저장하지 않는다
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+@pytest.mark.parametrize("clock, error", [("13:05:59", None), ("13:05:59.999999", None), ("13:06:00", "EXPIRED"), ("13:06:01", "EXPIRED")])
+def test_grounds_end_exactly_at_the_cost_deadline(w, connect, sources, guarded, moment, clock, error):  # noqa: F811
+    sources.until = w.at("13:06:00")
+    setattr(guarded, moment, lambda: w.set(clock))
+    started = generations(w)
+    assert offer_guarded(w, connect, sources, guarded)["error"] == error
+    assert generations(w) == [n + (error is None) for n in started] and len(guarded.given) == 1
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+@pytest.mark.parametrize("version", ["MAP-3", None], ids=["교체", "누락"])
+def test_replaced_cost_version_undoes_the_write(w, connect, sources, guarded, moment, version):  # noqa: F811
+    setattr(guarded, moment, lambda: setattr(sources, "version", version))
+    started = generations(w)
+    assert offer_guarded(w, connect, sources, guarded)["error"] == "STALE"
+    assert generations(w) == started
+
+
+@pytest.mark.parametrize("change", [
+    "update calls set origin = 'SRID=4326;POINT(127.08 37.51)' where call_id = 'C-1042'",
+    "update calls set agreed_cap = 1000 where call_id = 'C-1043'",
+    "update calls set wait_limit_at = wait_limit_at - interval '1 second' where call_id = 'C-1043'",
+    "update call_conditions set detour_limit = 5 where call_id = 'C-1042'",
+    "update party_members set pool_consent_at = null where participant_id = 'P1'",
+    "update members set phone_verified = false where member_id = 'M-P3'",
+    "update dispatch_pickup_policy set revision = revision + 1 where zone_id = 'B'"],
+    ids=["출발지", "동의 상한", "대기 마감", "조건", "동승 동의", "회원", "지점 정책"])
+def test_changed_original_is_seen_before_the_write(w, connect, sources, guarded, change):  # noqa: F811
+    guarded.before = lambda: w.sql(change)
+    started = generations(w)
+    assert offer_guarded(w, connect, sources, guarded)["error"] == "CHANGED"
+    assert generations(w) == started
+
+
+def test_change_while_preparing_is_seen_even_if_the_offer_does_not_look(w, connect, sources, guarded):  # noqa: F811
+    """준비 단계가 대조하지 않는 칸도 계산을 시작하기 전의 원본과 견준다."""
+    sources.during = lambda: w.sql("update calls set agreed_cap = 1000 where call_id = 'C-1042'")
+    assert offer_guarded(w, connect, sources, guarded)["error"] == "CHANGED"
+
+
+@pytest.mark.parametrize("back, error, walked", [
+    ("제출 직전", "INPUT_CHANGED", []), ("도로 응답 중", None, [{"C-1042": [240], "C-1043": [180]}])], ids=["제출 직전", "도로 응답 중"])
+def test_review_walks_use_the_origin_in_the_grounds(w, connect, sources, guarded, monkeypatch, back, error, walked):  # noqa: F811
+    """원본을 처음 읽은 직후 다른 연결이 C-1043의 출발지를 옮겼다가 제출 전에 되돌린다. 옮긴 곳의 도보(240초)는 넘기지 않는다.
+
+    출발지만 바꾸고 호출의 버전은 건드리지 않는다. 버전도 그대로라 저장 단계의 대조로는 옮겼던 것을 알 수 없다.
+    """
+    (origin, version), = w.sql("select origin::text, version from calls where call_id = 'C-1043'")
+    read, walk, check = first_offer._read_basis, sources.walks, sources.is_current
+    moved, asked = [], []
+
+    def move(to):
+        w.sql("update calls set origin = %s where call_id = 'C-1043'", to)
+        moved.append(to)
+
+    async def read_basis(*args):
+        found = await read(*args)
+        if not moved:
+            move("SRID=4326;POINT(127.08 37.51)")
+        return found
+
+    async def walks(at, places):
+        asked.append(at["lng"])
+        return await walk(at, places)
+
+    async def is_current(*args):  # 준비를 마친 뒤, 제출하기 전에 처음 불린다
+        if len(moved) == 1:
+            move(origin)
+        return await check(*args)
+    monkeypatch.setattr(first_offer, "_read_basis", read_basis)
+    sources.walks, sources.is_current = walks, is_current
+    if back == "도로 응답 중":
+        sources.during = lambda: move(origin)
+    started = generations(w)
+    done = offer_guarded(w, connect, sources, guarded)
+    assert [{i: [p["walk_seconds"] for p in found] for i, found in given[2].items()} for given in guarded.given] == walked
+    assert asked[1] == OTHER_ORIGIN and 127.08 not in asked and len(asked) == 2
+    assert done["error"] == error and generations(w) == [n + (error is None) for n in started]
+    assert w.one("select version from calls where call_id = 'C-1043'") == version
+
+
+def test_unused_point_does_not_spoil_the_grounds(w, connect, sources, guarded):  # noqa: F811
+    """함께 탈 수 없어 빠진 지점(A 구역)의 변경은 이 제안과 상관없다."""
+    late = points(w, zone_id="A", pickup_point_id="POINT-02", open=[(w.at("13:04:03"), w.at("13:04:04"))])
+    guarded.before = lambda: w.sql("update dispatch_pickup_policy set revision = revision + 1 where zone_id = 'A'")
+    done = asyncio.run(first_offer.offer_guarded(connect, IDS, points(w) + late, walks=sources.walks, cost=sources, submit=guarded))
+    assert done["outcome"] == "APPLIED" and guarded.given[0][-1].point_ids == ("POINT-01",)
+
+
+def test_missing_or_failing_check_never_submits(w, connect, sources, guarded):  # noqa: F811
+    async def broken(version, until):
+        raise ConnectionError
+
+    async def refused(version, until):
+        return False
+
+    class Cost:
+        legs, cost_version, is_current = sources.legs, sources.cost_version, None
+    for check, error in ((None, "COST_CHECK_MISSING"), (broken, "COST_CHECK_FAILED"), (refused, "COST_STALE")):
+        Cost.is_current = staticmethod(check) if check else None
+        assert_refused(w, offer_guarded(w, connect, sources, guarded, cost=Cost), error)
+    assert_refused(w, offer_guarded(w, connect, sources, None), "SUBMIT_MISSING")
+    assert guarded.given == []
+
+
+def test_failed_submit_is_not_repeated(w, connect, sources):  # noqa: F811
+    asked = []
+
+    async def submit(job_id, *given, evidence):
+        asked.append(job_id)
+        raise ConnectionError
+    with pytest.raises(ConnectionError):
+        offer_guarded(w, connect, sources, submit)
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize("version, error", [("MAP-2", None), ("MAP-9", "COST_VERSION_MISMATCH"), (None, "ROUTE_COST_UNKNOWN"),
+                                            (ConnectionError(), "ROUTE_COST_UNKNOWN")], ids=["같음", "다름", "모름", "오류"])
+def test_arrival_version_may_be_a_function(w, connect, sources, guarded, monkeypatch, version, error):  # noqa: F811
+    async def current():
+        if isinstance(version, Exception):
+            raise version
+        return version
+    monkeypatch.setattr(supply, "source", (supply.source[0], current))
+    assert offer_guarded(w, connect, sources, guarded)["error"] == error
+    assert len(guarded.given) == (error is None)

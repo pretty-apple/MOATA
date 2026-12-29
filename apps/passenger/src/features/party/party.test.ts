@@ -10,6 +10,10 @@ import {
   type PlanState, type Readiness, type Request, type ResponseState, type Viewer,
 } from './api.ts';
 import { canReview, nextConditions, readyConditions, parseReadyMinutes, type NextConditions } from './readiness.ts';
+import {
+  checkRoute, choiceOf, conditionsOf, isSameRide, readConfirm, readParty, readRideParty, readSaved, readyNote, type Party, type Review,
+} from '../ride-request/conditions.ts';
+import type { RidePlan } from '../ride-request/handoff.ts';
 
 type Sent = { method: string; path: string; body: any; key?: string };
 
@@ -2842,6 +2846,134 @@ test('순서를 바꿀 수 있어도 신청 확인으로 넘어가는 조건은 
   await session.load();
   assert.equal(canChangePlan(state().plan!, {}), true);
   assert.equal(canReview(state(), {}, 5), false);
+});
+
+// ---- P04 · P06 · P07: 지금 일행으로 신청할 수 있는지
+
+const START = { name: '가역', address: '서울 가로 1', lat: 37.51, lng: 127.07 };
+const RIDE: RidePlan = { origin: START, destination: PLACE, pickupZone: null };
+const SAVED = { taxi_type: 'MEDIUM', gender_rule: 'SAME_GENDER', walk_limit_minutes: 8, wait_limit_minutes: 10, detour_limit_minutes: 10, max_size: 3 };
+const LATEST = '/customer/groups/g1/route-plan';
+const ofRide = (changes = {}, mine: Membership = MINE) => rawCurrent(mine, { origin: START, ...changes });
+const two = () => rawRoster(rawMember(1, { dropoff: PLACE }), rawMember(2));
+
+function asking(current: unknown, roster: unknown = two(), changes: Record<string, unknown[]> = {}) {
+  const routes: Record<string, unknown[]> = { [CURRENT]: [current, current], [CURRENT_CALL]: [null], [ROSTER]: [roster], ...changes };
+  const paths: string[] = [];
+  const request = (async (_: string, path: string) => {
+    paths.push(path);
+    assert.ok(routes[path]?.length, `준비하지 않은 요청: ${path}`);
+    const answer = routes[path].shift();
+    if (answer instanceof Error) throw answer;
+    return answer;
+  }) as Request;
+  return { api: createPartyApi(request), paths };
+}
+
+async function partyOf(...given: Parameters<typeof asking>): Promise<Party> {
+  const found = await readParty(asking(...given).api);
+  assert.ok(found.kind === 'READY', found.kind);
+  return found.party;
+}
+
+test('실제 수락자가 2~3명인 일행끼리 타기만 신청할 수 있다', async () => {
+  const party = await partyOf(ofRide());
+  assert.deepEqual([party.acceptedIds, party.isRepresentative, party.route, party.pendingCount], [['p1', 'p2'], true, { origin: START, destination: PLACE }, 0]);
+  const waiting = { ...rawRoster(rawMember(1, { dropoff: PLACE }), rawMember(2), rawMember(3, { invite_status: 'PENDING' })), confirmed_count: 2 };
+  assert.deepEqual([(await partyOf(ofRide(), waiting)).acceptedIds.length, (await partyOf(ofRide(), waiting)).pendingCount], [2, 1]);
+
+  const me = rawMember(1, { dropoff: PLACE });
+  for (const [kind, current, roster] of [
+    ['NONE', null, two()],
+    ['ALONE', ofRide(), rawRoster(me)],
+    ['ALONE', ofRide(), { ...rawRoster(me, rawMember(2, { invite_status: 'PENDING' })), confirmed_count: 1 }],
+    ['POOL', ofRide({ mode: 'EXTERNAL_POOL' }), two()],
+    ['UNSURE', ofRide(), rawRoster(me, rawMember(2, { role: 'REPRESENTATIVE' }))],
+    ['UNSURE', ofRide(), rawRoster(rawMember(1, { dropoff: PLACE, role: 'MEMBER' }), rawMember(2))],
+    ['UNSURE', ofRide(), { ...two(), confirmed_count: 1 }], // 이용할 수 없는 수락자가 있다
+    ['UNSURE', ofRide(), rawRoster(me, rawMember(2), rawMember(2))],
+    ['UNSURE', ofRide(), rawRoster(me, rawMember(2), rawMember(3), rawMember(4))],
+    ['UNSURE', ofRide({ origin: null }), two()],
+    ['UNSURE', ofRide(), rawRoster(rawMember(1), rawMember(2))], // 내 하차지가 없다
+  ] as const) assert.equal((await readParty(asking(current, roster).api)).kind, kind, JSON.stringify([kind, roster]));
+});
+
+test('진행 중인 호출이 있으면 그 호출로 보내고, 읽지 못했거나 읽는 사이 바뀌었으면 일행이 없다고 하지 않는다', async () => {
+  const called = asking(null, two(), { [CURRENT_CALL]: [rawCall] });
+  assert.deepEqual(await readParty(called.api), { kind: 'CALL', callId: 'c1' });
+  assert.deepEqual(called.paths, [CURRENT, CURRENT_CALL]);
+  for (const path of [CURRENT, CURRENT_CALL, ROSTER]) await assert.rejects(readParty(asking(ofRide(), two(), { [path]: [network()] }).api));
+  for (const last of [null, ofRide({ group_id: 'g2' }), ofRide({ role: 'MEMBER' })]) {
+    await assert.rejects(readParty(asking(null, two(), { [CURRENT]: [ofRide(), last] }).api), /일행이 바뀌었어요/);
+  }
+});
+
+test('구성원도 경로를 보러 갈 수 있지만 대표의 위치와 견주지 않고 남의 하차지를 읽지 않는다', async () => {
+  const secret = { name: '남의 집', address: '서울 비밀로 3', lat: 37.4, lng: 127.1 };
+  const party = await partyOf(ofRide({}, { groupId: 'g1', participantId: 'p2' }), rawRoster(rawMember(1, { dropoff: secret }), rawMember(2, { dropoff: PLACE })));
+  assert.deepEqual([party.isRepresentative, party.route, isSameRide(party, RIDE)], [false, null, true]);
+  assert.doesNotMatch(JSON.stringify(party), /비밀로|남의 집/);
+  assert.equal(checkRoute(party, await server(confirmedPlan(4)).api.latestPlan('g1', 'p2')), null); // 신청으로는 넘어가지 못한다
+});
+
+test('대표의 두 위치는 위도와 경도가 각각 1e-6도 안에서 같아야 한다', async () => {
+  const party = await partyOf(ofRide());
+  for (const [delta, isSame] of [[0, true], [0.9e-6, true], [-0.9e-6, true], [1.1e-6, false], [-1.1e-6, false]] as const) {
+    for (const end of ['origin', 'destination'] as const) {
+      for (const axis of ['lat', 'lng'] as const) {
+        const moved = { ...RIDE, [end]: { ...RIDE[end], [axis]: RIDE[end][axis] + delta } };
+        assert.equal(isSameRide(party, moved), isSame, `${end} ${axis} ${delta}`);
+      }
+    }
+  }
+});
+
+test('이번에 고른 값이 저장된 값보다 먼저고, 저장된 값이 빠지거나 틀리면 기본값으로 채우지 않는다', async () => {
+  const saved = readSaved(SAVED);
+  assert.deepEqual(choiceOf(saved, {}), { readyInMinutes: 0, walkLimitMinutes: 8, waitLimitMinutes: 10, detourLimitMinutes: 10 });
+  const party = await partyOf(ofRide());
+  assert.deepEqual(conditionsOf(party, choiceOf(saved, { readyInMinutes: 5, detourLimitMinutes: 3 })), {
+    mode: 'PARTY_ONLY', taxiType: 'MEDIUM', headcount: 2, groupId: 'g1', readyInMinutes: 5, walkLimitMinutes: 8, waitLimitMinutes: 10, detourLimitMinutes: 3,
+  });
+  for (const [ready, wait, isRight] of [[0, 5, true], [5, 5, false], [5, 10, true], [10, 10, false], [10, 15, true]] as const) {
+    assert.equal(conditionsOf(party, choiceOf(saved, { readyInMinutes: ready, waitLimitMinutes: wait })) !== null, isRight, `${ready} ${wait}`);
+  }
+  for (const name of ['walk_limit_minutes', 'wait_limit_minutes', 'detour_limit_minutes', 'max_size']) {
+    for (const value of [null, undefined, 4, '8']) assert.throws(() => readSaved({ ...SAVED, [name]: value } as typeof SAVED), /확인할 수 없어요/, `${name} ${value}`);
+  }
+});
+
+test('P06은 일행, 인원, 위치가 넘겨받은 조건과 다르면 경로를 열지 않는다', async () => {
+  const conditions = conditionsOf(await partyOf(ofRide()), choiceOf(readSaved(SAVED), {}))!;
+  const kindOf = async (plan: RidePlan, changes = {}) => (await readRideParty(asking(ofRide()).api, plan, { ...conditions, ...changes })).kind;
+  assert.equal(await kindOf(RIDE), 'READY');
+  assert.equal(await kindOf(RIDE, { groupId: 'g2' }), 'CHANGED');
+  assert.equal(await kindOf(RIDE, { headcount: 3 }), 'CHANGED');
+  assert.equal(await kindOf({ ...RIDE, origin: { ...START, lat: 37.6 } }), 'CHANGED');
+});
+
+test('P07은 일행 모두가 확인한 그 경로의 그 버전일 때만 신청을 연다', async () => {
+  const party = await partyOf(ofRide());
+  const checked = checkRoute(party, await server(confirmedPlan(4)).api.latestPlan('g1', 'p1'))!;
+  assert.deepEqual(checked, { groupId: 'g1', participantId: 'p1', participantIds: ['p1', 'p2'], routePlanId: 'r4', version: 4 });
+  const conditions = { ...conditionsOf(party, choiceOf(readSaved(SAVED), {}))!, routePlanId: 'r4' };
+  const review: Review = { plan: RIDE, conditions, checked };
+  const read = (route: unknown, current: unknown = ofRide(), roster: unknown = two()) => readConfirm(asking(current, roster, { [LATEST]: [route] }).api, review);
+
+  assert.equal((await read(confirmedPlan(4))).kind, 'READY');
+  const others = { stops: rawPlan(4, ['p1+p3']).stops };
+  for (const route of [
+    { ...confirmedPlan(5), route_plan_id: 'r4' }, // 같은 ID라도 버전이 올라갔다
+    confirmedPlan(5), latest(4, { route_plan_id: 'r4' }), { ...confirmedPlan(4), ...others }, fail(404, 'ROUTE_PLAN_NOT_FOUND'), fail(409, 'ROUTE_VERSION_CONFLICT'),
+  ]) assert.equal((await read(route)).kind, 'ROUTE', JSON.stringify(route));
+  await assert.rejects(read(network())); // 읽지 못한 것은 바뀐 것이 아니다
+  assert.equal((await read(null, null)).kind, 'NONE');
+  assert.equal((await read(null, ofRide(), rawRoster(rawMember(1, { dropoff: PLACE }), rawMember(2), rawMember(3)))).kind, 'CHANGED');
+});
+
+test('초대에 적은 시각과 신청할 때 정하는 시각을 나눠 알린다', () => {
+  assert.match(readyNote('2026-12-31T09:30:00Z', 5), /초대에 적은 출발 시각은 2026\. 12\. 31\..*신청하고 5분 뒤/);
+  assert.match(readyNote(null, 0), /^신청하면 .*신청한 때/);
 });
 
 test('중복 탭과 닫힌 화면의 늦은 재조회 결과는 무시한다', async () => {

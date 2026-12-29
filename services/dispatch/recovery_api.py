@@ -14,7 +14,7 @@ from core.auth import Customer
 from core.db import db
 from core.http import ApiError, ok, utc_z
 from core.idempotency import IdempotencyKey, fingerprint, once
-from dispatch import bay_change, cancel, party_recovery, pickup_compare
+from dispatch import bay_change, cancel, party_recovery, pickup_change, pickup_compare
 from dispatch import repository as repo
 from dispatch.schemas import CancelIn
 from trips import recovery
@@ -162,8 +162,8 @@ async def read_alternatives(request: Request, user: Customer, call_id: str):
         deadline = found["boarding_deadline_at"]
         if found["status"] != "ASSIGNED" or not is_waiting or deadline and deadline <= now:
             raise ApiError(409, "PICKUP_CHANGE_NOT_AVAILABLE", "지금은 승차 칸을 확인할 수 없습니다.")
-        # alternatives는 동의할 변경 제안이 있을 때만 채운다. 지금은 만드는 곳이 없다
-        data = {"call_id": call_id, "trip_id": found["trip_id"], "state_version": found["state_version"], "alternatives": [],
+        data = {"call_id": call_id, "trip_id": found["trip_id"], "state_version": found["state_version"],
+                **await pickup_change.read_for_call(conn, found, call_id, now),
                 **await _bays(conn, found["final_proposal_id"], now),
                 **await pickup_compare.other_zones(conn, found["final_proposal_id"], call_id, found["agreed_cap"], now,
                                                    os.getenv("DISPATCH_ROUTE_COST_VERSION"))}

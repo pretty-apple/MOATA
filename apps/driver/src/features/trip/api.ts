@@ -3,6 +3,7 @@ import { ApiError } from '@moata/shared';
 import { api } from '../auth/api';
 import type { Position } from '../navigation/guide';
 import type { Directions } from './guidance';
+import type { Interruption } from './interrupt-screen';
 import type { Party, Stop, Trip } from './rules';
 
 export const readTrip = (tripId: string) => api.request<Trip>('GET', `/driver/trips/${tripId}`);
@@ -29,5 +30,11 @@ export function alight({ trip_id }: Trip, { sequence }: Stop, { callId, members 
 export function complete({ trip_id, state_version, meter_total_krw }: Trip, keyOf: KeyOf) {
   const path = `/driver/trips/${trip_id}/completion`;
   const body = { state_version, meter_total_krw };
+  return api.request('POST', path, { body, idempotencyKey: keyOf([path, body]) });
+}
+
+export function interrupt({ trip_id, state_version }: Trip, { reason, detail, meter, position: { lat, lng } }: Interruption, keyOf: KeyOf) {
+  const path = `/driver/trips/${trip_id}/interruption`;
+  const body = { state_version, reason, detail: detail || null, lat, lng, meter_total_krw: meter };
   return api.request('POST', path, { body, idempotencyKey: keyOf([path, body]) });
 }

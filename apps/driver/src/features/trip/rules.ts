@@ -12,13 +12,13 @@ export type Trip = {
   boarding_deadline_at: string | null; started_at: string | null; meter_total_krw: number | null; stops: Stop[];
 };
 export type Party = { callId: string; order: number; members: Passenger[] };
-export type Saving = { type: 'arrive' | 'start' | 'complete' } | { type: 'alight'; ids: string[] };
+export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' } | { type: 'alight'; ids: string[] };
 
 const MAX_ACCURACY_METERS = 50;
 const MAX_METER = 2 ** 31 - 1;
 
 export const isBoarded = (p: Passenger) => p.status === 'BOARDED';
-const isAlighted = (p: Passenger) => p.status === 'ALIGHTED';
+export const isAlighted = (p: Passenger) => p.status === 'ALIGHTED';
 
 export const people = (trip: Trip) => [...new Map(trip.stops.flatMap((s) => s.passengers).map((p) => [p.participant_id, p])).values()];
 
@@ -32,6 +32,11 @@ export function screenOf(trip: Trip) {
   if (trip.boarding_deadline_at === null) return 'ARRIVE';
   if (!all.length) return 'EMPTY';
   return all.every(isBoarded) ? 'DEPART' : 'BOARD';
+}
+
+export function viewOf(trip: Trip, interrupting: boolean) {
+  const screen = screenOf(trip);
+  return interrupting && screen === 'DROP' ? 'INTERRUPT' : screen;
 }
 
 export function parties(trip: Trip): Party[] {
@@ -65,6 +70,14 @@ export function lastAlightedAt(trip: Trip): number | null {
   return Number.isFinite(last) ? last : null;
 }
 
+export const alightings = (trip: Trip) => dropoffs(trip).flatMap((stop) => {
+  const left = stop.passengers.filter(isAlighted).sort((a, b) => Date.parse(a.alighted_at ?? '') - Date.parse(b.alighted_at ?? ''));
+  return [...new Set(left.map((p) => `${p.call_id}/${p.alighted_at}`))].map((key) => {
+    const members = left.filter((p) => `${p.call_id}/${p.alighted_at}` === key);
+    return { stop, members, at: members[0].alighted_at };
+  });
+});
+
 export const closedMeter = (trip: Trip) => (currentStop(trip)?.passengers.some(isAlighted) ? trip.meter_total_krw : null);
 
 export function meterProblem(text: string, last: number | null): string {
@@ -91,6 +104,7 @@ export const newer = (old: Trip | null, next: Trip) => (old && old.state_version
 export function isDone(saving: Saving, trip: Trip): boolean {
   if (saving.type === 'alight') return saving.ids.every((id) => people(trip).some((p) => p.participant_id === id && isAlighted(p)));
   if (saving.type === 'complete') return trip.status === 'COMPLETED';
+  if (saving.type === 'interrupt') return trip.status === 'INTERRUPTED';
   if (saving.type === 'start') return trip.status !== 'ASSIGNED' && trip.status !== 'CANCELED';
   return trip.boarding_deadline_at !== null;
 }

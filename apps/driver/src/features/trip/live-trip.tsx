@@ -1,10 +1,11 @@
 import { Button, Failure, Note, Screen, useIdempotencyKey } from '@moata/shared';
 import { useRouter } from 'expo-router';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
-import { alight, arrive, complete, start } from './api';
-import { currentStop, nextParty, screenOf, type Party, type Trip } from './rules';
+import { alight, arrive, complete, interrupt, start } from './api';
+import { InterruptScreen } from './interrupt-screen';
+import { currentStop, nextParty, screenOf, viewOf, type Party, type Trip } from './rules';
 import { ArriveScreen, BoardScreen, DepartScreen, DropScreen, EmptyScreen, FinishScreen } from './screens';
 import { useGuidance } from './use-guidance';
 import { useTrip } from './use-trip';
@@ -37,6 +38,8 @@ function Steps({ trip, active, load, loadError, save, busy, error, onLeave }: Li
   const router = useRouter();
   const alightKey = useIdempotencyKey();
   const completeKey = useIdempotencyKey();
+  const interruptKey = useIdempotencyKey();
+  const [interrupting, setInterrupting] = useState(false);
   const guidance = useGuidance(trip, active);
   const common = { trip, busy, error, onLeave };
   const screen = screenOf(trip);
@@ -52,10 +55,18 @@ function Steps({ trip, active, load, loadError, save, busy, error, onLeave }: Li
   if (screen === 'DEPART') return <DepartScreen {...common} guidance={guidance} onStart={() => save({ type: 'start' }, () => start(trip))} />;
   if (screen === 'DROP' && stop && party) {
     return (
-      <DropScreen
-        {...common} stop={stop} party={party} guidance={guidance}
-        onAlight={(meter) => save({ type: 'alight', ids: party.members.map((p) => p.participant_id) }, () => alight(trip, stop, party, meter, alightKey))}
-      />
+      <>
+        <DropScreen
+          {...common} stop={stop} party={party} guidance={guidance} onInterrupt={() => setInterrupting(true)}
+          onAlight={(at, who, meter) => save({ type: 'alight', ids: who.members.map((p) => p.participant_id) }, () => alight(trip, at, who, meter, alightKey))}
+        />
+        {viewOf(trip, interrupting) === 'INTERRUPT' ? (
+          <InterruptScreen
+            trip={trip} active={active} position={guidance.position} busy={busy} error={error} onClose={() => setInterrupting(false)}
+            onSend={(what) => save({ type: 'interrupt' }, () => interrupt(trip, what, interruptKey))}
+          />
+        ) : null}
+      </>
     );
   }
   if (screen === 'MISSING') return <Unready error={loadError || '하차지 정보를 찾지 못했어요.'} onLoad={load} onLeave={onLeave} />;

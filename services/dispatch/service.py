@@ -418,6 +418,9 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
              "job_id": job_id, "candidate_id": candidate_id, "end_at": end_at,
              "leave_by": pickup_at - timedelta(seconds=max(walks.values())),
              "apply_by": _apply_by(job, until, supply), "reservation": {"expires_at": until}}
+        # 견적을 받고 검사하는 동안 비용이 교체되거나 끝났을 수 있다. 저장 직전에 공급자에게 한 번 더 묻는다
+        if (is_current := supply.get("is_current")) and not await is_current():
+            return rejected("STALE_COST")
         try:
             async with conn.transaction():
                 await _save_hold(conn, p, quote, now)

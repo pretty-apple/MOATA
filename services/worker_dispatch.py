@@ -1,7 +1,7 @@
 """배차 복구 워커: 만료 정리, 첫 기사 요청 인계, 다음 기사 요청. 아직 배포 설정에 넣지 않았다.
 
 DISPATCH_ETA_BASE_URL(길찾기 내부 원점)과 DISPATCH_ROUTE_COST_VERSION이 없거나 틀리면 만료 정리만 되고 기사 요청은 미뤄진다.
-즉시 단독 시작은 run의 solo로 공급자를 받을 때만 돈다. 운영 공급자가 없어 main은 넘기지 않는다.
+즉시 단독 시작은 run의 solo로 공급자를 받을 때만 돈다. main은 solo_sources()가 주는 것을 넘기며, 지금은 운영 공급자가 없어 None이다.
 """
 import asyncio
 import contextlib
@@ -15,6 +15,8 @@ from psycopg_pool import AsyncConnectionPool
 
 from core.config import database_url
 from dispatch import eta, pipeline, recovery
+from navigation import service as navigation
+from navigation import traffic
 
 INTERVAL = 1
 log = logging.getLogger("uvicorn.error")
@@ -39,6 +41,21 @@ async def eta_source(url: str | None, transport: httpx.AsyncBaseTransport | None
         return
     async with httpx.AsyncClient(base_url=origin, trust_env=False, follow_redirects=False, transport=transport) as client:
         yield eta.http_estimator(client)
+
+
+@contextlib.asynccontextmanager
+async def navigation_lifecycle():
+    """이 프로세스의 도로망과 교통 갱신. 비용 버전은 프로세스마다 달라 비용을 계산하는 프로세스가 직접 연다."""
+    try:
+        await navigation.prepare()
+        yield
+    finally:
+        await traffic.stop()
+
+
+def solo_sources() -> pipeline.SoloSources | None:
+    """운영 공급자를 조립하는 곳. 보행(#287)과 비용(#288)이 아직 없어 단독 시작은 차단된다."""
+    return None
 
 
 async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str | None = None, interval: float = INTERVAL,
@@ -76,9 +93,10 @@ async def main():
     for name in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(name, stop.set)
     async with AsyncConnectionPool(database_url(), min_size=1, max_size=4, open=False) as db:
-        async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate:
+        async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate, navigation_lifecycle():
             print("배차 복구 워커 시작", flush=True)
-            await run(db.connection, stop, estimate=estimate, cost_version=os.getenv("DISPATCH_ROUTE_COST_VERSION"))
+            await run(db.connection, stop, estimate=estimate, cost_version=os.getenv("DISPATCH_ROUTE_COST_VERSION"),
+                      solo=solo_sources())
 
 
 if __name__ == "__main__":

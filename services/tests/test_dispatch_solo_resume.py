@@ -249,7 +249,7 @@ def test_the_same_candidate_is_chosen_after_memory_is_lost(w):  # noqa: F811
 
 @pytest.mark.parametrize("sources, source", [(None, object()), ("일부", object()), ("모두", None)], ids=["공급 없음", "일부 없음", "ETA 없음"])
 def test_nothing_starts_without_every_supplier(monkeypatch, sources, source):
-    given = sources and pipeline.SoloSources(1, 1, None if sources == "일부" else 1, 1, 60)
+    given = sources and pipeline.SoloSources(1, 1, None if sources == "일부" else 1, 1, 60, 1)
     monkeypatch.setattr(pipeline.supply, "source", source)
 
     def connect():
@@ -276,7 +276,9 @@ def worker(w, monkeypatch):  # noqa: F811
         return area(w, "B")
     monkeypatch.setattr(pipeline.supply, "source", object())
     monkeypatch.setattr(pipeline.supply, "load", load)
-    given = pipeline.SoloSources(within, sources.walks, sources.legs, sources.cost_version, 60)
+    async def is_current(version, valid_until):
+        return True
+    given = pipeline.SoloSources(within, sources.walks, sources.legs, sources.cost_version, 60, is_current)
     return SimpleNamespace(connect=connect, sources=sources, given=given,
                            start=lambda: asyncio.run(pipeline.start_solo(connect, given)),
                            cycle=lambda: asyncio.run(recovery.run_once(pipeline.recovery_ports(connect))))
@@ -483,3 +485,172 @@ def test_the_worker_starts_solo_calls_only_when_the_suppliers_are_passed(w, work
     assert written(w) == (0, 0, 0, 0, 0)
     asyncio.run(main(worker.given, lambda: w.count("reservations")))
     assert written(w)[:3] == (1, 1, 1)  # 첫 기사 요청은 같은 워커의 인계 주기가 이어서 할 수 있다
+
+
+def test_a_cost_replaced_before_saving_reserves_nothing(w, worker):  # noqa: F811
+    asked = []
+
+    async def replaced(version, valid_until):
+        asked.append((version, valid_until.tzinfo is not None))
+        return False
+
+    asyncio.run(pipeline.start_solo(worker.connect, worker.given._replace(is_current=replaced)))
+
+    assert asked == [("MAP-2", True)]
+    assert written(w) == (1, 0, 0, 0, 0)
+    worker.start()  # 다시 쓸 수 있으면 같은 작업으로 확보한다
+    assert written(w)[:3] == (1, 1, 1)
+
+
+@pytest.mark.parametrize("failing", [False, True], ids=["정상 종료", "워커 실패"])
+def test_the_worker_process_opens_and_always_closes_navigation(monkeypatch, failing):
+    done, given = [], object()
+
+    async def prepare():
+        done.append("prepare")
+
+    async def stop_traffic():
+        done.append("stop")
+
+    async def run_worker(connect, stop, **kw):
+        done.append(kw["solo"])
+        if failing:
+            raise RuntimeError
+
+    class Pool:
+        connection = None
+
+        def __init__(self, *args, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(worker_dispatch.navigation, "prepare", prepare)
+    monkeypatch.setattr(worker_dispatch.traffic, "stop", stop_traffic)
+    monkeypatch.setattr(worker_dispatch, "AsyncConnectionPool", Pool)
+    monkeypatch.setattr(worker_dispatch, "database_url", lambda: "")
+    monkeypatch.setattr(worker_dispatch, "solo_sources", lambda: given)
+    monkeypatch.setattr(worker_dispatch, "run", run_worker)
+    if failing:
+        with pytest.raises(RuntimeError):
+            asyncio.run(worker_dispatch.main())
+    else:
+        asyncio.run(worker_dispatch.main())
+    assert done == ["prepare", given, "stop"]
+
+
+def test_without_operating_suppliers_the_worker_gets_none():
+    assert worker_dispatch.solo_sources() is None
+
+
+# 시연 전용 주입 자료
+
+
+def demo_sheet(w):  # noqa: F811
+    """지금 DB의 값으로 만든 시연 자료. 실제 시연 자료가 아니다."""
+    [(version, lat, lng)] = w.sql("select version, st_y(origin::geometry), st_x(origin::geometry) from calls where call_id = %s", CALL)
+    [(venue, point, zone_lat, zone_lng)] = w.sql(
+        "select z.event_venue_id, d.pickup_point_id, st_y(z.location::geometry), st_x(z.location::geometry)"
+        " from zones z join dispatch_pickup_policy d using (zone_id) where z.zone_id = 'B'")
+    spot = {"zone_id": "B", "pickup_point_id": point, "lat": zone_lat, "lng": zone_lng, "status": "OK", "walk_seconds": 120, "source": "ROUTE"}
+    return {CALL: {"version": version, "origin": {"lat": lat, "lng": lng}, "event_venue_id": venue, "valid_until": w.at("13:30:00"),
+                   "spots": [spot]}}
+
+
+def start_demo(worker, sheet):
+    made = []
+
+    def costs(wait_limit_at):
+        made.append(wait_limit_at)
+        return SimpleNamespace(legs=worker.sources.legs, cost_version=worker.sources.cost_version, is_current=worker.given.is_current)
+    given = pipeline.demo_sources(sheet, costs, worker.sources.cost_version, 60)
+    asyncio.run(pipeline.start_solo(worker.connect, given))
+    return made
+
+
+def test_a_verified_demo_sheet_reaches_one_hold_with_its_own_wait_limit(w, worker):  # noqa: F811
+    made = start_demo(worker, demo_sheet(w))
+
+    assert written(w)[:3] == (1, 1, 1)
+    [(limit,)] = w.sql("select wait_limit_at from calls where call_id = %s", CALL)
+    assert made == [limit, limit]  # 등록 직전과 확보 직전에 새로 만든다
+
+
+@pytest.mark.parametrize("change", [
+    None,
+    lambda e: e.update(version=e["version"] + 1),
+    lambda e: e["origin"].update(lat=e["origin"]["lat"] + 0.001),
+    lambda e: e.update(event_venue_id="다른 행사장"),
+    lambda e: e.update(valid_until=e["valid_until"] - timedelta(hours=1)),
+    lambda e: e.update(spots=[]),
+    lambda e: e["spots"][0].update(pickup_point_id="POINT-X"),
+    lambda e: e["spots"][0].update(lat=e["spots"][0]["lat"] + 0.001),
+    lambda e: e["spots"][0].update(source="ESTIMATE"),
+    lambda e: e["spots"][0].pop("walk_seconds"),
+    lambda e: e["spots"][0].update(walk_seconds=301),
+    lambda e: e.update(walk_limit_seconds=60),
+], ids=["자료 없음", "호출 버전", "출발 좌표", "행사장", "기한 지남", "지점 없음", "지점 ID", "지점 좌표", "추정 출처", "보행 초 누락",
+        "탐색 한도 초과", "더 짧은 한도"])
+def test_a_missing_or_different_demo_sheet_is_held(w, worker, change):  # noqa: F811
+    sheet = demo_sheet(w)
+    if change is None:
+        sheet = {}
+    else:
+        change(sheet[CALL])
+
+    assert start_demo(worker, sheet) == []
+    assert written(w) == (0, 0, 0, 0, 0)
+
+
+# 등록 뒤에 바뀐 보행 자료
+
+
+def register_demo_only(w, worker, monkeypatch):  # noqa: F811
+    sheet = demo_sheet(w)
+    resume = stop_before_hold(monkeypatch)
+    start_demo(worker, sheet)
+    resume()
+    assert written(w) == (1, 0, 0, 0, 0)
+    return sheet
+
+
+@pytest.mark.parametrize("change", [
+    lambda e: e["spots"][0].update(status="NO_ROUTE", walk_seconds=None),
+    lambda e: e.update(walk_limit_seconds=60),
+], ids=["경로 없음", "한도 축소"])
+def test_a_registered_job_is_not_held_on_walking_that_no_longer_holds(w, worker, monkeypatch, change):  # noqa: F811
+    sheet = register_demo_only(w, worker, monkeypatch)
+    change(sheet[CALL])
+
+    start_demo(worker, sheet)
+    assert written(w) == (1, 0, 0, 0, 0)
+    start_demo(worker, sheet)  # 다시 모아도 갈 수 없으므로 그대로다
+    assert written(w) == (1, 0, 0, 0, 0)
+
+
+def test_changed_walk_seconds_are_collected_again_before_the_hold(w, worker, monkeypatch):  # noqa: F811
+    sheet = register_demo_only(w, worker, monkeypatch)
+    sheet[CALL]["spots"][0]["walk_seconds"] = 150
+
+    start_demo(worker, sheet)
+    assert written(w) == (1, 0, 0, 0, 0)  # 옛 작업만 떼고 확보하지 않는다
+    start_demo(worker, sheet)
+    assert written(w)[:3] == (2, 1, 1)
+
+
+def test_walking_that_changes_while_quoting_reserves_nothing(w, worker):  # noqa: F811
+    answered = []
+
+    async def walks(origin, places):
+        answered.append(len(places))
+        rows = await worker.sources.walks(origin, places)
+        # 수집과 확보 전 대조까지는 같고, 저장 직전에만 사라진다
+        return rows if len(answered) < 3 else [{**r, "status": "NO_ROUTE", "walk_seconds": None} for r in rows]
+
+    asyncio.run(pipeline.start_solo(worker.connect, worker.given._replace(walks=walks)))
+
+    assert len(answered) == 3 and written(w) == (1, 0, 0, 0, 0)

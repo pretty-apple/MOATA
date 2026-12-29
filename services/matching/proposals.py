@@ -18,6 +18,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
+from dispatch import pickup_change
 from dispatch.repository import Canceled, find_job_calls, leave_job, lock
 from dispatch.rules import is_receipt
 from matching import repository
@@ -391,6 +392,8 @@ async def _can_use_call(conn: AsyncConnection, member_id: str, call_id: str, is_
 
 async def respond(member_id: str, proposal_id: str, decision: str, version: int, key: UUID, request_hash: str) -> dict:
     async with db.connection() as conn:
+        if await pickup_change.is_change(conn, proposal_id):
+            return await pickup_change.respond_as_representative(conn, member_id, proposal_id, decision, version, key, request_hash)
         is_allowed = partial(_can_use_proposal, conn, member_id, proposal_id, is_writing=True)
         if await is_allowed():
             # 닫은 일은 남아야 하므로, 오류가 나면 되돌아가는 아래 트랜잭션과 나눈다

@@ -165,7 +165,7 @@ async def excluded_pairs(conn: AsyncConnection, call_ids: list[str]) -> list[tup
     rows = await _all(
         conn, "select distinct a.call_id as one, b.call_id as other from proposals p join offer_parties a on a.proposal_id = p.proposal_id"
               " join offer_parties b on b.proposal_id = p.proposal_id and a.call_id < b.call_id"
-              " where p.status = 'CLOSED' and p.close_reason in ('REP_REJECTED', 'REP_TIMEOUT') and a.call_id = any(%s) and b.call_id = any(%s)",
+              " where p.status = 'CLOSED' and p.kind = 'INITIAL' and p.close_reason in ('REP_REJECTED', 'REP_TIMEOUT') and a.call_id = any(%s) and b.call_id = any(%s)",
         (call_ids, call_ids))
     return [(row.one, row.other) for row in rows]
 
@@ -233,7 +233,7 @@ async def read_proposal(conn: AsyncConnection, proposal_id: str) -> Any | None:
               " p.pickup_at - make_interval(secs => (select max((e.value->>'walk_seconds')::int) from jsonb_each(x.snapshot->'calls') e)) as leave_by"
               " from proposals p"
               " left join dispatch_context x on x.proposal_id = p.proposal_id and x.rep_by is not null"
-              " left join reservations r on r.proposal_id = x.proposal_id where p.proposal_id = %s", (HOLD_RELEASE, proposal_id))
+              " left join reservations r on r.proposal_id = x.proposal_id where p.proposal_id = %s and p.kind = 'INITIAL'", (HOLD_RELEASE, proposal_id))
 
 
 async def read_offers(conn: AsyncConnection, proposal_id: str, member_id: str | None = None) -> list[Any]:
@@ -372,7 +372,7 @@ async def latest_proposal(conn: AsyncConnection, call_id: str) -> Any | None:
         conn, f"select p.proposal_id, p.status, p.expires_at, p.close_reason, {DECISION} as decision from offer_parties o join proposals p using (proposal_id)"
               " left join lateral (select coalesce(max(e.created_at) filter (where e.kind = %s), max(e.created_at)) as ended_at"
               " from dispatch_events e where e.proposal_id = p.proposal_id and p.status = 'CLOSED') h on true"
-              " where o.call_id = %s order by (p.status = 'CLOSED'), coalesce(h.ended_at, p.expires_at) desc, p.proposal_id limit 1",
+              " where o.call_id = %s and (p.kind = 'INITIAL' or p.status = 'CONFIRMED') order by (p.status = 'CLOSED'), coalesce(h.ended_at, p.expires_at) desc, p.proposal_id limit 1",
         (HOLD_RELEASE, call_id))
 
 

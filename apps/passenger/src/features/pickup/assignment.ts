@@ -130,7 +130,7 @@ export function createAssignment({ request, callId }: { request: Api['request'];
   return {
     ...store,
     onEvent(event: StreamEvent) {
-      if (event.type !== 'auth.ok' && !/^(dispatch|group|proposal|matching|call|boarding)\./.test(event.type)) return;
+      if (event.type !== 'auth.ok' && !/^(dispatch|group|proposal|matching|call|boarding|pickup)\./.test(event.type)) return;
       if (!isStateEvent(event)) return void store.load();
       if (event.scope === 'CALL' && event.scope_id !== callId) return;
       const { trip } = store.get();

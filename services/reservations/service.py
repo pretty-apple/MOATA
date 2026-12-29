@@ -161,6 +161,8 @@ async def create_reservation(
             raise unauthorized()
         # 회원 줄을 기다리는 동안 다른 신청이 먼저 저장됐을 수 있다
         if follow_up_id := await find():
+            if member["status"] != "ACTIVE":  # 그 사이에 정지된 회원에게는 주지 않는다
+                raise unauthorized()
             return await _fetch_follow_up(conn, member_id, follow_up_id)
         now = await clock(conn)
         _check_time(body.scheduled_at, now)

@@ -84,6 +84,8 @@ async def _create(conn: AsyncConnection, member_id: str, session_id: str, key: U
     _check_session(expires_at, now)
     # 회원 줄을 기다리는 동안 같은 원예약의 다른 신청이 먼저 저장됐을 수 있다
     if follow_up_id := await _find_follow_up(conn, member_id, body):
+        if members[member_id]["status"] != "ACTIVE":  # 그 사이에 정지된 회원에게는 주지 않는다
+            raise unauthorized()
         return await _read_follow_up(conn, member_id, follow_up_id)
     await _check_members(conn, members, body.group_id, now)
 

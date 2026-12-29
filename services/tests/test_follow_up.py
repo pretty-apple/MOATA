@@ -127,6 +127,34 @@ def test_requests_at_the_same_time(api, me, failed, kinds):  # noqa: F811
     assert count_children(api, failed) == (1, 1) and count_mine(api, me) == 2
 
 
+@pytest.mark.parametrize("send", [call, book])
+def test_member_suspended_while_waiting_gets_nothing(api, me, failed, send):  # noqa: F811
+    """회원 줄을 기다리는 동안 다른 신청이 후속을 만들고 회원이 정지됐다."""
+    late = call(api, me, failed)["call_id"]
+    api.sql("update calls set parent_call_id = null where call_id = %s", late)
+    want = {"status": 401, "error": "UNAUTHORIZED"}
+    args = (failed,) if send is call else ()
+    want |= {} if send is call else {"parent_call_id": failed}
+    with ThreadPoolExecutor(1) as pool, connect(api) as other:
+        other.execute("select 1 from members where member_id = %s for update", (me.id,))
+        asked = pool.submit(send, api, me, *args, **want)
+        until = time.monotonic() + 10
+        while not api.sql(
+            "select 1 from pg_stat_activity where datname = current_database() and"
+            " cardinality(pg_blocking_pids(pid)) > 0"
+        ):
+            assert time.monotonic() < until, "회원 줄을 기다려야 한다"
+            time.sleep(0.01)
+        other.execute(
+            "update calls set parent_call_id = %s where call_id = %s", (failed, late)
+        )
+        other.execute(
+            "update members set status = 'SUSPENDED' where member_id = %s", (me.id,)
+        )
+        other.commit()
+        asked.result(timeout=20)
+
+
 def test_failure_leaves_nothing_and_can_be_tried_again(api, me, failed):  # noqa: F811
     others, headers = add_card(api, person(api, "customer").id), key()
     missing = "PAYMENT_METHOD_NOT_FOUND"

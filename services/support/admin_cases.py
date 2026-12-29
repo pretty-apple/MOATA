@@ -189,13 +189,18 @@ async def _add_event(conn: AsyncConnection, who: Who, case_id: str, type: str, n
         (case_id, who.operator_id, type, note, reason, evidence, result, previous))).fetchone())
 
 
-async def _update(conn: AsyncConnection, who: Who, case_id: str, case: Case, action: str, status: str, assignee_id: str | None, entry_id: str) -> int:
+async def _update(conn: AsyncConnection, who: Who, case_id: str, case: Case, action: str, status: str,
+                  assignee_id: str | None, entry_id: str, *, links: admin_case_links.LinkChange | None = None) -> int:
     """문의를 바꾸고 감사를 남긴다. 사유와 결과의 원문은 이력(entry_id)에만 둔다."""
     version = (await (await conn.execute(
         "update cases set status = %s, assignee_id = %s, version = version + 1 where case_id = %s returning version",
         (status, assignee_id, case_id))).fetchone())[0]
-    await audit(conn, who.operator_id, action, "CHANGE", "CASE", case_id, before=case._asdict(),
-                after={**Case(status, assignee_id, version)._asdict(), "entry_id": entry_id})
+    before = case._asdict()
+    after = {**Case(status, assignee_id, version)._asdict(), "entry_id": entry_id}
+    if links is not None:
+        before["links"] = links.before
+        after["links"] = links.after
+    await audit(conn, who.operator_id, action, "CHANGE", "CASE", case_id, before=before, after=after)
     return version
 
 
@@ -302,9 +307,9 @@ async def change_links(who: Who, case_id: str, body: LinkIn, key: UUID | None, r
     async def work():
         _check_version(case, body.version)
         version = case.version
-        if await admin_case_links.change(conn, case_id, changes):
+        if links := await admin_case_links.change(conn, case_id, changes):
             event = await _add_event(conn, who, case_id, "LINK", reason=body.reason)
-            version = await _update(conn, who, case_id, case, "CASE_LINK", case.status, case.assignee_id, event["entry_id"])
+            version = await _update(conn, who, case_id, case, "CASE_LINK", case.status, case.assignee_id, event["entry_id"], links=links)
         return {"case_id": case_id, "links": await _read_links(conn, case_id), "version": version}
 
     async with _enter(who, case_id, True) as (conn, case, _):

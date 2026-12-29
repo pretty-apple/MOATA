@@ -1,4 +1,5 @@
 """운영자 문의 처리. 대부분 따로 만든 앱과 연결 풀로 시험하고, 실제 서버(api.py) 연결은 server로 확인한다."""
+import asyncio
 import os
 import time
 import uuid
@@ -7,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from itertools import count
+from threading import Event
 
 import psycopg
 import pytest
@@ -308,12 +310,96 @@ def test_links_update_and_replay_with_current_assignee(desk):
     patch_links(desk, op, case, 409, "VERSION_CONFLICT", call_id=None)
     assert saved == patch_links(desk, op, saved, trip_id=trip.id)
     assert get(desk, op, f"/{case['case_id']}")["links"] == saved["links"]
-    cleared = patch_links(desk, op, saved, call_id=None)
-    assert cleared["links"] == [next(link for link in saved["links"] if link["type"] == "TRIP")]
-    assert [event["type"] for event in events(desk, op, case)] == ["ASSIGN", "LINK", "LINK"]
-    assert [audit[0] for audit in audits(desk, case)] == ["CASE_RECEIVE", "CASE_ASSIGN", "CASE_LINK", "CASE_LINK"]
+    next_trip = make_trip(desk.conn, parties=[{"A": 1}], fares=(8000,))
+    next_rider = next_trip.people["A"]
+    desk.sql("update party_members set member_id=%s where member_id=%s", rider.member, next_rider.member)
+    replaced = patch_links(desk, op, saved, call_id=next_rider.call, trip_id=next_trip.id)
+    cleared = patch_links(desk, op, replaced, call_id=None)
+    assert cleared["links"] == [next(link for link in replaced["links"] if link["type"] == "TRIP")]
+    history = events(desk, op, case)
+    assert [event["type"] for event in history] == ["ASSIGN", "LINK", "LINK", "LINK"]
+    logs = audits(desk, case)
+    assert [log[0] for log in logs] == ["CASE_RECEIVE", "CASE_ASSIGN", "CASE_LINK", "CASE_LINK", "CASE_LINK"]
+    assert [(before["links"], after["links"], after["entry_id"]) for _, _, before, after in logs[2:]] == [
+        ({"call_id": None, "trip_id": None}, {"call_id": rider.call, "trip_id": trip.id}, history[1]["entry_id"]),
+        ({"call_id": rider.call, "trip_id": trip.id}, {"call_id": next_rider.call, "trip_id": next_trip.id}, history[2]["entry_id"]),
+        ({"call_id": next_rider.call, "trip_id": next_trip.id}, {"call_id": None, "trip_id": next_trip.id}, history[3]["entry_id"]),
+    ]
     assign(desk, op, case, other_op, version=cleared["version"])
     patch_links(desk, op, case, 403, "NOT_CASE_ASSIGNEE", h, call_id=rider.call, trip_id=trip.id)
+
+
+@pytest.mark.parametrize("invite_status", ["PENDING", "DECLINED", "EXPIRED"])
+def test_links_requires_an_accepted_member_of_the_same_party(desk, invite_status):
+    from tools.payments_demo import make_trip
+
+    trip = make_trip(desk.conn, parties=[{"A": 1, "B": 1}], fares=(9000,))
+    rider = trip.people["B"]
+    op = operator(desk)
+    case = started(desk, op, reporter_id=rider.member)
+    desk.sql("update party_members set invite_status=%s where member_id=%s", invite_status, rider.member)
+    before = audits(desk, case)
+
+    patch_links(desk, op, case, 422, "RECORD_OWNER_MISMATCH", call_id=rider.call)
+
+    assert get(desk, op, f"/{case['case_id']}")["version"] == case["version"]
+    assert get(desk, op, f"/{case['case_id']}")["links"] == []
+    assert audits(desk, case) == before
+
+
+def wait_for_blocker(desk, backend_pid):
+    for _ in range(250):
+        if desk.sql("select 1 from pg_stat_activity where datname=current_database() and %s=any(pg_blocking_pids(pid))", backend_pid):
+            return
+        time.sleep(0.02)
+    raise AssertionError("다른 트랜잭션이 구성원 잠금을 기다리지 않았어요")
+
+
+@pytest.mark.parametrize("membership_first", [True, False])
+def test_links_serializes_with_member_status_change(desk, url, monkeypatch, membership_first):
+    from support import admin_cases
+    from tools.payments_demo import make_trip
+
+    trip = make_trip(desk.conn, parties=[{"A": 1, "B": 1}], fares=(9000,))
+    rider = trip.people["B"]
+    op = operator(desk)
+    case = started(desk, op, reporter_id=rider.member)
+    change_membership = "update party_members set invite_status='CANCELED' where member_id=%s"
+
+    with ThreadPoolExecutor(2) as pool, psycopg.connect(url) as membership:
+        if membership_first:
+            membership.execute(change_membership, (rider.member,))
+            linking = pool.submit(patch_links, desk, op, case, 422, "RECORD_OWNER_MISMATCH", call_id=rider.call)
+            wait_for_blocker(desk, membership.info.backend_pid)
+            membership.commit()
+            linking.result(timeout=15)
+        else:
+            ready, resume = Event(), Event()
+            backend_pids = []
+            add_event = admin_cases._add_event
+
+            async def hold_before_event(conn, *args, **kwargs):
+                backend_pids.append(conn.info.backend_pid)
+                ready.set()
+                assert await asyncio.to_thread(resume.wait, 10)
+                return await add_event(conn, *args, **kwargs)
+
+            monkeypatch.setattr(admin_cases, "_add_event", hold_before_event)
+            linking = pool.submit(patch_links, desk, op, case, call_id=rider.call)
+            try:
+                assert ready.wait(timeout=10)
+                leaving = pool.submit(membership.execute, change_membership, (rider.member,))
+                wait_for_blocker(desk, backend_pids[0])
+            finally:
+                resume.set()
+            linking.result(timeout=15)
+            leaving.result(timeout=15)
+            membership.commit()
+
+    assert desk.sql("select invite_status from party_members where member_id=%s", rider.member) == [("CANCELED",)]
+    detail = get(desk, op, f"/{case['case_id']}")
+    assert [link["target_id"] for link in detail["links"]] == ([] if membership_first else [rider.call])
+    assert detail["version"] == case["version"] + (not membership_first)
 
 
 @pytest.mark.parametrize("kind,category", [("LOST", "LOST_ITEM"), ("FOUND", "FOUND_ITEM"), ("REPORT", "NO_SHOW"), ("INQUIRY", "FARE")])

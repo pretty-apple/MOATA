@@ -1,5 +1,7 @@
 """문의에 표시할 호출과 운행만 변경한다."""
 
+from typing import NamedTuple
+
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
@@ -8,6 +10,11 @@ from core.http import ApiError
 
 EDITABLE = {"call_id": "CALL", "trip_id": "TRIP"}
 PROTECTED = ("trip_party_id", "ride_id", "order_id", "share_id")
+
+
+class LinkChange(NamedTuple):
+    before: dict[str, str | None]
+    after: dict[str, str | None]
 
 
 async def _validate(conn: AsyncConnection, member_id: str, targets: dict[str, str | None], rows: list[dict]) -> None:
@@ -25,7 +32,7 @@ async def _validate(conn: AsyncConnection, member_id: str, targets: dict[str, st
               and (%s::text is null or (tp.trip_id = %s and r.ride_id is not null))
               and tp.trip_party_id = all(%s::text[]) and r.ride_id = all(%s::text[])
               and o.order_id = all(%s::text[]) and s.share_id = all(%s::text[])
-            limit 1""", (member_id, call_id, call_id, trip_id, trip_id, *protected))).fetchone()
+            limit 1 for share of m""", (member_id, call_id, call_id, trip_id, trip_id, *protected))).fetchone()
     if match is None:
         raise _mismatch()
 
@@ -42,7 +49,7 @@ def _values(target: str | None) -> set[str]:
     return {target} if target is not None else set()
 
 
-async def change(conn: AsyncConnection, case_id: str, changes: dict[str, str | None]) -> bool:
+async def change(conn: AsyncConnection, case_id: str, changes: dict[str, str | None]) -> LinkChange | None:
     member_id, kind, category = await (await conn.execute(
         "select member_id, kind, category from cases where case_id = %s", (case_id,))).fetchone()
     async with conn.cursor(row_factory=dict_row) as cursor:
@@ -62,7 +69,7 @@ async def change(conn: AsyncConnection, case_id: str, changes: dict[str, str | N
         raise _mismatch()
 
     if not edits:
-        return False
+        return None
     for column in EDITABLE:
         if len(values[column]) > 1 or (column in edits and len(existing[column]) > 1):
             raise _blocked()
@@ -73,6 +80,11 @@ async def change(conn: AsyncConnection, case_id: str, changes: dict[str, str | N
                 raise _blocked()
 
     if any(value is not None for value in edits.values()):
+        # 링크 FK가 필요한 행을 먼저 잠근다. 승차 처리와 같은 운행 → 호출 → 일행 구성원 순서다.
+        if trip_id := edits.get("trip_id"):
+            await conn.execute("select 1 from trips where trip_id = %s for key share", (trip_id,))
+        if call_id := edits.get("call_id"):
+            await conn.execute("select 1 from calls where call_id = %s for key share", (call_id,))
         related = [row for row in rows if row["relation"] != "SUBJECT"]
         targets = {
             column: edits.get(column, next((row[column] for row in related if row[column] is not None), None))
@@ -89,4 +101,5 @@ async def change(conn: AsyncConnection, case_id: str, changes: dict[str, str | N
         else:
             await conn.execute(f"update case_links set {column} = %s where case_id = %s and link_id = %s",
                                (value, case_id, existing[column][0]["link_id"]))
-    return True
+    before = {column: next(iter(ids), None) for column, ids in values.items()}
+    return LinkChange(before, {**before, **edits})

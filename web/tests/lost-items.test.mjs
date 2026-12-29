@@ -100,23 +100,52 @@ test('할 수 있는 작업은 상태, 운행, 권한이 정한다', () => {
 
 const BODY = { lost_case_id: 'case_1', found_case_id: 'case_2', reason: '스티커가 같음' }
 
-test('결과를 모르는 같은 연결은 같은 키를, 내용이 바뀌면 새 키를 쓴다', () => {
+const OTHER = { ...BODY, reason: '위치가 같음' }
+
+test('결과를 모르는 연결은 내용별로 처음 키를 지킨다', () => {
   const keys = createLinkKeys(counter())
-  assert.equal(keys.keyFor(BODY), 'key-1')
-  assert.equal(keys.keyFor({ ...BODY }), 'key-1')
-  assert.equal(keys.keyFor({ ...BODY, reason: '위치가 같음' }), 'key-2')
+  assert.equal(keys.keyFor('op_1', BODY), 'key-1')
+  keys.ended('op_1', BODY, 'unknown')
+  assert.equal(keys.keyFor('op_1', OTHER), 'key-2')
+  keys.ended('op_1', OTHER, 'unknown')
+  assert.equal(keys.keyFor('op_1', { ...BODY }), 'key-1')
+  keys.ended('op_1', BODY, 'refused')
+  assert.equal(keys.keyFor('op_1', BODY), 'key-1')
+  assert.equal(keys.keyFor('op_1', OTHER), 'key-2')
+  assert.equal(keys.keyFor('op_2', BODY), 'key-3')
+})
+
+test('A를 놓치고 B를 보낸 뒤 A로 돌아오면 서버에 처음 A의 키가 간다', async () => {
+  const keys = createLinkKeys(counter())
+  const guard = await opened()
+  const link = async (body) => keys.ended('op_1', body, (await guard.post('/lost-item-pairs', body, () => keys.keyFor('op_1', body))).kind)
+  answers['/lost-item-pairs'] = () => { throw new TypeError('끊김') }
+  await link(BODY)
+  await link(OTHER)
+  answers['/lost-item-pairs'] = () => reply(201, { pair_id: 'par_1' })
+  await link(BODY)
+  await link(BODY)
+  assert.deepEqual(posts().map((call) => call.key), ['key-1', 'key-2', 'key-1', 'key-3'])
+})
+
+test('처음 보낸 연결이 거절되면 다음에는 새 키를 쓴다', () => {
+  const keys = createLinkKeys(counter())
+  keys.keyFor('op_1', BODY)
+  keys.ended('op_1', BODY, 'refused')
+  assert.equal(keys.keyFor('op_1', BODY), 'key-2')
 })
 
 test('연결하고 해제한 뒤 같은 내용으로 다시 연결하면 새 키를 쓴다', () => {
   const keys = createLinkKeys(counter())
-  keys.keyFor(BODY)
-  keys.settle()
-  assert.equal(keys.keyFor(BODY), 'key-2')
+  keys.keyFor('op_1', BODY)
+  keys.ended('op_1', BODY, 'done')
+  assert.equal(keys.keyFor('op_1', BODY), 'key-2')
+  keys.ended('op_1', BODY, 'unknown')
   keys.observe([LOST, FOUND])
-  assert.equal(keys.keyFor(BODY), 'key-2')
+  keys.observe([linked('par_1')[0], linked('par_2')[1]])
+  assert.equal(keys.keyFor('op_1', BODY), 'key-2')
   keys.observe(linked('par_1'))
-  keys.observe([LOST, FOUND])
-  assert.equal(keys.keyFor(BODY), 'key-3')
+  assert.equal(keys.keyFor('op_1', BODY), 'key-3')
 })
 
 test('해제와 인계의 응답이 끊기면 다시 읽은 상태를 네 가지로 나눈다', () => {
@@ -243,6 +272,26 @@ test('조회가 거부되면 화면을 닫고, 떠난 뒤 온 답은 버린다',
   const looking = guard.look(() => readTripItems('trip_1'))
   guard.leave()
   assert.equal(await looking, undefined)
+})
+
+test('조회 권한이 없어진 것을 확인하면 메뉴도 지우게 알린다', async () => {
+  let denied = 0
+  const count = () => { denied += 1 }
+  window.addEventListener('moata-lost-items-denied', count)
+  const guard = await opened()
+  answers['/lost-item-pairs'] = () => reply(403, null)
+  await guard.post('/lost-item-pairs', BODY)
+  assert.equal(denied, 0)
+  answers['/auth/me'] = () => reply(200, me({ permissions: ['TRIP_READ'] }))
+  assert.equal((await guard.post('/lost-item-pairs', BODY)).kind, 'gone')
+  assert.equal(denied, 1)
+  answers['/lost-items'] = () => reply(403, null)
+  await assert.rejects(readTripItems('trip_1'))
+  assert.equal(denied, 2)
+  answers['/lost-items'] = () => { store.set('moata-admin-token', 'token-2'); return reply(403, null) }
+  await assert.rejects(readTripItems('trip_1'))
+  assert.equal(denied, 2)
+  window.removeEventListener('moata-lost-items-denied', count)
 })
 
 test('분실물 상태 이름만 따로 쓰고 합승과 호출의 이름은 그대로다', () => {

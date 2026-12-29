@@ -9,7 +9,7 @@ export type Selection = { LOST?: string; FOUND?: string }
 export type Sent = { kind: 'done' | 'unknown' | 'gone' } | { kind: 'refused'; status: number; message: string } | { kind: 'blocked'; message: string }
 export type Notice = { tone: 'ok' | 'warn' | 'error'; text: string; again?: 'link' | 'read' }
 type Page<T> = { items: T[]; total_count: number }
-type Link = { lost_case_id: string; found_case_id: string; reason: string }
+export type Link = { lost_case_id: string; found_case_id: string; reason: string }
 
 const SIZE = 100
 
@@ -56,18 +56,25 @@ export function actionsFor(lost: LostItem | undefined, found: LostItem | undefin
 }
 
 export function createLinkKeys(newKey: () => string = () => crypto.randomUUID()) {
-  let pending: { body: Link; key: string } | null = null
+  const sent = new Map<string, { body: Link; key: string; retried: boolean }>()
+  const contentOf = (operatorId: string, body: Link) => JSON.stringify([operatorId, body.lost_case_id, body.found_case_id, body.reason])
   return {
-    pending: () => pending?.body,
-    keyFor(body: Link) {
-      if (JSON.stringify(pending?.body) !== JSON.stringify(body)) pending = { body, key: newKey() }
-      return pending!.key
+    keyFor(operatorId: string, body: Link) {
+      const content = contentOf(operatorId, body)
+      const before = sent.get(content)
+      const key = before?.key ?? newKey()
+      sent.set(content, { body, key, retried: !!before })
+      return key
     },
-    settle() {
-      pending = null
+    ended(operatorId: string, body: Link, kind: Sent['kind']) {
+      const content = contentOf(operatorId, body)
+      if (kind === 'done' || (kind === 'refused' && !sent.get(content)?.retried)) sent.delete(content)
     },
     observe(items: LostItem[]) {
-      if (items.some((item) => isPaired(item) && [pending?.body.lost_case_id, pending?.body.found_case_id].includes(item.case_id))) pending = null
+      for (const [content, { body }] of sent) {
+        const lost = items.find((item) => item.case_id === body.lost_case_id)
+        if (lost && partnerOf(items, lost)?.case_id === body.found_case_id) sent.delete(content)
+      }
     },
   }
 }
@@ -153,8 +160,10 @@ export function createGuard() {
     }
     if (mine !== visit) return undefined
     if (getToken() !== token || (state.operator && state.operator.operator_id !== operator.operator_id)) close(CHANGED)
-    else if (!operator.permissions.includes('CASE_READ')) close(NO_READ)
-    else {
+    else if (!operator.permissions.includes('CASE_READ')) {
+      close(NO_READ)
+      window.dispatchEvent(new Event('moata-lost-items-denied'))
+    } else {
       set({ operator })
       return operator
     }

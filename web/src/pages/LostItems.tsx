@@ -3,7 +3,7 @@ import { createLatest } from '../api/cases.ts'
 import type { Operator } from '../api/client.ts'
 import {
   actionsFor, createGuard, createLinkKeys, endNotice, findTripId, handoverOf, isPaired, koreaNow, linkNotice, partnerOf, readTripItems, selectionOf,
-  type Guard, type LostItem, type Notice, type Selection, type Sent,
+  type Guard, type Link, type LostItem, type Notice, type Selection, type Sent,
 } from '../api/lost-items.ts'
 import { Choice, Facts, Failed, Filter, List } from '../components.tsx'
 import { label, lostItem, time } from '../labels.ts'
@@ -89,7 +89,9 @@ export function LostItemMatch({ tripId }: { tripId: string }) {
   )
 }
 
-type Shown = { ids: Selection; notice: Notice; remake: (items: LostItem[] | undefined) => Notice }
+const keys = createLinkKeys()
+
+type Shown = { ids: Selection; notice: Notice; remake: (items: LostItem[] | undefined) => Notice; body: unknown }
 
 function Match({ tripId, guard, operator }: { tripId: string; guard: Guard; operator: Operator }) {
   const [loaded, setLoaded] = useState<{ items?: LostItem[]; error?: string }>({})
@@ -97,7 +99,6 @@ function Match({ tripId, guard, operator }: { tripId: string; guard: Guard; oper
   const [shown, setShown] = useState<Shown | null>(null)
   const [busy, setBusy] = useState(false)
   const [latest] = useState(createLatest)
-  const [keys] = useState(() => createLinkKeys())
   const message = useRef<HTMLDivElement>(null)
 
   const read = useCallback(async () => {
@@ -108,7 +109,7 @@ function Match({ tripId, guard, operator }: { tripId: string; guard: Guard; oper
       if (data || error !== undefined) setLoaded({ items: data, error })
     })
     return items
-  }, [guard, keys, latest, tripId])
+  }, [guard, latest, tripId])
   useEffect(() => {
     void read()
     return latest.cancel
@@ -143,24 +144,25 @@ function Match({ tripId, guard, operator }: { tripId: string; guard: Guard; oper
     setBusy(false)
   }
 
-  async function send(path: string, body: unknown, make: (sent: Sent, fresh: LostItem[] | undefined) => Notice, newKey?: () => string) {
+  async function send(path: string, body: unknown, make: (sent: Sent, fresh: LostItem[] | undefined) => Notice, linking?: Link) {
     if (busy) return
     setBusy(true)
     setShown(null)
-    const sent = await guard.post(path, body, newKey)
+    const me = operator.operator_id
+    const sent = await guard.post(path, body, linking && (() => keys.keyFor(me, linking)))
+    if (linking) keys.ended(me, linking, sent.kind)
     if (sent.kind === 'gone') return
-    if (newKey && (sent.kind === 'done' || sent.kind === 'refused')) keys.settle()
     if (sent.kind === 'refused' && sent.status === 403) await guard.check().catch(() => undefined)
     const fresh = sent.kind === 'blocked' ? items : await read()
-    setShown({ ids: picked, notice: make(sent, fresh), remake: (next) => make(sent, next) })
+    setShown({ ids: picked, notice: make(sent, fresh), remake: (next) => make(sent, next), body })
     setBusy(false)
   }
 
-  function link(body: Parameters<typeof keys.keyFor>[0], ids: [string, string], isRetry = false) {
+  function link(body: Link, ids: [string, string], isRetry = false) {
     void send('/lost-item-pairs', body, (sent, fresh) => {
       const notice = linkNotice(sent, ids, fresh)
       return isRetry && sent.kind === 'blocked' ? { ...notice, again: 'link' } : notice
-    }, () => keys.keyFor(body))
+    }, body)
   }
 
   function finish(action: 'unlink' | 'handover', body: unknown) {
@@ -171,8 +173,7 @@ function Match({ tripId, guard, operator }: { tripId: string; guard: Guard; oper
   }
 
   function checkAgain() {
-    const pending = keys.pending()
-    if (visible?.notice.again === 'link' && pending) link(pending, [picked.LOST!, picked.FOUND!], true)
+    if (visible?.notice.again === 'link') link(visible.body as Link, [picked.LOST!, picked.FOUND!], true)
     else void reread()
   }
 

@@ -54,7 +54,7 @@ export default function App() {
   const [loading, setLoading] = useState(hasToken)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [denied, setDenied] = useState(false)
+  const [denied, setDenied] = useState('')
   const hash = useSyncExternalStore(subscribe, () => window.location.hash)
   const main = useRef<HTMLElement>(null)
   const [name, id] = hash.slice(1).split('/')
@@ -67,7 +67,7 @@ export default function App() {
     setOperator(null)
     setLoading(false)
     setError('')
-    setDenied(false)
+    setDenied('')
     setNotice(message)
   }, [])
 
@@ -82,7 +82,7 @@ export default function App() {
           ifSame((next) => {
             if (new Date(next.expires_at).getTime() <= Date.now()) return leave(EXPIRED)
             setOperator(next)
-            setDenied(false)
+            setDenied('')
           }),
           ifSame((e) => {
             if (e instanceof ApiError && (e.status === 401 || e.status === 403)) leave(EXPIRED)
@@ -125,12 +125,18 @@ export default function App() {
   }, [hash])
   // 호출 조회가 한 번이라도 거부되면 열린 상세를 모두 닫고, 권한을 다시 확인할 때까지 조회하지 않는다
   useEffect(() => {
-    const deny = () => {
-      setDenied(true)
-      setOperator((now) => now && { ...now, permissions: now.permissions.filter((permission) => permission !== 'TRIP_READ') })
+    const deny = (lost: string, message: string) => () => {
+      setDenied(message)
+      setOperator((now) => now && { ...now, permissions: now.permissions.filter((permission) => permission !== lost) })
     }
-    window.addEventListener('moata-calls-denied', deny)
-    return () => window.removeEventListener('moata-calls-denied', deny)
+    const denyCalls = deny('TRIP_READ', '호출과 운행을 볼 권한이 없습니다.')
+    const denyLostItems = deny('CASE_READ', '분실물을 볼 권한이 없습니다.')
+    window.addEventListener('moata-calls-denied', denyCalls)
+    window.addEventListener('moata-lost-items-denied', denyLostItems)
+    return () => {
+      window.removeEventListener('moata-calls-denied', denyCalls)
+      window.removeEventListener('moata-lost-items-denied', denyLostItems)
+    }
   }, [])
 
   async function logOut() {
@@ -171,7 +177,7 @@ export default function App() {
       </aside>
       <main ref={main} tabIndex={-1}>
         {error && <p role="alert" className="error">{error}</p>}
-        {denied && <Failed message="호출과 운행을 볼 권한이 없습니다." retry={retry} />}
+        {denied && <Failed message={denied} retry={retry} />}
         {/* 문의는 목록과 상세를 오갈 때 화면을 스스로 나누고 로그인을 다시 확인한다 */}
         <div key={menu.hash === 'cases' ? 'cases' : `${menu.hash}/${id}`}>{menu.view(id, operator)}</div>
       </main>

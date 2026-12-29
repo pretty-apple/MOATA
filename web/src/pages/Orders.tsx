@@ -219,6 +219,7 @@ export function Order({ id, operator }: { id: string; operator: Operator }) {
         <Table<Transaction>
           name="결제사 거래" items={transactions.data.items}
           columns={{
+            '거래 ID': (t) => <a href={`#transactions/${encodeURIComponent(t.transaction_id)}`}>{t.transaction_id}</a>,
             시각: (t) => time(t.occurred_at), '결제 ID': (t) => t.payment_id, 종류: (t) => label(t.kind), 금액: (t) => won(t.amount_krw),
             상태: (t) => label(t.status), '결제사 번호': (t) => t.provider_ref ?? '-',
           }}

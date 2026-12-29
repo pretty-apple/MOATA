@@ -117,6 +117,23 @@ def test_same_moment_and_rematching():
     ) == (1, 0, 0)
 
 
+def test_changing_the_mode_is_not_a_new_request():
+    """2명이 부르다 혼자 타기로 바꾸면 한 명은 계속 기다리고 한 명은 떠난 것이다."""
+    old = (2, ago(600), [(ago(600), "REQUESTED"), (ago(30), "CANCELED")])
+    same = now(("Z", *old, 0, 2), ("Z", 2, ago(30), [], 2, 0))
+    assert (same["new_people"], same["canceled_people"], same["waiting_people"]) == (
+        0,
+        0,
+        2,
+    )
+    alone = now(("Z", *old, 0, 1), ("Z", 1, ago(30), [], 1, 0))
+    assert (alone["new_people"], alone["canceled_people"], alone["waiting_people"]) == (
+        0,
+        1,
+        1,
+    )
+
+
 @pytest.fixture
 def places(api):
     from tools import fake_calls
@@ -243,6 +260,49 @@ def test_fake_calls_become_forecasts(api, places, monkeypatch):
     }
     _, again, more, _ = live.run_forecast(api.conn, as_of)
     assert more == 0 and mine(again) == rows
+
+
+@pytest.mark.parametrize(
+    "reason, is_linked, is_same_zone, expected",
+    [
+        ("MODE_CHANGED", True, True, (0, 0)),
+        ("MODE_CHANGED", True, False, (2, 2)),  # 다른 승차장으로 가면 그곳엔 신규다
+        ("MODE_CHANGED", False, True, (2, 2)),
+        ("CHANGE_OF_PLAN", True, True, (2, 2)),  # 취소하고 다시 부른 것이다
+    ],
+)
+def test_only_linked_mode_changes_are_carried(
+    api, places, reason, is_linked, is_same_zone, expected
+):
+    fake, policy, zones = places
+    here, there, *_ = zones
+    as_of = api.sql("select date_trunc('minute', now())")[0][0]
+    fake.create_calls(api.conn, policy, here, as_of - timedelta(minutes=30), 2)
+    [(old,)] = api.sql("select call_id from calls where policy_id = %s", policy)
+    at = as_of - timedelta(seconds=30)
+    fake.move_calls(api.conn, here, "REQUESTED", "CANCELED", at, 1)
+    api.sql(
+        "update call_events set reason = %s where call_id = %s and after_status ="
+        " 'CANCELED'",
+        reason,
+        old,
+    )
+    fake.create_calls(api.conn, policy, here if is_same_zone else there, at, 2)
+    if is_linked:
+        api.sql(
+            "update calls set parent_call_id = %s where policy_id = %s and call_id <>"
+            " %s",
+            old,
+            policy,
+            old,
+        )
+    counted = live.count_people(live.list_calls(api.conn, as_of), as_of)
+    rows = [counted[zone][as_of] for zone in (here, there)]
+    assert (
+        sum(r["new_people"] for r in rows),
+        sum(r["canceled_people"] for r in rows),
+    ) == expected
+    assert sum(r["waiting_people"] for r in rows) == 2
 
 
 def test_missing_history_and_zone_are_reported(api, places):

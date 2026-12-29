@@ -63,8 +63,10 @@ async def _version(conn: AsyncConnection, trip: dict) -> int:
 
 async def _passengers(conn: AsyncConnection, trip_id: str) -> list[dict]:
     return await repo.rows(
-        conn, "select p.ride_id, p.participant_id, p.status, y.call_id, y.current_rep_id, p.pickup_stop_id, s.stop_id, s.sequence, s.name, s.eta"
-              " from trip_passengers p join trip_parties y using (trip_party_id) left join trip_stops s"
+        conn, "select p.ride_id, p.participant_id, p.status, y.call_id, y.current_rep_id, p.pickup_stop_id, s.stop_id, s.sequence, s.name, s.eta,"
+              " case when c.mode = 'SOLO' then coalesce(k.headcount, 1) else 1 end as seats"  # 단독은 대표 한 명만 저장한다
+              " from trip_passengers p join trip_parties y using (trip_party_id) join calls c on c.call_id = y.call_id"
+              " left join call_conditions k on k.call_id = y.call_id left join trip_stops s"
               " on s.stop_id = p.dropoff_stop_id and s.trip_id = y.trip_id and s.kind = 'DROPOFF'"
               " where y.trip_id = %s and y.left_at is null order by p.participant_id", trip_id)
 
@@ -266,7 +268,9 @@ async def _complete(conn: AsyncConnection, driver_id: str, trip_id: str, body: C
     data |= {"duty_status": "ONLINE", "total_fare_krw": body.meter_total_krw}
     await repo.emit(conn, "trip.completed", "SHIFT", trip["shift_id"], data, trip_id)
     await _tell_settlement(conn, trip_id, "COMPLETED", now, body.meter_total_krw, None, [])
-    counts, fares = Counter(p["call_id"] for p in rode), await calculate_party_fares(conn, trip_id)
+    counts, fares = Counter(), await calculate_party_fares(conn, trip_id)
+    for p in rode:
+        counts[p["call_id"]] += p["seats"]
     return {**data, "parties": [{"call_id": i, "passenger_count": counts[i], "fare_krw": fares.get(i)} for i in sorted(counts)],
             "state_version": await _version(conn, trip)}
 

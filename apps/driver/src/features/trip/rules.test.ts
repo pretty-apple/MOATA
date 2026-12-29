@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, goalsOf, isDone, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, viewOf, type Trip,
+  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, goalsOf, headcount, isDone, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, viewOf, type Trip,
 } from './rules.ts';
 import { riding, trip } from './fixture.ts';
 
@@ -25,6 +25,13 @@ test('승차 지점과 하차지에 모두 나와도 한 사람은 한 번만 �
   const now = trip([['a', 'c1', 'WAITING', 2], ['b', 'c1', 'WAITING', 3], ['c', 'c2', 'WAITING', 3]]);
   assert.deepEqual(people(now).map((p) => p.participant_id), ['a', 'b', 'c']);
   assert.deepEqual(parties(now).map(({ callId, order, members }) => [callId, order, members.length]), [['c1', 1, 2], ['c2', 2, 1]]);
+});
+
+test('단독은 신청 인원을, 동승은 명단의 인원을 보여 준다', () => {
+  const solo = trip([['a', 'c1', 'BOARDED', 2]], { passenger_count: 3 });
+  assert.deepEqual([headcount(solo, people(solo)), headcount(solo, parties(solo)[0].members), headcount(solo, [])], [3, 3, 0]);
+  const shared = trip([['a', 'c1', 'BOARDED', 2], ['b', 'c1', 'BOARDED', 3], ['c', 'c2', 'WAITING', 3]]);
+  assert.deepEqual([headcount(shared, people(shared)), ...parties(shared).map((one) => headcount(shared, one.members))], [3, 2, 1]);
 });
 
 test('지금 하차지는 타고 있는 승객이 있는 가장 앞 하차지다', () => {

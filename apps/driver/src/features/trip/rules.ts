@@ -9,7 +9,7 @@ export type Stop = LatLng & { stop_id: string; sequence: number; kind: 'PICKUP' 
 export type Trip = {
   trip_id: string; status: 'ASSIGNED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELED' | 'INTERRUPTED'; state_version: number;
   pickup: (LatLng & { name: string; bay_id: string; bay_name: string }) | null; entrance_name: string | null; pickup_at: string | null;
-  boarding_deadline_at: string | null; started_at: string | null; meter_total_krw: number | null; stops: Stop[];
+  boarding_deadline_at: string | null; started_at: string | null; meter_total_krw: number | null; passenger_count: number; stops: Stop[];
 };
 export type Party = { callId: string; order: number; members: Passenger[] };
 export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' } | { type: 'alight'; ids: string[] };
@@ -21,6 +21,10 @@ export const isBoarded = (p: Passenger) => p.status === 'BOARDED';
 export const isAlighted = (p: Passenger) => p.status === 'ALIGHTED';
 
 export const people = (trip: Trip) => [...new Map(trip.stops.flatMap((s) => s.passengers).map((p) => [p.participant_id, p])).values()];
+
+// 단독 호출은 대표 한 명만 명단에 있어, 명단이 한 명이면 서버가 센 인원을 쓴다.
+export const headcount = (trip: Trip, members: Passenger[]) =>
+  members.length && people(trip).length === 1 ? trip.passenger_count : members.length;
 
 export function screenOf(trip: Trip) {
   const all = people(trip);

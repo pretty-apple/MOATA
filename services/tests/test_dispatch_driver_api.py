@@ -93,6 +93,20 @@ def test_request_then_accept_then_trip(client, w, connect):  # noqa: F811
     call(client, w, "POST", "/shifts/current/end", 409, "ACTIVE_TRIP_EXISTS", key=uuid.uuid4(), json={"shift_id": shift})
 
 
+def test_trip_counts_everyone_on_a_solo_call(client, w, connect):  # noqa: F811
+    to_asked(w, connect)
+    reply(client, w)
+
+    def counts():
+        parties = call(client, w, "GET", "/dispatch/current")["trip"]["parties"]
+        return {p["call_id"]: (p["passenger_count"], len(p["passengers"])) for p in parties}
+    before = counts()
+    assert all(count == listed for count, listed in before.values()) and before["C-1043"] == (1, 1)
+    w.sql("update calls set mode = 'SOLO' where call_id = 'C-1043'")
+    w.sql("update call_conditions set headcount = 3 where call_id = 'C-1043'")
+    assert counts() == {**before, "C-1043": (3, 1)}
+
+
 def test_decline_and_others_are_refused(client, w, connect):  # noqa: F811
     w.driver("V2", zone="B", phase="WAITING", arrived="13:01:00")
     to_asked(w, connect)

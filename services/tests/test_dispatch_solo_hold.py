@@ -2,6 +2,7 @@
 import asyncio
 import os
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from test_dispatch_solo_candidate import NOW, Conn, ready, request_for, t
@@ -359,3 +360,35 @@ def test_a_solo_call_is_held_only_when_a_car_of_its_type_is_there(w, taxi, car, 
     held = 0 if error else 1
     assert (w.count("proposals"), w.count("reservations"), w.count("dispatch_member_holds")) == (held,) * 3
     assert w.one("select basis->>'taxi_type' from dispatch_quotes") == taxi
+
+
+def cars(w, **kinds):
+    """B구역에서 기다리는 차. V1은 이미 있다."""
+    for vehicle, taxi in kinds.items():
+        if vehicle != "V1":
+            w.driver(vehicle, zone="B", phase="WAITING", arrived="13:00:00")
+        w.sql("update vehicles set taxi_type = %s where vehicle_id = %s", taxi, vehicle)
+        w.sql("update registrations set taxi_type = %s where vehicle_id = %s", taxi, vehicle)
+
+
+@needs_db
+def test_a_deluxe_call_is_asked_and_confirmed_only_with_a_deluxe_car(w):  # noqa: F811
+    cars(w, V1="MEDIUM", V2="DELUXE")
+    pid = hold_registered(w, *registered_solo(w, "DELUXE"))["data"]["proposal_id"]
+    asked = run(w, lambda c: service.open_attempt(c, pid, 1, 0, w.supply()))
+    assert (asked["outcome"], asked["error"]) == ("APPLIED", None)
+    assert w.sql("select vehicle_id from driver_requests") == [("V2",)]
+    reply = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED", "decline_reason": None}
+    done = run(w, lambda c: service.reply_driver(c, "D-V2", pid, reply, uuid4(), "h", w.supply()))
+    assert done["data"]["proposal_status"] == "CONFIRMED" and w.sql("select shift_id from trips") == [("S-V2",)]
+
+
+@needs_db
+def test_a_deluxe_hold_without_a_deluxe_car_left_asks_nobody(w):  # noqa: F811
+    cars(w, V1="MEDIUM", V2="DELUXE")
+    pid = hold_registered(w, *registered_solo(w, "DELUXE"))["data"]["proposal_id"]
+    w.sql("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = 'S-V2'", w.at("13:04:02"))
+    done = run(w, lambda c: service.open_attempt(c, pid, 1, 0, w.supply()))
+    assert done["outcome"] == "REJECTED" and w.count("driver_requests") == 0
+    assert w.sql("select status, close_reason from proposals") == [("CLOSED", "NO_DRIVER")]
+    assert w.count("reservations", "status = 'HELD'") == w.count("dispatch_member_holds") == 0

@@ -9,7 +9,7 @@ from datetime import timedelta
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
-from test_boarding import events, key, make_shift
+from test_boarding import events, key, make_call, make_shift
 from test_dispatch_confirm import CONFIRMED
 from test_dispatch_proposal import (  # noqa: F401
     handoffs,
@@ -644,6 +644,14 @@ def ended(api, x):
                    " join shifts s using (shift_id) where trip_id = %s", x.id)[0]
 
 
+def canceled_today(api, who):
+    """새로 부른 호출에서 보는 당일 자진 취소 횟수."""
+    call = make_call(api, 1)
+    api.sql("update party_members set member_id = %s where participant_id = %s", who.id, call.people[0].participant)
+    api.sql("update calls set status = 'REQUESTED' where call_id = %s", call.id)
+    return api("GET", f"/customer/calls/{call.id}/cancellation-estimate", who.token)["today_cancel_count"]
+
+
 def book_points(api, x):
     """운행에 탄 모두가 호출할 때 300포인트씩 잡아 둔 모습."""
     for call in x.calls:
@@ -897,6 +905,8 @@ def test_one_absent_and_one_canceled_ends_the_trip(server, is_absent_first):
         absent(server, x, gone, gone.people)
     assert ended(server, x) == ("CANCELED", "ALL_NO_SHOW", "RELEASED", "ONLINE") and points_returned(server, x) == [1, 1]
     assert dict(server.sql("select call_id, status from calls where call_id = any(%s)", [gone.id, left.id])) == {gone.id: "NO_SHOW", left.id: "CANCELED"}
+    # 상대가 오지 않아 한 취소는 세지 않는다. 먼저 취소했으면 상대가 나중에 오지 않았어도 1회다
+    assert canceled_today(server, left.people[0]) == int(not is_absent_first)
     assert server.sql("select count(*) from trip_events where trip_id = %s and event_type = 'CANCELED'", x.id) == [(1,)]
 
 

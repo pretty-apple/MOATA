@@ -120,6 +120,21 @@ def test_remaining_party_cancels_for_free(client, w, connect):  # noqa: F811
     assert w.one("select status from calls where call_id = 'C-1043'") == "CANCELED" and w.count("trips", "status = 'ASSIGNED'") == 0
 
 
+@pytest.mark.parametrize("is_choosing", [False, True])
+def test_cancellation_after_choosing_to_depart_is_the_passengers_own(client, w, connect, is_choosing):  # noqa: F811
+    """상대가 빠져서 한 취소는 세지 않는다. 남은 인원으로 가겠다고 고른 뒤의 취소는 1회다. 고르고 취소하는 것 모두 실제 API로 한다."""
+    shown = left_alone(client, w, connect)
+    if is_choosing:
+        post(client, w, "P3", "/calls/C-1043/recovery-decisions", decision(shown, "DEPART_WITH_REMAINING"))
+    path = "/calls/C-1043/cancellation-estimate"
+    found = ask(client, w, "P3", "GET", path)
+    assert found["today_cancel_count"] == 0
+    post(client, w, "P3", "/calls/C-1043/cancellations",
+         {"reason": "CHANGE_OF_PLAN", "confirmed_fee_krw": found["fee_krw"], "trip_id": found["trip_id"], "state_version": found["state_version"]})
+    w.call("C-new", "PA-new", w.at("13:05:00"), None, [("P3-new", 0)], members={"P3-new": w.member("P3")})
+    assert ask(client, w, "P3", "GET", path.replace("C-1043", "C-new"))["today_cancel_count"] == int(is_choosing)
+
+
 def test_alternative_bays_are_read_only(client, w, connect):  # noqa: F811
     to_asked(w, connect)
     ask(client, w, "P1", "GET", "/calls/C-1042/pickup-alternatives", 409, "ASSIGNMENT_NOT_READY")

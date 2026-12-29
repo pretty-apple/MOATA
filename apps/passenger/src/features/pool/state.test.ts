@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createPoolApi, type Dispatch, type LimitChanges, type LimitName, type Limits, type Matching, type Preferences, type Proposal } from './api.ts';
+import {
+  createPoolApi, type Dispatch, type FareEstimates, type LimitChanges, type LimitName, type Limits, type Matching, type MatchingReceipt, type Preferences,
+  type Proposal,
+} from './api.ts';
 import {
   LIMITS, NO_DRAFT, OPTIONS, canEditMatching, canRespond, changedFields, checkAnswer, chooseLimit, createLatest, createLive, createMatchingEditor, createNotify,
-  createOnce, createPendingKey, createPreferenceEditor, createVersions, dropoffText, failureOf, isAgreed, isAssigned, isBehind, isDenied, isMatchingOver, isOngoing,
-  isRefused, isSameProposal, isSupported, isUnsure, isWaitOpen, latestConfirmed, limitText, matchingChanges, matchingDeadline, matchingStatusOf, minutesText, phaseOf,
-  proposalDeadline, radioKey, radioRefocus, radioTab, readBoth, readConfirmed, readLatestMatching, routeId, savingText, secondsLeft, secondsSince, sessionKey,
-  type Confirmed, type Live, type MatchingDraft, type Seen,
+  createOnce, createPendingKey, createPreferenceEditor, createVersions, dropoffText, failureOf, fareLine, isAgreed, isAssigned, isBehind, isDenied, isFareOf,
+  isMatchingOver, isOngoing, isRefused, isSameProposal, isSupported, isUnsure, isWaitOpen, latestConfirmed, limitText, matchingChanges, matchingDeadline,
+  matchingStatusOf, minutesText, phaseOf, proposalDeadline, radioKey, radioRefocus, radioTab, readBoth, readConfirmed, readFare, readLatestMatching, routeId,
+  savingText, secondsLeft, secondsSince, sessionKey, type Confirmed, type FareRead, type Live, type MatchingDraft, type Seen, type Turn,
 } from './state.ts';
 
 const NOW = Date.parse('2026-12-28T10:00:00Z');
@@ -52,6 +55,7 @@ test('경로는 /customer부터 시작하고 ID를 인코딩하며, 쓰기에만
   await pool.readMatching('a/b?c');
   await pool.changeMatching('a/b', 0, { max_size: 2 }, 'k2');
   await pool.readProposal('p/1');
+  await pool.readFareEstimates('p/1');
   await pool.readDispatch('a/b');
   await pool.respond('p/1', 2, 'DECLINED', 'k3');
   assert.deepEqual(sent, [
@@ -60,6 +64,7 @@ test('경로는 /customer부터 시작하고 ID를 인코딩하며, 쓰기에만
     ['GET', '/customer/calls/a%2Fb%3Fc/matching'],
     ['PATCH', '/customer/calls/a%2Fb/preferences', { body: { version: 0, max_size: 2 }, idempotencyKey: 'k2' }],
     ['GET', '/customer/dispatch-proposals/p%2F1'],
+    ['GET', '/customer/dispatch-proposals/p%2F1/fare-estimates'],
     ['GET', '/customer/calls/a%2Fb/dispatch'],
     ['POST', '/customer/dispatch-proposals/p%2F1/responses', { body: { version: 2, decision: 'DECLINED' }, idempotencyKey: 'k3' }],
   ]);
@@ -513,8 +518,9 @@ async function openMatching(state_version = 1) {
     sent: [] as string[][],
     writes: [] as (number | 'lost')[], // 숫자는 커밋하지 않은 실패, lost는 커밋한 뒤 답만 잃은 것
     reads: [] as (MatchingRead | Promise<MatchingRead>)[], // 숫자는 실패, 값은 조회 직전에 바뀐 서버 상태, Promise는 늦는 조회
+    receipts: [] as unknown[], // 아무것도 고치지 않고 그대로 줄 저장 응답. Promise는 늦는 응답
   };
-  const committed = new Map<string, string>();
+  const committed = new Map<string, { bytes: string; receipt: MatchingReceipt }>();
   const request = async (method: string, path: string, options?: { body: { version: number }; idempotencyKey: string }) => {
     if (method === 'GET') {
       const next = (await server.reads.shift()) ?? {};
@@ -528,16 +534,18 @@ async function openMatching(state_version = 1) {
     server.sent.push([key, bytes]);
     const next = server.writes.shift();
     if (typeof next === 'number') throw failed(next);
+    if (server.receipts.length) return server.receipts.shift();
     if (!committed.has(key)) {
       const { version, ...changes } = body;
       if (version !== server.now.state_version) throw failed(409);
       server.now.preferences = { ...server.now.preferences, ...changes };
       server.now.state_version++;
-      committed.set(key, bytes);
+      committed.set(key, { bytes, receipt: { call_id: 'call_1', state_version: server.now.state_version } });
     }
-    if (committed.get(key) !== bytes) throw failed(409);
+    const first = committed.get(key)!;
+    if (first.bytes !== bytes) throw failed(409);
     if (next === 'lost') throw failed(0);
-    return {};
+    return { ...first.receipt };
   };
 
   let n = 0;
@@ -551,6 +559,7 @@ async function openMatching(state_version = 1) {
   const editor = createMatchingEditor({
     read: (turn) => readLatestMatching(() => pool.readMatching('call_1'), versions('ses_1', 'call_1'), turn),
     change: (version, changes, key) => pool.changeMatching('call_1', version, changes, key),
+    accept: () => versions(sessionKey(screenIs.token), 'call_1'),
     top: () => versions.top('ses_1', 'call_1'),
   }, 'call_1', () => `k${++n}`, (draft) => void (view.draft = draft), view.draft);
   const live = createLive<Matching>(isActive, (change) => void Object.assign(view, change));
@@ -833,6 +842,79 @@ test('호출 조건 저장의 권한이 거절되면 화면과 편집을 비우�
   server.reads = [403];
   await load();
   assert.deepEqual([view.seen, view.draft.changes, view.draft.isDropped], [null, {}, false]);
+});
+
+test('호출 조건 저장의 답이 오면 다시 조회하기 전에 번호를 기억해, 앞의 화면과 늦게 온 낮은 조회를 쓰지 않는다', async () => {
+  const { server, view, versions, pick, save } = await openMatching(1);
+  pick('walk_limit_minutes', 5);
+  let finish!: (read: MatchingRead) => void;
+  server.reads = [new Promise<MatchingRead>((done) => (finish = done))];
+  const saving = save();
+  await tick();
+  const top = versions.top('ses_1', 'call_1');
+  assert.deepEqual([top, isBehind(view.seen!.value, top), view.draft.changes, view.notices], [2, true, {}, 1], '조회는 아직 오지 않았다');
+
+  const late = [matching({ state_version: 1 }), matching({ state_version: 2 })];
+  const seen = await readLatestMatching(async () => late.shift()!, versions('ses_1', 'call_1'), { isCurrent: () => true, discard: () => {} });
+  assert.deepEqual([seen.state_version, late.length], [2, 0], '저장 전에 시작한 조회는 버리고 다시 읽는다');
+  finish({});
+  await saving;
+  assert.deepEqual([view.seen?.value.state_version, view.error], [2, '']);
+});
+
+test('바뀐 것이 없어 번호가 그대로인 답도, 이미 본 번호보다 낮은 재시도의 첫 응답도 성공이고 번호를 낮추지 않는다', async () => {
+  const same = await openMatching(1);
+  same.pick('walk_limit_minutes', 5);
+  same.server.receipts = [{ call_id: 'call_1', state_version: 1 }];
+  await same.save();
+  assert.deepEqual([same.versions.top('ses_1', 'call_1'), same.view.draft.changes, same.view.error, same.view.notices], [1, {}, '', 1]);
+
+  const { server, view, versions, pick, save, trySave } = await openMatching(1);
+  pick('walk_limit_minutes', 5);
+  server.writes = [503];
+  await trySave();
+  let reply!: (receipt: MatchingReceipt) => void;
+  server.receipts = [new Promise<MatchingReceipt>((done) => (reply = done))];
+  server.reads = [{ state_version: 5 }];
+  const saving = save();
+  versions('ses_1', 'call_1')({ call_id: 'call_1', state_version: 5 });
+  reply({ call_id: 'call_1', state_version: 2 });
+  await saving;
+  assert.deepEqual(server.sent, Array(2).fill(['k1', '{"version":1,"walk_limit_minutes":5}']));
+  assert.deepEqual([versions.top('ses_1', 'call_1'), view.seen?.value.state_version, view.draft.changes, view.error], [5, 5, {}, '']);
+});
+
+test('다른 호출이거나 번호가 잘못됐거나 보낸 번호보다 낮은 저장 응답은 성공으로 보지 않고, 번호를 기억하지 않으며 같은 키와 본문으로 다시 보낸다', async () => {
+  const wrongs = [undefined, null, {}, { call_id: 'call_2', state_version: 9 }, { state_version: 9 }, ...[0, -1, 1.5, 1e20, '2', null, undefined].map((state_version) => ({ call_id: 'call_1', state_version }))];
+  for (const wrong of wrongs) {
+    const name = JSON.stringify(wrong) ?? 'undefined';
+    const { server, view, versions, pick, save } = await openMatching(1);
+    pick('walk_limit_minutes', 5);
+    server.receipts = [wrong];
+    await assert.rejects(save(), { message: '잠시 후 다시 시도해 주세요.' }, name);
+    assert.deepEqual([versions.top('ses_1', 'call_1'), versions.top('ses_1', 'call_2'), view.draft.changes, view.notices], [1, 0, { walk_limit_minutes: 5 }, 1], name);
+    await save();
+    assert.deepEqual(server.sent, Array(2).fill(['k1', '{"version":1,"walk_limit_minutes":5}']), name);
+    assert.deepEqual([versions.top('ses_1', 'call_1'), view.draft.changes, view.error], [2, {}, ''], name);
+  }
+});
+
+test('저장 중에 로그인이 바뀌면 답의 번호는 보낸 로그인에만 남고, 거절된 저장은 번호를 남기지 않는다', async () => {
+  const { server, view, versions, screenIs, pick, save } = await openMatching(1);
+  pick('walk_limit_minutes', 5);
+  let reply!: (receipt: MatchingReceipt) => void;
+  server.receipts = [new Promise<MatchingReceipt>((done) => (reply = done))];
+  const saving = save();
+  screenIs.token = tokenOf('ses_2', 1);
+  reply({ call_id: 'call_1', state_version: 2 });
+  await saving;
+  assert.deepEqual([versions.top('ses_1', 'call_1'), versions.top('ses_2', 'call_1'), view.notices], [2, 0, 0]);
+
+  const member = await openMatching(1);
+  member.pick('walk_limit_minutes', 5);
+  member.server.writes = [403];
+  await assert.rejects(member.save(), { status: 403 });
+  assert.deepEqual([member.versions.top('ses_1', 'call_1'), member.view.draft.changes, member.server.sent.length], [1, {}, 1]);
 });
 
 test('라디오는 Space로 고르고 화살표로 꺼지지 않은 선택지를 돌며, 처리한 키만 스크롤을 막는다', () => {
@@ -1243,6 +1325,31 @@ test('제안 조회에 실패하면 앞의 제안을 버리고, 다른 화면은
   }
 });
 
+test('조회는 시작할 때 보여 주던 값을 받고, 이미 버린 값은 받지 않는다', async () => {
+  const live = createLive<string>(() => true, () => {});
+  const shown: unknown[] = [];
+  const read = (answer: (turn: Turn) => string) =>
+    live.load(async (turn) => {
+      shown.push(turn.shown);
+      return answer(turn);
+    });
+  const fail = (status: number) => () => {
+    throw failed(status);
+  };
+  await read(() => '앞');
+  await read(fail(503));
+  await read((turn) => {
+    turn.discard();
+    throw failed(503);
+  });
+  await read(() => '뒤');
+  await read(fail(403));
+  await read(() => '새');
+  live.drop();
+  await read(() => '끝');
+  assert.deepEqual(shown, [null, '앞', '앞', null, '뒤', null, null]);
+});
+
 test('화면을 떠나거나 로그인이 바뀌면 진행 중이던 조회를 버리고 새로 조회하지 않는다', async () => {
   const { screen, calls, load, now } = liveOf(true);
   const first = load();
@@ -1606,6 +1713,328 @@ test('새로고침은 진행 중인 제안에만 둔다', () => {
   assert.equal(isOngoing(seen({}, {}, false), ENTRY), false);
   assert.equal(isOngoing(seen({ status: 'CLOSED' }, {}), ENTRY), false);
   assert.equal(isOngoing(seen({}, { dispatch_status: 'ENDED' }), ENTRY), false);
+});
+
+const SEGMENTS = [
+  { sequence: 1, fare_estimate_krw: 6000, rider_count: 3, my_amount_krw: 2000 },
+  { sequence: 2, fare_estimate_krw: 5000, rider_count: 2, my_amount_krw: 2500 },
+];
+const estimates = (change: object = {}): FareEstimates => ({
+  proposal_id: 'prop_1', version: 1, call_id: 'call_1', quote_id: `q_${'0a'.repeat(16)}`, solo_fare_estimate_krw: 15000, party_fare_estimate_krw: 9000,
+  party_fare_cap_krw: 10000, saving_krw: 6000, my_fare_estimate_krw: 4500, segments: SEGMENTS, ...change,
+});
+
+test('견적은 이 제안의 것이고 금액과 구간이 서로 맞을 때만 쓴다', () => {
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const segment = (change: object) => ({ segments: [SEGMENTS[0], { ...SEGMENTS[1], ...change }] });
+  // 제안의 금액을 견적에 맞춰, 견적 안에서 어긋난 것만으로도 거절하는지 본다
+  const isRight = (change: object) => {
+    const fare = estimates(change);
+    return isFareOf(fare, proposal({ solo_fare_est: fare.solo_fare_estimate_krw, pooled_fare_est: fare.party_fare_estimate_krw, fare_cap: fare.party_fare_cap_krw }));
+  };
+  for (const right of [{}, { party_fare_cap_krw: 9000 }, segment({ sequence: 5 }), { my_fare_estimate_krw: 0, segments: [{ ...SEGMENTS[0], my_amount_krw: 0 }] }]) {
+    assert.equal(isRight(right), true, JSON.stringify(right));
+  }
+  const wrong: object[] = [
+    { proposal_id: 'prop_2' }, { call_id: 'call_2' }, { version: 2 }, { version: '1' },
+    ...[`q_${'0A'.repeat(16)}`, `q_${'0'.repeat(31)}`, `q_${'0'.repeat(33)}`, '0'.repeat(32), `q_${'g'.repeat(32)}`, `q_${'0'.repeat(32)}\n`, null, undefined].map((quote_id) => ({ quote_id })),
+    { my_fare_estimate_krw: 4501 }, { party_fare_estimate_krw: 4000, saving_krw: 11000 }, { party_fare_cap_krw: 8999 }, { party_fare_cap_krw: null },
+    { saving_krw: 5999 }, { saving_krw: '6000' }, { solo_fare_estimate_krw: 15000.5, saving_krw: 6000.5 }, { solo_fare_estimate_krw: MAX + 1, saving_krw: MAX + 1 - 9000 },
+    { my_fare_estimate_krw: '4500' }, { segments: [] }, { segments: null }, { segments: [null] }, { segments: [...SEGMENTS].reverse() },
+    segment({ sequence: 1 }), segment({ sequence: 0 }), segment({ sequence: 1.5 }), segment({ rider_count: 0 }), segment({ fare_estimate_krw: -1 }), segment({ my_amount_krw: 2499 }),
+    segment({ my_amount_krw: '2500' }), { my_fare_estimate_krw: 1500, ...segment({ my_amount_krw: -500 }) },
+    { solo_fare_estimate_krw: MAX, party_fare_estimate_krw: MAX, party_fare_cap_krw: MAX, saving_krw: 0, my_fare_estimate_krw: MAX,
+      segments: [{ ...SEGMENTS[0], my_amount_krw: MAX }, { ...SEGMENTS[1], my_amount_krw: 1 }] },
+  ];
+  for (const change of wrong) assert.equal(isRight(change), false, JSON.stringify(change));
+  for (const empty of [null, undefined]) assert.equal(isFareOf(empty, proposal()), false);
+});
+
+// 제안 화면처럼 제안을 받을 때마다 견적을 따로 조회한다. 제안과 배차는 server의 지금 값을 바로 주고, 견적의 답은 시험에서 준다
+function fareScreenOf() {
+  const server = { proposal: {} as Partial<Proposal>, dispatch: {} as Partial<Dispatch>, pairs: 0, isDown: false, gate: Promise.resolve() };
+  const fares: { done: (value: FareEstimates) => void; fail: (e: unknown) => void }[] = [];
+  const screen = { focused: true, token: tokenOf('ses_1', 1), isAnswering: false };
+  const versions = createVersions();
+  const accept = versions('ses_1', 'call_1');
+  const isActive = () => screen.focused && sessionKey(screen.token) === 'ses_1';
+  const view: Live<Confirmed> = { seen: null, failure: null, busy: true };
+  const quote: Live<FareRead | null> = { seen: null, failure: null, busy: true };
+  const live = createLive<Confirmed>(isActive, (change) => void Object.assign(view, change), true);
+  const fareLive = createLive<FareRead | null>(isActive, (change) => void Object.assign(quote, change));
+
+  const gets = (): [Promise<Proposal>, Promise<Dispatch>] => {
+    server.pairs++;
+    if (server.isDown) return [Promise.reject(failed(503)), Promise.reject(failed(503))];
+    const mine = proposal(server.proposal);
+    const { status, decision, expires_at, close_reason, state_version } = mine;
+    return [Promise.resolve(mine), Promise.resolve(dispatch({ call_status: 'PROVISIONAL', state_version, ...server.dispatch }, { status, decision, expires_at, close_reason }))];
+  };
+  // 견적의 재확인은 번호를 기억하지 않는다. hold를 부르면 읽은 때의 값을 놓아줄 때까지 늦게 준다
+  const pair = async () => {
+    const [value] = await Promise.all([Promise.all(gets()), server.gate]);
+    return value;
+  };
+  const hold = () => {
+    let release!: () => void;
+    server.gate = new Promise<void>((done) => (release = done));
+    return release;
+  };
+  const fare = () => new Promise<FareEstimates>((done, fail) => void fares.push({ done, fail }));
+  const usable = () => (screen.isAnswering ? null : live.current());
+  const loadFare = () => fareLive.load((turn) => readFare(ENTRY, { fare, pair }, usable, accept, turn));
+  const load = async () => {
+    const before = view.seen;
+    await live.load((turn) => readConfirmed(() => readBoth(accept, ...gets()), ENTRY, accept, turn));
+    if (view.seen && view.seen !== before) void loadFare();
+    await tick();
+  };
+  const answerFare = async (turn: number, change: object = {}) => {
+    fares[turn].done(estimates(change));
+    await tick();
+  };
+  const line = () => {
+    const isReady = !!view.seen && !view.busy && !view.failure;
+    return fareLine(ENTRY, view.seen, versions.top('ses_1', 'call_1'), quote.busy ? null : (quote.seen?.value ?? null), isReady && !screen.isAnswering, Date.now());
+  };
+  const check = () => checkAnswer(ENTRY, view.seen, live.current(), accept, Date.now());
+  return { server, fares, screen, versions, view, quote, hold, load, loadFare, answerFare, line, check };
+}
+
+const DRIVER_WAIT: [Partial<Proposal>, Partial<Dispatch>] = [{ status: 'DRIVER_PENDING', decision: 'ACCEPTED', is_response_required: false }, { dispatch_status: 'WAITING_DRIVER' }];
+
+test('견적은 맞는 제안을 받은 뒤에 조회하고, 제안을 다시 읽어 그대로일 때만 보여 준다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const stages: [Partial<Proposal>, Partial<Dispatch>][] = [[{}, {}], [{ is_representative: false, is_response_required: false }, {}], DRIVER_WAIT];
+  for (const [p, d] of stages) {
+    const { server, fares, quote, load, loadFare, answerFare, line } = fareScreenOf();
+    Object.assign(server, { proposal: p, dispatch: d });
+    await loadFare();
+    assert.deepEqual([fares.length, quote.seen?.value, line()], [0, null, null], '화면에 들어올 때는 아직 제안이 없다');
+    await load();
+    assert.deepEqual([server.pairs, fares.length, line()], [1, 1, 'loading']);
+    await answerFare(0);
+    assert.deepEqual([server.pairs, fares.length, line()], [2, 1, 4500], JSON.stringify(p));
+  }
+});
+
+test('답할 수 없거나 끝났거나 맞지 않는 제안의 견적은 조회하지 않는다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const done = { status: 'CONFIRMED', decision: 'ACCEPTED' as const };
+  const cases: [Partial<Proposal>, Partial<Dispatch>][] = [
+    [{ status: 'HELD' }, { dispatch_status: 'SEARCHING' }], [{ status: 'CLOSED' }, { dispatch_status: 'SEARCHING' }],
+    [done, { call_status: 'CONFIRMED', dispatch_status: 'ASSIGNED', trip: TRIP }], [{}, { dispatch_status: 'WAITING_DRIVER' }], [{}, { state_version: 5 }],
+    [{ version: 0 }, {}], [{ expires_at: '2026-12-28T10:00:00Z' }, {}], [{ expires_at: 'x' }, {}],
+  ];
+  for (const [p, d] of cases) {
+    const { server, fares, load, line } = fareScreenOf();
+    Object.assign(server, { proposal: p, dispatch: d });
+    await load();
+    assert.deepEqual([fares.length, line()], [0, null], JSON.stringify([p, d]));
+  }
+});
+
+test('다시 조회하거나 답하는 중이거나 더 높은 번호를 보았거나 마감이 지나면 견적을 바로 거둔다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const { server, screen, versions, load, answerFare, line } = fareScreenOf();
+  await load();
+  await answerFare(0);
+  assert.equal(line(), 4500);
+  screen.isAnswering = true;
+  assert.equal(line(), null);
+  screen.isAnswering = false;
+  t.mock.timers.setTime(Date.parse(LATER) - 1);
+  assert.equal(line(), 4500);
+  t.mock.timers.setTime(Date.parse(LATER));
+  assert.equal(line(), null);
+  t.mock.timers.setTime(NOW);
+
+  const again = load();
+  assert.equal(line(), null, '제안을 다시 조회하는 중이다');
+  await again;
+  assert.equal(line(), 'loading', '내용이 같아도 앞의 견적을 새 견적처럼 보여 주지 않는다');
+  await answerFare(1);
+  assert.equal(line(), 4500);
+  versions('ses_2', 'call_1')({ call_id: 'call_1', state_version: 9 });
+  assert.equal(line(), 4500);
+  versions('ses_1', 'call_1')({ call_id: 'call_1', state_version: 5 });
+  assert.equal(line(), null);
+  server.proposal = { state_version: 5 };
+  await load();
+  assert.equal(line(), 'loading');
+});
+
+test('견적을 받는 사이 제안이 달라졌으면 번호나 금액 어느 쪽이든 견적만 숨기고, 재확인에서 본 번호는 기억하지 않는다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const cases: [Partial<Proposal>, Partial<Dispatch>][] = [
+    [{ version: 2 }, {}], [{ is_representative: false }, {}], [{ is_response_required: false }, {}], [{ decision: 'ACCEPTED' }, {}],
+    [{ expires_at: '2026-12-28T10:00:40Z' }, {}], DRIVER_WAIT, [{ proposal_id: 'prop_2' }, {}], [{ call_id: 'call_2' }, {}], [{}, { call_id: 'call_2' }],
+    [{}, { call_status: 'REQUESTED' }], [{ state_version: 3 }, {}], [{ state_version: 5 }, {}], [{}, { state_version: 5 }],
+    [{ solo_fare_est: 15001 }, {}], [{ pooled_fare_est: 9001 }, {}], [{ fare_cap: 10001 }, {}], [{ fare_cap: null }, {}], [{ fare_cap: undefined }, {}],
+  ];
+  for (const [i, [p, d]] of cases.entries()) {
+    const { server, versions, view, load, answerFare, line, check } = fareScreenOf();
+    await load();
+    const shown = view.seen;
+    Object.assign(server, { proposal: p, dispatch: d });
+    await answerFare(0);
+    const name = `${i} ${JSON.stringify([p, d])}`;
+    assert.deepEqual([server.pairs, versions.top('ses_1', 'call_1'), line(), check()], [2, 4, 'failed', 'send'], name);
+    assert.equal(view.seen, shown, name);
+  }
+});
+
+test('ID와 version이 같아도 견적의 금액이 보여 주는 제안과 다르거나 제안에 금액이 없으면 견적만 확인하지 못한 것으로 알린다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const changes: Partial<Proposal>[] = [
+    { solo_fare_est: 15001 }, { pooled_fare_est: 9001 }, { fare_cap: 10001 }, { fare_cap: null },
+    { solo_fare_est: undefined }, { pooled_fare_est: undefined }, { fare_cap: undefined },
+  ];
+  for (const [i, change] of changes.entries()) {
+    const { server, view, load, answerFare, line, check } = fareScreenOf();
+    server.proposal = change;
+    await load();
+    const shown = view.seen;
+    server.proposal = {};
+    await answerFare(0);
+    assert.equal(isFareOf(estimates(), proposal(change)), false, String(i));
+    assert.deepEqual([server.pairs, line(), check(), view.failure], [1, 'failed', 'send', null], `${i}: 서버의 제안이 견적과 같아졌어도 화면의 금액과는 다르다`);
+    assert.equal(view.seen, shown, String(i));
+  }
+});
+
+test('견적의 재확인이 답하기 직전이나 답하는 중에 더 높은 번호로 늦게 와도 제안과 답은 그대로고, 번호는 제안 조회만 올린다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  for (const isAnswering of [false, true]) {
+    const { server, screen, versions, view, hold, load, answerFare, line, check } = fareScreenOf();
+    const top = () => versions.top('ses_1', 'call_1');
+    await load();
+    const shown = view.seen;
+    let notices = 0;
+    versions.subscribe(() => void notices++);
+    const release = hold();
+    server.proposal = { state_version: 5, decision: 'ACCEPTED', is_response_required: false };
+    await answerFare(0);
+    assert.deepEqual([server.pairs, line(), check()], [2, 'loading', 'send']);
+    screen.isAnswering = isAnswering;
+    release();
+    await tick();
+    assert.deepEqual([top(), notices, check(), line()], [4, 0, 'send', isAnswering ? null : 'failed'], String(isAnswering));
+    assert.deepEqual([view.seen === shown, phaseOf(latestConfirmed(view.seen!.value, top()), ENTRY, NOW)], [true, 'respond'], String(isAnswering));
+
+    await load();
+    assert.deepEqual([top(), notices, view.seen?.value.proposal.state_version], [5, 1, 5], String(isAnswering));
+  }
+});
+
+test('재확인한 제안이 그대로여도 그사이 제안을 새로 받았거나 더 높은 번호를 보았거나 마감이 지났거나 답하는 중이면 견적을 쓰지 않는다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const cases: [string, (one: ReturnType<typeof fareScreenOf>) => unknown, ReturnType<typeof fareLine>][] = [
+    ['그대로', () => {}, 4500],
+    ['새 제안', ({ load }) => load(), 'loading'],
+    ['더 높은 번호', ({ versions }) => versions('ses_1', 'call_1')({ call_id: 'call_1', state_version: 5 }), null],
+    ['마감', () => t.mock.timers.setTime(Date.parse(LATER)), 'failed'],
+    ['답하는 중', ({ screen }) => void (screen.isAnswering = true), 'failed'],
+  ];
+  for (const [name, change, expected] of cases) {
+    const one = fareScreenOf();
+    await one.load();
+    const release = one.hold();
+    await one.answerFare(0);
+    assert.deepEqual([one.server.pairs, one.line()], [2, 'loading'], name);
+    await change(one);
+    release();
+    await tick();
+    // 시각과 답하는 중을 되돌려, 표시할 때 가린 것이 아니라 견적 자체를 버렸는지 본다
+    t.mock.timers.setTime(NOW);
+    one.screen.isAnswering = false;
+    assert.deepEqual([one.line(), !!one.quote.seen?.value?.fare], [expected, name === '그대로'], name);
+  }
+});
+
+test('견적 조회나 확인에 실패하거나 견적이 맞지 않으면 견적만 실패로 알리고, 제안과 답은 그대로 두며 새로고침하면 다시 받는다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  for (const reason of [0, 401, 403, 404, 409, 503, 'wrong', 'pair'] as const) {
+    const { server, fares, view, quote, load, answerFare, line, check } = fareScreenOf();
+    await load();
+    if (typeof reason === 'number') fares[0].fail(failed(reason));
+    else {
+      server.isDown = reason === 'pair';
+      fares[0].done(estimates(reason === 'wrong' ? { version: 2 } : {}));
+    }
+    await tick();
+    assert.deepEqual([line(), check(), view.failure, quote.failure], ['failed', 'send', null, null], String(reason));
+    assert.equal(server.pairs, reason === 'pair' ? 2 : 1, '쓸 수 없는 견적이면 제안을 다시 읽지 않는다');
+
+    server.isDown = false;
+    await load();
+    assert.equal(line(), 'loading', '앞의 실패를 새 제안의 실패로 보여 주지 않는다');
+    await answerFare(1);
+    assert.equal(line(), 4500, String(reason));
+  }
+});
+
+test('앞선 제안에서 시작한 견적은 먼저 오든 늦게 오든 새 견적을 바꾸지 않는다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const newer = { my_fare_estimate_krw: 4000, segments: [{ ...SEGMENTS[0], my_amount_krw: 4000 }] };
+  for (const isOldFirst of [true, false]) {
+    const { server, fares, load, answerFare, line } = fareScreenOf();
+    await load();
+    await load();
+    assert.deepEqual([server.pairs, fares.length], [2, 2]);
+    if (isOldFirst) {
+      await answerFare(0);
+      assert.deepEqual([server.pairs, line()], [2, 'loading']);
+    }
+    await answerFare(1, newer);
+    assert.equal(line(), 4000);
+    if (!isOldFirst) await answerFare(0);
+    assert.deepEqual([server.pairs, line()], [3, 4000], String(isOldFirst));
+  }
+});
+
+test('견적을 받는 사이 화면을 떠나거나 로그인이 바뀌면 버리고 제안도 다시 읽지 않는다. 토큰만 갱신되면 이어서 쓴다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  for (const change of [{ focused: false }, { token: tokenOf('ses_2', 1) }]) {
+    const { server, screen, quote, load, answerFare } = fareScreenOf();
+    await load();
+    Object.assign(screen, change);
+    await answerFare(0);
+    assert.deepEqual([server.pairs, quote.seen], [1, null], JSON.stringify(change));
+  }
+  const { screen, load, answerFare, line } = fareScreenOf();
+  await load();
+  screen.token = tokenOf('ses_1', 2);
+  await answerFare(0);
+  assert.equal(line(), 4500);
+});
+
+test('견적을 받는 사이 답을 보내면 제안을 다시 읽지 않고, 답이 끝나 새로 받은 제안의 견적만 보여 준다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const { server, fares, screen, versions, load, loadFare, answerFare, line } = fareScreenOf();
+  await load();
+  screen.isAnswering = true;
+  server.proposal = { state_version: 5, decision: 'ACCEPTED', is_response_required: false };
+  await answerFare(0);
+  assert.deepEqual([server.pairs, versions.top('ses_1', 'call_1'), line()], [1, 4, null]);
+  await load();
+  assert.deepEqual([server.pairs, fares.length, line()], [2, 1, null], '답이 끝나기 전에는 견적을 조회하지 않는다');
+  screen.isAnswering = false;
+  assert.equal(line(), 'loading');
+  void loadFare();
+  await answerFare(1);
+  assert.deepEqual([server.pairs, line()], [3, 4500]);
+});
+
+test('견적을 받는 사이 마감이 지나면 시각을 되돌려도 그 견적을 쓰지 않는다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const { load, quote, answerFare, line } = fareScreenOf();
+  await load();
+  t.mock.timers.setTime(Date.parse(LATER));
+  await answerFare(0);
+  assert.deepEqual([quote.seen?.value?.fare, line()], [null, null]);
+  t.mock.timers.setTime(NOW);
+  assert.equal(line(), 'failed');
 });
 
 test('절약액과 하차 순서', () => {

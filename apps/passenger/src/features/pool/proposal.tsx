@@ -1,12 +1,13 @@
 import { Button, Failure, Note, Rows, Screen } from '@moata/shared';
+import { useEffect, useRef } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import type { Decision } from './api';
 import { LoadFailure } from './controls';
 import { CallSession, acceptFor, pool, useLive, useNow, useRecheck, useReloadAt, useTop, useWrite } from './session';
 import {
-  checkAnswer, dropoffText, isOngoing, latestConfirmed, minutesText, phaseOf, proposalDeadline, readBoth, readConfirmed, routeId, savingText, timeText, won,
-  type Entry, type Phase,
+  checkAnswer, dropoffText, fareLine, isOngoing, latestConfirmed, minutesText, phaseOf, proposalDeadline, readBoth, readConfirmed, readFare, routeId, savingText,
+  timeText, won, type Entry, type FareRead, type Phase,
 } from './state';
 
 const PHASE: Record<Phase, [string, string?]> = {
@@ -58,6 +59,21 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
   const value = seen && latestConfirmed(seen.value, top);
   useReloadAt(value && proposalDeadline(value), now, callId, live, notify);
 
+  // 예상 분담금은 따로 조회해 실패해도 제안과 답을 막지 않는다. 제안을 새로 받을 때마다 다시 조회하고, 제안이 아직 없으면 요청하지 않는다
+  // 견적을 확인하려고 다시 읽은 제안은 견주기만 하고 번호를 기억하지 않는다. 답하는 동안에는 곧 바뀔 제안이라 견적을 쓰지 않고, 답이 끝난 뒤에 조회한다
+  const isAnswering = useRef(false);
+  const fare = useLive<FareRead | null>((turn) => {
+    const accept = acceptFor(callId);
+    const usable = () => (isAnswering.current ? null : current());
+    const pair = () => Promise.all([pool.readProposal(proposalId), pool.readDispatch(callId)]);
+    return readFare(entry, { fare: () => pool.readFareEstimates(proposalId), pair }, usable, accept, turn);
+  });
+  useEffect(() => {
+    isAnswering.current = answering.busy;
+    if (isReady && !answering.busy) void fare.load();
+  }, [seen, answering.busy]);
+  const myFare = fareLine(entry, seen, top, fare.isReady && fare.seen ? fare.seen.value : null, isReady && !answering.busy, now);
+
   const phase = value ? phaseOf(value, entry, now) : null;
 
   const answer = (decision: Decision) => {
@@ -108,6 +124,7 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
             ['타는 시각', timeText(proposal.pickup_at)],
             ['함께 타는 상대 인원', `${proposal.companion_count}명`],
             ['내 일행 예상 요금', won(proposal.pooled_fare_est)],
+            ...(myFare === null || myFare === 'failed' ? [] : [['내 예상 분담금', myFare === 'loading' ? '확인 중' : won(myFare)] as [string, string]]),
             ['따로 탈 때보다 절약', savingText(proposal.solo_fare_est, proposal.pooled_fare_est)],
             ['내 일행 요금 상한', proposal.fare_cap === null ? '정해지지 않음' : won(proposal.fare_cap)],
             ['내 일행 하차 순서', dropoffText(proposal.stops)],
@@ -116,6 +133,7 @@ function ProposalStatus({ callId, proposalId, onChange }: Props) {
           ]}
         />
       ) : null}
+      <Failure>{myFare === 'failed' ? '예상 요금을 확인할 수 없어요.' : ''}</Failure>
       <Failure>{answering.error}</Failure>
     </Screen>
   );

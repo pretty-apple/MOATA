@@ -28,6 +28,8 @@ const LABELS: Record<string, string> = {
   INITIAL: '첫 결제', RETRY: '재결제', REPLACEMENT: '카드 변경',
   SOLO: '혼자', PARTY_ONLY: '우리 일행만', EXTERNAL_POOL: '다른 팀과 함께', SAME_GENDER: '동성만', ANY: '상관없음',
   BILLING_CHARGE: '보류 해제·청구', BILLING_VOID: '청구 취소', ORDER_SHARE: '분담금',
+  PROPOSED: '제안 중', MATCHED: '합승 확정', POOL: '합승',
+  WAITING: '승차 대기', CHECKED_IN: '승차장 도착', PIN_VERIFIED: 'PIN 확인됨', ALIGHTED: '하차',
   OPERATOR: '운영자', APPLICATION: '심사 신청', CASE: '문의', API: '요청 주소',
 }
 
@@ -35,6 +37,7 @@ export const label = (code: string | null) => (code === null ? '-' : (Object.has
 export const won = (amount: number | null) => (amount === null ? '-' : `${amount.toLocaleString('ko-KR')}원`)
 /** 결제의 PENDING은 심사 전이 아니라 결제사에 요청하는 중이다. */
 export const payment = (status: string) => (status === 'PENDING' ? '결제 요청 중' : label(status))
+export const passenger = (status: string) => (status === 'RECHECK' ? '탑승 재확인' : label(status))
 const KOREA = { timeZone: 'Asia/Seoul' }
 export const time = (at: string | null) => (at ? new Date(at).toLocaleString('ko-KR', KOREA) : '-')
 export const seconds = (at: string) => new Date(at).toLocaleTimeString('ko-KR', KOREA)

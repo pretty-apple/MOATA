@@ -37,6 +37,8 @@ def test_passenger_and_driver_can_try_boarding(api, demo):
     guide = api("GET", f"/customer/calls/{demo['call_id']}/pickup-guide", demo["passenger_token"])
     assert guide["vehicle"]["plate_number"] and guide["sign_text"]
     assert api.client.get(guide["driver"]["photo_url"]).content.startswith(b"\x89PNG")
+    near = api("GET", f"/customer/calls/{demo['call_id']}/pickup-guide?lat=37.51647&lng=127.07485", demo["passenger_token"])  # 북쪽 약 111m
+    assert near["walk_polyline"] and 80 < near["walk_seconds"] < 180
     path = f"/driver/calls/{demo['call_id']}"
     api("POST", f"{path}/messages", demo["driver_token"], 201, json={"body": "동문 앞에 있어요."}, headers=key())
     done = api("POST", f"{path}/boarding", demo["driver_token"],

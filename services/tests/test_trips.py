@@ -44,6 +44,13 @@ def make_trip(api, *parties, pickup_at=None, deadline=None, bay=None):
     return SimpleNamespace(id=trip, driver=driver, bay=bay, proposal=proposal, stops=stops, calls=calls, people=[p for c in calls for p in c.people])
 
 
+def make_solo(api, call, headcount):
+    """단독 호출은 대표 한 명만 저장하고 인원은 신청 조건에 둔다."""
+    api.sql("update parties set mode = 'SOLO' where party_id = (select party_id from calls where call_id = %s)", call)
+    api.sql("update calls set mode = 'SOLO' where call_id = %s", call)
+    api.sql("insert into call_conditions (call_id, ready_at, headcount, taxi_type, wait_limit) values (%s, now(), %s, 'MEDIUM', 15)", call, headcount)
+
+
 def version(api, x):
     return api.sql("select state_version from shifts where shift_id = %s", x.driver.shift)[0][0]
 
@@ -669,6 +676,14 @@ def test_completion_tells_only_the_last_party(api):
     complete(api, x, 12000)
     assert [e[0] for e in events(api, x.calls[0].id)][-1] == "trip.stop_completed"
     assert [e[0] for e in events(api, x.calls[1].id)][-1] == "trip.completed"
+
+
+def test_completion_counts_everyone_on_a_solo_call(api):
+    x = riding(api, [2])
+    make_solo(api, x.calls[0].id, 3)
+    alight(api, x, x.people, 2, 12000)
+    [party] = complete(api, x, 12000)["parties"]
+    assert (party["call_id"], party["passenger_count"]) == (x.calls[0].id, 3)
 
 
 def test_completion_skips_a_party_that_did_not_ride(api):

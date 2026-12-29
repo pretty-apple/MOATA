@@ -18,7 +18,7 @@ const LABELS: Record<string, string> = {
   REP_REJECTED: '대표가 거절함', REP_TIMEOUT: '대표 응답 시간 지남', NO_DRIVER: '수락한 기사 없음', RECHECK_FAILED: '확정 전 재검사 실패', HOLD_EXPIRED: '확보 시간 지남', CALL_CANCELED: '승객이 취소함', CALL_CHANGED: '호출 내용 바뀜',
   TIMEOUT: '응답 없음', SHIFT_ENDED: '영업 종료', UNAVAILABLE: '지금 갈 수 없음', DRIVER_BUSY: '기사가 다른 운행 중', DRIVER_CANCELED: '기사가 취소함', VEHICLE_BREAKDOWN: '차량 고장', ALL_PARTIES_CANCELED: '모든 일행이 취소함', PARTY_CANCELED: '일행 취소',
   SUCCEEDED: '성공', FAILED: '실패',
-  LOGIN: '로그인', LOGOUT: '로그아웃', APPLICATION_READ: '심사 신청 조회', APPLICATION_DECIDE: '심사 결정', DRIVER_READ: '기사 조회', DRIVER_CASES_READ: '기사 신고 조회', TRIP_READ: '운행 조회', TRIP: '운행',
+  LOGIN: '로그인', LOGOUT: '로그아웃', APPLICATION_READ: '심사 신청 조회', APPLICATION_DECIDE: '심사 결정', DRIVER_READ: '기사 조회', DRIVER_CASES_READ: '기사 신고 조회', TRIP_READ: '운행 조회', TRIP_PARTIES_READ: '운행 일행 조회', TRIP: '운행',
   DRIVER_REVIEW: '기사·차량 심사', CASE_READ: '문의 조회', CASE_WRITE: '문의 처리', PAYMENT_READ: '환불·재확인 조회', AUDIT_READ: '작업 이력 조회',
   PERMISSION_DENIED: '권한 없음', INVALID_CREDENTIALS: '계정 또는 비밀번호가 다름', OPERATOR_INACTIVE: '사용할 수 없는 계정', TOO_MANY_ATTEMPTS: '로그인 시도가 많음',
   REFUND: '환불', RECHECK: '결과 재확인', DUPLICATE_CORRECTION: '중복 결제 정정', CARD_CHANGE: '카드 변경',

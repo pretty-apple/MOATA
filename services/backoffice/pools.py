@@ -9,6 +9,7 @@ from core.http import ApiError
 from core.pages import read_page, trip_no
 from matching.repository import DECISION
 
+TIME_LIMIT = "5s"
 POOL = "pool_id, trip_id, driver_id, status, call_ids, proposed_at, matched_at"
 # shortcut: 볼 때마다 제안 전체를 훑는다. 제안이 10만 건을 넘으면 합승 번호를 저장하는 칸을 만든다
 POOLS = """from (
@@ -46,6 +47,7 @@ async def search_pools(query: PoolQuery) -> dict:
     async with db.connection() as conn, conn.transaction():
         await conn.execute("set transaction isolation level repeatable read, read only")
         await conn.execute("set local jit = off")
+        await conn.execute(f"set local statement_timeout = '{TIME_LIMIT}'")
         return await read_page(conn, query.page, query.size, POOL, f"{POOLS} where true{where}", values, "proposed_at desc nulls last, pool_id", _view)
 
 
@@ -65,6 +67,7 @@ async def read_pool(operator_id: str, pool_id: str) -> dict:
     async with db.connection() as conn, conn.transaction():
         await conn.execute("set transaction isolation level repeatable read")
         await conn.execute("set local jit = off")
+        await conn.execute(f"set local statement_timeout = '{TIME_LIMIT}'")
         row = await (await conn.execute(f"select {POOL}, proposal_id {POOLS} where pool_id = %s", (pool_id,))).fetchone()
         if not row:
             raise ApiError(404, "POOL_NOT_FOUND", "합승 이력을 찾을 수 없습니다.")

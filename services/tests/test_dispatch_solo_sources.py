@@ -1,0 +1,92 @@
+"""시연용 보행·도로 공급으로 혼자 타기가 기사 요청과 수락까지 가는지와, 근거가 모자라면 확보하지 않는지. 길찾기 답만 대역이다."""
+import asyncio
+import uuid
+
+import pytest
+from test_dispatch_solo_inputs import CALL, control
+from test_dispatch_solo_resume import needs_db, worker, written  # noqa: F401
+from test_dispatch_store import dsn, run, w  # noqa: F401
+
+import worker_dispatch
+from dispatch import pipeline, service
+from dispatch.solo_sources import venue_sources
+from navigation.schemas import RouteOut
+
+NOTHING = (0, 0, 0, 0, 0)
+
+
+def start(worker, venue="VENUE-1", seconds=120, status="OK", route="OK", asked=None):  # noqa: F811
+    async def find(here, pickup):
+        if asked is not None:
+            asked.append(pickup)
+        return None if status is None else {"status": status, "walk_seconds": seconds if status == "OK" else None, "polyline": None}
+
+    async def calculate(req, traffic):
+        return RouteOut(status=route, distance_meters=5200, duration_seconds=900) if route == "OK" else RouteOut(status=route)
+
+    async def current():
+        return None
+    given = venue_sources(venue, "MAP-2", find=find, calculate=calculate, current=current)
+    done, _ = asyncio.run(pipeline.start_solo(worker.connect, given))
+    return [r.get("reason") or r.get("error") for r in done.values()]
+
+
+@needs_db
+def test_call_is_held_asked_and_accepted_with_the_shared_cost_version(w, worker):  # noqa: F811
+    w.sql("update call_conditions set zone_id = 'B' where call_id = %s", CALL)  # 기사 V1이 기다리는 구역
+    start(worker)
+    worker.cycle()
+    assert written(w) == (1, 1, 1, 1, 0)
+    pid = w.one("select proposal_id from proposals")
+    body = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED", "decline_reason": None}
+    answered = run(w, lambda c: service.reply_driver(c, "D-V1", pid, body, uuid.uuid4(), "accept", w.supply()))  # API가 대조하는 버전도 MAP-2다
+    assert answered["data"]["proposal_status"] == "CONFIRMED" and w.count("trips") == 1
+
+
+@needs_db
+@pytest.mark.parametrize("change, reasons", [
+    ({"status": "NO_ROUTE"}, ["UNREACHABLE"]), ({"status": None}, ["WALK_MISSING"]), ({"seconds": 301}, []),
+    ({"route": "NO_ROUTE"}, ["NO_ROUTE"]), ({"route": "ERROR"}, ["COST_FAILED"]), ({"venue": "다른 행사장"}, [])],
+                         ids=["걸어갈 수 없음", "보행 계산 실패", "탐색 한도 초과", "차로 갈 수 없음", "길찾기 실패", "행사장 밖"])
+def test_without_usable_grounds_nothing_is_held(w, worker, change, reasons):  # noqa: F811
+    assert start(worker, **change) == reasons
+    assert written(w) == NOTHING
+
+
+@needs_db
+def test_far_zone_without_an_answer_does_not_block_a_near_one(w, worker):  # noqa: F811
+    w.sql("update zones set location = 'SRID=4326;POINT(127.5 37.9)' where zone_id = 'A'")
+    asked = []
+    start(worker, asked=asked)
+    assert w.one("select b.zone_id from reservations join bays b using (bay_id)") == "B"
+    assert all(place["lat"] < 37.6 for place in asked)
+
+
+@needs_db
+def test_chosen_zone_is_used_even_when_it_is_far(w, worker):  # noqa: F811
+    w.sql("update call_conditions set zone_id = 'B' where call_id = %s", CALL)
+    start(worker, seconds=301)
+    assert w.one("select b.zone_id from reservations join bays b using (bay_id)") == "B"
+
+
+@needs_db
+@pytest.mark.parametrize("is_closed", [True, False], ids=["닫힘", "통제"])
+def test_controlled_zones_are_not_held(w, worker, is_closed):  # noqa: F811
+    if is_closed:
+        w.sql("update zones set status = 'CLOSED'")
+    else:
+        for zone in ("A", "B"):
+            control(w, "13:00:00", None, zone=zone)
+    assert start(worker) == ["NO_OPEN_SPACE"]
+    assert written(w) == NOTHING
+
+
+@pytest.mark.parametrize("venue, version, is_on", [(None, "MAP-2", False), (" ", "MAP-2", False), ("VENUE-1", None, False), ("VENUE-1", " ", False), ("VENUE-1", "MAP-2", True)])
+def test_worker_supplies_only_when_the_venue_is_configured(monkeypatch, venue, version, is_on):
+    for name, value in (("DISPATCH_SOLO_VENUE_ID", venue), ("DISPATCH_ROUTE_COST_VERSION", version)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    made = worker_dispatch.solo_sources()
+    assert (made is not None) == is_on
+    assert not is_on or asyncio.run(made.cost_version()) == "MAP-2"

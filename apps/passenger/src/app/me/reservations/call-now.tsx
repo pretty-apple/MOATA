@@ -11,6 +11,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
+import { api } from '../../../features/auth/api';
 import { won } from '../../../features/pay/fare';
 import {
     getReservation,
@@ -42,8 +43,11 @@ function CallNow({ id }: { id: string }) {
     const choice = useCards();
     const keyOf = useIdempotencyKey();
     const [send] = useState(() =>
-        createResend((body: ReturnType<typeof buildCallNow>) =>
-            createCall(body, keyOf(body)),
+        createResend(
+            (body: ReturnType<typeof buildCallNow>) =>
+                createCall(body, keyOf(body)),
+            // 휴대폰 시계가 틀려도 서버가 받는 준비 시각이 되게 한다
+            () => api.clock.past() ?? Date.now(),
         ),
     );
     const load = () =>

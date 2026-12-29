@@ -18,11 +18,12 @@ const OVER: Record<Over, { title: string; note: string }> = {
 
 type Common = { failure: ReactNode; report: ReactNode; onBack: () => void };
 
-export function BoardingScreen({ ride, failure, report, onBack }: Common & { ride: Ride }) {
+export function BoardingScreen({ ride, failure, takeover, report, onBack }: Common & { ride: Ride; takeover: ReactNode }) {
   const title = boardingTitle(ride);
   return (
     <Page title={title} subtitle={ride.isBoarded ? '도착과 탑승을 개인별로 확인했어요.' : '차량 번호를 확인하고 타세요.'} onBack={onBack}>
       {failure}
+      {takeover}
       <VehicleCard vehicle={ride.vehicle} />
       {ride.isBoarded ? null : (
         <Rows

@@ -243,3 +243,19 @@ test('휴대폰 시계가 뒤처져도 미래 시각을 보내지 않고, 서버
   reporter.push({ ...one, time: one.time - 300 });
   assert.equal(got.sent.length, 1);
 });
+
+test('15초 넘게 하나도 보내지 못하면 멈춘 것으로 알리고, 다시 보내면 푼다', () => {
+  const { got, reporter, pass, fix } = setup();
+  assert.equal(reporter.isSilent(), false);
+  got.isConnected = false;
+  pass(15_001);
+  reporter.push(fix());
+  assert.equal(reporter.isSilent(), true);
+  got.isConnected = true;
+  reporter.push(fix());
+  assert.equal(reporter.isSilent(), false);
+  pass(15_001);
+  assert.equal(reporter.isSilent(), true);
+  reporter.begin(undefined);
+  assert.equal(reporter.isSilent(), false);
+});

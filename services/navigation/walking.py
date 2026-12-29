@@ -54,7 +54,7 @@ class Spot:
 
 def meters(a: Point, b: Point) -> float:
     lng_scale = math.cos(math.radians((a[0] + b[0]) / 2))
-    return METERS_PER_DEGREE * math.hypot(b[0] - a[0], (b[1] - a[1]) * lng_scale)
+    return METERS_PER_DEGREE * math.hypot(b[0] - a[0], math.remainder(b[1] - a[1], 360) * lng_scale)
 
 
 def _flat(point: Point) -> Point:

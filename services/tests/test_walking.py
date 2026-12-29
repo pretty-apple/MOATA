@@ -144,6 +144,11 @@ def test_within_ten_meters_is_straight():
     assert walk(here, pickup) == {"status": "OK", "walk_seconds": round(9 / 1.2), "polyline": [here, pickup]}
 
 
+def test_same_place_across_the_date_line():
+    east, west = {"lat": 0, "lng": 180}, {"lat": 0, "lng": -180}
+    assert walk(east, west) == {"status": "OK", "walk_seconds": 0, "polyline": [east, west]}
+
+
 def test_both_places_on_the_same_spot_of_a_way(build):
     build(STREET, [([1, 2], FOOT)])
     found = walk(at(30, 150), at(-30, 150))

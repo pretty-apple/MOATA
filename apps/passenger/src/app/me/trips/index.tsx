@@ -95,18 +95,23 @@ export default function Trips() {
                 return (
                     <Pressable
                         key={trip.call_id}
-                        disabled={!trip_id || !trip.share_status}
+                        disabled={!trip_id}
                         accessibilityRole="button"
                         accessibilityHint={
                             isUnpaid
                                 ? '누르면 요금을 확인하고 결제할 수 있어요'
-                                : '누르면 영수증을 볼 수 있어요'
+                                : trip.share_status
+                                  ? '누르면 영수증을 볼 수 있어요'
+                                  : '누르면 이용 상세를 볼 수 있어요'
                         }
                         style={[styles.trip, isUnpaid ? styles.unpaid : null]}
                         onPress={() =>
                             trip_id &&
                             router.push({
-                                pathname: '/me/trips/[tripId]',
+                                // 영수증은 요금이 정해진 뒤에 생긴다
+                                pathname: trip.share_status
+                                    ? '/me/trips/[tripId]'
+                                    : '/me/trips/[tripId]/detail',
                                 params: { tripId: trip_id },
                             })
                         }

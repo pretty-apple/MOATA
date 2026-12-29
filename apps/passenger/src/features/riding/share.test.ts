@@ -225,3 +225,62 @@ test('저장 차례를 기다리는 동안 계정이 바뀌면 이전 계정의 
   assert.equal(await old, 'CHANGED');
   assert.deepEqual(disk.saved, OTHER);
 });
+
+function reopened(disk: { saved: Shared | null; write?: () => Promise<void> }) {
+  const shelf = createShelf({ read: async () => disk.saved, write: async (next) => { await disk.write?.(); disk.saved = next; } });
+  const gate = { reply: () => {} };
+  const make = () => createShare({ request: (() => new Promise((resolve) => (gate.reply = () => resolve({ ...MADE })))) as never, shelf, getMe: () => ME, now: () => NOW });
+  return { gate, first: make(), second: make() };
+}
+
+test('종료를 기다리는 동안 화면을 다시 열어도, 종료되면 바로 공유 중 표시가 사라진다', async () => {
+  const disk = { saved: RECORD as Shared | null };
+  const { gate, first, second } = reopened(disk);
+  const leave = first.subscribe(() => {});
+  await first.load();
+  const stopping = first.stop();
+  await settle();
+  leave();
+  let changes = 0;
+  second.subscribe(() => void changes++);
+  await second.load();
+  assert.deepEqual(second.get().record, RECORD);
+  const before = changes;
+  gate.reply();
+  await stopping;
+  assert.deepEqual([disk.saved, second.get().record, changes - before], [null, null, 1]);
+});
+
+test('이전 화면의 종료가 끝나도 새로 시작한 다른 공유는 그대로 둔다', async () => {
+  const disk = { saved: RECORD as Shared | null };
+  const { gate, first, second } = reopened(disk);
+  await first.load();
+  const stopping = first.stop();
+  await settle();
+  const fresh = { ...RECORD, share_id: 'L-9' };
+  disk.saved = fresh;
+  second.subscribe(() => {});
+  await second.load();
+  gate.reply();
+  await stopping;
+  assert.deepEqual([disk.saved, second.get().record], [fresh, fresh]);
+});
+
+test('저장한 기록을 지우지 못하면 다시 연 화면은 공유 중으로 두고, 다시 종료할 수 있다', async () => {
+  const disk = { saved: RECORD as Shared | null, write: (async () => { throw new Error('저장 실패'); }) as (() => Promise<void>) | undefined };
+  const { gate, first, second } = reopened(disk);
+  await first.load();
+  const stopping = first.stop();
+  await settle();
+  second.subscribe(() => {});
+  await second.load();
+  gate.reply();
+  await stopping;
+  assert.deepEqual(second.get().record, RECORD);
+  disk.write = undefined;
+  const again = second.stop();
+  await settle();
+  gate.reply();
+  await again;
+  assert.deepEqual([disk.saved, second.get().record], [null, null]);
+});

@@ -18,11 +18,19 @@ function createLine() {
 
 export function createShelf({ read, write }: Disk) {
   const inLine = createLine();
+  const watchers = new Set<(removed: Shared) => void>();
   return {
+    onRemove(watch: (removed: Shared) => void) {
+      watchers.add(watch);
+      return () => void watchers.delete(watch);
+    },
     update: (change: (saved: Shared | null) => Shared | null) => inLine(async () => {
       const saved = await read();
       const next = change(saved);
-      if (next !== saved) await write(next).catch(() => console.warn('공유 기록을 저장하지 못했어요'));
+      if (next !== saved) {
+        const isWritten = await write(next).then(() => true, () => console.warn('공유 기록을 저장하지 못했어요'));
+        if (isWritten && saved && !next) watchers.forEach((watch) => watch(saved));
+      }
       return next;
     }),
   };
@@ -46,7 +54,13 @@ export function createShare({ request, shelf, getMe, now }: Links) {
     get: () => (isUsable(state.record) ? state : none),
     subscribe(notify: () => void) {
       listeners.add(notify);
-      return () => void listeners.delete(notify);
+      const unwatch = shelf.onRemove((removed) => {
+        if (isSameShare(state.record, removed)) set(null);
+      });
+      return () => {
+        unwatch();
+        listeners.delete(notify);
+      };
     },
     load: () => inLine(async () => {
       if (!getMe()) return;

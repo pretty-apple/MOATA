@@ -3,6 +3,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
+import { useDuty } from '../shift/provider';
 import { alight, arrive, complete, interrupt, start } from './api';
 import { InterruptScreen } from './interrupt-screen';
 import { currentStop, nextParty, screenOf, viewOf, type Party, type Trip } from './rules';
@@ -76,7 +77,9 @@ function Steps({ trip, active, load, loadError, save, busy, error, onLeave }: Li
 
 function Ended({ title, active }: { title: string; active: boolean }) {
   const router = useRouter();
+  const { duty } = useDuty();
   const goHome = () => router.replace('/');
+  useEffect(() => void duty.load(), [duty]);
   useEffect(() => {
     if (!active) return;
     const timer = setTimeout(goHome, LEAVE_MS);

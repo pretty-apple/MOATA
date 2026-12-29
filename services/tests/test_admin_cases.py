@@ -146,7 +146,7 @@ def test_server_registers_case_routes_once(server):
     assert found == sorted([
         ("GET", ""), ("GET", "/{case_id}"), ("GET", "/{case_id}/events"), ("POST", ""), ("POST", "/{case_id}/assignments"), ("POST", "/{case_id}/notes"),
         ("POST", "/{case_id}/notes/{entry_id}/corrections"), ("POST", "/{case_id}/resolution"), ("POST", "/{case_id}/reopen"),
-        ("PATCH", "/{case_id}/links")])
+        ("PATCH", "/{case_id}/links"), ("POST", "/{case_id}/replies"), ("GET", "/{case_id}/replies/{reply_id}")])
     server("GET", "/admin/cases", None, 401, "UNAUTHORIZED")
     get(server, operator(server, "DRIVER_REVIEWER"), "", 403, "PERMISSION_DENIED")
 
@@ -502,7 +502,10 @@ def test_detail_hides_internal_records(desk):
     for body, status, sent in (("보낸 답변", "SENT", "2026-12-24T13:00:00Z"), ("보내는 중", "QUEUED", None), ("못 보냄", "FAILED", None)):
         desk.sql("insert into replies (case_id, operator_id, body, status, sent_at) values (%s, %s, %s, %s, %s)", case["case_id"], op["id"], body, status, sent)
     seen = get(desk, op, f"/{case['case_id']}")
-    assert set(seen) == ITEM | {"original", "reported_plate_number", "links", "replies", "resolution"}
+    assert set(seen) == ITEM | {"original", "reported_plate_number", "links", "replies", "reply_statuses", "resolution"}
+    assert seen["reply_statuses"] == [{"reply_id": rid, "status": status, "sent_at": None} for rid, status in desk.sql(
+        "select reply_id, status from replies where case_id = %s and status <> 'SENT' order by reply_id", case["case_id"])]
+    assert all(body not in str(seen) for body in ("보내는 중", "못 보냄"))
     assert (seen["original"], seen["reported_plate_number"], seen["links"], seen["resolution"]) == ("원문이에요.", None, [], None)
     assert [(set(r), r["body"], r["sent_at"]) for r in seen["replies"]] == [({"reply_id", "body", "sent_at"}, "보낸 답변", "2026-12-24T13:00:00Z")]
     assert "내부 메모예요" not in str(seen)
@@ -518,8 +521,9 @@ def test_permission(desk):
     get(desk, reviewer, "", 403, "PERMISSION_DENIED")
     get(desk, reviewer, f"/{case['case_id']}", 403, "PERMISSION_DENIED")
     get(desk, reviewer, f"/{case['case_id']}/events", 403, "PERMISSION_DENIED")
+    get(desk, reviewer, f"/{case['case_id']}/replies/reply_1", 403, "PERMISSION_DENIED")
     receive(desk, reviewer, 403, "PERMISSION_DENIED")
-    for action in ("assignments", "notes", "notes/evt_1/corrections", "resolution", "reopen"):
+    for action in ("assignments", "notes", "notes/evt_1/corrections", "replies", "resolution", "reopen"):
         post(desk, reviewer, case, action, 403, "PERMISSION_DENIED")
         desk("POST", f"/admin/cases/{case['case_id']}/{action}", None, 401, "UNAUTHORIZED", json={})
     desk("GET", "/admin/cases", None, 401, "UNAUTHORIZED")
@@ -711,3 +715,158 @@ def test_new_assignee_disabled_while_waiting(desk, url):
                  lambda: assign(desk, op, case, to, 2, 422, "ASSIGNEE_NOT_AVAILABLE"),
                  lambda: desk.sql("update operators set status = 'DISABLED' where operator_id = %s", to["id"]))
     assert get(desk, op, f"/{case['case_id']}")["assignee_id"] == op["id"]
+
+
+def reply(desk, op, case, status=202, error=None, headers=None, body="확인하고 안내드릴게요."):
+    return post(desk, op, case, "replies", status, error, headers or key(), body=body)
+
+
+def replies(desk, case):
+    return desk.sql("select reply_id, operator_id, body, status, sent_at from replies where case_id = %s", case["case_id"])
+
+
+@pytest.mark.parametrize("reporter_type, reporter", [("CUSTOMER", member), ("DRIVER", driver)])
+def test_reply_is_queued_once_and_keeps_the_case(desk, reporter_type, reporter):
+    op, h = operator(desk), key()
+    case = started(desk, op, reporter_type=reporter_type, reporter_id=reporter(desk)[0])
+    before = get(desk, op, f"/{case['case_id']}")
+    made = reply(desk, op, case, headers=h, body="  비밀답변 ")
+    assert made == {"reply_id": made["reply_id"], "case_id": case["case_id"], "body": "비밀답변", "status": "QUEUED", "sent_at": None}
+    assert replies(desk, case) == [(made["reply_id"], op["id"], "비밀답변", "QUEUED", None)]
+    assert before["reply_statuses"] == []
+    assert get(desk, op, f"/{case['case_id']}") == {
+        **before, "reply_statuses": [{"reply_id": made["reply_id"], "status": "QUEUED", "sent_at": None}]}
+
+    history = events(desk, op, case)
+    assert [(e["type"], e["operator_id"], e["note"]) for e in history] == [("ASSIGN", op["id"], None), ("REPLY", op["id"], None)]
+    assert audits(desk, case)[-1] == ("CASE_REPLY", op["id"], None, {"reply_id": made["reply_id"], "entry_id": history[1]["entry_id"]})
+    assert "비밀답변" not in str(desk.sql("select * from audit_logs where target_key = %s", case["case_id"]))
+
+    desk.sql("update replies set status = 'SENT', sent_at = '2026-12-24T13:00:00Z' where reply_id = %s", made["reply_id"])
+    assert reply(desk, op, case, headers=h, body="  비밀답변 ") == made  # 그사이 보냈어도 처음 결과를 그대로 준다
+    reply(desk, op, case, 409, "IDEMPOTENCY_KEY_REUSED", h, "다른 답변")
+    other = started(desk, op)
+    reply(desk, op, other, 409, "IDEMPOTENCY_KEY_REUSED", h, "  비밀답변 ")
+    assert (len(replies(desk, case)), replies(desk, other)) == (1, [])
+    assert events(desk, op, case) == history
+
+
+def test_reply_checks_current_assignee_before_key(desk):
+    op, next_op, h = operator(desk), operator(desk), key()
+    case = receive(desk, op)
+    reply(desk, op, case, 403, "NOT_CASE_ASSIGNEE")
+    assign(desk, op, case, op)
+    made = reply(desk, op, case, headers=h)
+    reply(desk, next_op, case, 403, "NOT_CASE_ASSIGNEE")
+    assign(desk, op, case, next_op, 2)
+    reply(desk, op, case, 403, "NOT_CASE_ASSIGNEE", h)
+    reply(desk, op, case, 403, "NOT_CASE_ASSIGNEE", h, "다른 답변")  # 키를 먼저 봤다면 409다
+    assert [r[0] for r in replies(desk, case)] == [made["reply_id"]]
+    assign(desk, next_op, case, op, 3)
+    assert reply(desk, op, case, headers=h) == made
+
+
+def test_reply_to_resolved_case(desk):
+    op = operator(desk)
+    case = started(desk, op)
+    post(desk, op, case, "resolution", evidence="영수증", result="안내", version=2)
+    reply(desk, op, case)
+    seen = get(desk, op, f"/{case['case_id']}")
+    assert (seen["status"], seen["version"], len(replies(desk, case))) == ("RESOLVED", 3, 1)
+
+
+def test_reply_errors(desk):
+    op = operator(desk)
+    case = started(desk, op)
+    for bad in ({}, {"body": None}, {"body": " "}, {"body": "가\x00"}, {"body": "가" * 2001}, {"body": "답변", "version": 2},
+                {"body": "답변", "recipient_id": case["reporter_id"]}):
+        post(desk, op, case, "replies", 400, "INVALID_REQUEST", key(), **bad)
+    for headers in ({}, {"Idempotency-Key": "not-uuid"}):
+        post(desk, op, case, "replies", 400, "INVALID_REQUEST", headers, body="답변")
+    reply(desk, op, {"case_id": "case_none"}, 404, "CASE_NOT_FOUND")
+    assert replies(desk, case) == []
+    assert len(reply(desk, op, case, body="가" * 2000)["body"]) == 2000
+
+
+def test_reply_rolls_back_with_its_key(desk, monkeypatch):
+    from support import admin_cases
+    op, h = operator(desk), key()
+    case = started(desk, op)
+
+    async def broken(*args, **kw):
+        raise RuntimeError("감사 저장 실패")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(admin_cases, "audit", broken)
+        reply(desk, op, case, 500, "INTERNAL_SERVER_ERROR", h)
+    assert replies(desk, case) == []
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN"]
+    assert desk.sql("select count(*) from idempotency_keys where key = %s", uuid.UUID(h["Idempotency-Key"])) == [(0,)]
+    reply(desk, op, case, headers=h)
+    assert len(replies(desk, case)) == 1
+
+
+def test_reply_with_same_key_at_once(desk):
+    op, h = operator(desk), key()
+    case = started(desk, op)
+    with ThreadPoolExecutor(3) as pool:
+        made = list(pool.map(lambda _: reply(desk, op, case, headers=h), range(3)))
+    assert made == [made[0]] * 3
+    assert [r[0] for r in replies(desk, case)] == [made[0]["reply_id"]]
+    assert [e["type"] for e in events(desk, op, case)] == ["ASSIGN", "REPLY"]
+
+
+def test_reply_is_not_saved_when_logged_out_while_waiting(desk, url):
+    op = operator(desk)
+    case = started(desk, op)
+    while_locked(desk, url, "select 1 from cases where case_id = %s for update", (case["case_id"],),
+                 lambda: reply(desk, op, case, 401, "UNAUTHORIZED"),
+                 lambda: desk.sql("update admin_sessions set revoked_at = now() where admin_session_id = %s", op["session"]))
+    assert replies(desk, case) == []
+
+
+def test_reply_status(desk):
+    """자동으로 만들지 않는 FAILED도 기존 상태 조회에서 읽을 수 있다."""
+    op, reader = operator(desk), operator(desk)
+    case, other = started(desk, op), started(desk, op)
+    for status, sent in (("QUEUED", None), ("SENT", "2026-12-24T13:00:00Z"), ("FAILED", None)):
+        reply_id, = desk.sql("insert into replies (case_id, operator_id, body, status, sent_at) values (%s, %s, '답변', %s, %s) returning reply_id",
+                             case["case_id"], op["id"], status, sent)[0]
+        for who in (op, reader):
+            assert get(desk, who, f"/{case['case_id']}/replies/{reply_id}") == {"reply_id": reply_id, "status": status, "sent_at": sent}
+        for path in (f"/{other['case_id']}/replies/{reply_id}", f"/{case['case_id']}/replies/reply_none", f"/case_none/replies/{reply_id}"):
+            get(desk, op, path, 404, "REPLY_NOT_FOUND")
+    desk.sql("update admin_sessions set revoked_at = now() where admin_session_id = %s", reader["session"])
+    get(desk, reader, f"/{case['case_id']}/replies/{reply_id}", 401, "UNAUTHORIZED")
+    get(desk, reader, f"/{case['case_id']}", 401, "UNAUTHORIZED")
+
+
+def test_reply_snapshot_during_delivery_and_after_transfer(desk, url):
+    from support.reply_delivery import Sweep, deliver_one
+    op, other = operator(desk), operator(desk)
+    case = started(desk, op)
+    rid = reply(desk, op, case, body="인계 전 답변")["reply_id"]
+    assign(desk, op, case, other, 2)
+    post(desk, other, case, "resolution", evidence="확인", result="완료", version=3)
+    history, log = events(desk, other, case), audits(desk, case)
+    path = f"/{case['case_id']}"
+    before = get(desk, other, path)
+    assert before["replies"] == [] and before["reply_statuses"] == [{"reply_id": rid, "status": "QUEUED", "sent_at": None}]
+
+    async def deliver():
+        async with await psycopg.AsyncConnection.connect(url) as conn:
+            async with conn.transaction():
+                # 같은 모듈의 다른 시험에서 남긴 접수는 잠금으로 제외한다.
+                assert await deliver_one(conn, Sweep(end=rid))
+                assert get(desk, other, path) == before
+
+    with psycopg.connect(url) as locks:
+        locks.execute("select reply_id from replies where status = 'QUEUED' and reply_id <> %s for update", (rid,))
+        asyncio.run(deliver())
+    sent = get(desk, other, f"{path}/replies/{rid}")
+    assert sent["status"] == "SENT" and sent["sent_at"]
+    assert get(desk, other, path) == {**before, "reply_statuses": [], "replies": [
+        {"reply_id": rid, "body": "인계 전 답변", "sent_at": sent["sent_at"]}]}
+    assert (events(desk, other, case), audits(desk, case)) == (history, log)
+    desk.sql("update operators set role = 'DRIVER_REVIEWER' where operator_id = %s", other["id"])
+    get(desk, other, path, 403, "PERMISSION_DENIED")
+    get(desk, other, f"{path}/replies/{rid}", 403, "PERMISSION_DENIED")

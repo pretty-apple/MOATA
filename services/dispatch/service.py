@@ -19,6 +19,7 @@ from core.idempotency import once
 from dispatch import expiry, rules
 from dispatch import repository as repo
 from dispatch.basis import JobBasis, canonical
+from dispatch.conversion_rules import original_deadline
 from dispatch.finalize import EvidenceStale, RecheckFailed, finalize_locked
 from dispatch.selection import DROP_RESULT, PREPARE_PROPOSAL, evaluate_selection
 from dispatch.supply import read_supply
@@ -437,6 +438,30 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
         return result("APPLIED", held(p))
 
 
+async def _has_agreed_limit(conn, call) -> bool:
+    """대기 마감이 접수 때 동의한 한도인지. 방식 전환으로 생긴 호출은 원호출의 최초 마감을 물려받으므로 부모를 따라가 대조한다."""
+    limits = call["limits"]
+    if not limits or not limits["wait_limit"]:
+        return False
+    history, seen, child = [], {call["call_id"]}, call
+    while child["parent_call_id"] and child["parent_call_id"] not in seen:  # 끝난 호출은 바뀌지 않아 잠그지 않는다
+        parent = await repo.row(conn, "select call_id, parent_call_id, party_id, status, requested_at, wait_limit_at from calls where call_id = %s",
+                                child["parent_call_id"])
+        parent["limits"] = await repo.row(conn, "select wait_limit, headcount from call_conditions where call_id = %s", parent["call_id"])
+        parent["people"] = await repo.rows(conn, "select member_id from party_members where party_id = %s and invite_status = 'ACCEPTED'", parent["party_id"])
+        parent["ended"] = await repo.row(
+            conn, "select call_id, before_status, after_status, reason, occurred_at from call_events where call_id = %s and after_status = %s"
+            " and before_status is distinct from after_status order by occurred_at desc, event_no desc limit 1", parent["call_id"], parent["status"])
+        history.append(parent)
+        seen.add(parent["call_id"])
+        if not parent["ended"] or parent["ended"]["reason"] != "MODE_CHANGED":
+            break
+        child = parent
+    if history and history[0]["ended"] and history[0]["ended"]["reason"] == "MODE_CHANGED":
+        return original_deadline(call, history) is not None
+    return call["wait_limit_at"] == call["requested_at"] + timedelta(minutes=limits["wait_limit"])
+
+
 async def _check_calls(conn, job, candidate, calls, now) -> str | None:
     """작업 소유권과, A에 보낸 일행이 지금도 그대로인지."""
     refs = {c["call_id"]: c for c in candidate["calls"]}
@@ -449,8 +474,7 @@ async def _check_calls(conn, job, candidate, calls, now) -> str | None:
             return "STALE_JOB"
         if call["version"] != refs[call_id]["version"] or call["policy_id"] != sent[call_id]["policy_id"]:
             return "CALL_CHANGED"
-        limits = call["limits"]
-        if not limits or not limits["wait_limit"] or call["wait_limit_at"] != call["requested_at"] + timedelta(minutes=limits["wait_limit"]):
+        if not await _has_agreed_limit(conn, call):
             return "MISSING_LIMIT"
         if now >= min(call["wait_limit_at"], datetime.fromisoformat(sent[call_id]["wait_limit_at"])):
             return "WAIT_EXPIRED"

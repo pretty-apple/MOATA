@@ -402,6 +402,17 @@ export default function TripFare() {
                     ) : null}
                 </>
             ) : null}
+            <Button
+                kind="soft"
+                title="이용 상세·평가·문의"
+                disabled={paying.busy}
+                onPress={() =>
+                    router.push({
+                        pathname: '/me/trips/[tripId]/detail',
+                        params: { tripId },
+                    })
+                }
+            />
             {canPay && receipt.payable_krw > 0 ? (
                 <>
                     <Text accessibilityRole="header" style={styles.heading}>

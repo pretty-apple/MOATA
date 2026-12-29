@@ -20,7 +20,7 @@ needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres �
 @pytest.fixture
 def locked(monkeypatch):
     """잠금 안의 조회를 대신한다. 견적을 받는 동안 흐른 시각은 state["now"]로 바꾼다."""
-    state = {"now": NOW, "saved": None, "error": None, "quoted": 0, "outcome": "APPLIED"}
+    state = {"now": NOW, "saved": None, "error": None, "quoted": 0, "outcome": "APPLIED", "party": {}, "call": {}, "asked": []}
 
     async def row(conn, query, *args):
         if "dispatch_context" in query:
@@ -29,7 +29,14 @@ def locked(monkeypatch):
             return None
         if "dispatch_generation from calls" in query:
             return {"dispatch_job_id": "J-S1", "dispatch_generation": 1}
-        return {"request_body": request_for(ready())}
+        body = request_for(ready())
+        party = body["party_snapshots"][0]
+        party |= state["party"]
+        if "call_conditions" in query:
+            current = {"status": "REQUESTED", "payment_type": "CARD", "has_via": False,
+                       **{k: party[k] for k in ("mode", "taxi_type", "headcount")}}
+            return current | state["call"]
+        return {"request_body": body}
 
     async def clock(conn):
         return state["now"]
@@ -66,8 +73,68 @@ class Passed(Exception):
     """재검사를 지나 확보의 다음 단계에 닿았다."""
 
 
-def hold(build=None, supply=None):
-    return asyncio.run(quoting.hold_single(Conn(), "J-S1", build or builder(ready()), None, supply or {}))
+def hold(build=None, supply=None, make_quote=None):
+    async def unasked(conn, basis):
+        return None
+    return asyncio.run(quoting.hold_single(Conn(), "J-S1", build or builder(ready()), make_quote or unasked, supply or {}))
+
+
+@pytest.mark.parametrize("taxi", ["MEDIUM", "DELUXE"])
+def test_the_quote_basis_carries_the_vehicle_of_the_call(monkeypatch, taxi):
+    monkeypatch.setattr(service.rules, "fare_parties", lambda calls: [])
+    job = {"job_id": "J-S1", "request_body": {"route_cost_version": "MAP-2"}}
+    assert service._quote_basis(job, {}, {CALL: {"limits": {"taxi_type": taxi}}})["taxi_type"] == taxi
+
+
+@pytest.mark.parametrize("party, call, reason", [
+    ({"mode": "PARTY_ONLY"}, {}, "UNSUPPORTED_VEHICLE"),
+    ({"taxi_type": "LARGE"}, {"taxi_type": "LARGE"}, "UNSUPPORTED_VEHICLE"),
+    ({"headcount": 5}, {"headcount": 5}, "UNSUPPORTED_VEHICLE"),
+    ({}, {"payment_type": "CASH"}, "UNSUPPORTED_CALL"),
+    ({}, {"has_via": True}, "UNSUPPORTED_CALL"),
+    ({}, {"taxi_type": "MEDIUM"}, "CALL_CHANGED"),
+    ({}, {"headcount": 2}, "CALL_CHANGED"),
+    ({}, {"status": "CANCELED"}, "CALL_CHANGED"),
+], ids=["일행 전용", "대형", "5인", "현금", "경유", "차종 변경", "인원 변경", "취소"])
+def test_a_deluxe_call_outside_the_scope_is_not_quoted(locked, party, call, reason):
+    locked["party"], locked["call"] = {"taxi_type": "DELUXE"} | party, call
+    assert hold()["error"] == reason and locked["quoted"] == 0
+
+
+@pytest.mark.parametrize("taxi, call", [
+    ("MEDIUM", {"taxi_type": "DELUXE"}),
+    ("MEDIUM", {"mode": "PARTY_ONLY"}),
+    ("DELUXE", {"mode": "PARTY_ONLY"}),
+    ("MEDIUM", {"headcount": 2}),
+], ids=["중형이 모범으로", "중형이 일행으로", "모범이 일행으로", "중형 인원 변경"])
+def test_a_solo_call_that_differs_from_its_job_asks_no_fare(locked, taxi, call):
+    locked["party"], locked["call"] = {"taxi_type": taxi}, call
+    built = []
+
+    async def build(conn, job_id):
+        built.append(job_id)
+
+    async def make_quote(conn, basis):
+        locked["asked"].append(basis)
+    assert hold(build, make_quote=make_quote)["error"] == "CALL_CHANGED"
+    assert (built, locked["asked"], locked["quoted"]) == ([], [], 0)
+
+
+@pytest.mark.parametrize("call", [{"payment_type": "CASH"}, {"has_via": True}], ids=["현금", "경유"])
+def test_medium_keeps_cash_and_via(locked, call):
+    locked["call"] = call
+    with pytest.raises(Passed):
+        hold()
+
+
+def test_a_deluxe_call_without_its_row_is_not_quoted(locked, monkeypatch):
+    known = repo.row
+
+    async def row(conn, query, *args):
+        return None if "call_conditions" in query else await known(conn, query, *args)
+    monkeypatch.setattr(repo, "row", row)
+    locked["party"] = {"taxi_type": "DELUXE"}
+    assert hold()["error"] == "CALL_CHANGED" and locked["quoted"] == 0
 
 
 def test_a_basis_that_still_holds_goes_on_to_the_hold(locked):

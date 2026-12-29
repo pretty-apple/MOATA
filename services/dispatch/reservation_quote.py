@@ -19,10 +19,6 @@ from dispatch import quoting, reservation_inputs, rules, service
 from dispatch import repository as repo
 from dispatch.reservation_hold import Facts, decide, stamp
 
-# 기사 선정(rules.check_driver)이 일반 차종만 받는다. 모범을 확보하면 다른 차종이 배정되므로 규칙이 차종을 보기 전에는 저장하지 않는다
-STORABLE = (rules.TAXI_TYPE,)
-
-
 async def hold(conn: AsyncConnection, job_id: str, area: dict, walks, legs, cost_version,
                make_quote: Callable[[dict], Awaitable[dict]], supply: dict, is_current: Callable | None = None) -> dict:
     """APPLIED면 새 확보, REPLAY면 먼저 만든 확보다. conn은 트랜잭션 밖이어야 한다."""
@@ -63,8 +59,6 @@ async def ask(conn: AsyncConnection, job_id: str, candidate: dict, route_cost_ve
             return service.rejected("NOT_RESERVATION_JOB")
         job, fixed, call, calls, now = state
         done = decide(fixed, call, _facts(now + timedelta(seconds=1)), candidate, None, now=now)
-        if done.action == "ASK_QUOTE" and fixed.taxi_type not in STORABLE:
-            return service.rejected("UNSUPPORTED_VEHICLE")
         if done.action != "ASK_QUOTE":
             return service.rejected(done.reason or done.action)
         if error := service._find_job_change(job, calls):
@@ -96,8 +90,6 @@ async def secure(conn: AsyncConnection, job_id: str, candidate: dict, bay_id: st
         done = decide(fixed, call, _facts(cost_until), candidate, quote, now=now)
         if done.action != "SECURE":
             return service.rejected(done.reason or done.action)
-        if fixed.taxi_type not in STORABLE:
-            return service.rejected("UNSUPPORTED_VEHICLE")
         if error := service._find_job_change(job, calls):
             return service.rejected(error)
         if supply["route_cost_version"] != found["route_cost_version"]:

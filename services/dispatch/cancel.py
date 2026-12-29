@@ -172,7 +172,7 @@ async def close_expired_waiting(conn: AsyncConnection, limit: int = 100) -> int:
 # 배차가 확정된 뒤 승객이 한 취소만 자진 취소다(ID 102·115). 배차 전 신청 취소(ID 72)와 기사 취소는 before_status와 actor로 빠진다.
 # 같은 운행의 상대가 먼저 취소했거나, 마감 뒤 한 명이라도 오지 않아 한 취소는 면제다(CAN-06, ID 85). 남은 인원으로 가겠다고 한 뒤의 취소는 상대 때문이 아니다.
 # 마지막 줄은 지금 하려는 취소다. 이미 한 취소와 같은 기준으로 면제인지 본다.
-# shortcut: 승차장 통제로 인한 취소는 가리지 않는다. 통제를 입력하고 무료 취소를 여는 기능이 생기면 면제에 넣는다.
+# 승차장을 바꾸지 못해 무료로 한 취소(PICKUP_CHANGE_FAILED)는 먼저 남은 인원으로 가겠다고 했어도 면제다.
 SELF_CANCELS = """
     with done as (
       select e.call_id, e.event_no, e.occurred_at, y.trip_id, y.current_rep_id
@@ -183,14 +183,15 @@ SELF_CANCELS = """
       select %(call)s::text, null, null, %(trip)s::text, null where %(trip)s::text is not null)
     select d.event_no is null as is_this, m.member_id
       from done d left join party_members m on m.participant_id = d.current_rep_id
-     where not exists (select 1 from trip_parties o join call_events x using (call_id)
+     where not exists (select 1 from trip_events f where f.trip_id = d.trip_id and f.event_type = 'PICKUP_CHANGE_FAILED' and f.reason = d.call_id)
+       and (not exists (select 1 from trip_parties o join call_events x using (call_id)
                         where o.trip_id = d.trip_id and o.call_id <> d.call_id and x.after_status in ('CANCELED', 'NO_SHOW')
                           and (d.event_no is null or x.event_no < d.event_no))
        and not exists (select 1 from trip_parties o join trip_passengers p using (trip_party_id) join trip_events n using (ride_id)
                         where o.trip_id = d.trip_id and o.call_id <> d.call_id and n.event_type = 'NO_SHOW'
                           and (d.event_no is null or n.occurred_at < d.occurred_at))
         or exists (select 1 from trip_events t
-                    where t.trip_id = d.trip_id and t.event_type = 'DEPART_WITH_REMAINING' and t.reason = d.call_id)"""
+                    where t.trip_id = d.trip_id and t.event_type = 'DEPART_WITH_REMAINING' and t.reason = d.call_id))"""
 
 
 async def _read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None) -> dict:
@@ -228,7 +229,7 @@ async def estimate(member_id: str, call_id: str) -> dict:
 
 
 async def cancel_free(conn: AsyncConnection, member_id: str, call_id: str, body: CancelIn) -> dict:
-    """다른 일행이 빠진 뒤의 무료 취소. 무료로 할 수 있는지는 부르는 쪽이 같은 잠금 안에서 확인한다."""
+    """다른 일행이 빠졌거나 승차장을 바꾸지 못한 뒤의 무료 취소. 무료로 할 수 있는지는 부르는 쪽이 같은 잠금 안에서 확인한다."""
     return await _cancel(conn, member_id, call_id, body, is_free=True)
 
 

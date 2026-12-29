@@ -19,6 +19,8 @@ from core.http import ApiError, utc_z
 from core.redis import EVENTS, LOCATIONS, REVOKED, STREAM_EVENTS, get_redis, r
 from dispatch import presence, recipients
 
+from notifications.events import CASE_EVENTS
+
 AUTH_SECONDS = 5
 RETRY_SECONDS = 1
 DELIVER_RETRY_SECONDS = 0.5
@@ -31,8 +33,11 @@ READERS = {
                          " where call_id = %s and invite_status = 'ACCEPTED' and member_id is not null"),
     "CONTACT": ("customer", "select member_id from contact_attempts join meet_sessions using (session_id)"
                             " join trip_passengers using (ride_id) join party_members using (participant_id) where request_id = %s"),
+    "SHARE": ("customer", "select member_id from order_shares join trip_passengers using (ride_id)"
+                          " join party_members using (participant_id) where share_id = %s and member_id is not null"),
     "SHIFT": ("driver", "select driver_id from shifts where shift_id = %s"),
     "DRIVER": ("driver", "select driver_id from drivers where driver_id = %s"),
+    "CASE": ("customer", f"select member_id from ({CASE_EVENTS}) e where case_id = %s and event_id = %s"),
 }
 
 log = logging.getLogger("uvicorn.error")
@@ -73,11 +78,19 @@ def _is_connected(app_name: str | None) -> bool:
 
 async def deliver(text: str):
     event = json.loads(text)
+    args = None
+    if event["scope"] == "CASE" or event.get("type") == "case.replied":
+        if event["scope"] != "CASE" or event.get("type") != "case.replied" or event.get("data") != {}:
+            return
+        if event.get("state_version") is not None or not event.get("event_id"):
+            return
+        args = (event["scope_id"], event["event_id"])
+        text = json.dumps({k: event[k] for k in ("event_id", "type", "occurred_at", "scope", "scope_id", "state_version", "data") if k in event})
     app_name, query = READERS.get(event["scope"], (None, None))
     if not _is_connected(app_name):
         return
     async with db.connection() as conn:
-        rows = await (await conn.execute(query, (event["scope_id"],))).fetchall()
+        rows = await (await conn.execute(query, args or (event["scope_id"],))).fetchall()
     users = {(app_name, user_id) for user_id, in rows}
     await asyncio.gather(*[_send(ws, text) for ws in list(streams) if getattr(ws.state, "user", None) in users])
 

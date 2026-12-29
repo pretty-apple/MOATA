@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import psycopg
 import pytest
-from test_dispatch_proposal import reply, to_proposed
+from test_dispatch_proposal import close, reply, to_proposed
 from test_dispatch_rematch import left_alone, linked, rematch_now  # noqa: F401
 from test_dispatch_research_eligibility import A, B, EXCLUDED, GROUPS, NOW as ENDED_AT, calls, closed
 from test_dispatch_store import dsn, run, w  # noqa: F401
@@ -228,7 +228,7 @@ def test_a_passed_generation_is_not_registered_twice(a_side):
     assert got.steps["C-1043"].action == "REGISTER"
 
 
-# 해제 직후 세대 저장과 한 번 등록. A의 종료 거래가 record_release를 부르는 연결은 proposals.py 등록 뒤에 잇는다
+# 해제 직후 세대 저장과 한 번 등록. A의 종료 거래가 record_release를 부른다. 아래 record_after_close는 다시 불러도 더 남지 않는다
 
 BOTH_IDS = ["C-1042", "C-1043"]
 
@@ -270,6 +270,30 @@ def test_the_generation_right_after_the_release_is_saved_once(a_side):
     record_after_close(a_side)
     current = a_side.sql("select call_id, dispatch_generation::text from calls order by call_id")
     assert recorded(a_side) == current
+
+
+@needs_db
+@pytest.mark.parametrize("end, reason", [
+    (declined, "REP_REJECTED"), (lambda w: (to_proposed(w), w.set("13:04:47"), close(w)), "REP_TIMEOUT"),
+], ids=["거절", "무응답"])
+def test_closing_the_proposal_saves_the_released_generations(a_side, end, reason):
+    end(a_side)
+    assert a_side.sql("select status, close_reason from proposals") == [("CLOSED", reason)]
+    assert recorded(a_side) == a_side.sql("select call_id, dispatch_generation::text from calls order by call_id")
+    assert run(a_side, pending) == [a_side.pid()]
+
+
+@needs_db
+def test_a_close_that_fails_to_save_the_generations_is_undone(a_side, monkeypatch):
+    async def broken(*args):
+        raise RuntimeError
+    to_proposed(a_side)
+    before = owners(a_side)
+    with monkeypatch.context() as patch:
+        patch.setattr(reregistration, "record_release", broken)
+        with pytest.raises(RuntimeError):
+            reply(a_side, "P2", "DECLINED")
+    assert a_side.sql("select status from proposals") == [("REP_PENDING",)] and owners(a_side) == before
 
 
 @needs_db
@@ -323,6 +347,7 @@ def test_a_call_that_moved_to_a_later_generation_is_not_registered(a_side):
 @needs_db
 def test_without_a_record_nothing_is_registered(a_side):
     declined(a_side)
+    a_side.sql("delete from dispatch_events where kind = 'CALL_RELEASED'")
     before = owners(a_side)
 
     got = register_with(a_side, a_side.pid(), *prepared(a_side))

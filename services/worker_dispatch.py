@@ -9,13 +9,14 @@ import contextlib
 import logging
 import os
 import signal
+from functools import partial
 from urllib.parse import urlsplit
 
 import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from core.config import database_url
-from dispatch import eta, pickup_change, pipeline, recovery, reservation_registration, solo_sources as sources
+from dispatch import eta, pickup_change, pipeline, recovery, rematch_handoff, reregistration, reservation_registration, solo_sources as sources
 from navigation import service as navigation
 from navigation import traffic
 
@@ -68,20 +69,25 @@ def reservation_sources() -> pipeline.SoloSources | None:
     return None
 
 
+def pool_supply() -> reregistration.Supply | None:
+    """거절·무응답과 상대 취소 뒤 다시 찾을 동승 호출의 공급자를 조립하는 곳. 동승용 보행·비용 공급이 없어 다시 등록하지 않는다."""
+    return None
+
+
 async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str | None = None, interval: float = INTERVAL,
               is_resuming: bool = False, solo: pipeline.SoloSources | pipeline.SoloPerCall | None = None,
-              reservation: pipeline.SoloSources | None = None) -> None:
+              reservation: pipeline.SoloSources | None = None, pool: reregistration.Supply | None = None) -> None:
     """stop이 켜지면 돌던 회차를 마치고 끝낸다. 만료 정리는 느린 길찾기를 기다리지 않게 따로 돈다."""
     # solo를 받으면 비용 버전의 근거는 그 공급자 하나다. 시작 때 값으로 고정하지 않는다
     supplied = solo or reservation
     async with pipeline.process(estimate, supplied.cost_version if supplied and supplied.cost_version else cost_version):
         ports = pipeline.recovery_ports(connect)
-        cursors = ["", "", "", 0, "", ""]
+        cursors = ["", "", "", 0, "", "", "", ""]
 
         async def hand_over():
             _, cursors[0] = await recovery.hand_off(ports, cursors[0])
             _, cursors[1] = await recovery.follow_up(ports, cursors[1])
-            if is_resuming and cost_version:  # 시험에서만 켠다
+            if (is_resuming or pool) and cost_version:  # 다시 등록한 작업을 제안까지 잇는다. is_resuming은 시험에서만 켠다
                 _, cursors[2] = await pipeline.resume(connect, cost_version, cursors[2])
 
         async def start_solo():  # 공급이 느려도 인계를 늦추지 않게 따로 돈다
@@ -93,8 +99,17 @@ async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str 
         async def hold_reservations():
             _, cursors[5] = await pipeline.hold_reservations(connect, reservation, cursors[5])
 
+        async def register_released():
+            if pool:
+                _, cursors[6] = await reregistration.run_released(connect, pool, cursors[6])
+
+        async def register_rematches():  # 해제 기록과 재탐색 의뢰는 한쪽이 실패해도 다른 쪽을 막지 않는다
+            if pool:
+                _, cursors[7] = await rematch_handoff.hand_off(connect, partial(reregistration.register_rematch, connect, pool), cursors[7])
+
         await asyncio.gather(*(_every(stop, interval, step) for step in (
             lambda: recovery.expire(ports), hand_over, start_solo, register_reservations, hold_reservations,
+            register_released, register_rematches,
             lambda: pickup_change.sweep(connect, cost_version))))
 
 
@@ -116,7 +131,7 @@ async def main():
         async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate, navigation_lifecycle():
             print("배차 복구 워커 시작", flush=True)
             await run(db.connection, stop, estimate=estimate, cost_version=os.getenv("DISPATCH_ROUTE_COST_VERSION"),
-                      solo=solo_sources(), reservation=reservation_sources())
+                      solo=solo_sources(), reservation=reservation_sources(), pool=pool_supply())
 
 
 if __name__ == "__main__":

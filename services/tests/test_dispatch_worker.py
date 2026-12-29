@@ -1,5 +1,6 @@
 import asyncio
 import os
+import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -10,7 +11,7 @@ from test_dispatch_store import dsn  # noqa: F401
 
 import worker_dispatch
 from core.http import ApiError
-from dispatch import matching_port, pipeline, supply
+from dispatch import matching_port, pipeline, rematch_handoff, reregistration, supply
 from dispatch.matching_port import DispatchPort
 from fares import quotes
 from matching import proposals
@@ -191,3 +192,68 @@ def test_two_resumes_at_once_keep_one_quote(w, connect, monkeypatch, version):  
     asyncio.run(main())
     assert w.count("dispatch_quotes") == before + 1
     assert w.count("proposals") == w.count("dispatch_context") == 1
+
+
+def run_worker(connect, is_done, **given):
+    async def main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(worker_dispatch.run(connect, stop, interval=0.01, **given))
+        async with asyncio.timeout(30):
+            while not is_done():
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.1)
+            stop.set()
+            await task
+    asyncio.run(main())
+
+
+def test_released_calls_are_registered_only_with_a_pool_supply(monkeypatch):
+    released, rematched, resumed = [], [], []
+
+    async def run_released(connect, supply, after):
+        released.append((supply, after))
+        raise ConnectionError  # 한쪽이 실패해도 재탐색 의뢰는 돈다
+
+    async def hand_off(connect, register, after):
+        rematched.append((register.func, register.args[1], after))
+        return {}, "C-1"
+
+    async def resume(connect, version, after):
+        resumed.append(version)
+        return {}, ""
+    monkeypatch.setattr(reregistration, "run_released", run_released)
+    monkeypatch.setattr(rematch_handoff, "hand_off", hand_off)
+    monkeypatch.setattr(pipeline, "resume", resume)
+
+    async def nothing(*args, **kwargs):
+        return [], ""
+    for name in ("hand_off", "follow_up", "expire"):
+        monkeypatch.setattr(worker_dispatch.recovery, name, nothing)
+    ticks = iter(range(5))
+    run_worker(None, lambda: next(ticks, None) is None, cost_version="MAP-1")
+    assert released == rematched == resumed == []
+
+    async def pool(call_ids):
+        return None
+    run_worker(None, lambda: len(released) > 1 and len(rematched) > 1 and resumed, cost_version="MAP-1", pool=pool)
+    assert released[:2] == [(pool, "")] * 2 and set(resumed) == {"MAP-1"}
+    assert rematched[:2] == [(reregistration.register_rematch, pool, ""), (reregistration.register_rematch, pool, "C-1")]
+
+
+@needs_db
+def test_declined_calls_are_registered_once_across_worker_restarts(w, connect, version):  # noqa: F811
+    offer(w, connect)
+    asyncio.run(proposals.respond(w.member("P2"), w.pid(), "DECLINED", 1, uuid.uuid4(), "hash"))
+    request = w.j["request"]
+    places = {c["call_id"]: c["pickup_candidates"] for c in request["calls"]}
+    costs = {"route_cost_version": version, "route_costs": request["route_costs"],
+             "dropoff_ids": {p["participant_id"]: p["dropoff_id"] for s in request["party_snapshots"] for p in s["participants"]}}
+
+    async def pool(call_ids):
+        return call_ids, places, costs, 30
+
+    def again():
+        return w.sql("select job_id from dispatch_jobs where job_id like 'JOB-RE-%%'")
+    for _ in range(2):
+        run_worker(connect, again, cost_version=version, pool=pool)
+    assert len(again()) == 1 and w.count("proposals") == 1  # 방금 거절한 두 호출을 다시 묶지 않는다

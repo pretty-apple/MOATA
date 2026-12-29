@@ -37,7 +37,10 @@ export function useTrip(tripId: string) {
   }, [active]);
 
   useStream('driver', api, (event) => {
-    if (active && trip && concerns(event, trip)) refresh();
+    if (!active) return;
+    if (!trip) {
+      if (event.type === 'auth.ok') void load();
+    } else if (concerns(event, trip)) refresh();
   });
 
   const polls = active && trip !== null && isBoarding(trip);

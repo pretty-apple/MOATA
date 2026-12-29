@@ -11,8 +11,9 @@ import Login from './pages/Login.tsx'
 import PaymentTask from './pages/PaymentTask.tsx'
 import PaymentTasks from './pages/PaymentTasks.tsx'
 import { Order, Orders } from './pages/Orders.tsx'
-import Policy from './pages/Policy.tsx'
+import Policy, { PolicyVersion } from './pages/Policy.tsx'
 import Refund from './pages/Refund.tsx'
+import Transaction from './pages/Transaction.tsx'
 import Trip from './pages/Trip.tsx'
 import Zones from './pages/Zones.tsx'
 
@@ -33,6 +34,8 @@ const MENUS: Menu[] = [
   { hash: 'tasks', name: '환불·재확인 결과', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <PaymentTask id={id} /> },
   { hash: 'refund', name: '환불 요청', permission: 'PAYMENT_READ', view: (id, operator) => <Refund id={id} operator={operator} /> },
   { hash: 'policies', name: '운영 정책', permission: 'PAYMENT_READ', view: (id) => <Policy id={id} /> },
+  { hash: 'fare-policies', name: '정책 상세', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <PolicyVersion id={id} /> },
+  { hash: 'transactions', name: '결제사 거래', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <Transaction id={id} /> },
   { hash: 'audit', name: '작업 이력', permission: 'AUDIT_READ', view: (id) => (id ? <AuditLog id={id} /> : <AuditLogs />) },
   { hash: 'account', name: '운영자 권한', view: (_, operator) => <Account operator={operator} /> },
 ]

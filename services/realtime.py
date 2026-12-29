@@ -16,8 +16,8 @@ from core import metrics
 from core.auth import check_session, read_token
 from core.db import db
 from core.http import ApiError, utc_z
-from core.redis import EVENTS, REVOKED, STREAM_EVENTS, get_redis, r
-from dispatch import presence
+from core.redis import EVENTS, LOCATIONS, REVOKED, STREAM_EVENTS, get_redis, r
+from dispatch import presence, recipients
 
 AUTH_SECONDS = 5
 RETRY_SECONDS = 1
@@ -25,6 +25,7 @@ DELIVER_RETRY_SECONDS = 0.5
 SEND_SECONDS = 5
 CLOSE_SECONDS = 1
 LOCATION_REPORT = "driver.location.report"
+LOCATION_UPDATED = "driver.location.updated"
 READERS = {
     "CALL": ("customer", "select member_id from calls join party_members using (party_id)"
                          " where call_id = %s and invite_status = 'ACCEPTED' and member_id is not null"),
@@ -39,6 +40,7 @@ log = logging.getLogger("uvicorn.error")
 clients: set[WebSocket] = set()
 streams: dict[WebSocket, str] = {}
 relay_task: asyncio.Task | None = None
+location_task: asyncio.Task | None = None
 subscribed = False
 
 
@@ -65,10 +67,14 @@ async def _send(ws: WebSocket, text: str):
         await _close(ws, 1012)
 
 
+def _is_connected(app_name: str | None) -> bool:
+    return any(getattr(ws.state, "user", ("",))[0] == app_name for ws in streams)
+
+
 async def deliver(text: str):
     event = json.loads(text)
     app_name, query = READERS.get(event["scope"], (None, None))
-    if not any(getattr(ws.state, "user", ("",))[0] == app_name for ws in streams):
+    if not _is_connected(app_name):
         return
     async with db.connection() as conn:
         rows = await (await conn.execute(query, (event["scope_id"],))).fetchall()
@@ -85,6 +91,33 @@ async def deliver_with_retry(text: str):
                 raise
             log.exception("이벤트를 보내지 못해 다시 시도함")
             await asyncio.sleep(DELIVER_RETRY_SECONDS)
+
+
+async def deliver_location(text: str):
+    if not _is_connected("customer"):
+        return
+    saved = json.loads(text)
+    cached = await presence.read_cached(r, saved["shift_id"], saved["seq"], datetime.fromisoformat(saved["recorded_at"]))
+    async with db.connection() as conn:
+        messages = await recipients.location_messages(conn, saved["shift_id"], saved["seq"])
+    event = {"event_id": f"evt_{uuid.uuid4().hex}", "type": LOCATION_UPDATED, "occurred_at": utc_z(), "scope": "TRIP", "state_version": None}
+    texts = {("customer", member_id): json.dumps({**event, "scope_id": data["trip_id"], "data": {
+        **data, "recorded_at": utc_z(data["recorded_at"]), "heading_degrees": cached and cached["heading_degrees"]}})
+        for member_id, data in messages}
+    await asyncio.gather(*[_send(ws, texts[user]) for ws in list(streams) if (user := getattr(ws.state, "user", None)) in texts])
+
+
+async def relay_locations():
+    while True:
+        try:
+            async with get_redis().pubsub() as ps:
+                await ps.subscribe(LOCATIONS)
+                async for msg in ps.listen():
+                    if msg["type"] == "message":
+                        await deliver_location(msg["data"])
+        except Exception as e:
+            log.warning("기사 위치를 전달하지 못함: %s", type(e).__name__)
+        await asyncio.sleep(RETRY_SECONDS)
 
 
 async def relay():
@@ -118,11 +151,13 @@ async def _relay():
 
 @asynccontextmanager
 async def lifespan(app):
-    global relay_task
+    global relay_task, location_task
     await db.open()
     relay_task = asyncio.create_task(relay())
+    location_task = asyncio.create_task(relay_locations())
     yield
     relay_task.cancel()
+    location_task.cancel()
     # 파드가 내려갈 때 앱이 다른 파드로 다시 붙게 알린다 (1012 = 서비스 재시작)
     await asyncio.gather(*[_close(ws, 1012) for ws in [*clients, *streams]])
     await db.close()
@@ -170,9 +205,11 @@ async def _report_location(text: str, context: dict):
     if not isinstance(message, dict) or message.get("type") != LOCATION_REPORT:
         return
     try:
-        await presence.receive(db, r, message.get("data"), **context)
+        if await presence.receive(db, r, message.get("data"), **context):
+            data = message["data"]
+            await r.publish(LOCATIONS, json.dumps({"shift_id": context["shift_id"], "seq": data["seq"], "recorded_at": data["recorded_at"]}))
     except Exception as e:  # 오류 글에 좌표가 들 수 있어 종류만 남긴다
-        log.warning("위치를 저장하지 못함: %s", type(e).__name__)
+        log.warning("위치를 저장하거나 알리지 못함: %s", type(e).__name__)
 
 
 async def stream(ws: WebSocket, app_name: str):

@@ -10,7 +10,7 @@ import { isShiftId, type Current as DutyCurrent, type Duty, type Me } from '../s
 import { pickupParties } from '../shift/controls.ts';
 import { canEnter, isDriverId, type Entry } from './entry.ts';
 
-type Pickup = { pickup_zone_id: string; name: string; bay_id: string; lat: number; lng: number };
+type Pickup = { pickup_zone_id: string; name: string; bay_id: string; bay_name: string; lat: number; lng: number };
 export type Request = {
   proposal_id: string;
   version: number;

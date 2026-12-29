@@ -35,7 +35,7 @@ export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }
         items={[
           ...(riding || trip.is_pickup_blocked ? [] : ([
             ['승차 지점', trip.pickup.name],
-            ['승차 칸', trip.pickup.bay_id],
+            ['승차 칸', trip.pickup.bay_name],
             ...(trip.entrance_name ? [['출입구', trip.entrance_name]] : []),
             ['승차 시각', pickupAt ?? '확인 중'],
           ] as [string, string][])),

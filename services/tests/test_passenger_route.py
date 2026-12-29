@@ -14,7 +14,7 @@ import pytest
 import redis.asyncio
 from test_boarding import make_shift
 from test_boarding import person as new_person
-from test_trips import alight, boarded, interrupt, make_trip, riding, snapshot
+from test_trips import alight, boarded, interrupt, make_solo, make_trip, riding, snapshot
 
 from core.db import db
 from core.http import utc_z
@@ -605,7 +605,7 @@ def test_a_canceled_request_releases_the_lock(api, nav, monkeypatch, redis_, sto
         monkeypatch.setattr("navigation.service.calculate_route", calculate)
         stop_id = x.stops[2]
         view = {"trip_id": x.id, "shift_id": x.driver.shift, "seq": 1, "recorded_at": ago(1), "boarded_at": ago(60), "lat": 37.51, "lng": 127.06,
-                "stops": [{"stop_id": stop_id, "lat": 37.02, "lng": 127.02}]}
+                "stops": [{"stop_id": stop_id, "lat": 37.02, "lng": 127.02}], "via": None}
         task = asyncio.create_task(passenger_route._find_route(view))
         await reached.wait()
         task.cancel()
@@ -630,3 +630,32 @@ def test_a_defect_is_not_hidden_as_a_redis_failure(api, nav, monkeypatch):
         raise TypeError
     monkeypatch.setattr(passenger_route.r, "execute_command", defect)
     look(api, x, x.people[0], 500, "INTERNAL_SERVER_ERROR")
+
+
+def test_the_way_to_my_stop_includes_the_waypoint_until_it_is_passed(api, nav):
+    x = on_the_way(api, [2])
+    me, call = x.people[0], x.calls[0].id
+    make_solo(api, call, 1)
+    api.sql("update calls set via = 'SRID=4326;POINT(127.09 37.52)', via_name = '잠실역' where call_id = %s", call)
+    data = look(api, x, me)
+    assert [p.point_id for p in nav.asked[-1].waypoints] == ["via"] and "잠실역" not in str(data)
+    assert ([s["sequence"] for s in data["stops"]], data["my_dropoff"]["remaining_distance_meters"]) == ([2], 2000)
+    api.sql("insert into trip_events (trip_id, event_type, actor) values (%s, 'VIA_PASSED', 'SYSTEM')", x.id)
+    assert look(api, x, me)["my_dropoff"]["remaining_distance_meters"] == 1000 and nav.asked[-1].waypoints == []
+
+
+def test_a_route_through_a_waypoint_passed_meanwhile_is_not_used(api, nav, monkeypatch):
+    x = on_the_way(api, [2])
+    me, call = x.people[0], x.calls[0].id
+    make_solo(api, call, 1)
+    api.sql("update calls set via = 'SRID=4326;POINT(127.09 37.52)', via_name = '잠실역' where call_id = %s", call)
+
+    async def calculate(*args, **kw):
+        found = await nav(*args, **kw)
+        if len(nav.asked) == 1:
+            api.sql("insert into trip_events (trip_id, event_type, actor) values (%s, 'VIA_PASSED', 'SYSTEM')", x.id)
+        return found
+    monkeypatch.setattr("navigation.service.calculate_route", calculate)
+    data = look(api, x, me)
+    assert (data["polyline"], data["my_dropoff"]["remaining_distance_meters"]) == ([], None)
+    assert look(api, x, me)["my_dropoff"]["remaining_distance_meters"] == 1000

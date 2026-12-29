@@ -21,6 +21,7 @@ from dispatch.match_state import free_spans
 
 SEARCH_WALK_SECONDS = 300  # 시연에서 승객이 구역을 고르지 않았을 때만 쓰는 탐색 범위. 호출의 도보 한도가 아니다
 SECOND = timedelta(seconds=1)
+VIA = "VIA"
 
 
 class _Stop(Exception):
@@ -51,7 +52,7 @@ async def _collect(conn, call_id, area, walks, legs, cost_version, demo) -> dict
     reachable = _reachable(before, spaces, walked, demo)
     queries, answers, current = [], [], None
     if reachable:
-        ids, queries = _queries(before, reachable)
+        _, queries = _queries(before, reachable)
         answers, current = await _legs(legs, cost_version, queries, before["now"])
 
     after = await _read(conn, call_id, area)
@@ -63,11 +64,12 @@ async def _collect(conn, call_id, area, walks, legs, cost_version, demo) -> dict
     reason = None
     # 걸어서도 차로도 갈 수 없다고 확인한 지점은 정리가 끝나도 달라지지 않는다
     settled = {point for point, walk in walked.items() if _is_unwalkable(after, walk, demo)}
-    costs = {"dropoff_ids": {}, "route_costs": [], "route_cost_version": None, "valid_until": None, "route_legs": []}
+    costs, via = {"dropoff_ids": {}, "route_costs": [], "route_cost_version": None, "valid_until": None, "route_legs": []}, {}
     if reachable:
         ids, pairs = _queries(after, reachable)
         costs = _costs([(q["from"], q["to"]) for q in pairs], answers, ids, after["now"], current)
-        routed = _routed(costs, ids)
+        via = {"via_id": pairs[-1]["from"]} if after["call"]["via"] else {}
+        routed = _routed(costs, ids, **via)
         settled |= {p["pickup_point_id"] for p in reachable} - routed
         reachable = [p for p in reachable if p["pickup_point_id"] in routed]
         reason = None if reachable else "NO_ROUTE"
@@ -83,7 +85,7 @@ async def _collect(conn, call_id, area, walks, legs, cost_version, demo) -> dict
             "expected": [call["version"], call["route_version"], call["dispatch_generation"]], "now": utc_z(after["now"]),
             "requested_at": utc_z(call["requested_at"]), "ready_at": utc_z(call["ready_at"]), "wait_limit_at": utc_z(call["wait_limit_at"]),
             "party_id": call["party_id"], "rep_id": rep["participant_id"], "headcount": call["headcount"], "taxi_type": call["taxi_type"],
-            "preferred_zone_id": call["preferred_zone_id"], "pickups": reachable, **costs, **party}
+            "preferred_zone_id": call["preferred_zone_id"], "pickups": reachable, **costs, **party, **via}
 
 
 async def _read(conn: AsyncConnection, call_id: str, area: dict | None) -> dict:
@@ -93,7 +95,8 @@ async def _read(conn: AsyncConnection, call_id: str, area: dict | None) -> dict:
         now = await repo.clock(conn)
         call = await repo.row(
             conn, "select c.status, c.mode, c.version, c.dispatch_generation, c.dispatch_job_id, c.scheduled_at, c.requested_at, c.wait_limit_at,"
-            " c.via::text as via, c.payment_type, st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, c.party_id, p.party_status,"
+            " c.via::text as via, st_y(c.via::geometry) as via_lat, st_x(c.via::geometry) as via_lng, c.payment_type,"
+            " st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, c.party_id, p.party_status,"
             " p.mode as party_mode, p.route_version, k.ready_at, k.headcount, k.taxi_type, k.zone_id as preferred_zone_id"
             " from calls c join parties p using (party_id) left join call_conditions k using (call_id) where c.call_id = %s", call_id)
         if not call:
@@ -175,7 +178,7 @@ def _check(snap: dict, area: dict | None) -> None:
             raise _held(reason)
     if call["taxi_type"] == "DELUXE" and call["payment_type"] != "CARD":
         raise _Stop("EXCLUDED", "UNSUPPORTED_CALL")
-    if call["via"]:
+    if call["via"] and (call["mode"], call["taxi_type"]) != ("SOLO", rules.TAXI_TYPE):
         raise _held("VIA_UNSUPPORTED")
     until = _until(area)
     if not until or until <= now or not snap["targets"] or len(snap["zones"]) != len(snap["targets"]):
@@ -290,6 +293,7 @@ def _walk(row: dict, now: datetime) -> tuple[int, str] | None:
 
 
 def _queries(snap: dict, pickups: list[dict]) -> tuple[dict, list[dict]]:
+    """경유지가 있으면 승차 지점마다 경유지까지, 마지막에 경유지에서 하차지까지를 묻는다. 직행은 묻지 않는다."""
     people = {p["participant_id"]: p for p in snap["people"]}
     ids = party_flow.stop_ids(_stops(snap)) if snap.get("route") else planning.dropoff_stops({i: p["dropoff"] for i, p in people.items()})[0]
     places = {z["pickup_point_id"]: {"lat": z["lat"], "lng": z["lng"]} for z in snap["zones"]}
@@ -298,8 +302,17 @@ def _queries(snap: dict, pickups: list[dict]) -> tuple[dict, list[dict]]:
             stop = f"DROP-{stop}"
         ids[who] = stop
     places |= {stop: {"lat": people[who]["lat"], "lng": people[who]["lng"]} for who, stop in ids.items()}
-    return ids, [{"from": a, "to": b, "origin": places[a], "destination": places[b]}
-                 for a, b in planning.leg_queries([p["pickup_point_id"] for p in pickups], set(ids.values()))]
+    starts, call = [p["pickup_point_id"] for p in pickups], snap["call"]
+    if call["via"]:
+        stop, = ids.values()
+        via = VIA
+        while via in places:
+            via = f"{VIA}-{via}"
+        places[via] = {"lat": call["via_lat"], "lng": call["via_lng"]}
+        pairs = [*((start, via) for start in sorted(starts)), (via, stop)]
+    else:
+        pairs = planning.leg_queries(starts, set(ids.values()))
+    return ids, [{"from": a, "to": b, "origin": places[a], "destination": places[b]} for a, b in pairs]
 
 
 def _stops(snap: dict) -> list[dict]:
@@ -307,9 +320,11 @@ def _stops(snap: dict) -> list[dict]:
     return party_flow.confirmed_stops(snap["route"], snap["call"]["taxi_type"])[0]
 
 
-def _routed(costs: dict, ids: dict) -> set[str]:
-    """모든 하차지까지 바로 가는 길과, 하차 순서대로 잇는 길이 다 있는 승차 지점."""
+def _routed(costs: dict, ids: dict, via_id: str | None = None) -> set[str]:
+    """모든 하차지까지 바로 가는 길과, 하차 순서대로 잇는 길이 다 있는 승차 지점. 경유지가 있으면 앞뒤 구간이 다 있어야 한다."""
     ways = {(leg["from"], leg["to"]) for leg in costs["route_costs"]}
+    if via_id:
+        return {start for start, to in ways if to == via_id} if any(start == via_id for start, _ in ways) else set()
     order = sorted(set(ids.values()), key=lambda stop: int(stop.rsplit("-", 1)[1]))
     if any(way not in ways for way in zip(order, order[1:])):
         return set()

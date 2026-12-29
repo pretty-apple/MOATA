@@ -89,6 +89,33 @@ def test_four_riders_keep_one_reference_to_the_representative():
     assert [p["participant_id"] for p in candidate["route_plan"]["passenger_times"]] == ["P1"]
 
 
+def through(first="OK", last="OK"):
+    return ready(headcount=3, via_id="VIA", legs=[
+        leg(duration=600, distance=3000, status=first) | {"to": "VIA"}, leg("VIA", duration=400, distance=2500, status=last)])
+
+
+def test_waypoint_splits_the_way_without_a_stop_or_a_seat():
+    candidate, _ = pick(through())
+    plan = candidate["route_plan"]
+    assert plan["legs"] == [
+        {"from": "POINT-01", "to": "VIA", "duration_seconds": 600, "distance_m": 3000, "on_board": ["P1"]},
+        {"from": "VIA", "to": "STOP-1", "duration_seconds": 400, "distance_m": 2500, "on_board": ["P1"]}]
+    assert plan["stops"] == [{"sequence": 1, "stop_id": "STOP-1", "alight": ["P1"], "eta": t("13:20:43")}]
+    assert plan["passenger_times"] == [{"participant_id": "P1", "solo_seconds": 1000, "pooled_seconds": 1000, "detour_seconds": 0}]
+    assert candidate["seat_count"] == 3
+
+
+@pytest.mark.parametrize("ways", [{"first": "NO_ROUTE"}, {"last": "NO_ROUTE"}])
+def test_waypoint_needs_both_legs(ways):
+    assert pick(through(**ways)) is None
+
+
+def test_waypoint_without_its_legs_is_refused():
+    with pytest.raises(InvalidInput) as e:
+        pick(ready(via_id="VIA"))
+    assert e.value.reason == "COST_MISSING"
+
+
 def two(a=None, b=None, legs=None):
     return ready(a or pickup("POINT-02", "A", bays=[bay("A-2")]), b or pickup(), legs=legs)
 

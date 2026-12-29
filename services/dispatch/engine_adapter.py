@@ -63,11 +63,11 @@ async def load_request(conn: AsyncConnection, proposal_id: str, attempt_no: int)
     if not found:
         return None
     people = await repo.rows(
-        conn, "select c.call_id, m.participant_id, m.dropoff_address from offer_parties o join calls c using (call_id)"
+        conn, "select c.call_id, c.via::text as via, c.via_address, m.participant_id, m.dropoff_address from offer_parties o join calls c using (call_id)"
         " join party_members m on m.party_id = c.party_id where o.proposal_id = %s", proposal_id)
     calls = {}
     for person in people:
-        calls.setdefault(person["call_id"], {"people": []})["people"].append(
+        calls.setdefault(person["call_id"], {"via": person["via"], "via_address": person["via_address"], "people": []})["people"].append(
             {k: person[k] for k in ("participant_id", "dropoff_address")})
     try:
         snapshot = found["snapshot"]

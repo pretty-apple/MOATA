@@ -21,6 +21,7 @@ export type Request = {
   entrance_name: string | null;
   passenger_count: number;
   dropoff_areas: (string | null)[];
+  via_areas?: (string | null)[]; // 내리지 않고 들르는 곳
   estimated_income_krw: number | null;
   can_respond?: boolean; // 이 값과 통제 여부는 서버가 줄 때만 있다
   is_pickup_blocked?: boolean;

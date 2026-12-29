@@ -145,7 +145,6 @@ def test_ready_input_keeps_the_basis_and_every_bay(w):
     ("update call_conditions set ready_at = ready_at + interval '3 seconds' where call_id = 'C-S1'", "EXCLUDED", "NOT_READY"),
     ("update calls set wait_limit_at = '2026-12-24T13:04:02Z' where call_id = 'C-S1'", "EXCLUDED", "WAIT_EXPIRED"),
     ("update call_conditions set taxi_type = 'DELUXE' where call_id = 'C-S1'", "EXCLUDED", "UNSUPPORTED_CALL"),
-    ("update calls set via = origin, via_name = '잠실역' where call_id = 'C-S1'", "HELD", "VIA_UNSUPPORTED"),
     ("delete from call_conditions where call_id = 'C-S1'", "HELD", "DATA_MISSING"),
     ("update parties set party_status = 'ENDED' where party_id = 'PA-C-S1'", "HELD", "DATA_MISSING"),
     ("update party_members set dropoff = null where party_id = 'PA-C-S1'", "HELD", "DATA_MISSING"),
@@ -488,6 +487,37 @@ def test_a_card_deluxe_call_keeps_its_vehicle_and_riders(w, headcount):
     found = collect(w)
     assert said(found) == ("READY", None)
     assert (found["taxi_type"], found["headcount"]) == ("DELUXE", headcount)
+
+
+VIA_AT = "update calls set via = 'SRID=4326;POINT(127.09 37.51)', via_name = '잠실역' where call_id = 'C-S1'"
+
+
+def test_a_medium_call_asks_to_the_waypoint_and_from_it(w):
+    add_solo(w, headcount=3)
+    w.conn.execute(VIA_AT)
+    sources = Sources(w)
+    found = collect(w, sources)
+    (asked,) = sources.asked_legs
+    assert [(q["from"], q["to"]) for q in asked] == [("POINT-01", "VIA"), ("POINT-02", "VIA"), ("VIA", "STOP-1")]
+    assert asked[0]["destination"] == asked[2]["origin"] == {"lat": 37.51, "lng": 127.09}
+    assert (said(found), points(found), found["via_id"], found["headcount"]) == (("READY", None), ["POINT-02", "POINT-01"], "VIA", 3)
+    assert list(found["dropoff_ids"].values()) == ["STOP-1"] and "127.0" not in json.dumps(found)
+
+
+@pytest.mark.parametrize("blocked, reached", [("POINT-01", ["POINT-02"]), ("VIA", [])], ids=["경유지까지", "경유지부터"])
+def test_a_missing_leg_is_not_replaced_by_the_direct_way(w, blocked, reached):
+    add_solo(w)
+    w.conn.execute(VIA_AT)
+    sources = Sources(w)
+    sources.change = lambda answers: [a | ({"status": "NO_ROUTE"} if a["from"] == blocked else {}) for a in answers]
+    found = collect(w, sources)
+    assert said(found) == (("READY", None) if reached else ("EMPTY", "NO_ROUTE")) and points(found) == reached
+
+
+def test_a_waypoint_changed_while_collecting_is_not_used(w):
+    add_solo(w)
+    w.conn.execute(VIA_AT)
+    assert said(collect(w, Sources(w, during=lambda: w.conn.execute("update calls set via = null")))) == ("CHANGED", "BASIS_CHANGED")
 
 
 def test_a_deluxe_call_with_a_waypoint_asks_nothing(w):

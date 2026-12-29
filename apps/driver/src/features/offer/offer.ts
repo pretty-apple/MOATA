@@ -36,7 +36,7 @@ export type Trip = {
   boarding_deadline_at: string | null;
   entrance_name: string | null;
   is_pickup_blocked?: boolean;
-  parties: { call_id: string; call_status: string; passengers: { participant_id: string; status: string }[] }[];
+  parties: { call_id: string; call_status: string; passenger_count?: number; passengers: { participant_id: string; status: string }[] }[];
   stops: { sequence: number; kind: 'PICKUP' | 'DROPOFF'; name: string; eta: string | null; arrived_at: string | null; participant_ids: string[] }[];
 };
 /** 끝난 운행의 이력. 취소됐으면 승차 지점과 정차가 비어 온다. */
@@ -68,6 +68,9 @@ export const isRiding = ({ duty_status, trip }: Current) => duty_status === 'ON_
 /** 승차 확인을 열 수 있는 일행. 배정이 취소됐거나 일행이 빠졌거나 이미 출발했으면 null이다. */
 export const partyOf = (current: Current, tripId: string, callId: string) =>
   (current.trip?.trip_id === tripId && !isRiding(current) && current.trip.parties.find((party) => party.call_id === callId)) || null;
+
+/** 단독 호출은 대표 한 명만 명단에 있어 서버가 센 인원을 쓴다. */
+export const countOf = (party: Trip['parties'][number]) => party.passenger_count ?? party.passengers.length;
 
 export function currentOf(duty: Duty): Current | null {
   const current = duty.get().current as Current | null;

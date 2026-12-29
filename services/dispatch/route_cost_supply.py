@@ -12,6 +12,7 @@ legs_source는 버전·발급 시각·유효기한을 공급자가 준 값으로
 NO_ROUTE는 확인한 답이라 그대로 넘기고, 믿을 수 없는 공급은 planning.CostsUnavailable로 올린다.
 """
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from datetime import datetime, timedelta
@@ -107,8 +108,11 @@ def traffic_source(clock: Callable[[], Awaitable[datetime]], wait_limit_at: date
 
     async def is_current(version: str, valid_until: datetime) -> bool:
         try:
+            mark = time.monotonic()
             now = await clock()
-            return now < valid_until and await cost_version() == version  # 시계를 기다리는 사이의 교체도 보도록 스냅샷을 마지막에 본다
+            is_same = await cost_version() == version  # 시계를 기다리는 사이의 교체도 보도록 스냅샷을 마지막에 본다
+            # 버전을 기다리는 사이의 만료는 흐른 시간을 더해 본다. 시각을 다시 물으면 그 대기 중의 교체를 놓친다
+            return is_same and now + timedelta(seconds=time.monotonic() - mark) < valid_until
         except Exception:
             return False
 

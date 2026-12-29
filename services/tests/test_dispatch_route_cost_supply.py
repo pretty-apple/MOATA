@@ -9,7 +9,7 @@ import pytest
 from test_nav_engine import BLOCK, at, block, build  # noqa: F401
 from test_navigation import jam, use_map  # noqa: F401
 
-from dispatch import planning
+from dispatch import planning, route_cost_supply
 from dispatch.route_cost_supply import current_traffic, legs_source, route_supply, traffic_source
 from navigation import service as navigation
 from navigation.schemas import RouteOut
@@ -290,3 +290,15 @@ def test_real_navigation_on_a_synthetic_map_becomes_the_planner_input(use_map, m
     assert asyncio.run(source.is_current(costs["route_cost_version"], got[0]["valid_until"]))
     monkeypatch.setattr(navigation.traffic, "_current", replace(jam(graph, 3), id="t2"))  # 실제 갱신은 새 ID를 붙인다
     assert not asyncio.run(source.is_current(costs["route_cost_version"], got[0]["valid_until"]))
+
+
+@pytest.mark.parametrize("waited, expected", [(39, True), (40, False)], ids=["만료 전", "만료 정각"])
+def test_expiry_while_the_version_is_looked_up_is_not_current(monkeypatch, waited, expected):
+    w, ticks = World(), [0.0]
+    monkeypatch.setattr(route_cost_supply.time, "monotonic", lambda: ticks[0])
+
+    async def slow_current():
+        ticks[0] += waited
+        return w.traffic
+    source = traffic_source(w.clock, LIMIT, current=slow_current, calculate=w.calculate)
+    assert asyncio.run(source.is_current("g1:t1", NOW + timedelta(seconds=40))) is expected

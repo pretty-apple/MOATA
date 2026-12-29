@@ -284,3 +284,38 @@ test('저장한 기록을 지우지 못하면 다시 연 화면은 공유 중으
   await again;
   assert.deepEqual([disk.saved, second.get().record], [null, null]);
 });
+
+function overlapped(saved: Shared | null) {
+  const disk = { saved };
+  const shelf = createShelf({ read: async () => disk.saved, write: async (next) => void (disk.saved = next) });
+  const replies: Record<string, () => void> = {};
+  const make = () => createShare({
+    request: ((method: string) => new Promise((resolve) => (replies[method] = () => resolve({ ...MADE })))) as never, shelf, getMe: () => ME, now: () => NOW,
+  });
+  return { disk, replies, first: make(), second: make() };
+}
+
+test('시작 답을 기다리는 동안 다른 화면이 같은 링크를 종료하면, 끝난 링크를 저장하지도 돌려주지도 않는다', async () => {
+  const { disk, replies, first, second } = overlapped(RECORD);
+  await first.load();
+  const stopping = first.stop();
+  const starting = second.start();
+  await settle();
+  replies.DELETE();
+  await stopping;
+  replies.POST();
+  await assert.rejects(starting, { code: 'ENDED' });
+  assert.deepEqual([disk.saved, second.get().record], [null, null]);
+});
+
+test('시작한 링크를 저장하는 사이에 종료돼도, 끝난 링크를 남기지 않는다', async () => {
+  const { disk, replies, first, second } = overlapped(RECORD);
+  await first.load();
+  const stopping = first.stop();
+  const starting = second.start();
+  await settle();
+  replies.DELETE();
+  replies.POST();
+  await Promise.all([stopping, assert.rejects(starting, { code: 'ENDED' })]);
+  assert.deepEqual([disk.saved, second.get().record], [null, null]);
+});

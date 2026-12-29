@@ -11,6 +11,7 @@ LOCATION_AGE = timedelta(seconds=30)
 MAX_ATTEMPTS = 3
 TAXI_TYPE = "MEDIUM"
 MAX_POOL_SEATS = 3  # 외부 동승은 두 일행을 합쳐 3명까지다
+MAX_SOLO_SEATS = 4  # 차량 정원은 check_driver가 따로 본다
 
 
 def hold_until(started_at: datetime, *limits: datetime) -> datetime:
@@ -125,6 +126,8 @@ def offers_of(calls: dict, quote: dict, plan: dict, pickup_at: datetime) -> dict
 
 def check_group(calls: dict, seats: int) -> str | None:
     """함께 태울 자격과 조건. 확보할 때와 그 뒤 모든 단계에서 같은 기준을 쓴다."""
+    if len(calls) == 1 and (call := next(iter(calls.values())))["mode"] == "SOLO":
+        return _check_solo(call, seats)
     people, is_pool = [x for c in calls.values() for x in c["people"]], len(calls) == 2
     if any(not c["limits"] or len(c["people"]) != c["limits"]["headcount"] for c in calls.values()):
         return "PARTY_CHANGED"
@@ -136,6 +139,18 @@ def check_group(calls: dict, seats: int) -> str | None:
         return "PARTY_INELIGIBLE"
     if is_pool and (any(c["limits"]["gender_rule"] != "SAME_GENDER" or (c["limits"]["max_size"] or 0) < seats for c in calls.values())
                     or len({x["gender"] for x in people}) != 1 or any(not x["phone_verified"] or not x["pool_consent_at"] for x in people)):
+        return "PARTY_INELIGIBLE"
+    return None
+
+
+def _check_solo(call: dict, seats: int) -> str | None:
+    """단독 호출은 대표 한 명과 하차지 한 곳만 저장한다. 좌석은 참여자 수가 아니라 저장한 인원이다."""
+    limits, people = call["limits"], call["people"]
+    if not limits or type(limits["headcount"]) is not int:
+        return "PARTY_CHANGED"
+    if type(seats) is not int or seats != limits["headcount"] or not 1 <= seats <= MAX_SOLO_SEATS or limits["taxi_type"] not in (TAXI_TYPE, "DELUXE"):
+        return "PARTY_INELIGIBLE"
+    if len(people) != 1 or people[0].get("role") != "REPRESENTATIVE" or people[0]["status"] != "ACTIVE" or not people[0]["dropoff"]:
         return "PARTY_INELIGIBLE"
     return None
 
@@ -204,7 +219,10 @@ def can_spare(edges: dict[str, set[str]], unknown: dict[str, set[str]], shift: s
 
 
 def rank_drivers(need: dict, drivers: list[dict], supply: dict, tried: set[str], now: datetime) -> tuple[list[dict], dict[str, str]]:
-    """요청할 순서대로 정렬한 기사와, 제외한 근무별 사유. need = {proposal_id, zone_id, pickup_at, seat_count, is_pool}"""
+    """요청할 순서대로 정렬한 기사와, 제외한 근무별 사유. need = {proposal_id, zone_id, pickup_at, seat_count, is_pool}
+
+    taxi_type 키가 없으면 중형이다. 값이 있으면 지원하는 차종이어야 하고 외부 동승은 중형만 된다.
+    """
     found, reasons = [], {}
     for driver in drivers:
         reason = "ALREADY_ASKED" if driver["driver_id"] in tried else check_driver(need, driver, now)
@@ -242,7 +260,9 @@ def check_driver(need: dict, driver: dict, now: datetime) -> str | None:
         return "SHIFT_CLOSED"
     if driver["duty_status"] != "ONLINE" or driver["has_trip"] or driver["asked_by"] not in (None, need["proposal_id"]):
         return "DRIVER_BUSY"
-    if (driver["vehicle_status"] != "ACTIVE" or driver["taxi_type"] != TAXI_TYPE or not driver["is_same_driver"]
+    kind = need.get("taxi_type", TAXI_TYPE)  # None이나 모르는 차종을 중형으로 바꾸지 않는다
+    if (driver["vehicle_status"] != "ACTIVE" or driver["taxi_type"] != kind or kind not in (TAXI_TYPE, "LARGE", "DELUXE")
+            or (need["is_pool"] and kind != TAXI_TYPE) or not driver["is_same_driver"]
             or not driver["is_same_vehicle"] or driver["valid_from"] > now
             or (driver["valid_to"] and driver["valid_to"] <= now)):
         return "VEHICLE_INELIGIBLE"

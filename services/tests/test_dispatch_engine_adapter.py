@@ -6,10 +6,11 @@ from datetime import datetime, timezone
 
 import pytest
 from psycopg.types.json import Jsonb
-from test_dispatch_views import ask, dsn, run, trip_view, w  # noqa: F401
+from test_dispatch_views import ask, confirm, dsn, run, trip_view, w  # noqa: F401
 
 from dispatch import engine_adapter as adapter
 from dispatch import views
+from dispatch.service import request_view
 
 needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 NOW = datetime(2026, 12, 24, 13, 4, tzinfo=timezone.utc)
@@ -106,6 +107,18 @@ def test_request_material_without_private_data(w):
 
 
 @needs_db
+def test_driver_sees_the_bay_name(w):
+    name = w.one("select bay_no from bays where bay_id = 'B-3'") + "번 칸"
+    ask(w)
+    material(w)
+    pending = run(w, views.driver_current, "D-V1", adapter.request_viewer(request_view), trip_view)["pending_request"]
+    assert (pending["pickup"]["bay_id"], pending["pickup"]["bay_name"]) == ("B-3", name)
+    trip = confirm(w)
+    shown = run(w, views.trip_view, "D-V1", trip)["pickup"]
+    assert (shown["bay_id"], shown["bay_name"]) == ("B-3", name)
+
+
+@needs_db
 @pytest.mark.parametrize("changes", [
     {"quote": {}}, {"route_plan": {"stops": [{"alight": ["P1", "P2"]}, {"alight": ["없음"]}]}},
     {"route_plan": {"stops": [{"alight": ["P1", "P2"]}]}}, {"route_plan": {"stops": [{"alight": ["P1", "P1"]}, {"alight": ["P3"]}]}}, {"route_plan": {"stops": []}}, {"route_plan": {"stops": [{"alight": []}]}},
@@ -115,6 +128,18 @@ def test_missing_material_shows_nothing(w, changes):
     material(w, **changes)
     shown = []
     assert current(w, shown)["pending_request"] is None and shown == []
+
+
+@needs_db
+@pytest.mark.parametrize("seats", [1, 2, 4])
+def test_call_of_one_stored_rider_is_shown_with_its_headcount(w, seats):
+    ask(w)
+    material(w, seat_count=seats, route_plan={"stops": [{"alight": ["P1"]}]})
+    w.sql("delete from offer_parties where proposal_id = %s and call_id <> 'C-1042'", w.proposal)
+    w.sql("delete from party_members where party_id = (select party_id from calls where call_id = 'C-1042') and participant_id <> 'P1'")
+    shown = []
+    assert current(w, shown)["pending_request"]["proposal_id"] == w.proposal
+    assert shown[0][0]["snapshot"]["seat_count"] == seats
 
 
 @needs_db

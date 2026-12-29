@@ -151,7 +151,9 @@ export const watchOf = (view: View): Watch => ({
 
 export const confirmedMe = ({ view }: { view: View }): Me | null => ('ride' in view ? view.ride.me : null);
 
-export const canReport = (view: View) => view.stage === 'RIDING' && view.ride.hasDeparted && view.ride.isBoarded;
+export const tripOf = ({ view }: { view: View }): string | null => (canReport(view) ? view.ride.me.trip_id : null);
+
+export const canReport = (view: View): view is Extract<View, { stage: 'BOARDING' | 'RIDING' }> => view.stage === 'RIDING' && view.ride.hasDeparted && view.ride.isBoarded;
 
 export const boardedCount = ({ passengers }: Ride) => passengers.filter((p) => p.status === 'BOARDED').length;
 

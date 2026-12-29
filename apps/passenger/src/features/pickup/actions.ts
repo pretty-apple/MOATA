@@ -24,10 +24,15 @@ export type Recovery = {
 };
 export type Alternative = {
   proposal_id: string; version: number; pickup: { name: string; bay_name: string }; pickup_at: string;
-  walk_seconds: number; wait_seconds: number; party_fare_estimate_krw: number; party_fare_cap_krw: number;
-  is_consent_required: boolean; respond_by: string | null;
+  walk_seconds: number; wait_seconds: number; party_fare_estimate_krw: number; party_fare_cap_krw: number | null;
+  is_consent_required: boolean; is_representative: boolean; consent_reasons: string[]; decision: 'ACCEPTED' | 'DECLINED' | null;
+  before: Offer; arrival_at: string; is_all_answered: boolean; respond_by: string | null; expires_at: string;
 };
-export type Changes = { call_id: string; current: { name: string; is_closed: boolean }; alternatives: Alternative[] };
+export type Offer = { pickup_at: string; walk_seconds: number | null; estimate_krw: number };
+export type Changes = {
+  call_id: string; is_changed: boolean; current: { name: string; is_closed: boolean } | null; current_offer: Offer | null;
+  alternatives: Alternative[]; other_zones: (Offer & { pickup_zone_id: string; name: string })[];
+};
 
 const count = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0;
 export function stale(): never {

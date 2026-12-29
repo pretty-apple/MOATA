@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/v1/driver")
 
 async def _riders(conn: AsyncConnection, trip_id: str) -> list[dict]:
     return await repo.rows(
-        conn, """select y.call_id, p.participant_id, p.status, p.pickup_stop_id, p.dropoff_stop_id,
+        conn, """select y.call_id, p.participant_id, p.status, p.alighted_at, p.pickup_stop_id, p.dropoff_stop_id,
                      case when length(m.name) > 1 then left(m.name, 1) || '*' else '*' end as display_name
                  from trip_parties y join trip_passengers p using (trip_party_id)
                  join calls c on c.call_id = y.call_id
@@ -28,6 +28,7 @@ async def _stops(conn: AsyncConnection, trip: dict, riders: list[dict]) -> list[
     by_stop = defaultdict(list)
     for r in riders:
         passenger = {k: r[k] for k in ("participant_id", "call_id", "display_name", "status")}
+        passenger["alighted_at"] = r["alighted_at"] and utc_z(r["alighted_at"])
         by_stop[r["pickup_stop_id"]].append(passenger)
         by_stop[r["dropoff_stop_id"]].append(passenger)
 
@@ -49,7 +50,7 @@ async def _stops(conn: AsyncConnection, trip: dict, riders: list[dict]) -> list[
 
 async def _read(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
     trip = await repo.row(
-        conn, """select t.trip_id, t.status, t.boarding_deadline_at, t.cancel_reason, t.ended_at,
+        conn, """select t.trip_id, t.status, t.boarding_deadline_at, t.started_at, t.cancel_reason, t.ended_at,
                         s.driver_id, s.state_version, p.entrance, p.pickup_at, p.proposal_id,
                         x.snapshot->'quote'->'estimated_income_krw' as estimated_income_krw,
                         (select max(meter_total) from trip_stops where trip_id = t.trip_id) as meter_total_krw
@@ -73,11 +74,12 @@ async def _read(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
         riders = await _riders(conn, trip_id)
         stops = await _stops(conn, trip, riders)
     else:  # 취소된 운행은 이력으로만 보인다. 사유와 시각 말고는 주지 않는다
-        trip |= dict.fromkeys(("entrance", "pickup_at", "boarding_deadline_at", "estimated_income_krw", "meter_total_krw"))
+        trip |= dict.fromkeys(("entrance", "pickup_at", "boarding_deadline_at", "started_at", "estimated_income_krw", "meter_total_krw"))
     return {
         "trip_id": trip_id, "status": trip["status"], "state_version": trip["state_version"],
         "pickup": pickup, "entrance_name": trip["entrance"], "pickup_at": trip["pickup_at"] and utc_z(trip["pickup_at"]),
         "boarding_deadline_at": trip["boarding_deadline_at"] and utc_z(trip["boarding_deadline_at"]),
+        "started_at": trip["started_at"] and utc_z(trip["started_at"]),
         "passenger_count": len(riders), "party_count": len({r["call_id"] for r in riders}), "stops": stops,
         "estimated_income_krw": trip["estimated_income_krw"], "meter_total_krw": trip["meter_total_krw"],
         "cancel_reason": trip["cancel_reason"] if canceled else None,

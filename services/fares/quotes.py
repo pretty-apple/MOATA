@@ -168,14 +168,15 @@ def encode_polyline(points: list[tuple[float, float]]) -> str:
 
 async def read_proposal_fares(member_id: str, proposal_id: str) -> dict:
     async with db.connection() as conn:
-        if not await repo.row(conn, "select 1 from proposals where proposal_id = %s", proposal_id):
+        proposal = await repo.row(conn, "select version from proposals where proposal_id = %s", proposal_id)
+        if not proposal:
             raise _not_found()
         mine = await repo.rows(
             conn, "select o.call_id, m.participant_id from offer_parties o join calls c using (call_id) join party_members m using (party_id)"
             " where o.proposal_id = %s and m.member_id = %s and m.invite_status = 'ACCEPTED' order by o.call_id", proposal_id, member_id)
         if not mine:
             raise _not_member()
-        saved = await repo.row(conn, "select q.quote_body, q.basis from dispatch_context x join dispatch_quotes q using (quote_id) where x.proposal_id = %s",
+        saved = await repo.row(conn, "select q.quote_id, q.quote_body, q.basis from dispatch_context x join dispatch_quotes q using (quote_id) where x.proposal_id = %s",
                                proposal_id)
     if not saved:
         raise _not_found()
@@ -188,7 +189,8 @@ async def read_proposal_fares(member_id: str, proposal_id: str) -> dict:
     rides = [(i, fare, len(leg["on_board"])) for i, (fare, leg) in enumerate(zip(quote["leg_fares_krw"], legs), 1)
              if found[1]["participant_id"] in leg["on_board"]]
     return {
-        "proposal_id": proposal_id, "solo_fare_estimate_krw": party["solo_estimate_krw"], "party_fare_estimate_krw": party["pooled_estimate_krw"],
+        "proposal_id": proposal_id, "version": proposal["version"], "call_id": party["call_id"], "quote_id": saved["quote_id"],
+        "solo_fare_estimate_krw": party["solo_estimate_krw"], "party_fare_estimate_krw": party["pooled_estimate_krw"],
         "party_fare_cap_krw": party["offered_cap_krw"], "saving_krw": party["saving_krw"], "my_fare_estimate_krw": my_fare,
         "segments": [{"sequence": i, "fare_estimate_krw": fare, "rider_count": riders, "my_amount_krw": won}
                      for (i, fare, riders), won in zip(rides, allocate(my_fare, [Fraction(fare, riders) for _, fare, riders in rides]))]}

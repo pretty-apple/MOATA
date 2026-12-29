@@ -16,13 +16,15 @@ from core import metrics
 from core.auth import check_session, read_token
 from core.db import db
 from core.http import ApiError, utc_z
-from core.redis import EVENTS, REVOKED, STREAM_EVENTS, get_redis
+from core.redis import EVENTS, REVOKED, STREAM_EVENTS, get_redis, r
+from dispatch import presence
 
 AUTH_SECONDS = 5
 RETRY_SECONDS = 1
 DELIVER_RETRY_SECONDS = 0.5
 SEND_SECONDS = 5
 CLOSE_SECONDS = 1
+LOCATION_REPORT = "driver.location.report"
 READERS = {
     "CALL": ("customer", "select member_id from calls join party_members using (party_id)"
                          " where call_id = %s and invite_status = 'ACCEPTED' and member_id is not null"),
@@ -149,6 +151,30 @@ async def ws_endpoint(ws: WebSocket):
         clients.discard(ws)
 
 
+async def _open_shift(driver_id: str) -> str | None:
+    """못 읽어도 연결과 이벤트 전달은 유지한다. 이 연결의 위치만 받지 않는다."""
+    try:
+        async with db.connection() as conn:
+            return await presence.open_shift_id(conn, driver_id)
+    except Exception as e:
+        log.warning("기사의 근무를 읽지 못함: %s", type(e).__name__)
+        return None
+
+
+async def _report_location(text: str, context: dict):
+    """위치 보고가 아닌 메시지(ping 등)는 그대로 흘린다. 답을 보내지 않고, 실패해도 연결을 끊지 않는다."""
+    try:
+        message = json.loads(text)
+    except (ValueError, RecursionError):
+        return
+    if not isinstance(message, dict) or message.get("type") != LOCATION_REPORT:
+        return
+    try:
+        await presence.receive(db, r, message.get("data"), **context)
+    except Exception as e:  # 오류 글에 좌표가 들 수 있어 종류만 남긴다
+        log.warning("위치를 저장하지 못함: %s", type(e).__name__)
+
+
 async def stream(ws: WebSocket, app_name: str):
     """앱별 연결. 토큰은 주소에 넣으면 로그에 남으므로 첫 메시지로 받는다 (실시간 통신 명세서 2.2)."""
     await ws.accept()
@@ -169,11 +195,23 @@ async def stream(ws: WebSocket, app_name: str):
     streams[ws] = claims["sid"]
     try:
         await check_session(app_name, claims["sub"], claims["sid"])
+        # 근무는 연결할 때 한 번 정한다. 근무를 새로 열면 다시 인증한 연결에서만 위치를 받는다
+        shift_id = None
+        if app_name == "driver":
+            async with asyncio.timeout(claims["exp"] - datetime.now(timezone.utc).timestamp()):
+                shift_id = await _open_shift(claims["sub"])
+                await check_session(app_name, claims["sub"], claims["sid"])  # 읽는 동안 철회됐을 수 있다
+        if ws not in streams:
+            return
+        # 여기부터 이벤트를 받는다. auth.ok를 보내기 전에 다른 일을 기다리지 않는다
         ws.state.user = (app_name, claims["sub"])
+        context = shift_id and {"driver_id": claims["sub"], "session_id": claims["sid"], "shift_id": shift_id}
         await ws.send_json({"type": "auth.ok", "data": {"connection_id": f"conn_{uuid.uuid4().hex}", "server_time": utc_z()}})
         async with asyncio.timeout(claims["exp"] - datetime.now(timezone.utc).timestamp()):
             while True:
-                await ws.receive_text()
+                text = await ws.receive_text()
+                if context and ws in streams:  # 세션이 철회되면 streams에서 빠진다
+                    await _report_location(text, context)
     except (ApiError, TimeoutError):
         if ws in streams:
             await ws.close(code=4401)

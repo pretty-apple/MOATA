@@ -6,6 +6,7 @@
         return ok(request, call, "호출 신청을 완료했습니다.")                     # 성공
 """
 import logging
+import time
 from datetime import datetime, timezone
 from http import HTTPStatus
 from typing import Annotated, Any
@@ -64,6 +65,7 @@ def _is_v1(request: Request) -> bool:
 def install(app: FastAPI) -> None:
     @app.middleware("http")
     async def refuse_nul(request: Request, call_next):
+        request.state.started = time.monotonic()  # 인증·연결 대기 전의 수신 시각. 배차 응답 마감에 쓴다
         if "\x00" in request.scope["path"]:
             return _failed(request, 400, "INVALID_REQUEST", "유효하지 않은 요청입니다.")
         return await call_next(request)

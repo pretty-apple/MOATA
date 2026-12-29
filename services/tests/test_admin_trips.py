@@ -187,11 +187,20 @@ def test_details_are_audited(api, get, day):
     get(f"pools/{pool_id(x.proposal)}")
     get("trips/trip_none/parties", 404, "TRIP_NOT_FOUND")
     get("pools/pool_none", 404, "POOL_NOT_FOUND")
-    for kind, target in (("TRIP", x.id), ("POOL", pool_id(x.proposal))):
+    for kind, target, action in (("TRIP", x.id, "TRIP_PARTIES_READ"), ("POOL", pool_id(x.proposal), "TRIP_READ")):
         [log] = get("audit-logs", target_type=kind, target_id=target)["items"]
-        assert (log["action"], log["result"]) == ("TRIP_READ", "SUCCEEDED")
+        assert (log["action"], log["result"]) == (action, "SUCCEEDED")
     for target in ("trip_none", "pool_none"):
         assert get("audit-logs", target_id=target)["items"] == []
+
+
+def test_slow_pool_reads_are_stopped(api, get, day, monkeypatch):
+    x = travel(api, day)
+    monkeypatch.setattr("backoffice.pools.TIME_LIMIT", "1ms")
+    for path in ("pools", f"pools/{pool_id(x.proposal)}"):
+        get(path, 500, "INTERNAL_SERVER_ERROR")
+    monkeypatch.undo()
+    get(f"pools/{pool_id(x.proposal)}")
 
 
 def test_pool_list_and_detail(api, get, day):

@@ -1,0 +1,110 @@
+import type { LatLng, Position } from '../navigation/guide.ts';
+import { MAX_AGE_MS } from '../navigation/trip.ts';
+
+export type Passenger = {
+  participant_id: string; call_id: string; display_name: string; alighted_at: string | null;
+  status: 'WAITING' | 'CHECKED_IN' | 'PIN_VERIFIED' | 'RECHECK' | 'BOARDED' | 'ALIGHTED';
+};
+export type Stop = LatLng & { stop_id: string; sequence: number; kind: 'PICKUP' | 'DROPOFF'; name: string; arrive_at: string | null; passengers: Passenger[] };
+export type Trip = {
+  trip_id: string; status: 'ASSIGNED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELED' | 'INTERRUPTED'; state_version: number;
+  pickup: (LatLng & { name: string; bay_id: string; bay_name: string }) | null; entrance_name: string | null; pickup_at: string | null;
+  boarding_deadline_at: string | null; started_at: string | null; meter_total_krw: number | null; stops: Stop[];
+};
+export type Party = { callId: string; order: number; members: Passenger[] };
+export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' } | { type: 'alight'; ids: string[] };
+
+const MAX_ACCURACY_METERS = 50;
+const MAX_METER = 2 ** 31 - 1;
+
+export const isBoarded = (p: Passenger) => p.status === 'BOARDED';
+export const isAlighted = (p: Passenger) => p.status === 'ALIGHTED';
+
+export const people = (trip: Trip) => [...new Map(trip.stops.flatMap((s) => s.passengers).map((p) => [p.participant_id, p])).values()];
+
+export function screenOf(trip: Trip) {
+  const all = people(trip);
+  if (trip.status === 'IN_PROGRESS') {
+    if (!all.some(isBoarded)) return 'FINISH';
+    return currentStop(trip) ? 'DROP' : 'MISSING';
+  }
+  if (trip.status !== 'ASSIGNED') return 'ENDED';
+  if (trip.boarding_deadline_at === null) return 'ARRIVE';
+  if (!all.length) return 'EMPTY';
+  return all.every(isBoarded) ? 'DEPART' : 'BOARD';
+}
+
+export function viewOf(trip: Trip, interrupting: boolean) {
+  const screen = screenOf(trip);
+  return interrupting && screen === 'DROP' ? 'INTERRUPT' : screen;
+}
+
+export function parties(trip: Trip): Party[] {
+  const all = people(trip);
+  return [...new Set(all.map((p) => p.call_id))].map((callId, i) => ({ callId, order: i + 1, members: all.filter((p) => p.call_id === callId) }));
+}
+
+export const dropoffs = (trip: Trip) => trip.stops.filter((s) => s.kind === 'DROPOFF').sort((a, b) => a.sequence - b.sequence);
+export const currentStop = (trip: Trip) => dropoffs(trip).find((s) => s.passengers.some(isBoarded));
+
+export function nextParty(trip: Trip): Party | undefined {
+  const here = currentStop(trip)?.passengers.filter(isBoarded) ?? [];
+  const party = parties(trip).find((one) => one.callId === here[0]?.call_id);
+  return party && { ...party, members: here.filter((p) => p.call_id === party.callId) };
+}
+
+export function nextGoal(trip: Trip): string | null {
+  const screen = screenOf(trip);
+  if (screen === 'ARRIVE') return trip.stops.find((s) => s.kind === 'PICKUP')?.stop_id ?? null;
+  return screen === 'DEPART' || screen === 'DROP' ? currentStop(trip)?.stop_id ?? null : null;
+}
+
+export function goalsOf(trip: Trip): string[] {
+  if (nextGoal(trip) === null) return [];
+  const pickups = screenOf(trip) === 'ARRIVE' ? trip.stops.filter((s) => s.kind === 'PICKUP') : [];
+  return [...pickups, ...dropoffs(trip).filter((s) => !s.passengers.every(isAlighted))].map((s) => s.stop_id);
+}
+
+export function lastAlightedAt(trip: Trip): number | null {
+  const last = Math.max(...people(trip).map((p) => Date.parse(p.alighted_at ?? '')));
+  return Number.isFinite(last) ? last : null;
+}
+
+export const alightings = (trip: Trip) => dropoffs(trip).flatMap((stop) => {
+  const left = stop.passengers.filter(isAlighted).sort((a, b) => Date.parse(a.alighted_at ?? '') - Date.parse(b.alighted_at ?? ''));
+  return [...new Set(left.map((p) => `${p.call_id}/${p.alighted_at}`))].map((key) => {
+    const members = left.filter((p) => `${p.call_id}/${p.alighted_at}` === key);
+    return { stop, members, at: members[0].alighted_at };
+  });
+});
+
+export const closedMeter = (trip: Trip) => (currentStop(trip)?.passengers.some(isAlighted) ? trip.meter_total_krw : null);
+
+export function meterProblem(text: string, last: number | null): string {
+  if (!text) return '미터 금액을 입력해 주세요.';
+  if (Number(text) < (last ?? 0)) return '앞에서 입력한 금액보다 작을 수 없어요.';
+  return Number(text) > MAX_METER ? '미터 금액을 확인해 주세요.' : '';
+}
+
+export const canArrive = (position: Position | null, now: number): position is Position =>
+  position !== null && Math.abs(now - position.time) <= MAX_AGE_MS && position.accuracy <= MAX_ACCURACY_METERS;
+
+export function concerns({ type, data }: { type: string; data: any }, trip: Trip): boolean {
+  if (type === 'auth.ok') return true;
+  if (data?.trip_id) return data.trip_id === trip.trip_id;
+  return people(trip).some((p) => p.call_id === data?.call_id);
+}
+
+export const isBoarding = (trip: Trip) => trip.status === 'ASSIGNED' && trip.boarding_deadline_at !== null;
+
+export const names = (members: Passenger[]) => members.map((p) => p.display_name).join(', ');
+
+export const newer = (old: Trip | null, next: Trip) => (old && old.state_version > next.state_version ? old : next);
+
+export function isDone(saving: Saving, trip: Trip): boolean {
+  if (saving.type === 'alight') return saving.ids.every((id) => people(trip).some((p) => p.participant_id === id && isAlighted(p)));
+  if (saving.type === 'complete') return trip.status === 'COMPLETED';
+  if (saving.type === 'interrupt') return trip.status === 'INTERRUPTED';
+  if (saving.type === 'start') return trip.status !== 'ASSIGNED' && trip.status !== 'CANCELED';
+  return trip.boarding_deadline_at !== null;
+}

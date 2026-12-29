@@ -5,6 +5,7 @@ import Account from './pages/Account.tsx'
 import { ApplicationDetail, ApplicationList } from './pages/Applications.tsx'
 import { AuditLog, AuditLogs } from './pages/Audit.tsx'
 import { CallDetail, Calls } from './pages/Calls.tsx'
+import Cases from './pages/Cases.tsx'
 import { CustomerDetail, Customers } from './pages/Customers.tsx'
 import { DriverDetail, Drivers } from './pages/Drivers.tsx'
 import Login from './pages/Login.tsx'
@@ -28,6 +29,7 @@ const MENUS: Menu[] = [
   { hash: 'calls', name: '호출·배정', permission: 'TRIP_READ', view: (id) => (id ? <CallDetail id={id} /> : <Calls />) },
   { hash: 'trips', name: '운행', permission: 'TRIP_READ', hidden: true, view: (id, operator) => id && <Trip id={id} operator={operator} /> },
   { hash: 'zones', name: '운영 현황', permission: 'TRIP_READ', view: () => <Zones /> },
+  { hash: 'cases', name: '문의', permission: 'CASE_READ', view: (id) => <Cases id={id} /> },
   { hash: 'orders', name: '주문·결제', permission: 'PAYMENT_READ', view: (id, operator) => (id ? <Order id={id} operator={operator} /> : <Orders />) },
   { hash: 'payments', name: '환불 관리', permission: 'PAYMENT_READ', view: () => <PaymentTasks /> },
   { hash: 'tasks', name: '환불·재확인 결과', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <PaymentTask id={id} /> },
@@ -165,7 +167,8 @@ export default function App() {
       <main ref={main} tabIndex={-1}>
         {error && <p role="alert" className="error">{error}</p>}
         {denied && <Failed message="호출과 운행을 볼 권한이 없습니다." retry={retry} />}
-        <div key={`${menu.hash}/${id}`}>{menu.view(id, operator)}</div>
+        {/* 문의는 목록과 상세를 오갈 때 화면을 스스로 나누고 로그인을 다시 확인한다 */}
+        <div key={menu.hash === 'cases' ? 'cases' : `${menu.hash}/${id}`}>{menu.view(id, operator)}</div>
       </main>
     </div>
   )

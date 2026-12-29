@@ -128,10 +128,11 @@ async def _end_unmatched(conn: AsyncConnection, call: dict, now: datetime) -> st
 # 아무것에도 묶이지 않은 대기 가운데 끝낼 것. 마지막 운행이 상한 유지 재탐색(PARTY_REMATCH)으로 끝난 호출도 재대기다. 운행 이력이 없으면 최초 미배정이고, 있으면 마지막이 기사 취소이며 모두 빠졌을 때만 재대기다.
 # 최초 미배정 단독 예약은 마감이 아니라 예약 시각부터다. 예약의 마감은 접수 시각에 예약까지 남은 분(내림)을 더한 값이라 최대 1분 이르다.
 # 저장값이 그 식과 다르거나 마감이 없으면 건드리지 않는다.
-# 잡힌 자원은 기한이 지났어도 소유한 쪽이 풀 때까지 건너뛴다.
+# 잡힌 자원은 기한이 지났어도 소유한 쪽이 풀 때까지 건너뛴다. 응답 마감이 지난 매칭 작업은 풀어 줄 쪽이 없어 묶인 것으로 보지 않는다.
 EXPIRED_WAITING = """
     c.status = 'REQUESTED' and c.wait_limit_at <= clock_timestamp()
-    and c.dispatch_job_id is null and c.active_proposal_id is null
+    and (c.dispatch_job_id is null or exists (select 1 from dispatch_jobs j where j.job_id = c.dispatch_job_id
+          and (j.request_body->>'deadline')::timestamptz <= clock_timestamp())) and c.active_proposal_id is null
     and (not exists (select 1 from trip_parties y where y.call_id = c.call_id)
          and (c.scheduled_at is null
            or c.mode = 'SOLO' and c.scheduled_at <= clock_timestamp()

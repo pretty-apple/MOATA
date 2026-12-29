@@ -12,15 +12,17 @@ call = {call_id, status, dispatch_generation, wait_limit_at, active_proposal_id,
         has_member_hold, has_bay_hold, has_assignment}  # #289 calls의 값과 같은 모양
 job = 호출에 지금 연결된 {job_id, request_body}, 없으면 None
 """
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
+from functools import partial
 from typing import NamedTuple
 
 from psycopg import AsyncConnection
 
 from dispatch import repository as repo
-from dispatch import registration, research_eligibility, search, service
+from dispatch import recovery, registration, research_eligibility, search, service
 from dispatch.basis import JobBasis
+from dispatch.party_recovery import REMATCH_WINDOW
 
 ENDED = ("CANCELED", "UNMATCHED", "COMPLETED", "NO_SHOW")
 HOLDS = ("has_member_hold", "has_bay_hold", "has_assignment")
@@ -30,15 +32,15 @@ RECORD = ("insert into dispatch_events (proposal_id, call_id, kind, actor, versi
           " select p.proposal_id, c.call_id, %s, 'SYSTEM', p.version, c.dispatch_generation::text, clock_timestamp(), clock_timestamp()"
           " from proposals p join offer_parties o using (proposal_id) join calls c using (call_id)"
           " where p.proposal_id = %s and p.status = 'CLOSED' and p.close_reason = any(%s) and c.call_id = any(%s)"
-          " and c.status = 'REQUESTED' and c.active_proposal_id is null and c.dispatch_job_id is null"
+          " and c.status in ('REQUESTED', 'UNMATCHED') and c.active_proposal_id is null and c.dispatch_job_id is null"
           " and not exists (select 1 from dispatch_events e where e.proposal_id = p.proposal_id and e.call_id = c.call_id"
           " and e.version = p.version and e.kind = %s)")
 STORED = ("select e.call_id, e.reason from dispatch_events e join proposals p using (proposal_id)"
           " where e.proposal_id = %s and e.kind = %s and e.version = p.version")
-PENDING = ("select distinct e.proposal_id from dispatch_events e join calls c using (call_id)"
-           " where e.kind = %s and e.reason = c.dispatch_generation::text and c.status = 'REQUESTED'"
+PENDING = ("select distinct e.proposal_id from dispatch_events e join calls c using (call_id) join proposals p using (proposal_id)"
+           " where p.close_reason = any(%s) and e.proposal_id > %s and e.kind = %s and e.reason = c.dispatch_generation::text and c.status = 'REQUESTED'"
            " and c.active_proposal_id is null and c.dispatch_job_id is null and c.wait_limit_at > clock_timestamp()"
-           " order by e.proposal_id")
+           " order by e.proposal_id limit %s")
 # 같은 제안·버전의 해제 기록이 처리 완료로 남아야 A의 종료가 끝난 것이다
 CLOSED = ("select status, close_reason, version from proposals p where proposal_id = %s and status = 'CLOSED' and exists"
           " (select 1 from dispatch_events e where e.proposal_id = p.proposal_id and e.version = p.version"
@@ -94,10 +96,11 @@ async def released_generations(conn: AsyncConnection, proposal_id: str) -> dict[
     return {r["call_id"]: int(r["reason"]) for r in await repo.rows(conn, STORED, proposal_id, RELEASED)}
 
 
-async def pending(conn: AsyncConnection) -> list[str]:
+async def pending(conn: AsyncConnection, after: str = "", limit: int = 20) -> list[str]:
     """해제 직후 세대 그대로 기다리는 호출이 남은 제안. 등록 전에 멈췄던 것을 다시 찾는다."""
     async with conn.transaction():
-        return [r["proposal_id"] for r in await repo.rows(conn, PENDING, RELEASED)]
+        found = await repo.rows(conn, PENDING, list(research_eligibility.REFUSED), after, RELEASED, limit)
+    return [r["proposal_id"] for r in found]
 
 
 async def register(conn: AsyncConnection, proposal_id: str, request: dict, expected: dict, *, basis: JobBasis | None = None) -> dict:
@@ -128,6 +131,8 @@ async def register(conn: AsyncConnection, proposal_id: str, request: dict, expec
                 return service.rejected(s.reason or s.action)
             if expected[call_id][2] != s.generation:
                 return service.rejected("STALE_GENERATION")
+        if await _is_over_limit(conn, request, ids):
+            return service.rejected("BASIS_CHANGED")
         return await registration.register_open(conn, request, expected, search.waiting_groups, basis=basis)
 
 
@@ -205,3 +210,102 @@ def _deadline(job, job_id: str, call_id: str) -> datetime | None:
     except (KeyError, TypeError, ValueError):
         return None
     return deadline if deadline.utcoffset() is not None else None
+
+
+# 커밋 뒤 등록 회차. 워커에는 아직 연결하지 않았다.
+# supply(대상 호출) -> (함께 넣을 호출, places, costs, 응답 제한 초) 또는 이번에 못 하면 None. 잠금 밖에서 부른다
+Supply = Callable[[list[str]], Awaitable[tuple | None]]
+# #294 상한 유지 재탐색이 남긴 값. 창은 상대 취소 +5분과 최초 대기 마감 가운데 이른 쪽이다. 만료된 작업은 맡은 것으로 보지 않는다
+REMATCH = ("select c.status, c.dispatch_generation, c.active_proposal_id, c.wait_limit_at, t.cancel_reason,"
+           " exists (select 1 from dispatch_jobs j where j.job_id = c.dispatch_job_id"
+           "   and (j.request_body->>'deadline')::timestamptz > clock_timestamp()) as is_owned,"
+           " (select max(o.left_at) from trip_parties o join calls x using (call_id)"
+           "   where o.trip_id = t.trip_id and o.call_id <> c.call_id and x.status = 'CANCELED') as canceled_at"
+           " from calls c join lateral (select trip_id, cancel_reason from trip_parties join trips using (trip_id)"
+           "   where call_id = c.call_id order by assigned_at desc, trip_no desc limit 1) t on true where c.call_id = %s")
+FIRST_LIMIT = "select min(wait_limit_at) as until from calls where call_id = any(%s)"
+
+
+async def run_released(connect, supply: Supply, after: str = "", limit: int = 20) -> tuple[dict, str]:
+    """({제안: 등록 결과}, 다음 시작점). 남은 해제 기록에서 다시 찾으므로 재시작 뒤에 그대로 돌린다."""
+    async def fetch(after, limit):
+        async with connect() as conn:
+            return await pending(conn, after, limit)
+    return await recovery.each(fetch, partial(register_released, connect, supply), str, after, limit)
+
+
+async def register_released(connect, supply: Supply, proposal_id: str) -> dict | None:
+    async with connect() as conn:
+        async with conn.transaction():
+            await repo.lock(conn)
+            found = await reread(conn, proposal_id)
+    targets = sorted(i for i, s in found.steps.items() if s.action == "REGISTER")
+    if found.blocked or not targets or (supplied := await supply(targets)) is None:
+        return None
+    call_ids, places, costs, seconds = supplied
+    others = (found.steps.keys() | found.skipped.keys()) - set(targets)
+    call_ids = [i for i in call_ids if i not in others]  # 빠졌거나 이미 다른 작업이 맡은 상대를 도로 넣으면 매번 거절된다
+    if not set(targets) <= set(call_ids):
+        return None
+    job_id = f"JOB-RE-{proposal_id}-" + "-".join(f"{i}.{found.steps[i].generation}" for i in targets)
+    async with connect() as conn:
+        if (seconds := await _bound_seconds(conn, call_ids, seconds)) <= 0:
+            return None
+        request, expected = await registration.prepare(conn, job_id, call_ids, places, costs, seconds)
+        return await register(conn, proposal_id, request, expected, basis=request.basis)
+
+
+async def _bound_seconds(conn: AsyncConnection, call_ids: list[str], seconds: int) -> int:
+    """함께 넣는 호출까지 어느 대기 한도도, 재탐색 창도 넘지 않는 응답 제한."""
+    async with conn.transaction():
+        limit, now = await _first_limit(conn, call_ids), await repo.clock(conn)
+    return min(seconds, int((limit - now).total_seconds())) if limit else seconds
+
+
+async def _first_limit(conn: AsyncConnection, call_ids: list[str]) -> datetime | None:
+    found = await repo.row(conn, FIRST_LIMIT, call_ids)
+    return min((at for at in (found["until"], await search.rematch_until(conn, call_ids)) if at), default=None)
+
+
+async def _is_over_limit(conn: AsyncConnection, request: Mapping, call_ids) -> bool:
+    """제한 초를 정한 뒤 요청을 만들기까지 기다린 만큼 마감이 밀렸을 수 있어 등록하는 잠금 안에서 다시 본다."""
+    limit = await _first_limit(conn, list(call_ids))
+    return limit is not None and datetime.fromisoformat(request["deadline"]) > limit
+
+
+async def register_rematch(connect, supply: Supply, call_id: str, generation: int) -> dict | None:
+    """#294 rematch_handoff.hand_off의 register는 partial(register_rematch, connect, supply)다. 지금 못 하면 None."""
+    async with connect() as conn:
+        async with conn.transaction():
+            await repo.lock(conn)
+            until = await _rematch_until(conn, call_id, generation)
+    if until is None or (supplied := await supply([call_id])) is None:
+        return None
+    call_ids, places, costs, seconds = supplied
+    if call_id not in call_ids:
+        return None
+    async with connect() as conn:
+        if (seconds := await _bound_seconds(conn, call_ids, seconds)) <= 0:
+            return None
+        request, expected = await registration.prepare(conn, f"JOB-RM-{call_id}-{generation}", call_ids, places, costs, seconds)
+        async with conn.transaction():
+            await repo.lock(conn)
+            until = await _rematch_until(conn, call_id, generation)
+            if until is None or expected[call_id][2] != generation or await _is_over_limit(conn, request, call_ids):
+                return None
+            return await registration.register_open(conn, request, expected, search.waiting_groups, basis=request.basis)
+
+
+async def _rematch_until(conn: AsyncConnection, call_id: str, generation: int) -> datetime | None:
+    """해제 직후 그대로이고 창 안이면 창의 끝. 부르는 쪽이 배차 잠금을 쥔다."""
+    found = await repo.row(conn, REMATCH, call_id)
+    if (not found or found["cancel_reason"] != "PARTY_REMATCH" or found["canceled_at"] is None or found["wait_limit_at"] is None
+            or found["status"] != "REQUESTED" or found["dispatch_generation"] != generation
+            or found["is_owned"] or found["active_proposal_id"] is not None):
+        return None
+    calls = await repo.load_calls(conn, [call_id])
+    if (await repo.find_member_holders(conn, calls) or await repo.rows(conn, BAY_HOLD, call_id)
+            or await repo.rows(conn, ASSIGNMENT, call_id, call_id)):
+        return None
+    until = min(found["canceled_at"] + REMATCH_WINDOW, found["wait_limit_at"])
+    return until if await repo.clock(conn) < until else None

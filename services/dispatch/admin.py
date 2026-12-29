@@ -22,7 +22,24 @@ HISTORY = """from (
       cross join lateral (values ('A', 'DRIVER_REQUESTED', null, q.requested_at),
                                  ('B', 'DRIVER_REQUEST_CLOSED', coalesce(q.close_reason, q.decision), coalesce(q.closed_at, q.replied_at))
                          ) as e(suffix, kind, reason, at)
-     where o.call_id = %s and e.at is not null) h"""
+     where o.call_id = %s and e.at is not null) h
+    -- 제안마다 한 줄. 승차장 이름은 그때 보낸 이벤트에 남은 것만 쓴다. 지금 이름은 그 뒤 바뀌었을 수 있다
+    left join (
+    select o.proposal_id as shown_proposal_id, p.pickup_at as proposal_pickup_at,
+           (select e.payload->'pickup'->>'name' from outbox e
+             where e.event_type in ('dispatch.requested', 'dispatch.assigned') and e.payload->>'proposal_id' = o.proposal_id
+               and (e.entity_kind = 'CALL' and e.entity_key = o.call_id or e.entity_kind = 'SHIFT'
+                    and e.entity_key in (select q.shift_id from driver_requests q where q.proposal_id = o.proposal_id))
+             order by e.outbox_id limit 1) as pickup_name
+      from offer_parties o join proposals p using (proposal_id)
+     where o.call_id = %s) v on v.shown_proposal_id = h.proposal_id"""
+
+CONFIRMED_RIDES = """
+    select y.accepted_proposal_id as proposal_id, p.status as proposal_status, c.status as call_status, t.status as trip_status,
+           y.left_at, t.assigned_at, t.trip_no
+      from trip_parties y join trips t using (trip_id) join calls c using (call_id)
+      join proposals p on p.proposal_id = y.accepted_proposal_id
+     where y.call_id = %s"""
 
 
 class NotFound(Exception):
@@ -199,19 +216,38 @@ async def _proposals(conn: AsyncConnection, call_id: str) -> list[dict]:
             for p in found]
 
 
+async def read_history(conn: AsyncConnection, call_id: str, page: int, size: int) -> dict:
+    """notified_at은 내부 인계를 마친 시각이다. 기록이 없는 pickup_name은 None이다."""
+    return await read_page(
+        conn, page, size, "proposal_id, attempt_no, kind, actor, reason, occurred_at, notified_at, item_id, version,"
+        " pickup_name, proposal_pickup_at", HISTORY, [call_id, call_id, call_id], "occurred_at, item_id",
+        lambda r: {"proposal_id": r[0], "attempt_no": r[1], "kind": r[2], "actor": r[3], "reason": r[4],
+                   "occurred_at": _at(r[5]), "created_at": _at(r[5]), "notified_at": _at(r[6]), "version": r[8],
+                   "pickup_name": r[9], "pickup_at": _at(r[10])})
+
+
+def _valid_proposal(rides: list[dict]) -> str | None:
+    """지금도 효력이 있는 마지막 확정 제안. 대기 중인 변경 제안과 사건 순서는 보지 않는다."""
+    valid = [r for r in rides if r["left_at"] is None and r["proposal_status"] == "CONFIRMED"
+             and (r["call_status"] == "COMPLETED"
+                  or r["call_status"] in ("CONFIRMED", "BOARDED") and r["trip_status"] in ("ASSIGNED", "IN_PROGRESS"))]
+    latest = max(valid, key=lambda r: (r["assigned_at"], r["trip_no"]), default=None)
+    return latest and latest["proposal_id"]
+
+
 async def dispatch_events(conn: AsyncConnection, operator_id: str, call_id: str, page: int = 1, size: int = 20) -> dict:
-    """notified_at은 내부 인계를 마친 시각이다."""
     _check_page(page, size)
     async with conn.transaction():
+        await conn.execute("set transaction isolation level repeatable read")  # 목록, 총건수, 유효 제안이 같은 시점
         await _require(conn, "calls", "call_id", call_id)
-        out = await read_page(
-            conn, page, size, "proposal_id, attempt_no, kind, actor, reason, occurred_at, notified_at, item_id, version", HISTORY,
-            [call_id, call_id], "occurred_at, item_id",
-            lambda r: {"proposal_id": r[0], "attempt_no": r[1], "kind": r[2], "actor": r[3], "reason": r[4],
-                       "occurred_at": _at(r[5]), "created_at": _at(r[5]),
-                       "notified_at": _at(r[6]), "version": r[8]})
+        out = await read_history(conn, call_id, page, size)
+        valid = _valid_proposal(await repo.rows(conn, CONFIRMED_RIDES, call_id))
         await audit(conn, operator_id, "DISPATCH_EVENTS_READ", None, "CALL", call_id)
-    return out
+    # 자료가 없을 때의 표기가 명세에 없다. 정해지기 전까지 그 키는 싣지 않는다
+    out["items"] = [{k: v for k, v in item.items() if v is not None or k not in ("pickup_name", "pickup_at")}
+                    for item in out["items"]]
+    out["call_id"] = call_id
+    return {**out, "valid_proposal_id": valid} if valid else out
 
 
 async def call_events(conn: AsyncConnection, operator_id: str, call_id: str, page: int = 1, size: int = 20) -> dict:

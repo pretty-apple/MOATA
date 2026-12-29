@@ -602,4 +602,5 @@ def area_of(address: str | None) -> str | None:
 
 
 def pickup_of(place: dict) -> dict:
-    return {"pickup_zone_id": place["zone_id"], "name": place["name"], "bay_id": place["bay"]["bay_id"], "lat": place["lat"], "lng": place["lng"]}
+    return {"pickup_zone_id": place["zone_id"], "name": place["name"], "bay_id": place["bay"]["bay_id"], "bay_name": f"{place['bay']['bay_no']}번 칸",
+            "lat": place["lat"], "lng": place["lng"]}

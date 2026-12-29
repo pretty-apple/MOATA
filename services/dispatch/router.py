@@ -4,7 +4,8 @@ from core.auth import Customer
 from core.db import db
 from core.http import ApiError, ok
 from core.idempotency import IdempotencyKey, fingerprint
-from dispatch import cancel, views
+from core.redis import r
+from dispatch import cancel, driver_eta, views
 from dispatch.schemas import CancelIn
 
 router = APIRouter(prefix="/api/v1/customer")
@@ -30,6 +31,7 @@ async def read_assignment(request: Request, user: Customer, call_id: str):
     except views.ViewError as e:
         status, message = NOT_ASSIGNED[e.reason]
         raise ApiError(status, e.reason, message) from None
+    data["driver_eta_seconds"] = await driver_eta.find_seconds(db.connection, r, data["trip_id"])
     return ok(request, data, "배정 조회를 완료했습니다.")
 
 

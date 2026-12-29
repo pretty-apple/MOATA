@@ -7,7 +7,7 @@ from psycopg.errors import UniqueViolation
 
 from core.http import utc_z
 from dispatch import repository as repo
-from dispatch import rules
+from dispatch import rules, search
 
 RACED = {"trips_active_shift": "DRIVER_BUSY", "trip_parties_active_call": "CALL_CHANGED"}
 
@@ -32,6 +32,9 @@ async def finalize_locked(conn: AsyncConnection, p: dict, attempt: dict, supply:
         raise RecheckFailed("HOLD_EXPIRED")
     if not repo.has_consent(p):
         raise RecheckFailed("CONSENT_MISSING")
+    until = await search.rematch_until(conn, list(p["calls"]))  # 기한 전에 만든 제안이라도 재탐색 창이 닫힌 뒤에는 확정하지 않는다
+    if until and now >= until:
+        raise RecheckFailed("REMATCH_WINDOW_CLOSED")
     if supply["route_cost_version"] is None:
         raise EvidenceStale("ROUTE_COST")
     if changed := await repo.find_change(conn, p, now, supply["route_cost_version"]):
@@ -45,14 +48,14 @@ async def finalize_locked(conn: AsyncConnection, p: dict, attempt: dict, supply:
         raise RecheckFailed("SHIFT_CHANGED")
     basis = (repo.need_of(p), driver, supply, now)
     try:
-        return await _save(conn, p, attempt, driver, rules.eta_of(*basis), rules.confirm_by_of(*basis), now)
+        return await _save(conn, p, attempt, driver, rules.eta_of(*basis), rules.confirm_by_of(*basis), now, until)
     except UniqueViolation as e:
         if e.diag.constraint_name not in RACED:
             raise
         raise RecheckFailed(RACED[e.diag.constraint_name]) from None
 
 
-async def _save(conn, p, attempt, driver, eta, confirm_by, now) -> dict:
+async def _save(conn, p, attempt, driver, eta, confirm_by, now, until) -> dict:
     pid, shift_id, plan = p["proposal_id"], attempt["shift_id"], p["route_plan"]
     trip_id = (await repo.row(conn, "insert into trips (shift_id, final_proposal_id, plate_shown, assigned_at) values (%s, %s, %s, %s) returning trip_id",
                               shift_id, pid, driver["plate"], now))["trip_id"]
@@ -98,8 +101,13 @@ async def _save(conn, p, attempt, driver, eta, confirm_by, now) -> dict:
     if await repo.change(conn, "update reservations set status = 'RESERVED' where proposal_id = %s and status = 'HELD' and expires_at > clock_timestamp()", pid) != 1:
         raise RecheckFailed("HOLD_EXPIRED")
     if await repo.change(conn, "update proposals set status = 'CONFIRMED', shift_id = %s where proposal_id = %s and version = %s"
-                               " and status = 'DRIVER_PENDING' and expires_at > clock_timestamp() and clock_timestamp() <= %s and clock_timestamp() <= %s",
-                         shift_id, pid, p["version"], repo.leave_by_of(p), confirm_by) != 1:
+                               " and status = 'DRIVER_PENDING' and expires_at > clock_timestamp() and clock_timestamp() <= %s and clock_timestamp() <= %s"
+                               " and clock_timestamp() < coalesce(%s::timestamptz, 'infinity')",
+                         shift_id, pid, p["version"], repo.leave_by_of(p), confirm_by, until) != 1:
         late = await repo.clock(conn)
-        raise RecheckFailed("HOLD_EXPIRED" if late >= p["expires_at"] else "PICKUP_UNREACHABLE" if late > repo.leave_by_of(p) else "ETA_LATE")
+        if late >= p["expires_at"]:
+            raise RecheckFailed("HOLD_EXPIRED")
+        if until and late >= until:
+            raise RecheckFailed("REMATCH_WINDOW_CLOSED")
+        raise RecheckFailed("PICKUP_UNREACHABLE" if late > repo.leave_by_of(p) else "ETA_LATE")
     return {"proposal_status": "CONFIRMED", "trip_id": trip_id}

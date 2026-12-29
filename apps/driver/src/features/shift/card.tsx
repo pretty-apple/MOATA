@@ -39,7 +39,7 @@ export function DutyCard() {
       ) : (
         <>
           {me.vehicle ? <Rows items={vehicleRows(me.vehicle)} /> : null}
-          {reason ? <Note title="아직 영업을 시작할 수 없어요">{reason}</Note> : <Note title="영업 중에는 위치를 함께 보내요">가까운 승차장의 배차를 제안하는 데 써요. 앱을 켜 두어야 해요.</Note>}
+          {reason ? <Note title="아직 영업을 시작할 수 없어요">{reason}</Note> : <Note title="영업 중에는 위치를 함께 보내요">배차 제안과 배정된 승객 안내에 써요. 다른 앱을 쓰거나 화면을 꺼도 영업을 끝낼 때까지 보내요.</Note>}
           <Failure>{starting.error}</Failure>
           <Button title="배차 대기 시작" busy={starting.busy} disabled={!!reason} onPress={start} />
         </>

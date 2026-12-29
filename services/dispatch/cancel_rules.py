@@ -1,8 +1,23 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from fares.estimates import KOREA
 
 REMATCH_REASONS = ("CANNOT_ARRIVE_ON_TIME", "ETC")
 BREAKDOWN = "VEHICLE_BREAKDOWN"
 NOT_BOARDED = ("WAITING", "CHECKED_IN", "PIN_VERIFIED", "RECHECK")
+SELF_CANCEL_LIMIT = 3  # 당일 이 횟수째 자진 취소부터 새 호출을 막는다 (CAN-05)
+LIMIT_ENDS = timedelta(hours=23)
+
+
+def korean_day(now: datetime) -> datetime:
+    """당일이 시작한 시각. 자진 취소 횟수는 한국 날짜로 센다."""
+    return now.astimezone(KOREA).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def restricted_until(self_cancels: int, now: datetime) -> datetime | None:
+    """당일 자진 취소가 이만큼이면 새 호출이 막히는 시각까지. 막히지 않으면 None이다. 23시가 지났으면 다음 날로 넘기지 않는다."""
+    until = korean_day(now) + LIMIT_ENDS
+    return until if self_cancels >= SELF_CANCEL_LIMIT and now < until else None
 
 
 def driver_cancel(trip: dict, driver_id: str, state_version: int, reason: str, is_eligible: bool) -> dict:

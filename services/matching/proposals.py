@@ -20,7 +20,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
-from dispatch import search
+from dispatch import pickup_change, search
 from dispatch.repository import lock as lock_dispatch
 from matching import repository
 from matching.engine import Candidate, Request, common_points, ineligible_reason, mismatch
@@ -860,6 +860,8 @@ async def _close_for_call(conn: AsyncConnection, member_id: str, call_id: str, i
 
 async def respond(member_id: str, proposal_id: str, decision: str, version: int, key: UUID, request_hash: str) -> dict:
     async with db.connection() as conn:
+        if await pickup_change.is_change(conn, proposal_id):
+            return await pickup_change.respond_as_representative(conn, member_id, proposal_id, decision, version, key, request_hash)
         is_allowed = partial(_can_use_proposal, conn, member_id, proposal_id, is_writing=True)
         if await is_allowed():
             # 닫은 일은 남아야 하므로, 오류가 나면 되돌아가는 아래 트랜잭션과 나눈다.

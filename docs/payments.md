@@ -309,6 +309,14 @@ fare_krw = fares.get(call_id)             # 계산할 수 없으면 None
 
 명세의 규칙은 "사업자 귀책이면 0원, 귀책 미확정이면 청구 보류"다. 어떤 사유를 사업자 귀책으로 볼지 팀이 정하지 않아 **모두 보류한다.** 운영자가 확인한 뒤 아래 API로 처리한다.
 
+### 요금 확정 알림
+
+본인 분담금이 청구 상태(`BILLED`)가 되면 `settlement.finalized`를 저장한다(실시간 통신 명세서 4.4). 정산할 때와 `CHARGE`로 보류를 풀 때이고, 상태를 바꾸는 트랜잭션 안에서 저장한다(`payments/finalized.py`). 보류한 분담금은 풀릴 때 알린다.
+
+- 범위는 `SHARE`, 번호는 `share_id`다. `CALL`로 보내면 일행 모두가 받아서 본인만 받는 범위를 따로 뒀다. `state_version`은 `null`이다.
+- `data`는 `trip_id`, `order_id`, `share_id`뿐이다. 금액은 넣지 않고 앱이 영수증을 다시 읽는다.
+- 알림 분류는 `PAYMENT`, 제목은 "이용 요금이 확정됐어요"다. 누르면 그 운행의 영수증 화면(`/me/trips/{trip_id}`)이 열린다.
+
 ### 보류한 금액 처리
 
 `POST /admin/order-shares/{share_id}/hold-decisions` (명세에 없음, `PAYMENT_WRITE` 권한, `Idempotency-Key` 필수)
@@ -380,5 +388,5 @@ C 담당이 저장할 값:
 - 시안에 있지만 화면이 없는 것: 같은 경로로 다시 호출
 - 이중 결제 신고에 영수증 사진을 붙이는 기능. API는 `evidence_file_ids`를 받지만 파일을 올릴 곳이 없다
 - 기사에게 돈을 나눠 보내는 지급
-- 결제 결과 푸시와 실시간 이벤트
+- 결제 실패와 환불 완료 알림. 실시간 통신 명세서에 이벤트가 없어 이름부터 정해야 한다
 - 출발 전 예상 요금(P02). `fare_policies.fare_rule`의 형식이 정해져야 한다

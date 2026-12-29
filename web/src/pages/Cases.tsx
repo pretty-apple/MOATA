@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { accessOf, actionsFor, casePath, createGate, createLatest, isStale, messageOf, nextLoading, nextSearch, readCase, readCases, type CaseEvent, type CaseItem, type CasePage, type Gate, type LoadedCase, type Receive, type Sender } from '../api/cases.ts'
+import { accessOf, actionsFor, addReply, casePath, createGate, createLatest, isStale, messageOf, nextLoading, nextSearch, readCase, readCases, readReply, updateReply, type CaseEvent, type CaseItem, type CasePage, type Gate, type LoadedCase, type Receive, type Reply, type ReplyStatus, type Sender } from '../api/cases.ts'
 import type { Operator } from '../api/client.ts'
 import { Facts, Failed, Filter, Period, Table } from '../components.tsx'
 import { label, time } from '../labels.ts'
@@ -21,6 +21,9 @@ const BOXES = [['OPEN', '미처리'], ['MINE', '내 문의'], ['UNASSIGNED', '�
 const PRIORITIES = ['NORMAL', 'HIGH', 'URGENT']
 const REASON: Field = { name: 'reason', title: '사유', max: 500, rows: 2 }
 const NOTE: Field = { name: 'note', title: '메모', max: 2000, rows: 4 }
+const REPLY: Field = { name: 'body', title: '답변 내용', max: 2000, rows: 5 }
+// 접수 응답의 QUEUED는 최초 접수 결과라, 다시 보내 받은 때에는 이미 발송됐을 수 있다
+const REPLIES: Record<ReplyStatus['status'], string> = { QUEUED: '접수됨 (실제 발송 여부는 상태 새로고침으로 확인)', SENT: '보냄', FAILED: '보내지 못함' }
 
 const options = (codes: string[]) => codes.map((code) => <option key={code} value={code}>{label(code)}</option>)
 const categoryOptions = (codes: string[]) => codes.map((code) => <option key={code} value={code}>{CATEGORIES[code]}</option>)
@@ -28,7 +31,7 @@ const categoryOptions = (codes: string[]) => codes.map((code) => <option key={co
 /**
  * 들어올 때마다 로그인과 권한을 확인한다. App이 로그인할 때 받은 operator는 낡았을 수 있어 쓰지 않는다.
  * 목록과 상세를 오가는 동안은 이 화면이 유지돼 재시도 키를 이어 쓰고, 다른 메뉴로 나가거나 로그아웃하면 키와 본문도 함께 버린다.
- * 결과를 모르는 대리 접수만은 본문 없이 키와 검증값을 이 탭에 남겨, 같은 운영자가 같은 내용을 다시 입력하면 원래 키로 보낸다.
+ * 결과를 모르는 대리 접수와 답변만은 본문 없이 키와 검증값을 이 탭에 남겨, 같은 운영자가 같은 내용을 다시 입력하면 원래 키로 보낸다.
  */
 export default function Cases({ id = '' }: { id?: string }) {
   const [gate] = useState(() => createGate())
@@ -260,13 +263,14 @@ function CaseView({ id, operator, sender, gate, draining }: { id: string; operat
   const busy = useSending(sender, reload) || draining
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
+  const [replies, setReplies] = useState<Reply[]>([]) // 이 화면에서 접수한 답변
 
-  const send: Send = async (action, body, done) => {
+  const submit = async (job: () => Promise<unknown>, done: string) => {
     if (sender.isBusy()) return false
     setNotice('')
     setFailure('')
     try {
-      const saved = await gate.write(`${casePath(id)}/${action}`, body, undefined, action === 'links' ? 'PATCH' : 'POST')
+      const saved = await job()
       if (saved === undefined || !alive.current) return false
       setNotice(done)
       reload()
@@ -278,6 +282,18 @@ function CaseView({ id, operator, sender, gate, draining }: { id: string; operat
       return false
     }
   }
+  const send: Send = (action, body, done) =>
+    submit(() => gate.write(`${casePath(id)}/${action}`, body, undefined, action === 'links' ? 'PATCH' : 'POST'), done)
+  const sendReply = (body: string) => submit(() => gate.reply(id, body, (made) => {
+    if (!alive.current) return false
+    // 답변 ID를 화면에 바로 반영한 뒤에만 받았다고 알린다. 그 전에 화면이 닫히면 복구 기록이 남아야 한다
+    flushSync(() => setReplies((now) => addReply(now, made)))
+    return alive.current
+  }), '답변을 접수했습니다. 실제 발송 여부는 아래에서 상태를 새로고침해 확인해 주세요.')
+  const showReply = (next: ReplyStatus) => {
+    setReplies((now) => updateReply(now, next))
+    if (next.status === 'SENT') reload() // 보낸 답변 목록에도 보인다
+  }
 
   return (
     <>
@@ -288,7 +304,8 @@ function CaseView({ id, operator, sender, gate, draining }: { id: string; operat
       {error ? <Failed message={error} retry={reload} /> : !data ? <p aria-busy="true">불러오고 있어요</p> : (
         <div aria-busy={loading}>
           <Summary data={data} operator={operator} />
-          <Actions data={data} operator={operator} disabled={busy || loading} send={send} />
+          {replies.map((reply) => <ReplyCard key={reply.reply_id} caseId={id} reply={reply} gate={gate} onRead={showReply} />)}
+          <Actions data={data} operator={operator} disabled={busy || loading} send={send} sendReply={sendReply} />
           <History data={data} operator={operator} disabled={busy || loading} send={send} />
         </div>
       )}
@@ -331,7 +348,37 @@ function Summary({ data: { detail }, operator }: { data: LoadedCase; operator: O
   )
 }
 
-function Actions({ data: { detail }, operator, disabled, send }: { data: LoadedCase; operator: Operator; disabled: boolean; send: Send }) {
+/** 이 화면에서 접수한 답변 하나의 상태. 버튼을 누를 때만 이 답변을 조회하고, 화면을 떠나면 늦은 응답을 버린다. */
+function ReplyCard({ caseId, reply, gate, onRead }: { caseId: string; reply: Reply; gate: Gate; onRead: (next: ReplyStatus) => void }) {
+  const [latest] = useState(createLatest)
+  const [reading, setReading] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => latest.cancel, [latest])
+
+  function refresh() {
+    setReading(true)
+    setError('')
+    void latest.run(() => gate.look(() => readReply(caseId, reply.reply_id)), (result) => {
+      setReading(false)
+      if (result.error !== undefined) setError(result.error)
+      else if (result.data) onRead(result.data)
+    })
+  }
+
+  return (
+    <section className="card narrow">
+      <h2>접수한 답변</h2>
+      <pre>{reply.body}</pre>
+      <div role="status"><Facts items={{ 상태: REPLIES[reply.status], '보낸 시각': time(reply.sent_at) }} /></div>
+      {error && <p role="alert" className="error">{error}</p>}
+      {reply.status !== 'SENT' && <button className="soft" disabled={reading} onClick={refresh}>{reading ? '확인하고 있어요' : '상태 새로고침'}</button>}
+    </section>
+  )
+}
+
+function Actions({ data: { detail }, operator, disabled, send, sendReply }: {
+  data: LoadedCase; operator: Operator; disabled: boolean; send: Send; sendReply: (body: string) => Promise<boolean>
+}) {
   const can = actionsFor(detail, operator)
   const { version } = detail
   const me = operator.operator_id
@@ -349,6 +396,10 @@ function Actions({ data: { detail }, operator, disabled, send }: { data: LoadedC
       {can.takeOver && (
         <ActionForm title="인수" hint="담당자가 계정 중지나 권한 변경으로 처리할 수 없을 때만 넘겨받을 수 있어요." fields={[REASON]} button="넘겨받기" disabled={disabled}
           onSend={(values) => send('assignments', { ...values, assignee_id: me, version }, '문의를 넘겨받았습니다.')} />
+      )}
+      {can.reply && (
+        <ActionForm title="답변" hint="접수자에게 보낼 내용이에요. 접수 결과를 확인하지 못했다면 그때와 똑같은 내용으로 다시 접수해 주세요. 중복으로 접수되지 않고, 그 전에는 다른 답변을 접수할 수 없어요."
+          fields={[REPLY]} button="답변 접수" disabled={disabled} onSend={(values) => sendReply(values.body)} />
       )}
       {can.note && (
         <ActionForm title="메모" hint="운영자만 볼 수 있어요." fields={[NOTE]} button="메모 저장" disabled={disabled}

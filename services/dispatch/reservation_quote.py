@@ -3,7 +3,7 @@
 견적 기록(record_quote), 차 수 확인(_check_cars), 확보 저장(_save_hold)은 즉시 호출의 것을 그대로 쓴다.
 hold_alone은 분 내림 대기 마감과 작업에 적힌 보행 값을 읽어 예약에는 쓸 수 없으므로 검사만 여기서 한다.
 area·walks·legs·cost_version은 reservation_inputs와 같은 명시적 공급이고 make_quote(basis)는 E의 견적이다.
-supply는 hold_alone의 것과 같은 차 도착 공급이다.
+supply는 hold_alone의 것과 같은 차 도착 공급이다. is_current(비용 버전, 유효기한)는 주면 저장 직전 잠금 안에서 부른다.
 """
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
@@ -24,7 +24,7 @@ STORABLE = (rules.TAXI_TYPE,)
 
 
 async def hold(conn: AsyncConnection, job_id: str, area: dict, walks, legs, cost_version,
-               make_quote: Callable[[dict], Awaitable[dict]], supply: dict) -> dict:
+               make_quote: Callable[[dict], Awaitable[dict]], supply: dict, is_current: Callable | None = None) -> dict:
     """APPLIED면 새 확보, REPLAY면 먼저 만든 확보다. conn은 트랜잭션 밖이어야 한다."""
     supply = deepcopy(supply)
     if done := await _replayed(conn, job_id):
@@ -32,23 +32,28 @@ async def hold(conn: AsyncConnection, job_id: str, area: dict, walks, legs, cost
     found, built = await _choose(conn, job_id, area, walks, legs, cost_version)
     if not built:
         return found
+    # 저장하지 못할 것이 분명하면 묻지 않는다. 주기마다 견적 행만 쌓인다
+    if supply["route_cost_version"] != found["route_cost_version"]:
+        return service.rejected("STALE_COST")
     asked = await ask(conn, job_id, built[0], found["route_cost_version"])
     if asked["outcome"] != "APPLIED":
         return asked
-    quote = await make_quote(asked["data"]["basis"])
-    recorded = await service.record_quote(conn, asked["data"]["quote_request_id"], quote)
-    if recorded["outcome"] not in ("APPLIED", "REPLAY"):
-        return recorded
+    quote = asked["data"]["quote"]
+    if quote is None:
+        quote = await make_quote(asked["data"]["basis"])
+        recorded = await service.record_quote(conn, asked["data"]["quote_request_id"], quote)
+        if recorded["outcome"] not in ("APPLIED", "REPLAY"):
+            return recorded
     again, rebuilt = await _choose(conn, job_id, area, walks, legs, cost_version)  # 견적을 받는 동안 바뀐 것을 다시 본다
     if not rebuilt:
         return await _replayed(conn, job_id) or again
     if (service._choice(*rebuilt), again["route_cost_version"]) != (service._choice(*built), found["route_cost_version"]):
         return service.rejected("REQUOTE")
-    return await secure(conn, job_id, *rebuilt, again, quote, supply)
+    return await secure(conn, job_id, *rebuilt, again, quote, supply, is_current)
 
 
 async def ask(conn: AsyncConnection, job_id: str, candidate: dict, route_cost_version: str) -> dict:
-    """E에 묻기 직전에 물은 조건을 남긴다."""
+    """E에 묻기 직전에 물은 조건을 남긴다. 같은 조건으로 이미 물었으면 그 요청을, 확보 시간만큼 남은 견적이 있으면 그 견적까지 다시 준다."""
     async with conn.transaction():
         await repo.lock(conn)
         state = await _load(conn, job_id)
@@ -56,17 +61,26 @@ async def ask(conn: AsyncConnection, job_id: str, candidate: dict, route_cost_ve
             return service.rejected("NOT_RESERVATION_JOB")
         job, fixed, call, calls, now = state
         done = decide(fixed, call, _facts(now + timedelta(seconds=1)), candidate, None, now=now)
+        if done.action == "ASK_QUOTE" and fixed.taxi_type not in STORABLE:
+            return service.rejected("UNSUPPORTED_VEHICLE")
         if done.action != "ASK_QUOTE":
             return service.rejected(done.reason or done.action)
         if error := service._find_job_change(job, calls):
             return service.rejected(error)
-        request_id, basis = f"qr_{uuid4().hex}", _basis(job, candidate, calls, route_cost_version)
+        basis = _basis(job, candidate, calls, route_cost_version)
+        last = await repo.row(conn, "select quote_request_id, quote_body from dispatch_quotes where job_id = %s and candidate_id = %s"
+                                    " and basis = %s order by requested_at desc limit 1",
+                              job_id, candidate["candidate_id"], Jsonb(basis | {"members": _members(calls)}))
+        if last and (not last["quote_body"] or datetime.fromisoformat(last["quote_body"]["valid_until"]) - now >= rules.HOLD):  # 짧게 남은 견적은 확보 시간을 깎는다
+            return service.result("APPLIED", {"quote_request_id": last["quote_request_id"], "basis": basis, "quote": last["quote_body"]})
+        request_id = f"qr_{uuid4().hex}"
         await conn.execute("insert into dispatch_quotes (quote_request_id, job_id, candidate_id, basis, requested_at) values (%s, %s, %s, %s, %s)",
                            (request_id, job_id, candidate["candidate_id"], Jsonb(basis | {"members": _members(calls)}), now))
-        return service.result("APPLIED", {"quote_request_id": request_id, "basis": basis})
+        return service.result("APPLIED", {"quote_request_id": request_id, "basis": basis, "quote": None})
 
 
-async def secure(conn: AsyncConnection, job_id: str, candidate: dict, bay_id: str, found: dict, quote: dict, supply: dict) -> dict:
+async def secure(conn: AsyncConnection, job_id: str, candidate: dict, bay_id: str, found: dict, quote: dict, supply: dict,
+                 is_current: Callable | None = None) -> dict:
     """잠금 안에서 다시 검사해 저장한다. found는 reservation_inputs.collect의 READY 결과다."""
     async with conn.transaction():
         await repo.lock(conn)
@@ -92,8 +106,12 @@ async def secure(conn: AsyncConnection, job_id: str, candidate: dict, bay_id: st
         if not linked or linked["basis"] != _basis(job, candidate, calls, found["route_cost_version"]) | {"members": _members(calls)}:
             return service.rejected("REQUOTE")
         [(call_id, person)] = [(i, c["people"]) for i, c in calls.items()]
-        if await repo.is_busy(conn, calls) or [p["status"] for p in person] != ["ACTIVE"]:
+        if error := rules.check_group(calls, fixed.headcount):  # 버전이 그대로여도 인원·차종 조건을 잠금 안에서 다시 본다
+            return service.rejected(error)
+        if [p["status"] for p in person] != ["ACTIVE"]:
             return service.rejected("MEMBER_BUSY")
+        if await repo.is_busy(conn, calls):
+            return await service._member_busy(conn, calls)  # 만료 제안만 정리하면 풀리면 거절하지 않고 미룬다
 
         await repo.lock_drivers(conn, [], True)
         place = await repo.load_place(conn, candidate["zone_id"], bay_id)
@@ -105,8 +123,10 @@ async def secure(conn: AsyncConnection, job_id: str, candidate: dict, bay_id: st
             return service.rejected(error)
         pickup_at = fixed.scheduled_at
         end_at = pickup_at + timedelta(seconds=place["policy"]["stop_seconds"])
-        if await repo.find_block(conn, place, pickup_at, end_at, now) or await repo.find_bay_holders(conn, bay_id, pickup_at, end_at):
+        if await repo.find_block(conn, place, pickup_at, end_at, now):
             return service.rejected("RESELECT_RESOURCE")
+        if holders := await repo.find_bay_holders(conn, bay_id, pickup_at, end_at):
+            return await service._blocked(conn, "RESELECT_RESOURCE", holders)
         secure_by = pickup_at - timedelta(seconds=place["policy"]["cutoff_lead_seconds"])
         quote_until = datetime.fromisoformat(quote["valid_until"])
         until = rules.hold_until(now, secure_by, quote_until, pickup_at)
@@ -137,6 +157,8 @@ async def secure(conn: AsyncConnection, job_id: str, candidate: dict, bay_id: st
              "quote_until": quote_until, "snapshot": snapshot, "calls": calls, "place": place, "bay_id": bay_id, "job_id": job_id,
              "candidate_id": candidate["candidate_id"], "end_at": end_at, "leave_by": pickup_at - timedelta(seconds=walk),
              "apply_by": min(until, cost_until), "reservation": {"expires_at": until}}
+        if is_current and not await is_current(found["route_cost_version"], cost_until):
+            return service.rejected("STALE_COST")
         try:
             async with conn.transaction():
                 await service._save_hold(conn, p, quote, now)

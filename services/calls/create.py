@@ -1,6 +1,7 @@
 """승객의 호출 접수. 멱등 키, 일행, 결제 준비, 호출을 한 트랜잭션에 저장한다.
 
 잠금 순서: 일행 → 참여자 → 경로 → 회원 → 세션 → 동행자의 카드 → 결제 담당의 카드·혜택 → 희망 구역 → 요금 정책. 같은 종류는 ID 순이다.
+배차에 실패한 예약을 이어서 부르면(parent_call_id) 원예약 하나에 하나만 저장하고, 늦게 온 신청에는 먼저 저장한 것을 돌려준다.
 상태는 잠근 뒤에 확인하고, 잠금을 모두 얻은 뒤의 시각 하나로 다시 확인한다. 그 시각이 접수 시각이다.
 """
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ from fastapi import Request
 from psycopg import AsyncConnection
 
 from accounts.customer import has_active_call, unpaid_amount
+from calls.follow_up import find_follow_up, follow_up_exists
 from calls.schemas import CallIn, Place
 from core.auth import unauthorized
 from core.db import db
@@ -70,12 +72,19 @@ async def _check_login(conn: AsyncConnection, member_id: str, session_id: str) -
 
 
 async def _create(conn: AsyncConnection, member_id: str, session_id: str, key: UUID, body: CallIn) -> dict:
+    # 이미 이어진 예약이면 준비 시각이나 진행 중인 호출을 따지지 않는다. 그 진행 중인 호출이 돌려줄 결과다
+    if follow_up_id := await _find_follow_up(conn, member_id, body):
+        await _check_login(conn, member_id, session_id)
+        return await _read_follow_up(conn, member_id, follow_up_id)
     _check_conditions(body, await clock(conn))
     group = await _lock_group(conn, member_id, body) if body.group_id else None
     members = await _lock_members(conn, {member_id, *(p["member_id"] for p in group["people"])} if group else {member_id})
     expires_at = await _lock_session(conn, member_id, session_id)
     now = await clock(conn)
     _check_session(expires_at, now)
+    # 회원 줄을 기다리는 동안 같은 원예약의 다른 신청이 먼저 저장됐을 수 있다
+    if follow_up_id := await _find_follow_up(conn, member_id, body):
+        return await _read_follow_up(conn, member_id, follow_up_id)
     await _check_members(conn, members, body.group_id, now)
 
     limits = await _find_limits(conn, member_id, body)
@@ -107,7 +116,30 @@ async def _create(conn: AsyncConnection, member_id: str, session_id: str, key: U
     call = await _save_call(conn, f"{member_id}:{key}", party_id, policy_id, body, limits, now)
     return {"call_id": call["call_id"], "mode": body.mode, "status": call["status"], "origin": body.origin, "destination": body.destination,
             "headcount": body.headcount, "requested_at": utc_z(call["requested_at"]), "wait_limit_at": utc_z(call["wait_limit_at"]),
-            "state_version": call["state_version"]}
+            "state_version": call["state_version"], **({"reservation_id": None} if body.parent_call_id else {})}
+
+
+async def _find_follow_up(conn: AsyncConnection, member_id: str, body: CallIn) -> str | None:
+    if not body.parent_call_id:
+        return None
+    return await find_follow_up(conn, member_id, body.parent_call_id, ("UNMATCHED",), must_be_reserved=True)
+
+
+async def _read_follow_up(conn: AsyncConnection, member_id: str, call_id: str) -> dict:
+    """먼저 저장한 후속. 다시 예약한 것이면 reservation_id가 있다. 상태는 지금 값이다."""
+    call = await row(
+        conn, "select c.call_id, c.mode, c.status, c.origin_name, c.origin_address, st_y(c.origin::geometry) as origin_lat, st_x(c.origin::geometry) as origin_lng,"
+              " m.dropoff_name, m.dropoff_address, st_y(m.dropoff::geometry) as dropoff_lat, st_x(m.dropoff::geometry) as dropoff_lng, k.headcount,"
+              " c.requested_at, c.wait_limit_at, c.state_version, c.reservation_id"
+              " from calls c join call_conditions k using (call_id) join party_members m using (party_id)"
+              " where c.call_id = %s and m.member_id = %s and m.role = 'REPRESENTATIVE'", call_id, member_id)
+    if not call:
+        raise follow_up_exists()
+    origin, destination = ({"name": call[f"{at}_name"], "address": call[f"{at}_address"], "lat": call[f"{at}_lat"], "lng": call[f"{at}_lng"]}
+                           for at in ("origin", "dropoff"))
+    return {"call_id": call["call_id"], "mode": call["mode"], "status": call["status"], "origin": origin, "destination": destination,
+            "headcount": call["headcount"], "requested_at": utc_z(call["requested_at"]), "wait_limit_at": utc_z(call["wait_limit_at"]),
+            "state_version": call["state_version"], "reservation_id": call["reservation_id"]}
 
 
 def _check_conditions(body: CallIn, now: datetime) -> None:
@@ -120,6 +152,7 @@ def _check_conditions(body: CallIn, now: datetime) -> None:
         and (is_solo or body.taxi_type != "DELUXE")
         and (not body.via or is_solo and body.taxi_type == "MEDIUM")
         and not (is_solo and body.group_id)
+        and (is_solo or not body.parent_call_id)
         and (body.payment_type == "CARD" or is_solo and body.taxi_type == "MEDIUM" and ready_in == 0)
         and (not is_pool or body.taxi_type == "MEDIUM" and body.gender_rule == "SAME_GENDER" and body.headcount <= MAX_POOL_HEADCOUNT
              and body.wait_limit_minutes in POOL_WAITS))
@@ -315,11 +348,11 @@ async def _prepare_payment(conn: AsyncConnection, member_id: str, participant_id
 async def _save_call(conn: AsyncConnection, request_key: str, party_id: str, policy_id: str, body: CallIn, limits: dict, now: datetime) -> dict:
     via = body.via
     call = await row(
-        conn, "insert into calls (party_id, policy_id, origin, origin_name, origin_address, mode, via, via_name, via_address, requested_at, wait_limit_at,"
+        conn, "insert into calls (party_id, parent_call_id, policy_id, origin, origin_name, origin_address, mode, via, via_name, via_address, requested_at, wait_limit_at,"
               " payment_type, route_plan_id, version, state_version, request_key)"
-              " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 1, %s)"
+              " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, 1, %s)"
               " returning call_id, status, version, state_version, requested_at, wait_limit_at",
-        party_id, policy_id, _point(body.origin), body.origin.name, body.origin.address, body.mode, via and _point(via), via and via.name,
+        party_id, body.parent_call_id, policy_id, _point(body.origin), body.origin.name, body.origin.address, body.mode, via and _point(via), via and via.name,
         via and via.address, now, now + timedelta(minutes=body.wait_limit_minutes), body.payment_type, body.route_plan_id, request_key)
     await conn.execute(
         "insert into call_conditions (call_id, zone_id, ready_at, headcount, taxi_type, gender_rule, max_size, walk_limit, wait_limit, detour_limit)"

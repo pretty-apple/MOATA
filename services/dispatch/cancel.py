@@ -124,7 +124,7 @@ async def _end_unmatched(conn: AsyncConnection, call: dict, now: datetime) -> st
     return "UNMATCHED"
 
 
-# 아무것에도 묶이지 않은 대기 가운데 끝낼 것. 운행 이력이 없으면 최초 미배정이고, 있으면 마지막이 기사 취소이며 모두 빠졌을 때만 재대기다.
+# 아무것에도 묶이지 않은 대기 가운데 끝낼 것. 마지막 운행이 상한 유지 재탐색(PARTY_REMATCH)으로 끝난 호출도 재대기다. 운행 이력이 없으면 최초 미배정이고, 있으면 마지막이 기사 취소이며 모두 빠졌을 때만 재대기다.
 # 최초 미배정 단독 예약은 마감이 아니라 예약 시각부터다. 예약의 마감은 접수 시각에 예약까지 남은 분(내림)을 더한 값이라 최대 1분 이르다.
 # 저장값이 그 식과 다르거나 마감이 없으면 건드리지 않는다.
 # 잡힌 자원은 기한이 지났어도 소유한 쪽이 풀 때까지 건너뛴다.
@@ -137,7 +137,7 @@ EXPIRED_WAITING = """
               and c.scheduled_at > c.requested_at
               and c.wait_limit_at = c.requested_at + floor(extract(epoch from c.scheduled_at - c.requested_at) / 60) * interval '1 minute')
       or (select t.cancel_reason from trip_parties y join trips t using (trip_id) where y.call_id = c.call_id
-            order by t.assigned_at desc, t.trip_no desc limit 1) = 'DRIVER_CANCELED'
+            order by t.assigned_at desc, t.trip_no desc limit 1) in ('DRIVER_CANCELED', 'PARTY_REMATCH')
          and not exists (select 1 from trip_parties y where y.call_id = c.call_id and y.left_at is null))
     and not exists (select 1 from dispatch_member_holds h where h.call_id = c.call_id)
     and not exists (select 1 from offer_parties o join proposals p using (proposal_id)

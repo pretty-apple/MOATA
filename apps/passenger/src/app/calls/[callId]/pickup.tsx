@@ -1,3 +1,6 @@
+import { CallActions } from '../../../features/pickup/call-actions';
+import { ArrivalPanel } from '../../../features/pickup/arrival';
+import { Alternatives } from '../../../features/pickup/alternatives';
 import { Button, Failure, Note, Rows, Screen, color, fileUrl, koreaTime, useLive, useStream } from '@moata/shared';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useMemo, useSyncExternalStore, type ReactNode } from 'react';
@@ -46,13 +49,7 @@ function Assignment({ callId, session }: { callId: string; session: number }) {
     </>
   ) : null;
   if (stage === 'NONE') return <Redirect href={{ pathname: '/calls/[callId]', params: { callId } }} />;
-  if (stage === 'RIDING')
-    return (
-      <Frame title="택시에 타고 있어요">
-        {failure}
-        <Note title="승차 안내가 끝났어요" />
-      </Frame>
-    );
+  if (stage === 'RIDING') return <Redirect href={{ pathname: '/calls/[callId]/ride', params: { callId } }} />;
   if (stage === 'DENIED')
     return (
       <Frame title="승차 안내">
@@ -95,7 +92,6 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       )}
       {guide ? (
         <>
-          <DriverMessages key={ride} callId={callId} ride={ride} />
           {isBlocked ? null : (
             <Rows
               items={[
@@ -135,6 +131,12 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       ) : (
         <ActivityIndicator accessibilityLabel="불러오는 중" />
       )}
+      {!isHeld && !failure && <>
+        {isBlocked ? <Alternatives session={session} callId={callId} recheck={recheck} /> :
+          guide && <ArrivalPanel session={session} callId={callId} proposalId={trip.proposal_id} recheck={recheck} />}
+        <DriverMessages key={ride} callId={callId} session={session} />
+        <CallActions callId={callId} tripId={trip.trip_id} onChange={recheck} />
+      </>}
       {trip.stops.length && !isHeld ? <Rows items={trip.stops.map((stop): Row => [`하차 · ${stop.name}`, stop.eta ? `${koreaTime(stop.eta)} 예정` : '시각 확인 중'])} /> : null}
     </Frame>
   );

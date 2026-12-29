@@ -453,7 +453,10 @@ def format_receipt(r: dict) -> str:
 
 
 async def get_trip_receipt(member_id: str, trip_id: str) -> dict:
-    """내 분담금, 구간별 내역, 혜택, 결제 시도(P13, P13-1, P14, P15)."""
+    """내 분담금, 구간별 내역, 혜택, 결제 시도(P13, P13-1, P14, P15).
+
+    tasks는 내가 요청한 카드 변경과 이중 결제 신고다. 앱이 여기서 결과 화면으로 간다.
+    """
     async with db.connection() as conn:
         rows = await fetch_all(
             conn,
@@ -500,6 +503,13 @@ async def get_trip_receipt(member_id: str, trip_id: str) -> dict:
             f"{PAYMENT} where p.share_id = %s order by p.attempt_no",
             mine["share_id"],
         )
+        mine["tasks"] = await fetch_all(
+            conn,
+            "select t.task_id, t.kind, t.status, t.queued_at as requested_at from"
+            " payment_tasks t join payments p using (payment_id) where p.share_id = %s"
+            " and t.requested_by_type = 'CUSTOMER' order by t.queued_at, t.task_id",
+            mine["share_id"],
+        )
     mine["total_fare_krw"] = sum(s["fare_krw"] for s in mine["segments"])
     return mine
 
@@ -507,7 +517,8 @@ async def get_trip_receipt(member_id: str, trip_id: str) -> dict:
 async def list_my_trips(member_id: str, query: TripQuery) -> dict:
     """끝난 호출(이용·취소)을 미결제, 최신순으로(P15).
 
-    취소에는 배차 실패와 미탑승도 들어간다.
+    취소에는 배차 실패와 미탑승도 들어간다. 호출 방식을 바꾸느라 취소한 호출은 새 호출에
+    함께 있는 사람에게 보이지 않는다. 새 호출이 끝나면 그것만 보인다.
 
     order_id는 명세에 없다. 명세의 이용 상세를 만들기 전까지 앱이 여기서 주문을 찾아 내
     분담금을 본다.
@@ -536,7 +547,11 @@ async def list_my_trips(member_id: str, query: TripQuery) -> dict:
         " left join trip_stops e on e.stop_id = r.dropoff_stop_id left join"
         " order_shares s on s.ride_id = r.ride_id cross join"
         f" {build_money_sql('p.share_id = s.share_id')} w where m.member_id = %s and"
-        " m.invite_status = 'ACCEPTED' and c.status = any(%s)"
+        " m.invite_status = 'ACCEPTED' and c.status = any(%s) and not exists (select 1"
+        " from calls n join party_members x using (party_id) join call_events v on"
+        " v.call_id = c.call_id where n.parent_call_id = c.call_id and x.member_id ="
+        " m.member_id and x.invite_status = 'ACCEPTED' and v.after_status = 'CANCELED'"
+        " and v.reason = 'MODE_CHANGED')"
     )
     ended = {
         "COMPLETED": ["COMPLETED"],

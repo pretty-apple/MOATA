@@ -1,0 +1,80 @@
+"""배차 복구 워커: 만료 정리, 첫 기사 요청 인계, 다음 기사 요청. 아직 배포 설정에 넣지 않았다.
+
+DISPATCH_ETA_BASE_URL(길찾기 내부 원점)과 DISPATCH_ROUTE_COST_VERSION이 없거나 틀리면 만료 정리만 되고 기사 요청은 미뤄진다.
+"""
+import asyncio
+import contextlib
+import logging
+import os
+import signal
+from urllib.parse import urlsplit
+
+import httpx
+from psycopg_pool import AsyncConnectionPool
+
+from core.config import database_url
+from dispatch import eta, pipeline, recovery
+
+INTERVAL = 1
+log = logging.getLogger("uvicorn.error")
+
+
+def _origin(url: str | None) -> str | None:
+    """자격 증명·쿼리·경로가 없는 http(s) 원점만 받는다."""
+    try:
+        parts = urlsplit(url or "")
+        parts.port
+    except ValueError:
+        return None
+    is_origin = (parts.scheme in ("http", "https") and parts.hostname and "@" not in parts.netloc
+                 and parts.path in ("", "/") and "?" not in url and "#" not in url)
+    return f"{parts.scheme}://{parts.netloc}" if is_origin else None
+
+
+@contextlib.asynccontextmanager
+async def eta_source(url: str | None, transport: httpx.AsyncBaseTransport | None = None):
+    if not (origin := _origin(url)):
+        yield None
+        return
+    async with httpx.AsyncClient(base_url=origin, trust_env=False, follow_redirects=False, transport=transport) as client:
+        yield eta.http_estimator(client)
+
+
+async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str | None = None, interval: float = INTERVAL,
+              is_resuming: bool = False) -> None:
+    """stop이 켜지면 돌던 회차를 마치고 끝낸다. 만료 정리는 느린 길찾기를 기다리지 않게 따로 돈다."""
+    async with pipeline.process(estimate, cost_version):
+        ports = pipeline.recovery_ports(connect)
+        cursors = ["", "", ""]
+
+        async def hand_over():
+            _, cursors[0] = await recovery.hand_off(ports, cursors[0])
+            _, cursors[1] = await recovery.follow_up(ports, cursors[1])
+            if is_resuming and cost_version:  # 시험에서만 켠다
+                _, cursors[2] = await pipeline.resume(connect, cost_version, cursors[2])
+
+        await asyncio.gather(_every(stop, interval, lambda: recovery.expire(ports)), _every(stop, interval, hand_over))
+
+
+async def _every(stop: asyncio.Event, interval: float, step) -> None:
+    while not stop.is_set():
+        try:
+            await step()
+        except Exception as e:  # 남은 일은 DB에 있다. 다음 회차에 다시 한다
+            log.warning("배차 복구 회차 실패: %s", type(e).__name__)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), interval)
+
+
+async def main():
+    stop = asyncio.Event()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(name, stop.set)
+    async with AsyncConnectionPool(database_url(), min_size=1, max_size=4, open=False) as db:
+        async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate:
+            print("배차 복구 워커 시작", flush=True)
+            await run(db.connection, stop, estimate=estimate, cost_version=os.getenv("DISPATCH_ROUTE_COST_VERSION"))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

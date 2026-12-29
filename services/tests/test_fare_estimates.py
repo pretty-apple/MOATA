@@ -149,6 +149,10 @@ def test_dispatch_holds_with_our_quote(priced, monkeypatch):
 
     monkeypatch.setattr(quotes, "db", SimpleNamespace(connection=lambda: Connection(priced.dsn)))
     seen = {p: run(priced, lambda c, p=p: quotes.read_proposal_fares(f"M-{p}", priced.pid())) for p in ("P1", "P2", "P3")}
+    version, = priced.sql("select version from proposals where proposal_id = %s", priced.pid())[0]
+    first, second = (p["call_id"] for p in quote["parties"])
+    assert {p: (x["proposal_id"], x["version"], x["call_id"], x["quote_id"]) for p, x in seen.items()} == {
+        p: (priced.pid(), version, call_id, quote["quote_id"]) for p, call_id in (("P1", first), ("P2", first), ("P3", second))}
     assert seen["P1"]["my_fare_estimate_krw"] + seen["P2"]["my_fare_estimate_krw"] == seen["P1"]["party_fare_estimate_krw"] == 9856
     assert seen["P1"]["my_fare_estimate_krw"] < seen["P2"]["my_fare_estimate_krw"]
     assert [[s["sequence"] for s in x["segments"]] for x in seen.values()] == [[1], [1, 2], [1, 2, 3]]

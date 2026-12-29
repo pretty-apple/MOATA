@@ -1,4 +1,4 @@
-"""배차 명령: 매칭 작업 등록 → 견적 → 임시 확보와 해제 → 기사 요청과 거절.
+"""배차 명령: 매칭 작업 등록 → 견적 → 임시 확보와 해제 → 기사 요청과 응답.
 
 명령마다 트랜잭션 하나를 쓰고 결과를 {outcome, data, error}로 돌려준다. hold, is_held, release, request_first는 매칭의 트랜잭션 안에서 돈다.
 
@@ -8,21 +8,25 @@ import json
 import time
 from copy import deepcopy
 from datetime import datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 from psycopg.errors import ExclusionViolation, UniqueViolation
 from psycopg.types.json import Jsonb
 
 from core.http import ApiError, utc_z
+from core.idempotency import once
 from dispatch import expiry, rules
 from dispatch import repository as repo
 from dispatch.basis import JobBasis, canonical
+from dispatch.finalize import EvidenceStale, RecheckFailed, finalize_locked
 from dispatch.selection import DROP_RESULT, PREPARE_PROPOSAL, evaluate_selection
 from dispatch.supply import read_supply
 from matching.engine import Candidate
 
 CONFLICTS = {"dispatch_member_holds_pkey": "MEMBER_BUSY", "reservations_no_overlap": "RESELECT_RESOURCE"}
+
+CLOCK_SLACK = 0.1  # 수신 시각을 구할 때 DB 시계 조회가 이보다 오래 걸리면 다시 잰다(초)
 
 DROPPED = ("LATE_RESULT", "SELECTION_DEADLINE_EXCEEDED", "SELECTION_BUDGET_EXCEEDED")  # 서버가 직접 확인해 버린 결과로 남기는 사유
 
@@ -221,7 +225,7 @@ async def hold(conn: AsyncConnection, proposal_id: str, job_id: str, candidate_i
     """매칭이 만든 동승 제안에 호출·사람·칸을 묶는다. 특정 기사는 잡지 않는다. quote는 record_quote로 남긴 것이어야 한다.
 
     부르는 쪽이 같은 트랜잭션에서 repo.lock을 먼저 얻고 제안과 두 일행의 행을 넣은 뒤 부른다. APPLIED가 아니면 그 트랜잭션을 되돌려야 한다.
-    shown은 두 대표에게 보일 경로(매칭의 Candidate를 JSON으로 바꾼 것)다. 그대로 남겨 두고 동의와 기사 요청 때마다 제안에 적힌 것과 대조한다. 제안의 마감과 알림은 부르는 쪽이 쓴다. 같은 작업과 후보로 이미 확보했으면 REPLAY로 먼저 만든 제안을 준다.
+    shown은 두 대표에게 보일 경로(매칭의 Candidate를 JSON으로 바꾼 것)다. 그대로 남겨 두고 동의·요청·확정 때마다 제안에 적힌 것과 대조한다. 제안의 마감과 알림은 부르는 쪽이 쓴다. 같은 작업과 후보로 이미 확보했으면 REPLAY로 먼저 만든 제안을 준다.
     """
     quote, (supply, shown) = _copy_quote(quote), deepcopy((supply, shown))
     return await _try_hold(conn, job_id, candidate_id, lambda job: find_selected(job, candidate_id), quote, supply, True, proposal_id, shown)
@@ -463,11 +467,11 @@ async def _save_alone(conn, p, quote) -> None:
         conn, f"insert into offer_parties (proposal_id, call_id, {', '.join(rules.OFFER)}) values (%s, %s, %s, %s, %s, %s, %s, %s) returning *", pid, call_id, *offer)}
 
 
-async def release(conn: AsyncConnection, proposal_id: str, reason: str) -> dict[str, str]:
+async def release(conn: AsyncConnection, proposal_id: str, reason: str, canceled: repo.Canceled | None = None) -> dict[str, str]:
     """매칭이 닫는 동승 제안의 칸·사람·호출을 푼다. 부르는 쪽의 트랜잭션 안에서 돈다. {풀려난 호출: 다음 상태}이고, 이미 풀렸으면 비어 있다."""
     await repo.lock(conn)
     p, now = await repo.load_proposal(conn, proposal_id), await repo.clock(conn)
-    return await repo.release(conn, p, reason, now) if p else {}
+    return await repo.release(conn, p, reason, now, canceled=canceled) if p else {}
 
 
 async def is_held(conn: AsyncConnection, proposal_id: str) -> bool:
@@ -644,28 +648,63 @@ def _pick_driver(p: dict, needs: list[dict], drivers: list[dict], supply: dict, 
     return None, "DRIVER_RESERVED" if ranked else "NO_DRIVER"
 
 
-# --- 4단계 기사 응답
+# --- 4단계 기사 응답과 확정
 
-async def decline_driver(conn: AsyncConnection, driver_id: str, proposal_id: str, version: int, attempt_no: int, reason: str | None = None) -> dict:
-    """요청받은 기사의 거절. 이 차례만 닫고 확보는 그대로 둔다. 다음 차례는 open_attempt가 연다. 기사의 HTTP 응답과 수락은 #91에서 잇는다."""
-    async with conn.transaction():
+async def reply_driver(conn: AsyncConnection, driver_id: str, proposal_id: str, body: dict, key: UUID, request_hash: str, supply: dict,
+                       started: float | None = None, with_shift: bool = False) -> dict:
+    """body = {version, attempt_no, decision(ACCEPTED|REJECTED), decline_reason}. 수락하면 같은 트랜잭션에서 확정까지 끝낸다.
+
+    거절은 이 차례만 닫고 확보는 그대로 둔다. 다음 차례는 open_attempt가 연다.
+    위치나 도착 시각이 잠금 뒤 값과 다르거나, 이 차례가 열린 뒤에 온 답인지 가릴 수 없으면 EvidenceStale이다. 아무것도 저장하지 않았으므로 다시 조회해 같은 키로 부른다.
+    """
+    body, supply = deepcopy(body), read_supply(supply)
+    arrived = await _received_at(conn, started)
+    decision = {"ACCEPTED": "ACCEPTED", "REJECTED": "DECLINED"}[body["decision"]]
+
+    async def work():
         await repo.lock(conn)
         p, now = await repo.load_current(conn, proposal_id)
-        attempt, done = await _check_reply(conn, p, driver_id, version, attempt_no, "DECLINED", now)
+        attempt, done = await _check_reply(conn, p, driver_id, body["version"], body["attempt_no"], decision, now, *arrived)
         if done:
             return done
         try:
-            reply = await _decline(conn, p, attempt, now, reason)
+            reply = await (_accept(conn, p, attempt, now, supply) if decision == "ACCEPTED" else _decline(conn, p, attempt, now, body["decline_reason"]))
         except Late:
             if not (late := await _close_if_late(conn, p, attempt, await repo.clock(conn))):
                 raise repo.DispatchLost(proposal_id) from None
             return late
+        if with_shift and not reply["error"]:  # 처음 반영한 직후의 근무 상태를 영수증과 키 결과에 함께 남긴다
+            shift = await repo.row(conn, "select duty_status, state_version from shifts where shift_id = %s", attempt["shift_id"])
+            outcome = reply["data"]["proposal_status"] if decision == "ACCEPTED" else decision
+            reply["data"] = {"trip_id": None, **reply["data"], "proposal_id": proposal_id, "decision": decision, "result": outcome, **shift}
         await conn.execute("update driver_requests set reply_receipt = %s where proposal_id = %s and attempt_no = %s",
-                           (Jsonb({"data": reply["data"], "error": reply["error"]}), proposal_id, attempt_no))
+                           (Jsonb({"data": reply["data"], "error": reply["error"]}), proposal_id, attempt["attempt_no"]))
         return reply
+    return await once(conn, driver_id, key, request_hash, work)
 
 
-async def _check_reply(conn, p, driver_id, version, attempt_no, decision, now) -> tuple[dict | None, dict | None]:
+async def _received_at(conn: AsyncConnection, started: float | None) -> tuple[datetime, datetime]:
+    """잠금을 기다리기 전에 구한 수신 시각의 (가장 이른, 가장 늦은) 값. 조회만으로 트랜잭션이 열린 채 남지 않게 따로 끝낸다.
+
+    started는 요청이 서버에 닿았을 때의 time.monotonic()이다. 그 뒤 인증·연결 대기·길찾기 조회에 쓴 시간을 빼서 도착한 시각을 DB 시계로 구한다.
+    DB가 조회의 어느 순간에 시계를 읽었는지는 알 수 없어, 조회에 걸린 만큼 구간이 된다. 오래 걸렸으면 다시 재서 가장 좁은 것을 쓴다.
+    """
+    found = None
+    for _ in range(3):
+        async with conn.transaction():
+            before = time.monotonic()
+            now = await repo.clock(conn)
+            after = time.monotonic()
+        if started is None:
+            return now, now
+        if not found or after - before < found[0]:
+            found = after - before, now - timedelta(seconds=after - started), now - timedelta(seconds=before - started)
+        if found[0] <= CLOCK_SLACK:
+            break
+    return found[1:]
+
+
+async def _check_reply(conn, p, driver_id, version, attempt_no, decision, now, earliest, arrived) -> tuple[dict | None, dict | None]:
     """잠근 제안에 이 기사가 이 차례의 답을 새로 남겨도 되는지. (답할 차례, None)이거나, 더 할 일이 없으면 (차례, 돌려줄 결과)다."""
     if not p:
         raise ApiError(404, "PROPOSAL_NOT_FOUND", "배정 제안을 찾을 수 없습니다.")
@@ -680,15 +719,17 @@ async def _check_reply(conn, p, driver_id, version, attempt_no, decision, now) -
         return attempt, _replay(attempt["reply_receipt"], attempt["decision"] == decision)
     if attempt["closed_at"]:
         return attempt, rejected("ATTEMPT_EXPIRED") if attempt["close_reason"] == "TIMEOUT" else _closed(p)
-    if now < attempt["requested_at"]:  # 이 차례를 묻기 전의 답이다. 아무것도 바꾸지 않는다
+    if min(now, arrived) < attempt["requested_at"]:  # 요청을 저장하기 전에 도착했다. 이 차례의 답이 아니므로 아무것도 바꾸지 않는다
         return attempt, rejected("STALE_ATTEMPT")
-    if not repo.is_ours(p):  # 인계가 끝난 것으로 남지 않았다. 매칭이 다시 넘기면 이어 간다
+    if earliest < attempt["requested_at"]:  # 차례가 열리기 전인지 후인지 가릴 수 없다. 결정도 키도 남기지 않고 다시 받는다
+        raise EvidenceStale("RECEIVED_AT")
+    if not repo.is_ours(p):  # 인계가 끝난 것으로 남지 않았다. 매칭이 다시 넘기면 같은 키로 이어 간다
         raise repo.DispatchLost(p["proposal_id"])
     if repo.is_torn(p):  # 거절도 받지 않는다. 이어 갈 다음 차례를 정할 수 없다
         await repo.close_proposal(conn, p, "RECHECK_FAILED", now, "HANDOFF_LOST")
         return attempt, _closed(p)
     await repo.shorten(conn, p, now)
-    return attempt, await _close_if_late(conn, p, attempt, now)
+    return attempt, await _close_if_late(conn, p, attempt, max(now, arrived))
 
 
 async def _close_if_late(conn, p, attempt, now) -> dict | None:
@@ -719,3 +760,15 @@ async def _decline(conn, p, attempt, now, reason) -> dict:
     await repo.tell_request_closed(conn, p, attempt, "DECLINED")
     return result("APPLIED", {"attempt_no": attempt["attempt_no"], "attempt_status": "DECLINED", "proposal_status": p["status"],
                               "retry_pending": attempt["attempt_no"] < rules.MAX_ATTEMPTS})
+
+
+async def _accept(conn, p, attempt, now, supply) -> dict:
+    await _answer(conn, p, attempt, now, "ACCEPTED")
+    try:
+        async with conn.transaction():
+            return result("APPLIED", await finalize_locked(conn, p, attempt, supply))
+    except RecheckFailed as e:  # 확정하며 쓴 것만 되돌렸다. 수락 이력은 남기고 확보를 푼다
+        now = await repo.clock(conn)
+        await repo.close_proposal(conn, p, "RECHECK_FAILED", now, e.detail)
+        await repo.tell_request_closed(conn, p, attempt, "RECHECK_FAILED")
+        return _closed(p)

@@ -90,11 +90,12 @@ function Review({ paymentId, orderId, operator }: { paymentId: string; orderId: 
             주문: <a href={`#orders/${orderId}`}>{orderId}</a>, 회원: paid.customer_id,
             '승인 금액': won(paid.amount_krw), '끝난 환불': won(done), '처리 중인 환불': won(ongoing),
             '더 환불할 수 있는 금액': <strong>{won(paid.refundable_amount_krw)}</strong>,
+            '계산한 환불 금액': won(paid.suggested_refund.amount_krw),
           }} />
           {paid.status === 'APPROVED' && <p className="sub">{won(paid.amount_krw)} − {won(done)} − {won(ongoing)} = {won(paid.refundable_amount_krw)}</p>}
         </section>
         {operator.permissions.includes('PAYMENT_WRITE') ? (
-          <RefundForm key={paid.refundable_amount_krw} paid={paid} orderId={orderId} isWaiting={!!isWaiting} onDone={reload} />
+          <RefundForm key={`${paid.refundable_amount_krw}-${paid.suggested_refund.amount_krw}`} paid={paid} orderId={orderId} isWaiting={!!isWaiting} onDone={reload} />
         ) : (
           <section className="card"><h2>환불 요청</h2><p>환불은 관리자만 할 수 있습니다.</p></section>
         )}
@@ -134,8 +135,9 @@ function Review({ paymentId, orderId, operator }: { paymentId: string; orderId: 
 
 function RefundForm({ paid, orderId, isWaiting, onDone }: { paid: Payment; orderId: string; isWaiting: boolean; onDone: () => void }) {
   const limit = paid.refundable_amount_krw
-  const [isFull, setIsFull] = useState(true)
-  const [amount, setAmount] = useState('')
+  const suggested = paid.suggested_refund.amount_krw
+  const [isFull, setIsFull] = useState(suggested === 0 || suggested === limit)
+  const [amount, setAmount] = useState(suggested ? String(suggested) : '')
   const [reason, setReason] = useState('')
   const [caseId, setCaseId] = useState('')
   const [isReviewing, setIsReviewing] = useState(false)
@@ -178,6 +180,7 @@ function RefundForm({ paid, orderId, isWaiting, onDone }: { paid: Payment; order
       {isReviewing ? (
         <>
           <Facts items={{ '대상 결제': paid.payment_id, '환불할 금액': <strong>{won(refundKrw)}</strong>, '처리 뒤 남는 한도': won(limit - refundKrw), 사유: reason, '문의 ID': caseId || null }} />
+          {refundKrw > suggested && <p className="warn">계산한 금액 {won(suggested)}보다 {won(refundKrw - suggested)} 더 환불합니다. 근거를 확인하세요.</p>}
           <p className="warn">접수하면 결제사에 취소를 요청하고 되돌릴 수 없습니다.</p>
           <button disabled={busy}>{won(refundKrw)} 환불 접수</button>
           <button type="button" className="soft" disabled={busy} onClick={() => setIsReviewing(false)}>고치기</button>

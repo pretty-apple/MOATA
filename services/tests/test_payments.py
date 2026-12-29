@@ -1531,6 +1531,7 @@ def test_what_drivers_and_operators_see(api, ride, operator):  # noqa: F811
                 "status": "PAID",
                 "is_billing_held": False,
                 "non_boarding_case_id": None,
+                "is_interrupted": False,
             }
         ],
     }
@@ -1544,6 +1545,7 @@ def test_what_drivers_and_operators_see(api, ride, operator):  # noqa: F811
         "amount_krw": 6000,
         "status": "APPROVED",
         "refundable_amount_krw": 6000,
+        "suggested_refund": {"amount_krw": 0, "returns_benefits": False},
         "requested_at": tried["requested_at"],
     }
     money = api("GET", f"/admin/payments/{tried['payment_id']}/transactions", op)
@@ -1797,6 +1799,67 @@ def test_trip_history(api, ride):
         "INVALID_REQUEST",
         params={"filter": "진행중"},
     )
+
+
+def test_mode_change_is_not_a_canceled_trip(api, ride):
+    """방식을 바꾸느라 취소한 호출은 바꾼 호출에 함께 있는 사람에게만 숨긴다."""
+    trip = ride(parties=[{"민지": 1, "윤서": 1}, {"지호": 1}], fares=(9000,))
+    call = trip.people["민지"].call
+
+    def copy_call(reason, *members):
+        """민지의 호출과 같은 조건으로 불렀다가 취소한 앞 호출."""
+        old = api.sql(
+            "insert into parties (party_status, mode) values ('ACTIVE', 'SOLO')"
+            " returning party_id"
+        )[0][0]
+        for seq, name in enumerate(members, 1):
+            api.sql(
+                "insert into party_members (party_id, member_id, role, invite_status,"
+                " invite_seq, invite_channel, invite_expires_at) values (%s, %s, %s,"
+                " 'ACCEPTED', %s, 'LINK', now())",
+                old,
+                trip.people[name].member,
+                "MEMBER" if seq > 1 else "REPRESENTATIVE",
+                seq,
+            )
+        copied = api.sql(
+            "insert into calls (party_id, policy_id, origin, origin_name, mode,"
+            " payment_type, status, request_key) select %s, policy_id, origin,"
+            " origin_name, 'SOLO', 'CARD', 'CANCELED', %s from calls where call_id = %s"
+            " returning call_id",
+            old,
+            uuid.uuid4().hex,
+            call,
+        )[0][0]
+        api.sql(
+            "insert into call_events (call_id, after_status, reason, actor) values (%s,"
+            " 'CANCELED', %s, 'CUSTOMER')",
+            copied,
+            reason,
+        )
+        return copied
+
+    def list_canceled(name):
+        page = api(
+            "GET",
+            "/customer/trips",
+            trip.token[name],
+            params={"filter": "CANCELED"},
+        )
+        assert page["total_count"] == len(page["items"])
+        return {i["call_id"] for i in page["items"]}
+
+    def link(parent):
+        api.sql("update calls set parent_call_id = %s where call_id = %s", parent, call)
+
+    changed = copy_call("MODE_CHANGED", "민지", "윤서", "지호")
+    assert list_canceled("민지") == {changed}  # 이어진 호출이 없으면 숨기지 않는다
+    link(changed)
+    assert list_canceled("민지") == list_canceled("윤서") == set()
+    assert list_canceled("지호") == {changed}  # 바꾼 호출에 없는 사람에게는 취소다
+    retried = copy_call("CHANGE_OF_PLAN", "민지")
+    link(retried)
+    assert list_canceled("민지") == {changed, retried}
 
 
 def test_policy_is_the_one_at_the_call(api, ride, operator):  # noqa: F811

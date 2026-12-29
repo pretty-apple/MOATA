@@ -531,6 +531,47 @@ def test_card_change_does_not_give_benefits_back(api, ride, work):  # noqa: F811
     assert mine["point_balance"] == 0
 
 
+def test_receipt_lists_what_i_asked_for(api, ride, work, admin):  # noqa: F811
+    """앱은 여기서 카드 변경과 신고의 결과 화면을 찾는다. 남이 만든 작업은 뺀다."""
+    trip = ride()
+    # 결제사가 두 번 승인해 서버가 스스로 취소하는 작업과 운영자의 환불은 내 요청이 아니다
+    payment = pay(api, trip, "민지", "fake-duplicate")["payment_id"]
+    api("GET", f"/customer/payments/{payment}", trip.token["민지"])
+    work()
+    assert receipt(api, trip, "민지")["tasks"] == []
+    asked = report(api, trip, "민지", payment)
+    [seen] = receipt(api, trip, "민지")["tasks"]
+    assert seen == {
+        "task_id": asked["task_id"],
+        "kind": "DUPLICATE_CORRECTION",
+        "status": "QUEUED",
+        "requested_at": asked["requested_at"],
+    }
+    api.sql("update cases set status = 'RESOLVED' where case_id = %s", asked["case_id"])
+    work()
+    changed = api(
+        "POST",
+        f"/customer/payments/{payment}/card-changes",
+        trip.token["민지"],
+        202,
+        headers=key(),
+        json={"new_method_id": card(api, trip, "민지")},
+    )
+    work()
+    after = receipt(api, trip, "민지")
+    assert [(t["task_id"], t["status"]) for t in after["tasks"]] == [
+        (asked["task_id"], "FAILED"),
+        (changed["task_id"], "SUCCEEDED"),
+    ]
+    # 바꾼 뒤에는 새 결제에만 돈이 남는다. 앱은 이것으로 지금 유효한 결제를 고른다
+    assert [
+        (p["previous_payment_id"], p["refundable_krw"]) for p in after["payments"]
+    ] == [(None, 0), (payment, 6000)]
+    refund(api, admin, after["payments"][1]["payment_id"], 1000)
+    assert len(receipt(api, trip, "민지")["tasks"]) == 2
+    assert receipt(api, trip, "윤서")["tasks"] == []
+
+
 def test_history_is_newest_first(api, ride):  # noqa: F811
     trip = ride()
     give(api, trip.people["민지"].member, point=1000)

@@ -35,12 +35,21 @@ def test_completed_trip(api, work):  # noqa: F811
     alight(api, trip, trip.people[:1], 2, 9000)
     alight(api, trip, trip.people[1:2], 3, 15000)
     alight(api, trip, trip.people[2:], 4, 16000)
-    complete(api, trip, 16000)
-    fares = party_fares(api, trip)
+    done = complete(api, trip, 16000)
     work()
     assert settled(api, trip) == {0: (3000, False), 1: (6000, False), 2: (7000, False)}
-    # 종료 응답의 fare_krw에 넣을 금액
-    assert fares == {trip.calls[0].id: 9000, trip.calls[1].id: 7000}
+    assert {p["call_id"]: p["fare_krw"] for p in done["parties"]} == {
+        trip.calls[0].id: 9000,
+        trip.calls[1].id: 7000,
+    }
+
+
+def test_completion_without_a_fare(api):
+    trip = riding(api, [2])
+    alight(api, trip, trip.people, 2, 9000)
+    api.sql("update trip_segments set rider_count = 2 where trip_id = %s", trip.id)
+    done = complete(api, trip, 9000)
+    assert (done["status"], done["parties"][0]["fare_krw"]) == ("COMPLETED", None)
 
 
 @pytest.mark.parametrize("is_on", [False, True])

@@ -42,9 +42,17 @@ PEOPLE = [
     "waiting_people",
 ]
 
+# 호출 방식을 바꾸면 앞 호출을 MODE_CHANGED로 취소하고 parent_call_id로 이은 새 호출을
+# 만든다. 같은 구역에서 옮겨 간 사람 수다
+MOVED = """coalesce((select least(k.headcount, b.headcount) from calls n join
+      call_conditions b using (call_id) where {link} and b.zone_id = k.zone_id and
+      exists (select 1 from call_events m where m.call_id = {old} and m.after_status =
+          'CANCELED' and m.reason = 'MODE_CHANGED')), 0)"""
+MOVED_IN = MOVED.format(link="n.call_id = c.parent_call_id", old="c.parent_call_id")
+MOVED_OUT = MOVED.format(link="n.parent_call_id = c.call_id", old="c.call_id")
 # 예약은 신청한 때가 아니라 타려는 때부터 센다. 이미 끝난 호출은 최근에 바뀐 것만 읽는다
-CALLS = """select c.call_id, k.zone_id, k.headcount, coalesce(c.scheduled_at,
-    c.requested_at), e.occurred_at, e.after_status
+CALLS = f"""select c.call_id, k.zone_id, k.headcount, coalesce(c.scheduled_at,
+    c.requested_at), e.occurred_at, e.after_status, {MOVED_IN}, {MOVED_OUT}
     from calls c join call_conditions k using (call_id) left join call_events e on
         e.call_id = c.call_id and e.occurred_at <= %(at)s
     where k.zone_id is not null and coalesce(c.scheduled_at, c.requested_at) <= %(at)s
@@ -92,13 +100,15 @@ def get_status_at(start, steps, at):
 
 
 def count_people(calls, as_of):
-    """calls는 (구역, 인원, 시작, [(시각, 상태)]) 목록.
+    """calls는 (구역, 인원, 시작, [(시각, 상태)]) 목록. {구역: {분: 인원 수}}를 돌려준다.
 
-    {구역: {분: 인원 수}}를 돌려준다.
+    방식을 바꾼 호출은 뒤에 (앞 호출에서 온 사람, 새 호출로 간 사람)이 더 있다. 계속
+    기다리던 사람이라 신규와 취소로 세지 않는다.
     """
     minutes = [as_of - MINUTE * k for k in reversed(range(MINUTES))]
     result = defaultdict(lambda: {m: dict.fromkeys(PEOPLE, 0) for m in minutes})
-    for zone, people, start, steps in calls:
+    for zone, people, start, steps, *moved in calls:
+        moved_in, moved_out = moved or (0, 0)
         found = find_waiting_period(start, steps)
         if found is None:
             continue
@@ -106,9 +116,9 @@ def count_people(calls, as_of):
         for m in minutes:
             now, row = get_status_at(*found, m), result[zone][m]
             if before is None and now is not None:
-                row["new_people"] += people
+                row["new_people"] += people - moved_in
             if now in LEFT and before not in LEFT:
-                row[LEFT[now]] += people
+                row[LEFT[now]] += people - moved_out * (now == "CANCELED")
             if now in WAITING:
                 row[WAITING[now]] += people
                 row["waiting_people"] += people
@@ -128,7 +138,7 @@ def list_calls(conn, as_of):
     ).fetchall()
     for _, group in groupby(rows, key=lambda r: r[0]):
         group = list(group)
-        yield *group[0][1:4], [r[4:] for r in group if r[4]]
+        yield *group[0][1:4], [r[4:6] for r in group if r[4]], *group[0][6:]
 
 
 def group_zones(zones):

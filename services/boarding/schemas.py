@@ -21,6 +21,10 @@ class NoShowIn(BaseModel):
     is_contact_attempted: bool
 
 
+class NonBoardingIn(BaseModel):
+    description: text(2000, 0) | None = None
+
+
 class MessageIn(BaseModel):
     body: text(500)
 
@@ -75,3 +79,7 @@ class GuideQuery(BaseModel):
         if (self.lat is None) != (self.lng is None):
             raise ValueError("위도와 경도는 함께 보내야 한다")
         return self
+
+
+class CheckInIn(GuideQuery):
+    proposal_id: text(50)

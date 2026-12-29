@@ -98,7 +98,7 @@ PENDING ─승인─▶ APPROVED
 | 카드 (P19-2) | `GET·POST /customer/payment-methods`, `PATCH·DELETE .../{method_id}`, `GET /customer/me/payment-settings`(명세에 없음. 카드 등록 창을 열 값) |
 | P13, P19-4 혜택 | `GET /customer/me/benefits`, `.../benefits/history`, `POST /customer/me/coupons`, `GET·POST /customer/calls/{call_id}/benefits`(GET은 명세에 없음. 이 호출에 잡아 둔 혜택) |
 | 일행 주문 | `GET /customer/orders/{order_id}`, `.../fare-breakdown`(구간별 일행 요금), `.../shares`(누가 냈는지) |
-| P15 이용 내역 | `GET /customer/trips`, 상세는 `GET /customer/trips/{trip_id}/receipt`(명세에 없음. 구간·혜택·결제 시도를 한 번에) |
+| P15 이용 내역 | `GET /customer/trips`, 상세는 `GET /customer/trips/{trip_id}/receipt`(명세에 없음. 구간·혜택·결제 시도와 내가 요청한 카드 변경·신고를 한 번에) |
 | P13, P13-1 분담금 | `GET /customer/orders/{order_id}/shares/me`, `GET /customer/order-shares/{share_id}/breakdown` |
 | P13, P14 결제 | `POST /customer/order-shares/{share_id}/payments`, `GET /customer/payments/{payment_id}` |
 | P15 영수증 | `GET /customer/payments/{payment_id}/receipt` (`?format=TXT`면 파일) |
@@ -123,6 +123,8 @@ PENDING ─승인─▶ APPROVED
 | 환불하지 않고 문의를 해결로 닫음 | `FAILED` (확인 결과 중복 결제가 아닙니다) | 그대로 |
 
 같은 결제를 다시 신고하면 새로 만들지 않고 앞의 신고를 돌려준다. 확인하는 동안에는 카드를 바꿀 수 없다.
+
+승객 앱은 이용 영수증에서 카드 변경과 신고를 시작한다. 화면을 나가도 영수증의 `tasks`로 요청한 결과를 다시 찾는다.
 
 ## 테스트
 
@@ -208,11 +210,13 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 | 예약한 호출은 예약료 2,000원을 대표의 분담금에 넣는다. 상한에는 걸리지 않는다. 기사가 정해진 뒤 승객이 취소하면 예약료 대신 취소 수수료 2,000원만 청구한다(`fares/reservation_fees.py`) | 금액 담당과 합의 |
 | 카드가 거절돼도 쿠폰·포인트를 잡아 둔다(명세). 다시 고르면 바뀐다. 포인트는 한 번에 1,000P까지(규칙 정의서) | - |
 | 이용 내역의 `CANCELED`에는 배차 실패와 미탑승도 넣는다. 진행 중인 호출은 넣지 않는다 | 팀 |
+| 호출 방식을 바꾸면 앞 호출은 이용 내역에서 숨기고, 수요 예측에서도 취소와 신규로 세지 않는다. 앞 호출의 `call_events`가 `after_status = 'CANCELED'`, `reason = 'MODE_CHANGED'`이고 새 호출의 `parent_call_id`가 앞 호출이어야 한다. 새 호출에 없는 동행자에게는 취소로 보인다. 저장할 값은 [수요 예측](forecast.md)에 있다 | 배차 담당과 합의 |
 | 기사 운행 내역의 날짜는 끝난 시각(한국 시간)이다 | 팀 |
 | 운행 번호는 운영자 화면과 같은 `T-0001`이다. 명세의 승객 예시는 `MT-1222-047`이다 | 팀 |
 | 현장 결제(`ON_SITE`)는 정산할 때 낸 것으로 본다. 중단돼 보류한 사람은 빼고 | C |
 | 중단된 운행에서 누구 책임인지 정하는 기준과, 보류를 푸는 사람 | 팀 |
-| 전원 미탑승 일행은 주문을 만들지 않는다. 취소·미탑승 수수료(`cancel_fee`, `booking_fee`)는 규칙이 없어 0이다 | 팀 |
+| 전원 미탑승 일행은 주문을 만들지 않는다. 미탑승 수수료는 규칙이 없어 받지 않는다 | 팀 |
+| 취소 수수료(`cancel_fee`)는 배차된 예약을 승객이 취소할 때만 저장한다. 예약하지 않은 모범택시도 배차 뒤 취소하면 응답의 `fee_krw`가 2,000원이지만, 주문을 만들지 않아 아직 청구되지 않는다(`dispatch/cancel.py`) | 확인 필요 |
 | 분담금에 남은 청구액이 없게 환불하면 쓴 쿠폰·포인트를 돌려준다. 일부 환불, 카드 변경, 이중 결제 정정은 돌려주지 않는다 | 팀 |
 | 호출할 때 잡은 혜택이 분담금보다 크면 쿠폰, 포인트 순서로 분담금까지만 쓴다. 남은 포인트는 돌려주고, 쿠폰의 남은 금액은 없어진다 | 팀 |
 | 호출할 때 잡은 혜택으로 다 냈으면 정산할 때 바로 `PAID`다. 청구 보류면 `UNPAID`로 둔다 | 팀 |
@@ -238,7 +242,7 @@ docker compose run --rm --build api pytest -q tests/test_fares.py tests/test_pay
 - 같이 타기인지는 `parties.mode`가 `EXTERNAL_POOL`인지로 본다. 부르기 전에 이번 호출의 방식으로 저장해 둔다.
 - `ON_SITE`에 카드가 함께 오면 저장하지 않고 `method_id`를 `null`로 돌려준다.
 
-**`release_benefits(conn, participant_id)`**: 호출이 취소되거나 매칭 없이 끝날 때 부른다. 여러 번 불러도 한 번만 돌려준다. 매칭 없이 끝나는 곳은 `dispatch/repository.py`의 `end_call`(`UNMATCHED`)이고, 여기서 일행 전원의 혜택을 돌려준다. 시간 예약 취소는 `reservations/cancellation.py`가 대표의 혜택을 돌려준다. 지금 부른 호출의 취소는 **아직 연결하지 않았다.** 운행이 끝난 뒤 타지 않은 사람의 혜택은 정산이 돌려준다.
+**`release_benefits(conn, participant_id)`**: 호출이 취소되거나 매칭 없이 끝날 때 부른다. 여러 번 불러도 한 번만 돌려준다. 매칭 없이 끝나는 곳은 `dispatch/repository.py`의 `end_call`(`UNMATCHED`)이고, 여기서 일행 전원의 혜택을 돌려준다. 승객이 취소한 호출(`CANCELED`)도 같은 곳에서 돌려준다. 시간 예약 취소는 `reservations/cancellation.py`가 대표의 혜택을 돌려준다. 전원이 타지 않아 출발 전에 끝난 운행은 `dispatch/cancel.py`의 `_end_trip`이 돌려준다. 운행이 끝난 뒤 타지 않은 사람의 혜택은 정산이 돌려준다.
 
 **`POST /customer/calls/{call_id}/benefits`**: 승객이 호출한 뒤 혜택을 바꾼다. 일행마다 자기 혜택만 바꾸고, 쿠폰 `null`·포인트 0이면 예약을 푼다. 끝난 호출은 정산이 예약을 분담금으로 옮기므로 409 `BENEFIT_LOCKED`, 취소되거나 매칭 없이 끝난 호출은 422 `BENEFIT_NOT_APPLICABLE`이다.
 
@@ -294,10 +298,10 @@ fare_krw = fares.get(call_id)             # 계산할 수 없으면 None
 | `CHARGE` | 탑승이 맞다 | 보류를 풀고 `BILLED`로 바꾼다. 현장 결제이거나 혜택으로 다 낸 금액이면 바로 `PAID`다 |
 | `VOID` | 타지 않았거나 받지 않기로 했다 | `VOIDED`, 낼 금액 0원. 이미 낸 돈은 전액 환불을 접수하고 쿠폰·포인트를 돌려준다. `amount`는 그대로 남긴다 |
 
-- `VOID`는 보류하지 않은 분담금도 된다. 단, 그 승객의 미탑승 신고(`REPORT`, `NO_SHOW`, `case_links.ride_id`)가 있어야 한다. 이미 결제한 사람의 신고가 여기에 해당한다.
+- `VOID`는 보류하지 않은 분담금도 된다. 단, 그 승객의 미탑승 신고(`REPORT`, `NO_SHOW`, `case_links.ride_id`)가 있거나, 운행이 중단된 곳에서 내린 승객이어야 한다. 이미 결제한 뒤에 신고하거나 사업자 책임으로 밝혀진 경우다.
 - 쿠폰·포인트는 `VOID`할 때 바로 돌려준다. 환불이 끝나기를 기다리지 않는다.
 - 현장 결제는 앱에서 돌려줄 돈이 없다. 기사에게 정말 냈다면 따로 확인해야 한다.
-- 환불은 다른 환불처럼 `worker-payments`가 처리한다. 결제사가 거절하면 `POST /admin/payments/{payment_id}/refunds`로 다시 요청한다.
+- 환불은 다른 환불처럼 `worker-payments`가 처리한다. 결제사가 거절하면 `POST /admin/payments/{payment_id}/refunds`로 다시 요청한다. 돌려줄 금액은 `GET /admin/orders/{order_id}/payments`의 `suggested_refund`에 나온다.
 - 문의는 닫지 않는다. 문의 완료 API로 따로 닫는다.
 - 뺀 금액을 같이 탄 사람에게 다시 나누지 않는다. 그만큼 서비스가 부담한다.
 
@@ -349,7 +353,8 @@ C 담당이 저장할 값:
 ## 아직 없는 것
 
 - KG이니시스 테스트 결제가 밤에 자동 취소되는지, 휴대폰 확인 (두 테스트 채널의 카드 등록과 승인은 2026-12-28에 포트원 기록과 대조했다)
-- 시안에 있지만 화면이 없는 것: 카드 변경(P15-3), 이중 결제 신고, 같은 경로로 다시 호출. 앞의 둘은 API만 있다
+- 시안에 있지만 화면이 없는 것: 같은 경로로 다시 호출
+- 이중 결제 신고에 영수증 사진을 붙이는 기능. API는 `evidence_file_ids`를 받지만 파일을 올릴 곳이 없다
 - 기사에게 돈을 나눠 보내는 지급
 - 결제 결과 푸시와 실시간 이벤트
 - 출발 전 예상 요금(P02). `fare_policies.fare_rule`의 형식이 정해져야 한다

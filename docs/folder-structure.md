@@ -15,7 +15,7 @@ services/
 ├─ realtime.py            ✅ 실행 파일: WebSocket 서버
 ├─ worker_match.py        ✅ 실행 파일: 30초마다 매칭 호출
 ├─ worker_predict.py      ✅ 실행 파일: 1분마다 DB를 읽어 예측하고 저장
-├─ worker_outbox.py       ✅ 실행 파일: 저장된 이벤트를 Redis로 발행
+├─ worker_outbox.py       ✅ 실행 파일: 저장된 이벤트를 Redis로 발행, 알림을 휴대폰 푸시로 전송
 ├─ worker_payments.py     ✅ 실행 파일: 끝난 운행 정산, 재확인·환불 처리
 │
 ├─ core/                  공통 코드
@@ -59,7 +59,7 @@ services/
 ├─ fares/                 ✅ 요금 분할과 정산. docs/payments.md 참고
 ├─ payments/              ✅ 결제, 재확인, 카드 변경, 이중 결제 신고, 환불, 쿠폰·포인트. calls.py(호출 담당이 부르는 함수), pg.py(가짜) / portone.py(진짜)
 ├─ places/                ✅ 장소 검색 (카카오 로컬)
-├─ notifications/         🔜 Expo 푸시
+├─ notifications/         ✅ 알림 목록·설정, Android 푸시(FCM)
 ├─ backoffice/            운영자 조회
 │  ├─ router.py           ✅ 기사 검색과 이력, 운행 상세, 작업 이력 주소
 │  ├─ schemas.py          ✅ 조회 조건

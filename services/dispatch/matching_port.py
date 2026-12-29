@@ -1,6 +1,6 @@
 """매칭(A)과 배차(B)를 잇는 곳. 매칭이 부르는 함수(DispatchPort)와, B가 고른 후보를 매칭의 제안으로 만드는 propose가 있다.
 
-기사가 수락해 운행을 만드는 일은 아직 없다(#91). 그때까지 API와 워커에서 connect_dispatch로 연결하지 않는다.
+기사 응답 API와 인계·만료를 되풀이하는 워커가 아직 없다. 그때까지 connect_dispatch로 연결하지 않는다.
 """
 import asyncio
 import time
@@ -68,8 +68,8 @@ class DispatchPort:
     async def is_held(self, conn: AsyncConnection, proposal_id: str) -> bool:
         return await service.is_held(conn, proposal_id)
 
-    async def release(self, conn: AsyncConnection, proposal_id: str, reason: str) -> None:
-        await service.release(conn, proposal_id, reason)
+    async def release(self, conn: AsyncConnection, proposal_id: str, reason: str, canceled: repo.Canceled | None = None) -> None:
+        await service.release(conn, proposal_id, reason, canceled)
 
     async def request_driver(self, conn: AsyncConnection, proposal_id: str, version: int, *, supply: dict | None) -> None:
         reply = await service.request_first(conn, proposal_id, version, supply or NO_SUPPLY)

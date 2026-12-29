@@ -140,8 +140,12 @@ docker compose exec api python tools/forecast_score.py
 |---|---|
 | `call_conditions.zone_id`에 승차 구역을 넣는다 | 그 호출은 세지 못한다 |
 | `calls.status`를 바꿀 때 `call_events`에도 한 줄 넣는다 | 이미 탄 사람을 계속 기다리는 것으로 세거나, 탑승을 빠뜨린다 |
+| 호출 방식을 바꾸면 앞 호출의 `call_events`에 `after_status = 'CANCELED'`, `reason = 'MODE_CHANGED'`를, 새 호출의 `parent_call_id`에 바로 앞 호출의 ID를 넣는다 | 취소 한 번과 새 신청 한 번으로 센다 |
+| 방식을 바꿀 때 앞 호출이 끝난 시각과 새 호출의 `requested_at`을 같은 DB 시각으로 넣는다 | 그사이 대기 인원이 빠지거나 두 번 세어진다 |
 
 기다리는 중인 호출에서 어긋나면 워커 로그에 `경고`가 나온다. 끝난 호출의 이력이 빠진 것은 잡지 못한다.
+
+방식 전환은 즉시 호출만 대상이고 참여자와 인원을 그대로 둔다(배차 담당과 합의). 같은 구역이면 신규와 취소로 세지 않고 대기를 이어 센다. 구역이 다르면 앞 구역은 취소, 새 구역은 신규다. `parent_call_id`만 있고 이유가 `MODE_CHANGED`가 아니면(취소나 배차 실패 뒤 재예약) 새 신청으로 센다.
 
 ### 세는 방법
 

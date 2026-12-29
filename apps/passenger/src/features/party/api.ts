@@ -1,6 +1,7 @@
 // 경로(route-plans)는 services/party/plan_router.py에 연결했다. 초대와 일행 목록은 명세 초안에 맞춘 것이라 아직 서버가 없다.
 // 응답 형식은 이 파일의 to... 함수에서만 읽는다. services/party의 내부 결과(version, stop_order 등)는 초안과 달라 받지 않는다.
 // 대표인지, 내가 누구인지, 신청 전인지는 초안 응답에 없어 화면 인자로 받는다. 빠진 값은 0으로 채우지 않고 null로 둔다.
+// 순서를 바꿔도 되는지는 일행의 최신 경로 조회(can_edit_stops)로만 안다.
 
 export type Request = <T>(method: 'GET' | 'POST' | 'PATCH', path: string, options?: { body?: unknown; idempotencyKey?: string }) => Promise<T>;
 
@@ -32,6 +33,7 @@ export type Plan = {
   durationSeconds: number | null;
   myFareEstimateKrw: number | null;
   confirmation?: { mine: boolean; confirmed: number; total: number };
+  canEditStops?: boolean; // 일행의 최신 경로 조회에만 있다. 저장이나 상세의 답에 적혀 있어도 읽지 않는다
   isRecommended: boolean | null;
   hasAllParticipants: boolean; // 모든 하차지의 참여자 ID를 알아야 순서를 보낼 수 있다
   stops: Stop[];
@@ -153,7 +155,7 @@ export function createPartyApi(request: Request) {
         || total !== plan.stops.flatMap(s => s.participantIds).length
         || confirmed < (mine ? 1 : 0) || confirmed > (mine ? total : total - 1)
         || raw.status !== (confirmed === total ? 'CONFIRMED' : 'DRAFT')) throw unreadable(REFUSED.old);
-      return { ...plan, groupId, confirmation: { mine, confirmed, total } };
+      return { ...plan, groupId, confirmation: { mine, confirmed, total }, canEditStops: raw.can_edit_stops === true };
     },
     readPlan: async (routePlanId: string, me?: string, groupId?: string) =>
       toPlan(await request<Raw>('GET', `/customer/route-plans/${id(routePlanId)}`), me, routePlanId, groupId),
@@ -228,11 +230,13 @@ export function acceptBody(ready: Readiness, agreed: Agreed): ResponseBody {
   return { decision: 'ACCEPTED', dropoff: { name, address, lat, lng }, method_id: methodId.trim(), is_pool_agreed: agreed.pool, is_mixed_agreed: agreed.mixed };
 }
 
-// 초안 응답에 없어 화면이 따로 받는 값. 하나라도 모르면 읽기만 할 수 있다
+// 초안 응답에 없어 화면이 따로 받는 값. 모르면 신청으로 넘어갈 수 없다
 export type Viewer = { isRepresentative?: boolean; isGroupOnly?: boolean; isBeforeRequest?: boolean };
 
+// 서버가 이 경로를 바꿔도 된다고 분명히 답한 때만 연다. viewer의 값은 막는 데만 쓰고, 서버의 답을 대신하지 않는다
 export const canChangePlan = (plan: Plan, viewer: Viewer) =>
-  viewer.isRepresentative === true && viewer.isGroupOnly === true && viewer.isBeforeRequest === true && plan.stops.length > 1;
+  plan.canEditStops === true && plan.stops.length > 1
+  && viewer.isRepresentative !== false && viewer.isGroupOnly !== false && viewer.isBeforeRequest !== false;
 
 export const hasSameStops = (order: string[], plan: Plan) =>
   JSON.stringify([...order].sort()) === JSON.stringify(plan.stops.map((stop) => stop.ref).sort());
@@ -512,7 +516,7 @@ export function createPlanSession(api: PartyApi, groupId: string, newKey: () => 
     return taken;
   }
 
-  // 보고 있는 경로를 ID로 다시 읽는다. 상세 답에는 확인 수가 없어, 버전이 같을 때만 앞서 받은 확인 수를 이어 쓴다.
+  // 보고 있는 경로를 ID로 다시 읽는다. 상세 답에는 확인 수와 순서 변경 허용이 없어, 버전이 같을 때만 앞서 받은 값을 이어 쓴다.
   // 버전이 다르거나 사라졌으면 그 ID로 더 묻지 않고 일행의 최신 경로를 읽는다
   async function readDetail(shown: Plan): Promise<void> {
     const isCurrent = scope.mark();
@@ -522,7 +526,7 @@ export function createPlanSession(api: PartyApi, groupId: string, newKey: () => 
       const plan = await api.readPlan(shown.routePlanId, me, groupId);
       if (!isCurrent() || mine !== loads) return;
       if (plan.version === shown.version) {
-        take({ ...plan, groupId, confirmation: shown.confirmation }, true);
+        take({ ...plan, groupId, confirmation: shown.confirmation, canEditStops: shown.canEditStops }, true);
         return set({ isLoading: false });
       }
     } catch (error) {
@@ -570,17 +574,28 @@ export function createPlanSession(api: PartyApi, groupId: string, newKey: () => 
       if (result !== 'old') return;
       await refresh(known ?? plan.routePlanId, setReadError);
     },
-    // 하차지 단위로 옮기므로 같은 곳에서 내리는 사람은 함께 움직인다
-    async edit(order: string[], viewer: Viewer) {
-      const { plan } = state;
-      if (!plan || !canChangePlan(plan, viewer) || !plan.hasAllParticipants || !hasSameStops(order, plan)) return;
-      const ids = order.flatMap((ref) => plan.stops.find((stop) => stop.ref === ref)!.participantIds);
-      await write(['edit', plan.routePlanId, plan.version, ids], (key) => api.editStops(plan.routePlanId, plan.version, ids, key, me, groupId));
-    },
-    async restore(viewer: Viewer) {
-      const { plan } = state;
-      if (!plan || !canChangePlan(plan, viewer)) return;
-      await write(['reset', plan.routePlanId, plan.version], (key) => api.resetStops(plan.routePlanId, plan.version, key, me, groupId));
+    // 화면을 다시 열거나 조회가 시작되면 같은 경로와 버전이 남아 있어도 앞 화면의 편집은 끝난다.
+    stopEditor(shown: PlanState, viewer: Viewer) {
+      const { plan } = shown;
+      if (!active || shown !== state || !plan || shown.isLoading || !canChangePlan(plan, viewer)) return null;
+      const isSameVisit = scope.mark();
+      const read = loads;
+      const isCurrent = () => active && isSameVisit() && read === loads && state.plan === plan;
+      const canUse = () => isCurrent() && !state.isLoading && !state.isSending;
+      return {
+        isCurrent,
+        canUse,
+        // 하차지 단위로 옮기므로 같은 곳에서 내리는 사람은 함께 움직인다
+        async edit(order: string[]) {
+          if (!canUse() || !plan.hasAllParticipants || !hasSameStops(order, plan)) return;
+          const ids = order.flatMap((ref) => plan.stops.find((stop) => stop.ref === ref)!.participantIds);
+          await write(['edit', plan.routePlanId, plan.version, ids], (key) => api.editStops(plan.routePlanId, plan.version, ids, key, me, groupId));
+        },
+        async restore() {
+          if (!canUse()) return;
+          await write(['reset', plan.routePlanId, plan.version], (key) => api.resetStops(plan.routePlanId, plan.version, key, me, groupId));
+        },
+      };
     },
     // 보고 있는 버전을 내가 확인했다고 남긴다. 확인 수를 아직 모르거나 이미 확인했으면 보내지 않는다
     async confirm() {

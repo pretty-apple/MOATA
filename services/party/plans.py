@@ -73,6 +73,7 @@ class CurrentPlanOut(PlanOut):
     my_confirmed: bool
     confirmed_count: int
     total_count: int
+    can_edit_stops: bool
 
 
 def _invalid():
@@ -258,14 +259,34 @@ async def _verify(conn, people, user, session):
     await _check_terms(conn, ids)
 
 
+def _check_editable(party, current):
+    if current["status"] not in ("DRAFT", "CONFIRMED") or party["mode"] != "PARTY_ONLY" or len(current["stops"]) < 2:
+        raise _not_editable()
+
+
+async def _can_edit_stops(conn, user, group_id, plan):
+    """순서 변경(PATCH)의 조건을 잠그지 않고 미리 본다. 화면 안내용이고, 허용 여부는 PATCH가 잠근 뒤 다시 정한다."""
+    try:
+        party, people, current = await _snapshot(conn, group_id, user)
+        if not current or any(current[name] != plan[name] for name in ("route_plan_id", "route_version")):
+            return False
+        _check_editable(party, current)
+        _ordered_stops(_points(party, people)[1], None)
+        ids = [p["member_id"] for p in people]
+        await _check_terms(conn, ids)
+    except ApiError:
+        return False
+    verified = await row(conn, "select count(*) total from members where member_id=any(%s) and status='ACTIVE' and phone_verified", ids)
+    return verified["total"] == len(ids)
+
+
 async def save(conn, user, session, body, plan_id=None):
     group_id = await _party_id(conn, plan_id) if plan_id else body.group_id
     party, people, current = await _snapshot(conn, group_id, user)
     if plan_id:
         if not current or current["route_plan_id"] != plan_id or party["route_version"] != body.route_version:
             raise _conflict()
-        if current["status"] not in ("DRAFT", "CONFIRMED") or party["mode"] != "PARTY_ONLY" or len(current["stops"]) < 2:
-            raise _not_editable()
+        _check_editable(party, current)
         taxi_type, limit, order = current["taxi_type"], current["detour_limit"], body.participant_ids
     else:
         if current:  # 같은 버전의 다른 경로로 순서 변경의 버전 검사를 우회하지 않는다.
@@ -415,4 +436,4 @@ async def current_plan(conn, user, group_id):
     if sorted(actual) != sorted(plan.pop("participant_ids")):
         raise _conflict()
     plan.pop("party_id")
-    return _for_viewer(plan)
+    return {**_for_viewer(plan), "can_edit_stops": await _can_edit_stops(conn, user, group_id, plan)}

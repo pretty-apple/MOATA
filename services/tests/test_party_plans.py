@@ -125,7 +125,7 @@ def test_creates_a_route_with_the_real_engine_and_fares(api):
                    "detour_seconds": 0, "fare_estimate_krw": share[who]}
                   for i, (who, east, seconds) in enumerate(((ids[0], NEAR, 150), (ids[1], FAR, 300)), 1)]}
     assert read(api, rep, made["route_plan_id"]) == made
-    assert latest(api, rep, g) == {**made, "my_confirmed": False, "confirmed_count": 0, "total_count": 2}
+    assert latest(api, rep, g) == {**made, "my_confirmed": False, "confirmed_count": 0, "total_count": 2, "can_edit_stops": True}
     assert read(api, member, made["route_plan_id"])["my_fare_estimate_krw"] == share[ids[1]]
     assert sum(share.values()) == made["total_fare_estimate_krw"]
 
@@ -254,6 +254,62 @@ def test_order_that_cannot_change(api, mode, spots):
     g = make_group(api, *spots, mode=mode)
     plan = create(api, g)["route_plan_id"]
     edit(api, g, plan, 1, g.people[::-1], 409, "ROUTE_NOT_EDITABLE")
+
+
+@pytest.mark.parametrize("mode, spots, is_editable", [
+    ("PARTY_ONLY", (NEAR, FAR), True), ("PARTY_ONLY", (NEAR, FAR, FAR), True), ("PARTY_ONLY", (FAR, FAR), False), ("PARTY_ONLY", (FAR,), False),
+    ("EXTERNAL_POOL", (NEAR, FAR), False)])
+def test_latest_route_tells_only_the_representative_to_edit(api, mode, spots, is_editable):
+    """최신 조회의 can_edit_stops는 순서 변경의 결과와 같고, 확정한 뒤에도 바꿀 수 있다. 다른 답에는 이 값이 없다."""
+    g = make_group(api, *spots, mode=mode)
+    made = create(api, g)
+    plan, expected = made["route_plan_id"], [is_editable] + [False] * (len(spots) - 1)
+
+    def flags():
+        return [latest(api, who, g)["can_edit_stops"] for who in g.people]
+    assert flags() == expected
+    answers = [made, read(api, g.rep, plan), *(confirm(api, who, plan, 1) for who in g.people)]
+    assert answers[-1]["status"] == "CONFIRMED" and flags() == expected
+    if is_editable:
+        answers.append(edit(api, g, plan, 1, g.people[::-1]))
+        now = latest(api, g.rep, g)
+        assert (now["route_version"], now["status"], now["confirmed_count"], now["can_edit_stops"]) == (2, "DRAFT", 0, True)
+    else:
+        edit(api, g, plan, 1, g.people[::-1], 409, "ROUTE_NOT_EDITABLE")
+    assert all("can_edit_stops" not in answer for answer in answers)
+
+
+@pytest.mark.parametrize("status", ["REQUESTED", "COMPLETED", "CANCELED"])
+def test_latest_route_is_not_editable_after_any_call(api, status):
+    """끝난 호출도 접수한 이력이다."""
+    g = confirmed_group(api)
+    assert latest(api, g.rep, g)["can_edit_stops"] is True
+    add_call(api, g.id, status)
+    before = saved(api, g)
+    assert latest(api, g.rep, g)["can_edit_stops"] is False
+    edit(api, g, g.plan, 1, g.people[::-1], 409, "ROUTE_NOT_EDITABLE")
+    assert saved(api, g) == before
+
+
+@pytest.mark.parametrize("change, status, error", [
+    ("phone", 403, "PHONE_VERIFICATION_REQUIRED"), ("terms", 403, "REQUIRED_TERMS_NOT_AGREED"),
+    ("origin", 400, "INVALID_REQUEST"), ("dropoff", 409, "ROUTE_NOT_EDITABLE")])
+def test_latest_route_is_not_editable_when_the_edit_would_be_refused(api, change, status, error):
+    g = make_group(api, NEAR, FAR)
+    plan, member = create(api, g)["route_plan_id"], g.people[1]
+    assert latest(api, g.rep, g)["can_edit_stops"] is True
+    if change == "phone":
+        api.sql("update members set phone_verified = false where member_id = %s", member.id)
+    elif change == "terms":
+        consent(api, member, "LOCATION", "REVOKED")
+    elif change == "origin":
+        api.sql("update parties set origin = null where party_id = %s", g.id)
+    else:  # 저장된 정차는 두 곳이지만 지금은 같은 곳에서 내린다
+        api.sql("update party_members set dropoff = %s where participant_id = %s", point(NEAR), member.participant)
+    before = saved(api, g)
+    assert latest(api, g.rep, g)["can_edit_stops"] is False
+    edit(api, g, plan, 1, g.people[::-1], status, error)
+    assert saved(api, g) == before
 
 
 def test_everyone_confirms_for_themselves_and_pool_consent_stays_separate(api):

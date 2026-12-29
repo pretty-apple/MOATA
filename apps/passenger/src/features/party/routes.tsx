@@ -4,14 +4,15 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
-import { EMPTY_PLAN, canChangePlan, createPlanSession, hasSameStops, moveStop, type PartyApi, type Plan, type Viewer } from './api';
+import { EMPTY_PLAN, createPlanSession, moveStop, type PartyApi, type Plan, type Viewer } from './api';
 
 import { canReview, nextConditions, type Ride } from './readiness';
 
-// myParticipantId와 Viewer의 값은 응답에 없다. 모르면 순서 변경과 신청으로 넘어가기를 막고 내 시간은 보여 주지 않는다.
-// 만들기와 본인 확인은 서버가 대표인지·일행인지·접수 전인지를 직접 검사하므로, 아니라고 알려진 때만 숨긴다
+// myParticipantId와 Viewer의 값은 응답에 없다. 모르면 신청으로 넘어가기를 막고 내 시간은 보여 주지 않는다.
+// 순서 변경은 일행의 최신 경로 조회가 허용한 때만 연다. 만들기와 본인 확인은 서버가 대표인지·일행인지·접수 전인지를 직접 검사하므로, 아니라고 알려진 때만 숨긴다
 type Props = Viewer & { ride?: Ride; api: PartyApi; accountId: string; groupId: string; routePlanId?: string; myParticipantId?: string; onBack: () => void };
-type Draft = { routePlanId: string; version: number; order: string[] };
+type StopEditor = ReturnType<ReturnType<typeof createPlanSession>['stopEditor']>;
+type Draft = { order: string[]; isCurrent: () => boolean };
 
 const LIMIT_MINUTES = [3, 6, 10]; // 서버가 받는 우회 한도
 const NOT_GIVEN = '제공되지 않음';
@@ -22,7 +23,7 @@ const clock = (time: string | null | undefined) =>
 
 // 계정, 일행, 경로, 내 참여자 ID가 바뀌면 화면을 새로 만들어 앞의 내용이 남지 않게 한다
 export function RoutesScreen(props: Props) {
-  return <Routes key={JSON.stringify([props.accountId, props.groupId, props.routePlanId, props.myParticipantId, props.ride?.readyInMinutes, !!props.ride, props.isRepresentative, props.isBeforeRequest])} {...props} />;
+  return <Routes key={JSON.stringify([props.accountId, props.groupId, props.routePlanId, props.myParticipantId, props.ride?.readyInMinutes, !!props.ride, props.isRepresentative, props.isGroupOnly, props.isBeforeRequest])} {...props} />;
 }
 
 function Routes({ api, groupId, ride, routePlanId: initialId, myParticipantId, isRepresentative, isGroupOnly, isBeforeRequest, onBack }: Props) {
@@ -50,10 +51,7 @@ function Routes({ api, groupId, ride, routePlanId: initialId, myParticipantId, i
         <Button kind="soft" title="다시 불러오기" busy={state.isLoading} disabled={state.isSending} onPress={() => void session.load(routePlanId)} />
       ) : null}
       {plan ? (
-        <PlanDetail
-          plan={plan} canChange={canChangePlan(plan, viewer)} isSending={state.isSending}
-          onApply={(order) => session.edit(order, viewer)} onRestore={() => session.restore(viewer)}
-        />
+        <PlanDetail plan={plan} editor={session.stopEditor(state, viewer)} isSending={state.isSending} />
       ) : null}
       {plan ? (
         <Button kind="soft" title="이 경로 상세 다시 확인" busy={state.isLoading} disabled={state.isSending} onPress={() => void session.detail()} />
@@ -92,20 +90,24 @@ function Routes({ api, groupId, ride, routePlanId: initialId, myParticipantId, i
 }
 
 type DetailProps = {
-  plan: Plan; canChange: boolean; isSending: boolean; onApply: (order: string[]) => Promise<void>; onRestore: () => Promise<void>;
+  plan: Plan; editor: StopEditor; isSending: boolean;
 };
 
-function PlanDetail({ plan, canChange, isSending, onApply, onRestore }: DetailProps) {
+function PlanDetail({ plan, editor, isSending }: DetailProps) {
   const [draft, setDraft] = useState<Draft | null>(null);
-  const canMove = canChange && plan.hasAllParticipants;
+  const canMove = !!editor && plan.hasAllParticipants;
   const mine = plan.stops.find((stop) => stop.isMine);
   const saved = plan.stops.map((stop) => stop.ref);
-  // 고치는 사이 경로가 바뀌었거나 더는 고칠 수 없으면 고치던 순서를 버린다
-  const isDraftValid = canMove && draft?.routePlanId === plan.routePlanId && draft.version === plan.version && hasSameStops(draft.order, plan);
-  const order = draft && isDraftValid ? draft.order : saved;
+  // draft가 있으면 순서를 고치는 중이다. 고치는 사이 경로가 바뀌었거나 더는 고칠 수 없으면 고치던 순서를 버리고 닫는다
+  const isEditing = canMove && draft?.isCurrent();
+  if (draft && !isEditing) setDraft(null); // 권한이 돌아와도 저절로 다시 열리지 않게 지운다
+  const order = draft && isEditing ? draft.order : saved;
   const isChanged = order.join() !== saved.join();
   const stops = order.map((ref) => plan.stops.find((stop) => stop.ref === ref)!);
-  const move = (index: number, step: 1 | -1) => setDraft({ routePlanId: plan.routePlanId, version: plan.version, order: moveStop(order, index, step) });
+  const edit = (next: string[]) => {
+    if (editor?.canUse()) setDraft({ order: next, isCurrent: editor.isCurrent });
+  };
+  const move = (index: number, step: 1 | -1) => edit(moveStop(order, index, step));
 
   return (
     <>
@@ -120,7 +122,7 @@ function PlanDetail({ plan, canChange, isSending, onApply, onRestore }: DetailPr
           ['순서', plan.isRecommended === null ? NOT_GIVEN : plan.isRecommended ? '추천 순서' : '직접 바꾼 순서'],
         ]}
       />
-      {canChange && !plan.hasAllParticipants ? (
+      {editor && !plan.hasAllParticipants ? (
         <Note title="지금은 순서를 바꿀 수 없어요">누가 내리는지 확인되지 않은 하차지가 있어요.</Note>
       ) : null}
       {stops.map((stop, i) => (
@@ -133,7 +135,7 @@ function PlanDetail({ plan, canChange, isSending, onApply, onRestore }: DetailPr
               {isChanged ? `지금은 ${stop.sequence}번째 · 적용하면 시간을 다시 계산해요` : `도착 ${clock(stop.arriveAt)}`}
             </Text>
           </View>
-          {canMove ? (
+          {isEditing ? (
             <>
               <Button small kind="soft" title="위로" disabled={isSending || i === 0} onPress={() => move(i, -1)} />
               <Button small kind="soft" title="아래로" disabled={isSending || i === stops.length - 1} onPress={() => move(i, 1)} />
@@ -141,13 +143,15 @@ function PlanDetail({ plan, canChange, isSending, onApply, onRestore }: DetailPr
           ) : null}
         </View>
       ))}
-      {isChanged ? (
+      {canMove && !isEditing ? <Button kind="soft" title="하차 순서 변경" disabled={isSending} onPress={() => edit(saved)} /> : null}
+      {isEditing ? (
         <>
-          <Button title="이 순서로 적용" busy={isSending} onPress={() => void onApply(order)} />
+          <Button title="이 순서로 적용" busy={isSending} disabled={!isChanged} onPress={() => void editor?.edit(order)} />
           <Button kind="plain" title="바꾸기 취소" disabled={isSending} onPress={() => setDraft(null)} />
         </>
       ) : null}
-      {canChange && plan.isRecommended === false ? <Button kind="soft" title="추천 순서로 되돌리기" busy={isSending} onPress={() => void onRestore()} /> : null}
+      {/* 참여자를 확인하지 못해 순서 변경을 열 수 없어도 추천 복원은 할 수 있다 */}
+      {editor && (isEditing || !plan.hasAllParticipants) && plan.isRecommended === false ? <Button kind="soft" title="추천 순서로 되돌리기" busy={isSending} onPress={() => void editor.restore()} /> : null}
     </>
   );
 }

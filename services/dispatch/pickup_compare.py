@@ -25,18 +25,18 @@ async def other_zones(conn: AsyncConnection, proposal_id: str, call_id: str, cap
         return _none("NO_EVIDENCE")
     walks = {p["pickup_point_id"]: p["walk_seconds"] for p in asked["pickup_candidates"]}
     base = await _compared(conn, proposal_id, call_id, current, walks, now)
-    here = await _zone(conn, current["pickup_point_id"])
+    here = await zone_of(conn, current["pickup_point_id"])
     if not base or not here:
         return _none("NO_EVIDENCE")
     found = []
     for candidate in candidates.values():
-        zone = await _zone(conn, candidate["pickup_point_id"])
+        zone = await zone_of(conn, candidate["pickup_point_id"])
         if not zone or zone["zone_id"] == here["zone_id"] or _calls(candidate) != _calls(current):
             continue
         shown = await _compared(conn, proposal_id, call_id, candidate, walks, now)
         if not shown or cap_krw is not None and shown["estimate_krw"] > cap_krw:
             continue
-        if not await _has_free_bay(conn, zone, datetime.fromisoformat(shown["pickup_at"]), now):
+        if not await free_bays(conn, zone, datetime.fromisoformat(shown["pickup_at"]), now):
             continue
         found.append({"pickup_zone_id": zone["zone_id"], "name": zone["name"], **shown, "cap_krw": cap_krw,
                       "walk_change_seconds": shown["walk_seconds"] - base["walk_seconds"],
@@ -79,12 +79,12 @@ async def _compared(conn: AsyncConnection, proposal_id: str, call_id: str, candi
     return None
 
 
-async def _zone(conn: AsyncConnection, pickup_point_id: str) -> dict | None:
+async def zone_of(conn: AsyncConnection, pickup_point_id: str) -> dict | None:
     return await repo.row(conn, "select z.zone_id, z.name, z.status, p.stop_seconds from dispatch_pickup_policy p join zones z using (zone_id)"
                                 " where p.pickup_point_id = %s", pickup_point_id)
 
 
-async def _has_free_bay(conn: AsyncConnection, zone: dict, pickup_at: datetime, now: datetime) -> bool:
+async def free_bays(conn: AsyncConnection, zone: dict, pickup_at: datetime, now: datetime) -> list[str]:
     blocked = [(x["starts_at"], x["ends_at"]) for x in await repo.rows(
         conn, "select starts_at, ends_at from zone_controls where zone_id = %s and status <> all(%s) and (ends_at is null or ends_at > %s)",
         zone["zone_id"], list(repo.CONTROL_ENDED), now)]
@@ -92,5 +92,5 @@ async def _has_free_bay(conn: AsyncConnection, zone: dict, pickup_at: datetime, 
     taken = await repo.rows(conn, "select r.bay_id, r.status, r.start_at, r.end_at, r.expires_at from reservations r join bays b using (bay_id)"
                                   " where b.zone_id = %s and r.status <> 'RELEASED'", zone["zone_id"])
     place = {"zone_id": zone["zone_id"], "status": zone["status"], "blocked": blocked}
-    return bool(bay_change.replacement_bays("", place, [{**b, "blocked": []} for b in bays], taken, start_at=pickup_at,
-                                            end_at=pickup_at + timedelta(seconds=zone["stop_seconds"]), now=now))
+    return bay_change.replacement_bays("", place, [{**b, "blocked": []} for b in bays], taken, start_at=pickup_at,
+                                       end_at=pickup_at + timedelta(seconds=zone["stop_seconds"]), now=now)

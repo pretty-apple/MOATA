@@ -2,7 +2,7 @@
 
 접수 시각과 대기 한도는 처음 값 그대로 보낸다. 도보·승차 가능 시간·이동 비용은 A와 C가 준 값을 받아 끼운다.
 """
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from psycopg import AsyncConnection
 
@@ -11,6 +11,30 @@ from dispatch import repository as repo
 from dispatch.basis import JobBasis
 
 GROUPS = {"FEMALE": "G1", "MALE": "G2"}  # A에는 성별 대신 같은 편끼리 묶는 이름만 보낸다
+
+
+# 상한 유지 재탐색은 상대가 취소한 지 5분까지만 찾는다. 시각을 따로 저장하지 않고 끝난 운행에서 계산한다
+REMATCH_LAST = """(select t.trip_id, t.cancel_reason from trip_parties y join trips t using (trip_id) where y.call_id = c.call_id
+    order by t.assigned_at desc, t.trip_no desc limit 1) last where last.cancel_reason = 'PARTY_REMATCH'"""
+PARTNER_LEFT = """(select max(o.left_at) from trip_parties o join calls x using (call_id)
+    where o.trip_id = last.trip_id and o.call_id <> c.call_id and x.status = 'CANCELED')"""
+REMATCH_OVER = f"select 1 from {REMATCH_LAST} and {PARTNER_LEFT} <= clock_timestamp() - interval '5 minutes'"
+
+
+async def is_rematch_over(conn: AsyncConnection, call_ids: list[str]) -> bool:
+    """이 중에 상한 유지 재탐색 기한이 지난 호출이 있는가. 확보를 기다리는 사이 지날 수 있어 저장한 뒤에 다시 본다."""
+    return bool(await repo.row(conn, f"select 1 from calls c where c.call_id = any(%s) and exists ({REMATCH_OVER}) limit 1", call_ids))
+
+
+async def rematch_until(conn: AsyncConnection, call_ids: list[str]) -> datetime | None:
+    """재탐색 중인 호출의 절대 기한. 상대 취소 +5분과 최초 대기 마감 중 이른 때이고 재탐색이 아니면 None이다.
+
+    새 운행의 일행을 저장하면 원 운행이 가려지므로 확정할 때는 저장하기 전에 읽어 둔다.
+    """
+    found = await repo.row(conn, "select min(least(c.wait_limit_at, r.until)) as until from calls c, lateral"
+                                 f" (select {PARTNER_LEFT} + interval '5 minutes' as until from {REMATCH_LAST}) r"
+                                 " where c.call_id = any(%s)", call_ids)
+    return found["until"]
 
 
 async def waiting_groups(conn: AsyncConnection, job_id: str | None = None) -> dict:
@@ -30,6 +54,7 @@ async def waiting_groups(conn: AsyncConnection, job_id: str | None = None) -> di
             " left join lateral (select trip_id, cancel_reason from trip_parties join trips using (trip_id) where call_id = c.call_id"
             "   order by assigned_at desc, trip_no desc limit 1) t on t.cancel_reason = 'DRIVER_CANCELED'"
             " where c.status in ('REQUESTED', 'PROVISIONAL') and c.mode = 'EXTERNAL_POOL' and (c.wait_limit_at is null or c.wait_limit_at > clock_timestamp())"
+            f" and not exists ({REMATCH_OVER})"
             " order by c.requested_at, c.call_id", job_id)
         trips: dict[str, list[str]] = {}
         for call in found:

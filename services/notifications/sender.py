@@ -17,6 +17,7 @@ CLAIM = """
     update notices n set result = 'SENDING' from picked, outbox o where n.notice_id = picked.notice_id and o.outbox_id = n.outbox_id
     returning n.notice_id, n.member_id, n.driver_id, n.title, n.target_type, n.target_id, extract(epoch from coalesce(
       case o.event_type when 'proposal.created' then (o.payload ->> 'expires_at')::timestamptz
+                        when 'pickup.change_proposed' then (o.payload ->> 'expires_at')::timestamptz
                         when 'dispatch.requested' then (o.payload ->> 'respond_by')::timestamptz
                         when 'driver.arrived' then (o.payload ->> 'boarding_deadline_at')::timestamptz end,
       o.created_at + case when n.category in ('INVITATION', 'DISPATCH', 'TRIP') then interval '10 minutes' else interval '1 day' end

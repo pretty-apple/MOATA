@@ -202,6 +202,40 @@ test('답을 기다리는 사이에 계정이 바뀌면 일반 요청의 늦은 
   }
 });
 
+test('호출 방식 전환의 성공만 시계를 맞추지 않아, 늦게 받은 처음 응답이 시계를 뒤로 돌리지 않는다', async () => {
+  const stamped = (status: number, timestamp: string) =>
+    new Response(JSON.stringify({ timestamp, message: '안내', data: 'ok', error: status < 400 ? null : 'X' }), { status });
+  const { api, next } = manual();
+  await api.load();
+  const ask = async (method: 'GET' | 'POST', path: string, status: number, timestamp: string) => {
+    const asking = api.request(method, path).catch((e) => e);
+    (await next(path)).answer(stamped(status, timestamp));
+    return asking;
+  };
+  const isNear = (at: string) => {
+    const ahead = api.clock.now()! - Date.parse(at);
+    return ahead >= 1000 && ahead < 3000;
+  };
+  const [first, late] = ['2026-12-24T13:04:00Z', '2026-12-24T13:14:00Z'];
+
+  assert.equal(await ask('POST', '/customer/calls/A/conversions', 201, first), 'ok');
+  assert.equal(api.clock.now(), null);
+  await ask('GET', '/customer/calls/A/conversion-estimates?target_mode=SOLO', 200, late);
+  assert.ok(isNear(late));
+  assert.equal(await ask('POST', '/customer/calls/A/conversions', 201, first), 'ok');
+  assert.ok(isNear(late), '10분 전의 처음 응답을 다시 받아도 그대로다');
+
+  // 거절은 저장하지 않아 늘 지금 시각이다. 다른 주소와 방식은 전과 같이 맞춘다
+  for (const [method, path, status] of [
+    ['POST', '/customer/calls/A/conversions', 409], ['GET', '/customer/calls/A/conversions', 200], ['POST', '/customer/calls/A/conversions/x', 201],
+    ['POST', '/customer/calls/A/cancellations', 200], ['POST', '/customer/calls', 201], ['GET', '/customer/calls/B', 200],
+  ] as const) {
+    api.clock.reset();
+    await ask(method, path, status, late);
+    assert.ok(isNear(late), `${method} ${path} ${status}`);
+  }
+});
+
 test('이전 계정의 갱신이 끝나지 않아도 새 계정은 자기 토큰을 한 번 갱신한다', async () => {
   for (const app of ['customer', 'driver'] as const)
     for (const isBFirst of [true, false])

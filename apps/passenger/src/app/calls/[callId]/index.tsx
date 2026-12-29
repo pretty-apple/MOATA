@@ -11,7 +11,7 @@ import { CallActions } from '../../../features/pickup/call-actions';
 import { readEntry, viewOf, type CallDetail } from '../../../features/pool/entry';
 import { MatchingScreen } from '../../../features/pool/matching';
 import { ProposalScreen } from '../../../features/pool/proposal';
-import { acceptFor, pool, useLive, useProposalWrites, useTop } from '../../../features/pool/session';
+import { acceptFor, pool, useConversion, useLive, useProposalWrites, useTop } from '../../../features/pool/session';
 import { isBehind } from '../../../features/pool/state';
 
 const CHECK_MS = 15_000;
@@ -43,6 +43,12 @@ function CallStage({ callId }: { callId: string }) {
     ),
   );
   const reload = () => void load();
+  // 새 호출의 내용은 응답으로 그리지 않고 그 호출의 화면이 처음부터 조회한다
+  const conversion = useConversion(callId, {
+    isActive,
+    onChange: reload,
+    onConverted: (next) => router.replace({ pathname: '/calls/[callId]', params: { callId: next } }),
+  });
   const isEnded = seen?.value.dispatch.dispatch_status === 'ENDED';
   useFocusEffect(
     useCallback(() => {
@@ -82,7 +88,7 @@ function CallStage({ callId }: { callId: string }) {
           <ProposalScreen
             key={view.key} callId={callId} proposalId={view.proposalId} onChange={load} writer={proposalWrites(view.proposalId)} />
         ) : (
-          <MatchingScreen key={view.key} callId={callId} onChange={reload} />
+          <MatchingScreen key={view.key} callId={callId} onChange={reload} conversion={conversion} />
         )}
         <SafeAreaView edges={['bottom']} style={styles.actions}>
           {retry}

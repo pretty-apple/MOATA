@@ -1,0 +1,182 @@
+import asyncio
+import os
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+from test_dispatch_customer_api import alternatives, ask, client, post  # noqa: F401
+from test_dispatch_driver_api import call
+from test_dispatch_pickup_change import answer, changes, close_zone, drive, held_bays, make_dearer, proposed, ride, sweep  # noqa: F401
+from test_dispatch_pipeline import connect, w  # noqa: F401
+from test_dispatch_store import dsn  # noqa: F401
+
+from dispatch import repository as repo
+from trips import service as trips
+from trips.schemas import ArrivalIn
+
+pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
+
+
+def asked(ride):
+    make_dearer(ride)
+    proposal, _ = proposed(ride)
+    ride.w.sql("update proposals set route_plan = jsonb_set(route_plan, '{change,reasons,C-1043}', '[]') where kind = 'CHANGE'")
+    answer(ride, "P2", proposal)
+    return proposal
+
+
+def confirmed(ride):
+    proposal = asked(ride)
+    assert drive(ride, proposal)["result"] == "CONFIRMED"
+    return proposal
+
+
+def test_the_ride_moves_to_the_new_bay_at_once(ride):
+    old_bay = ride.w.one("select r.bay_id from trips t join reservations r on r.proposal_id = t.final_proposal_id")
+    version = ride.w.one("select version from trips")
+    proposal = confirmed(ride)
+    assert ride.w.sql("select final_proposal_id, version, status, boarding_deadline_at from trips") == [(proposal, version + 1, "ASSIGNED", None)]
+    assert ride.w.one("select count(*) from trip_parties where accepted_proposal_id <> %s", proposal) == 0
+    new_bay, pickup_at = ride.w.sql("select bay_id, start_at from reservations where proposal_id = %s", proposal)[0]
+    assert new_bay != old_bay
+    assert ride.w.sql("select s.eta, s.arrived_at from trip_stops s where s.kind = 'PICKUP'") == [(pickup_at, None)]
+    assert ride.w.count("dispatch_context", "proposal_id = %s", proposal) == 1
+    assert ride.w.sql("select entity_kind, count(*) from outbox where event_type = 'pickup.changed' group by 1 order by 1") == [("CALL", 2), ("SHIFT", 1)]
+
+
+def test_the_old_pin_and_checkin_cannot_be_used(ride):
+    pins = ride.w.sql("select call_id, pin_ref from trip_parties order by call_id")
+    ride.w.sql("update trip_parties set pin_checked_at = clock_timestamp()")
+    ride.w.sql("update trip_passengers set status = 'CHECKED_IN'")
+    ride.w.sql("insert into check_ins (call_id, proposal_id) select call_id, accepted_proposal_id from trip_parties")
+    confirmed(ride)
+    fresh = ride.w.sql("select call_id, pin_ref from trip_parties order by call_id")
+    assert all(old != new for old, new in zip(pins, fresh))
+    assert ride.w.count("trip_parties", "pin_checked_at is not null") == 0
+    assert ride.w.sql("select distinct status from trip_passengers") == [("WAITING",)]
+    assert ride.w.count("check_ins", "invalidated_at is null") == 0
+
+
+def test_the_passenger_and_driver_see_the_new_pickup(ride):
+    confirmed(ride)
+    shown = alternatives(ride.client, ride.w)
+    assert shown["is_changed"] and shown["alternatives"] == []
+    now = call(ride.client, ride.w, "GET", "/dispatch/current")
+    assert now["pickup_change"] is None and now["trip"]["trip_id"] == ride.trip
+
+
+def test_answering_again_does_not_apply_twice(ride):
+    proposal = confirmed(ride)
+    version, told = ride.w.one("select version from trips"), ride.w.count("outbox")
+    drive(ride, proposal)
+    answer(ride, "P2", proposal)
+    assert (ride.w.one("select version from trips"), ride.w.count("outbox")) == (version, told)
+
+
+@pytest.mark.parametrize("broken", [
+    "update shifts set duty_status = 'ONLINE'",
+    "update trips set version = version + 1",
+    "update calls set agreed_cap = 0 where call_id = 'C-1042'",
+    "update trip_passengers set boarded_at = clock_timestamp() where participant_id = 'P1'",
+])
+def test_a_basis_that_changed_keeps_the_old_ride(ride, broken):
+    proposal = asked(ride)
+    before = ride.w.one("select final_proposal_id from trips")
+    pins = ride.w.sql("select pin_ref from trip_parties order by call_id")
+    ride.w.sql(broken)
+    assert drive(ride, proposal)["result"] == "CLOSED"
+    assert changes(ride) == [("CLOSED", "RECHECK_FAILED")]
+    assert held_bays(ride) == [("CHANGE", "RELEASED"), ("INITIAL", "RESERVED")]
+    assert ride.w.one("select final_proposal_id from trips") == before
+    assert ride.w.sql("select pin_ref from trip_parties order by call_id") == pins
+    assert ride.w.count("outbox", "event_type = 'pickup.changed'") == 0
+
+
+def test_a_failure_at_the_last_save_undoes_everything(ride, monkeypatch):
+    proposal = asked(ride)
+    final, pins = ride.w.one("select final_proposal_id from trips"), ride.w.sql("select pin_ref from trip_parties order by call_id")
+    emit = repo.emit
+
+    async def fail(conn, type, scope, *args):
+        if (type, scope) == ("pickup.changed", "SHIFT"):
+            raise RuntimeError("저장 실패")
+        await emit(conn, type, scope, *args)
+    monkeypatch.setattr(repo, "emit", fail)
+    drive(ride, proposal, status=500, error="INTERNAL_SERVER_ERROR")
+    assert changes(ride) == [("HELD", None)] and held_bays(ride) == [("CHANGE", "HELD"), ("INITIAL", "RESERVED")]
+    assert ride.w.one("select decision from driver_requests where proposal_id = %s", proposal) is None
+    assert ride.w.one("select final_proposal_id from trips") == final
+    assert ride.w.sql("select pin_ref from trip_parties order by call_id") == pins
+    assert ride.w.count("outbox", "event_type = 'pickup.changed'") == 0
+
+
+@pytest.mark.parametrize("change", [
+    "update bays set status = 'CLOSED' where bay_id = (select bay_id from reservations where proposal_id = %s)",
+    "insert into zone_controls (zone_id, operator_id, starts_at, reason, status) select b.zone_id, (select min(operator_id) from operators),"
+    " clock_timestamp(), '행사 통제', 'ACTIVE' from reservations r join bays b using (bay_id) where r.proposal_id = %s",
+], ids=["bay", "control"])
+def test_a_place_closed_while_waiting_stops_the_confirmation(ride, monkeypatch, change):
+    proposal = asked(ride)
+    lock_drivers = repo.lock_drivers
+
+    async def block(conn, *args):
+        await lock_drivers(conn, *args)
+        await conn.execute(change, (proposal,))
+    monkeypatch.setattr(repo, "lock_drivers", block)
+    assert drive(ride, proposal)["result"] == "CLOSED"
+    assert changes(ride) == [("CLOSED", "RECHECK_FAILED")] and held_bays(ride) == [("CHANGE", "RELEASED"), ("INITIAL", "RESERVED")]
+
+
+def test_the_dispatch_and_assignment_agree_on_the_new_proposal(ride):
+    proposal = confirmed(ride)
+    ride.w.sql("update proposals set expires_at = expires_at + interval '1 hour' where proposal_id <> %s", proposal)
+    for path in ("/calls/C-1042/dispatch", "/calls/C-1042/assignment"):
+        found = ask(ride.client, ride.w, "P1", "GET", path)
+        assert (found.get("proposal") or found)["proposal_id"] == proposal
+
+
+def test_the_changed_pickup_is_the_current_offer(ride):
+    proposal = confirmed(ride)
+    shown = alternatives(ride.client, ride.w)
+    pickup_at = ride.w.one("select pickup_at from proposals where proposal_id = %s", proposal)
+    assert datetime.fromisoformat(shown["current_offer"]["pickup_at"]) == pickup_at.replace(microsecond=0)
+    fare = ride.w.one("select pooled_est from offer_parties where proposal_id = %s and call_id = 'C-1042'", proposal)
+    assert shown["current_offer"]["estimate_krw"] == fare
+
+
+def arrive(ride):
+    bay, version = ride.w.one("select r.bay_id from trips t join reservations r on r.proposal_id = t.final_proposal_id"), ride.w.one("select state_version from shifts")
+    lat, lng = ride.w.sql("select st_y(location::geometry), st_x(location::geometry) from trip_stops where kind = 'PICKUP'")[0]
+    return asyncio.run(trips.arrive("D-V1", ride.trip, ArrivalIn(state_version=version, bay_id=bay, lat=lat, lng=lng, accuracy_meters=5)))
+
+
+def test_arriving_at_the_new_pickup_is_told_again(ride, monkeypatch):
+    monkeypatch.setattr(trips, "db", SimpleNamespace(connection=ride.connect))
+    arrive(ride)
+    confirmed(ride)
+    arrive(ride)
+    assert ride.w.sql("select entity_kind, count(*) from outbox where event_type = 'driver.arrived' group by 1 order by 1") == [("CALL", 4), ("SHIFT", 2)]
+
+
+def test_the_ride_can_return_to_the_first_place(ride):
+    first = ride.w.one("select b.zone_id from trips t join reservations r on r.proposal_id = t.final_proposal_id join bays b using (bay_id)")
+    confirmed(ride)
+    ride.w.sql("update zone_controls set status = 'CANCELED'")
+    proposal, _ = proposed(ride)
+    reasons = ride.w.one("select route_plan->'change'->'reasons' from proposals where proposal_id = %s", proposal)
+    for person, call_id in (("P2", "C-1042"), ("P3", "C-1043")):
+        if reasons[call_id]:
+            path = f"/dispatch-proposals/{proposal}/responses"
+            post(ride.client, ride.w, person, path, {"version": 1, "decision": "ACCEPTED"})
+    assert drive(ride, proposal)["result"] == "CONFIRMED"
+    assert ride.w.one("select zone_id from dispatch_context where proposal_id = %s", proposal) == first
+    assert alternatives(ride.client, ride.w)["current_offer"]
+
+
+def test_a_place_under_control_now_is_not_proposed(ride):
+    close_zone(ride)
+    ride.w.sql("insert into zone_controls (zone_id, operator_id, starts_at, ends_at, reason, status) select zone_id, (select min(operator_id) from operators),"
+               " clock_timestamp(), clock_timestamp() + interval '1 minute', '행사 통제', 'ACTIVE' from zones"
+               " where zone_id not in (select zone_id from zone_controls)")
+    sweep(ride)
+    assert changes(ride) == []

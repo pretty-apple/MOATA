@@ -1,7 +1,6 @@
 """승차장 변경안을 확정해도 되는지와, 확정할 때 옮기고 거둘 것을 정한다 (#363). DB를 읽거나 쓰지 않는다.
 
-변경안(#361)과 응답(#362)의 저장 계약은 아직 없다. 저장하는 쪽이 생기면 잠금 안에서 아래 모양으로 다시 읽어 부르고,
-COMMIT의 plan을 한 트랜잭션에 반영하며 알림은 (change_id, version)에 한 번만 낸다.
+pickup_change_apply가 배차 잠금 안에서 아래 모양으로 다시 읽어 부르고, COMMIT의 plan을 응답과 같은 트랜잭션에 반영한다.
 
 proposal = {change_id, version, trip_id, trip_version, driver_id, expires_at, affected_calls, consent_calls,
             new: {zone_id, pickup_point_id, bay_id, pickup_at, end_at}, driver_decision, rep_decisions: {호출: 결정}}

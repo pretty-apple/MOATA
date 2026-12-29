@@ -6,6 +6,8 @@ import pytest
 from test_boarding import add, make_call, make_shift
 from test_drivers import operator  # noqa: F401
 
+from backoffice import pools
+
 numbers, days = count(770000), count(1)
 MINUTE = timedelta(minutes=1)
 PATHS = ("trips", "trips/trip_none/parties", "pools", "pools/pool_none")
@@ -196,7 +198,8 @@ def test_details_are_audited(api, get, day):
 
 def test_slow_pool_reads_are_stopped(api, get, day, monkeypatch):
     x = travel(api, day)
-    monkeypatch.setattr("backoffice.pools.TIME_LIMIT", "1ms")
+    monkeypatch.setattr(pools, "TIME_LIMIT", "1ms")
+    monkeypatch.setattr(pools, "POOLS", f"{pools.POOLS} cross join pg_sleep(0.05)")  # 조회가 원래 1ms 안에 끝나기도 한다
     for path in ("pools", f"pools/{pool_id(x.proposal)}"):
         get(path, 500, "INTERNAL_SERVER_ERROR")
     monkeypatch.undo()

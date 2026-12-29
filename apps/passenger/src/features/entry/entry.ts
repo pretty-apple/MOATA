@@ -1,7 +1,7 @@
 export type Target = { type: string; id: string | null };
 
 const KEY = 'moata-entry';
-const ENTRY: Record<string, string> = { INVITATION: 'invitations', CALL: 'calls' };
+const ENTRY: Record<string, string> = { INVITATION: 'invitations', CALL: 'calls', TRIP: 'me/trips' };
 const STAGE: Record<string, 'PICKUP' | 'PROPOSAL' | 'ENDED' | 'MATCHING'> = { ASSIGNED: 'PICKUP', WAITING_REPRESENTATIVES: 'PROPOSAL', ENDED: 'ENDED' };
 
 let pending = globalThis.sessionStorage?.getItem(KEY) ?? null;

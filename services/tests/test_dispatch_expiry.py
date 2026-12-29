@@ -122,14 +122,31 @@ def test_calls_outside_the_first_wait_are_left_alone(w, change):  # noqa: F811
 
 
 def test_call_waiting_on_a_job_does_not_use_up_the_limit(w):  # noqa: F811
-    """작업에 묶인 호출은 그 소유 경로에 두고, 뒤의 만료 호출은 limit 안에서 처리한다."""
+    """답을 기다리는 작업에 묶인 호출은 그 소유 경로에 두고, 뒤의 만료 호출은 limit 안에서 처리한다."""
     register(w)
+    answer_by(w, "13:10:01")
     due(w)
     w.sql("update calls set dispatch_job_id = null where call_id = 'C-1043'")
     w.set("13:10:00")
     assert run(w, lambda c: cancel.close_expired_waiting(c, limit=1)) == 1
     assert w.statuses() == {"C-1042": "REQUESTED", "C-1043": "UNMATCHED"}
     assert expire(w) == 0
+
+
+def answer_by(w, clock):  # noqa: F811
+    w.sql("update dispatch_jobs set request_body = jsonb_set(request_body, '{deadline}', to_jsonb(%s::text))", w.z(clock))
+
+
+@pytest.mark.parametrize("clock", ["13:09:59", "13:10:00"], ids=["지난 작업", "작업 마감 정각"])
+def test_a_job_past_its_deadline_does_not_keep_the_call_waiting(w, clock):  # noqa: F811
+    register(w)
+    answer_by(w, clock)
+    due(w)
+    w.set("13:09:59")
+    assert expire(w) == 0  # 대기 한도 전에는 작업이 지났어도 끝내지 않는다
+    w.set("13:10:00")
+    assert (expire(w), expire(w)) == (2, 0)
+    assert set(w.statuses().values()) == {"UNMATCHED"} and w.count("calls", "dispatch_job_id is not null") == 0
 
 
 @pytest.mark.usefixtures("same_db")
@@ -443,6 +460,7 @@ def test_reservation_written_while_expiry_waits_on_the_row_is_kept(w, monkeypatc
 VIRTUAL = """
     with trip_parties(call_id, trip_id, left_at) as (select null::text, null::text, null::timestamptz where false),
          trips(trip_id, cancel_reason, assigned_at, trip_no) as (select null::text, null::text, null::timestamptz, null::int where false),
+         dispatch_jobs(job_id, request_body) as (select null::text, null::jsonb where false),
          dispatch_member_holds(call_id) as (select null::text where false),
          offer_parties(proposal_id, call_id) as (select null::text, null::text where false),
          proposals(proposal_id, status) as (select null::text, null::text where false),

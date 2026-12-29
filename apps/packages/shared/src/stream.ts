@@ -10,7 +10,7 @@ const REFRESH = { customer: '/customer/auth/me', driver: '/driver/cases?size=1' 
 type App = 'customer' | 'driver';
 type Listener = (event: StreamEvent) => void;
 
-const streams = new Map<string, { listeners: Set<Listener>; send: (message: object) => boolean; close: () => void }>();
+const streams = new Map<string, { listeners: Set<Listener>; send: (message: object) => boolean; restart: () => void; close: () => void }>();
 
 function open(app: App, api: Api, session: number) {
   const listeners = new Set<Listener>();
@@ -25,6 +25,8 @@ function open(app: App, api: Api, session: number) {
   });
   return { listeners, ...socket };
 }
+
+export const restartStream = (app: App, api: Api) => streams.get(`${app}/${api.getSession()}`)?.restart();
 
 /** 로그인 하나에 연결 하나를 함께 쓴다. 계정이 바뀌면 이전 연결을 닫고 새로 연다. */
 export function useStream(app: App, api: Api, onEvent: Listener) {

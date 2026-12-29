@@ -13,7 +13,7 @@ import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from core.config import database_url
-from dispatch import eta, pipeline, recovery
+from dispatch import eta, pickup_change, pipeline, recovery
 
 INTERVAL = 1
 log = logging.getLogger("uvicorn.error")
@@ -53,7 +53,8 @@ async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str 
             if is_resuming and cost_version:  # 시험에서만 켠다
                 _, cursors[2] = await pipeline.resume(connect, cost_version, cursors[2])
 
-        await asyncio.gather(_every(stop, interval, lambda: recovery.expire(ports)), _every(stop, interval, hand_over))
+        await asyncio.gather(_every(stop, interval, lambda: recovery.expire(ports)), _every(stop, interval, hand_over),
+                             _every(stop, interval, lambda: pickup_change.sweep(connect, cost_version)))
 
 
 async def _every(stop: asyncio.Event, interval: float, step) -> None:

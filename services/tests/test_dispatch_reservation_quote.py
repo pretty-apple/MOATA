@@ -131,9 +131,9 @@ def test_failure_in_the_middle_of_saving_leaves_nothing(w):
         w.sql("drop function refuse_hold()")
 
 
-def test_deluxe_is_not_held_until_the_driver_rules_see_the_type(w):
+def test_deluxe_is_not_held_with_only_a_medium_car(w):
     prepare(w, "DELUXE")
-    assert said(do(w)) == ("REJECTED", "UNSUPPORTED_VEHICLE")
+    assert said(do(w)) == ("REJECTED", "RESELECT_RESOURCE")
     assert held(w) == NOTHING
 
 

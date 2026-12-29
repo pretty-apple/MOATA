@@ -1,15 +1,17 @@
 import { usePushTap, usePushToken } from '@moata/shared';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, usePathname, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 
 import { api, useSession } from '../features/auth/api';
 import { SignupProvider } from '../features/auth/signup';
+import { claimFirstOpen } from '../features/call-recovery/screen';
 import { pathOf, pendingPath } from '../features/entry/entry';
 
 export default function Layout() {
   const router = useRouter();
-  const { ready, tokens } = useSession();
+  const pathname = usePathname();
+  const { ready, tokens, session } = useSession();
   const loggedIn = !!tokens;
   usePushToken('customer', api, loggedIn);
   usePushTap(ready, (target) => router.push(pathOf(target) ?? '/me/notifications'));
@@ -17,6 +19,10 @@ export default function Layout() {
     const path = pendingPath();
     if (loggedIn && path) router.replace(path);
   }, [loggedIn]);
+  // 다른 화면을 먼저 본 사람이 홈으로 가면 진행 중인 호출로 다시 보내지 않는다. 로그인 화면에서 넘어온 새 로그인은 막지 않게 주소가 바뀔 때만 본다
+  useEffect(() => {
+    if (pathname !== '/') claimFirstOpen(session);
+  }, [pathname]);
   if (!ready) return null;
   return (
     <SignupProvider>

@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_dispatch_cancel import everything, leave, returned, to_confirmed
 from test_dispatch_proposal import counts, prepare, propose
-from test_dispatch_requests import book_benefits
+from test_dispatch_requests import answer, book_benefits, to_requested
 from test_dispatch_store import dsn, race, run, w  # noqa: F401
 
 from accounts import sessions
@@ -19,6 +19,8 @@ from core import auth, http
 from core.http import ApiError
 from dispatch import cancel, driver_trip, recovery_api, rematch, search
 from dispatch.matching_port import DispatchPort
+from trips import service as trips_service
+from trips.schemas import ArrivalIn
 from matching import proposals
 from dispatch.rematch import RematchRefused, apply_rematch, precheck, read_state, recheck
 
@@ -601,3 +603,112 @@ def test_rematch_and_the_apps_choice_leave_one_result(recovery, first, decision)
     assert w.statuses()["C-1042"] == ("CANCELED" if is_cancel else "CONFIRMED") and departs == (0 if is_cancel else 1)
     assert rematched.reason == ("TRIP_NOT_ELIGIBLE" if is_cancel else "ALREADY_DECIDED")
     assert w.count("trips", "cancel_reason = 'PARTY_REMATCH'") == 0
+
+
+@database
+@pytest.mark.parametrize("left, passes, closed", [(-1, False, True), (1, True, True), (60, False, False)],
+                         ids=["확정 전에 지남", "저장 중 정각", "기한 안"])
+def test_an_offer_made_before_the_deadline_is_not_confirmed_after_it(w, linked, monkeypatch, left, passes, closed):  # noqa: F811
+    """기한 값만 대신 주고 저장과 마지막 확정 SQL은 실제로 돌린다."""
+    to_requested(w)
+    until = w.sql("select clock_timestamp() + make_interval(secs => %s)", left)[0][0]
+    emit, close, reasons = rematch.repo.emit, rematch.repo.close_proposal, []
+
+    async def read_until(conn, call_ids):
+        return until
+
+    async def slow_emit(conn, kind, *args):
+        if passes and kind == "dispatch.assigned":  # 시험 시계는 멈춰 있어 저장 중에 정각으로 옮긴다. 거절하면 함께 되돌아간다
+            await conn.execute("update fake.clock set at = %s", (until,))
+        return await emit(conn, kind, *args)
+
+    async def spy_close(conn, p, reason, now, detail=None, **rest):
+        reasons.append(detail)
+        return await close(conn, p, reason, now, detail, **rest)
+    monkeypatch.setattr(search, "rematch_until", read_until)
+    monkeypatch.setattr(rematch.repo, "emit", slow_emit)
+    monkeypatch.setattr(rematch.repo, "close_proposal", spy_close)
+    answer(w, "V1")
+    if closed:
+        assert reasons == ["REMATCH_WINDOW_CLOSED"]
+        assert w.sql("select status, close_reason from proposals") == [("CLOSED", "RECHECK_FAILED")]
+        assert w.sql("select count(*) from trips") == [(0,)] and w.sql("select count(*) from trip_parties") == [(0,)]
+        assert w.sql("select count(*) from reservations where status <> 'RELEASED'") == [(0,)]
+        assert w.count("outbox", "event_type = 'dispatch.assigned'") == 0
+    else:
+        assert reasons == [] and w.sql("select count(*) from trips") == [(1,)]
+
+
+@database
+@pytest.mark.parametrize("is_deadline_first", [False, True], ids=["취소 5분", "최초 마감"])
+def test_the_absolute_deadline_is_the_earlier_of_the_two(left_alone, is_deadline_first):
+    w = left_alone
+    assert run(w, lambda c: search.rematch_until(c, ["C-1042"])) is None  # 선택 전에는 재탐색이 아니다
+    rematch_now(w)
+    if is_deadline_first:
+        w.sql("update calls set wait_limit_at = clock_timestamp() + interval '1 minute' where call_id = 'C-1042'")
+        expected = w.sql("select wait_limit_at from calls where call_id = 'C-1042'")[0][0]
+    else:
+        expected = w.sql("select left_at + interval '5 minutes' from trip_parties where call_id = 'C-1043'")[0][0]
+    assert run(w, lambda c: search.rematch_until(c, ["C-1042"])) == expected
+
+
+def recover_now(w, state_version=None):
+    async def go(c):
+        async with c.transaction():
+            await rematch.repo.lock(c)
+            state = await read_state(c, "C-1042", w.trip, w.member("P2"))
+            found = {"participant_id": "P2", "trip_id": w.trip, "state_version": state_version or state["state_version"]}
+            await rematch.recover(c, "C-1042", found)
+    return run(w, go)
+
+
+@database
+def test_the_recovery_api_hook_saves_the_rematch(left_alone):
+    w = left_alone
+    recover_now(w)
+    assert w.statuses()["C-1042"] == "REQUESTED" and w.sql("select cancel_reason from trips") == [("PARTY_REMATCH",)]
+
+
+@database
+def test_the_recovery_api_hook_refuses_with_an_existing_error_and_writes_nothing(left_alone):
+    w = left_alone
+    before = everything(w)
+    with pytest.raises(ApiError) as caught:
+        recover_now(w, state_version=999)
+    assert (caught.value.status_code, caught.value.error) == (409, "STATE_VERSION_CONFLICT") and everything(w) == before
+
+
+@database
+@pytest.mark.parametrize("first", ["재탐색", "도착"])
+def test_rematch_and_the_drivers_arrival_leave_one_result(left_alone, monkeypatch, first):
+    """출발은 도착과 탑승 뒤에만 되므로 도착과의 경합이 재탐색을 가르는 경계다."""
+    w = left_alone
+
+    @asynccontextmanager
+    async def connection():
+        async with await psycopg.AsyncConnection.connect(w.dsn) as conn:
+            yield conn
+    monkeypatch.setattr(trips_service, "db", SimpleNamespace(connection=connection))
+    state = run(w, lambda c: read_state(c, "C-1042", w.trip, w.member("P2")))
+    basis = run(w, lambda c: _basis(c, state))
+    shift_version, bay, lat, lng = w.sql(
+        "select s.state_version, r.bay_id, st_y(x.location::geometry), st_x(x.location::geometry) from trips t join shifts s using (shift_id)"
+        " join reservations r on r.proposal_id = t.final_proposal_id join trip_stops x using (trip_id) where x.kind = 'PICKUP'")[0]
+    body = ArrivalIn(state_version=shift_version, bay_id=bay, lat=lat, lng=lng, accuracy_meters=5)
+
+    async def choose(c):
+        async with c.transaction():
+            return await apply_rematch(c, "C-1042", w.trip, w.member("P2"), state["state_version"], basis)
+
+    async def arrive(_):
+        return await trips_service.arrive("D-V1", w.trip, body)
+    steps = [choose, arrive]
+    done = race(w, *(steps if first == "재탐색" else steps[::-1]))
+    rematched, arrived = done if first == "재탐색" else done[::-1]
+    if first == "재탐색":
+        assert rematched["decision"] == "REMATCH" and isinstance(arrived, ApiError), done
+        assert w.sql("select count(*) from trip_stops where arrived_at is not null") == [(0,)]
+    else:
+        assert isinstance(rematched, RematchRefused) and arrived["trip_id"] == w.trip, done
+        assert w.statuses()["C-1042"] == "CONFIRMED" and w.sql("select cancel_reason from trips") == [(None,)]

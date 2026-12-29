@@ -8,16 +8,20 @@ state = {"is_representative", "is_trip_active", "has_boarded", "arrived_at", "de
          "headcount", "confirmed_headcount": 취소 전 동의한 인원, "cap_krw": 동의 상한, "wait_limits": {호출: 최초 대기 마감}}
 choice = 대표가 보낸 {"decision", "call_version", "trip_version", "confirmed_headcount", "confirmed_cap_krw"}
 """
+import logging
 from collections.abc import Mapping
 from datetime import datetime
 from typing import NamedTuple
 
 from psycopg import AsyncConnection
 
+from core.http import ApiError
 from dispatch import presence
 from dispatch import repository as repo
 from dispatch.cancel import _end_trip, lock_trip
 from dispatch.party_recovery import REMATCH_WINDOW
+
+log = logging.getLogger("uvicorn.error")
 
 REMATCH = "REMATCH_WITH_CAP"
 ENDED_BY_REMATCH = "PARTY_REMATCH"
@@ -97,6 +101,27 @@ async def apply_rematch(conn: AsyncConnection, call_id: str, trip_id: str, membe
     if reason := recheck(basis, state, await repo.clock(conn)):
         raise RematchRefused(reason)
     return await _release(conn, trip, call_id, state["participant_id"], basis)
+
+
+async def recover(conn: AsyncConnection, call_id: str, found: Mapping) -> None:
+    """recovery_api.connect_rematch에 넘길 실행기(#295). 배차 잠금과 선택 요청의 트랜잭션 안에서 부른다.
+
+    found는 그 API가 인증한 사용자로 읽은 {participant_id, trip_id, state_version}이다. 앱은 REMATCH에 확인값을 보내지 않으므로
+    잠금 안에서 읽은 값으로 근거를 만든다. 거절은 그 API가 이미 쓰는 409 코드로 올려 요청 전체를 되돌린다.
+    """
+    member = (await repo.row(conn, "select member_id from party_members where participant_id = %s", found["participant_id"]))["member_id"]
+    try:
+        state = await read_state(conn, call_id, found["trip_id"], member)
+        choice = {"decision": REMATCH, **{name: state[name] for name in VERSIONS},
+                  "confirmed_headcount": state["headcount"], "confirmed_cap_krw": state["cap_krw"]}
+        checked = precheck(state, choice, await repo.clock(conn))
+        if checked.reason:
+            raise RematchRefused(checked.reason)
+        await apply_rematch(conn, call_id, found["trip_id"], member, found["state_version"], checked.basis)
+    except RematchRefused as e:
+        log.info("호출 %s의 재탐색을 거절: %s", call_id, e.reason)
+        error = "STATE_VERSION_CONFLICT" if e.reason == "STATE_VERSION_CONFLICT" else "RECOVERY_OPTION_UNAVAILABLE"
+        raise ApiError(409, error, "지금은 다시 찾을 수 없습니다. 상태를 다시 확인해 주세요.") from None
 
 
 async def _release(conn: AsyncConnection, trip: Mapping, call_id: str, participant_id: str, basis: Mapping) -> dict:

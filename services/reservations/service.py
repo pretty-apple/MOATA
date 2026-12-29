@@ -11,6 +11,7 @@ from psycopg import AsyncConnection
 
 from accounts.customer import KOREA, unpaid_amount
 from boarding.guide import WALK_METERS_PER_SECOND
+from calls.follow_up import find_follow_up, follow_up_exists
 from core.auth import unauthorized
 from core.db import db
 from core.http import ApiError, utc_z
@@ -37,10 +38,11 @@ FIELDS = """c.reservation_id, c.call_id, c.status, c.scheduled_at,
     m.dropoff_name, m.dropoff_address, st_y(m.dropoff::geometry),
     st_x(m.dropoff::geometry), c.via_name, c.via_address, st_y(c.via::geometry),
     st_x(c.via::geometry), k.taxi_type, k.headcount, c.fare_est"""
-MINE = """from calls c join party_members m on m.party_id = c.party_id
+MY_CALLS = """from calls c join party_members m on m.party_id = c.party_id
       and m.role = 'REPRESENTATIVE'
     join call_conditions k using (call_id)
-    where c.reservation_id is not null and m.member_id = %s"""
+    where m.member_id = %s"""
+MINE = f"{MY_CALLS} and c.reservation_id is not null"
 
 
 def not_found() -> ApiError:
@@ -64,14 +66,14 @@ def _to_reservation(found: tuple) -> dict:
         "reservation_id": found[0],
         "call_id": found[1],
         "status": found[2],
-        "scheduled_at": utc_z(found[3]),
+        "scheduled_at": found[3] and utc_z(found[3]),
         "origin": _to_place(*found[4:8]),
         "destination": _to_place(*found[8:12]),
         "via": _to_place(*found[12:16]),
         "taxi_type": found[16],
         "headcount": found[17],
         "fare_estimate_krw": found[18],
-        "booking_fee_krw": BOOKING_FEE_KRW,
+        "booking_fee_krw": BOOKING_FEE_KRW if found[0] else 0,
     }
 
 
@@ -115,10 +117,31 @@ async def _fetch(conn: AsyncConnection, member_id: str, reservation_id: str) -> 
     return _to_reservation(found)
 
 
+async def _fetch_follow_up(conn: AsyncConnection, member_id: str, call_id: str) -> dict:
+    """먼저 저장한 후속의 지금 상태. 즉시 호출이면 예약 번호와 예약 시각이 없다."""
+    cur = await conn.execute(
+        f"select {FIELDS} {MY_CALLS} and c.call_id = %s", (member_id, call_id)
+    )
+    found = await cur.fetchone()
+    if not found:
+        raise follow_up_exists()
+    return _to_reservation(found)
+
+
 async def create_reservation(
     member_id: str, body: ReservationIn, key: UUID, request_hash: str
 ) -> dict:
+    """parent_call_id에 이미 이어진 호출이 있으면 새로 만들지 않고 그것을 돌려준다."""
+
+    async def find():
+        if not body.parent_call_id:
+            return None
+        return await find_follow_up(conn, member_id, body.parent_call_id, ENDED)
+
     async def work():
+        # 이미 이어진 호출이면 예약 시각이나 제한을 다시 따지지 않는다
+        if follow_up_id := await find():
+            return await _fetch_follow_up(conn, member_id, follow_up_id)
         _check_time(body.scheduled_at, await clock(conn))
         policy_id, rule = await read_current_policy(conn)
         _, fares = await price_route(
@@ -136,11 +159,14 @@ async def create_reservation(
         )
         if not member:
             raise unauthorized()
+        # 회원 줄을 기다리는 동안 다른 신청이 먼저 저장됐을 수 있다
+        if follow_up_id := await find():
+            if member["status"] != "ACTIVE":  # 그 사이에 정지된 회원에게는 주지 않는다
+                raise unauthorized()
+            return await _fetch_follow_up(conn, member_id, follow_up_id)
         now = await clock(conn)
         _check_time(body.scheduled_at, now)
         await _check_member(conn, member_id, member["status"], now)
-        if body.parent_call_id:
-            await _check_parent(conn, member_id, body.parent_call_id)
         return await _save(
             conn,
             member_id,
@@ -173,21 +199,6 @@ async def _check_member(
         raise ApiError(
             409, "UNPAID_SHARE_EXISTS", "미결제 금액을 먼저 결제해 주세요."
         )
-
-
-async def _check_parent(conn: AsyncConnection, member_id: str, call_id: str) -> None:
-    parent = await row(
-        conn,
-        "select c.status, exists (select 1 from calls where parent_call_id ="
-        " c.call_id) as is_followed from calls c join party_members m using (party_id)"
-        " where c.call_id = %s and m.member_id = %s and m.role = 'REPRESENTATIVE'",
-        call_id,
-        member_id,
-    )
-    if not parent or parent["status"] not in ENDED:
-        raise ApiError(400, "INVALID_REQUEST", "다시 예약할 수 없는 호출입니다.")
-    if parent["is_followed"]:
-        raise ApiError(409, "FOLLOW_UP_CALL_EXISTS", "이미 다시 호출했습니다.")
 
 
 async def _save(

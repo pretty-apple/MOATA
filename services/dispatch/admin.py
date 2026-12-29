@@ -11,10 +11,11 @@ from dispatch import repository as repo
 
 MAX_SIZE = 100
 
-# 배차 이력: 제안의 사건과 그 제안의 기사 요청·종료. 동승 제안의 다른 호출 사건은 섞지 않는다
+# 배차 이력: 제안의 사건과 그 제안의 기사 요청·종료. 동승 제안의 다른 호출 사건은 섞지 않는다.
+# CALL_RELEASED는 재등록이 해제 직후 세대를 남긴 내부 기록이라 reason까지 운영자에게 보이지 않는다
 HISTORY = """from (
     select dispatch_event_id as item_id, proposal_id, version, null::int as attempt_no, kind, actor, reason, created_at as occurred_at, notified_at
-      from dispatch_events where call_id = %s
+      from dispatch_events where call_id = %s and kind <> 'CALL_RELEASED'
     union all
     select q.proposal_id || '#' || q.attempt_no || e.suffix, q.proposal_id,
            (select version from proposals where proposal_id = q.proposal_id), q.attempt_no, e.kind, null, e.reason, e.at, null

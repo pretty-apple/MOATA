@@ -1,6 +1,5 @@
 import {
     Button,
-    Check,
     color,
     Failure,
     Field,
@@ -15,14 +14,14 @@ import { useCallback, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../../../features/auth/api';
-import { type Card, listCards } from '../../../features/pay/api';
-import { nameCard } from '../../../features/pay/cards';
 import { won } from '../../../features/pay/fare';
 import {
     createReservation,
     type TaxiType,
 } from '../../../features/reservation/api';
+import { CardChoice, useCards } from '../../../features/reservation/CardChoice';
 import { FareNote } from '../../../features/reservation/FareNote';
+import { followUpHref } from '../../../features/reservation/follow-up';
 import { PlaceField } from '../../../features/reservation/PlaceField';
 import {
     fillAddress,
@@ -65,28 +64,14 @@ function NewReservation({ route, first }: Props) {
     const [via, setVia] = useState(first.via);
     const [taxiType, setTaxiType] = useState<TaxiType>(first.taxiType);
     const [headcount, setHeadcount] = useState(first.headcount);
-    const [cards, setCards] = useState<Card[] | null>(null);
-    const [cardId, setCardId] = useState('');
-    const loading = useTask();
+    const choice = useCards();
     const sending = useTask();
     const keyOf = useIdempotencyKey();
 
-    const loadCards = () =>
-        loading.run(async () => {
-            const found = await listCards();
-            const main = found.find((card) => card.is_default) ?? found[0];
-            setCards(found);
-            setCardId((old) =>
-                found.some((card) => card.method_id === old)
-                    ? old
-                    : (main?.method_id ?? ''),
-            );
-        });
     const isHere = useRef(false);
     useFocusEffect(
         useCallback(() => {
             isHere.current = true;
-            void loadCards();
             return () => {
                 isHere.current = false;
             };
@@ -98,7 +83,7 @@ function NewReservation({ route, first }: Props) {
         scheduledAt ? { ...route, via, scheduled_at: scheduledAt } : null,
     );
     const fare = estimate.fares?.[taxiType];
-    const isReady = !!scheduledAt && fare != null && !!cardId;
+    const isReady = !!scheduledAt && fare != null && !!choice.cardId;
 
     const handleSend = () =>
         sending.run(async () => {
@@ -110,21 +95,15 @@ function NewReservation({ route, first }: Props) {
                 scheduled_at: scheduledAt,
                 taxi_type: taxiType,
                 headcount,
-                method_id: cardId,
+                method_id: choice.cardId,
                 ...(first.parentCallId
                     ? { parent_call_id: first.parentCallId }
                     : null),
             };
-            const { reservation_id } = await createReservation(
-                body,
-                keyOf(body),
-            );
+            const found = await createReservation(body, keyOf(body));
             // 기다리다 다른 화면으로 갔으면 그 화면을 바꾸지 않는다
             if (!isHere.current) return;
-            router.replace({
-                pathname: '/me/reservations/[reservationId]',
-                params: { reservationId: reservation_id },
-            });
+            router.replace(followUpHref(found, scheduledAt));
         });
     const heading = (text: string) => (
         <Text accessibilityRole="header" style={styles.heading}>
@@ -216,34 +195,7 @@ function NewReservation({ route, first }: Props) {
                     ]}
                 />
             ) : null}
-            {heading('결제할 카드')}
-            {cards?.map((card) => (
-                <Check
-                    key={card.method_id}
-                    label={nameCard(card)}
-                    checked={cardId === card.method_id}
-                    disabled={sending.busy}
-                    onChange={() => setCardId(card.method_id)}
-                />
-            ))}
-            {loading.error ? (
-                <>
-                    <Failure>{loading.error}</Failure>
-                    <Button
-                        kind="soft"
-                        title="카드 다시 불러오기"
-                        onPress={loadCards}
-                    />
-                </>
-            ) : null}
-            {cards ? (
-                <Button
-                    kind="soft"
-                    title={cards.length ? '카드 추가·관리' : '카드 등록하기'}
-                    disabled={sending.busy}
-                    onPress={() => router.push('/me/pay')}
-                />
-            ) : null}
+            <CardChoice choice={choice} busy={sending.busy} />
             <Note title="기사가 정해진 뒤 취소하면 2,000원을 받아요">
                 그 전에는 무료로 취소할 수 있어요. 기사를 찾지 못하면 요금을 받지 않아요.
             </Note>

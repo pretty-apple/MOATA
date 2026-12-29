@@ -6,7 +6,7 @@ const store = new Map([['moata-admin-token', 'token-1']])
 globalThis.sessionStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k), clear: () => store.clear() }
 globalThis.window = new EventTarget()
 
-const { accessOf, actionsFor, casePath, createGate: openGate, createLatest, createSender, isStale, messageOf, nextLoading, nextSearch, readCase, readCases } = await import('../src/api/cases.ts')
+const { acceptReply, accessOf, actionsFor, addReply, casePath, createGate: openGate, createLatest, createSender, isReplyShown, isStale, messageOf, nextLoaded, nextLoading, nextSearch, readCase, readCases, readReply, restoreReplies, updateReply } = await import('../src/api/cases.ts')
 const { ApiError } = await import('../src/api/client.ts')
 
 /** 따로 정하지 않으면 대리 접수 결과를 바로 보이고 받았다고 알리는 화면처럼 쓴다. */
@@ -194,7 +194,7 @@ test('저장 응답을 잃고 목록과 상세를 오간 뒤 다시 보낸 접�
   const saved = new Set()
   let lost = true
   answer = (_, init) => {
-    if (init.method === 'GET') return reply(200, { items: [] })
+    if (init.method === 'GET') return reply(200, { case_id: 'case_1', items: [] })
     saved.add(init.headers['Idempotency-Key'])
     if (lost) throw new TypeError('network')
     return reply(201, { saved: true })
@@ -1244,13 +1244,497 @@ test('상세에서 버린 메모는 대리 접수를 막지 않고, 상세에 �
   assert.equal(gate.read().open.receive, 'recover')
 })
 
+const ANSWER = '비밀 답변'
+const queued = { reply_id: 'reply_1', case_id: 'case_1', body: ANSWER, status: 'QUEUED', sent_at: null }
+const replySlots = () => [...store.keys()].filter((name) => name.startsWith('moata-admin-reply:'))
+const answerCase = (gate, body = ANSWER, accept = () => true, place = 'case_1') => gate.reply(place, body, accept)
+
+const REPLY_SLOT = 'moata-admin-reply:op_me:case_1'
+const REPLY_DIFFERENT = { status: 0, message: /이전 답변과 내용이 달라/ }
+const REPLY_BROKEN = { status: 0, message: /손상되거나 사라져/ }
+
+test('답변 응답을 잃으면 같은 화면과 새 화면 모두 다른 본문을 막고 같은 본문만 원래 키로 보내며, 화면이 받은 뒤에는 새 키를 쓴다', async () => {
+  const newKey = counter()
+  const gate = openGate(newKey)
+  let save = offline
+  serve(() => reply(200, support), () => save())
+  await gate.enter('case_1')
+  await assert.rejects(answerCase(gate), { status: 0 })
+  assert.deepEqual(replySlots(), [REPLY_SLOT])
+  const slot = JSON.parse(store.get(REPLY_SLOT))
+  assert.deepEqual(Object.keys(slot).sort(), ['key', 'proof', 'retried'])
+  assert.equal(slot.key, 'key-1')
+  assert.equal(slot.retried, false)
+  assert.equal(store.has(SLOT), false)
+  assert.equal(gate.read().open.receive, 'ready')
+  for (const [name, text] of store) assert.equal(`${name}${text}`.includes(ANSWER), false)
+
+  save = () => reply(202, queued)
+  await assert.rejects(answerCase(gate, '다른 답변'), REPLY_DIFFERENT)
+  assert.equal(gate.read().checking, false)
+  gate.leave()
+  const next = openGate(newKey)
+  await next.enter('case_1')
+  await assert.rejects(answerCase(next, '다른 답변'), REPLY_DIFFERENT)
+  assert.deepEqual(JSON.parse(store.get(REPLY_SLOT)), slot)
+  assert.deepEqual(posted(), ['key-1'])
+  const shown = []
+  assert.deepEqual(await answerCase(next, ANSWER, (item) => shown.push(item) === 1), queued)
+  assert.deepEqual(shown, [queued])
+  assert.equal(replySlots().length, 0)
+  await answerCase(next, '다른 답변')
+  await answerCase(next)
+  assert.deepEqual(posted(), ['key-1', 'key-1', 'key-2', 'key-3'])
+  assert.deepEqual(calls.find((call) => call.method === 'POST'), {
+    url: '/api/v1/admin/cases/case_1/replies', method: 'POST', key: 'key-1', token: 'Bearer token-1', body: { body: ANSWER },
+  })
+})
+
+test('본문이 같아도 다른 문의나 다른 운영자의 답변에는 새 키를 쓴다', async () => {
+  const gate = openGate(counter())
+  let me = support
+  serve(() => reply(200, me), offline)
+  await gate.enter('case_1')
+  await assert.rejects(answerCase(gate), { status: 0 })
+  await gate.enter('case_2')
+  await assert.rejects(answerCase(gate, ANSWER, () => true, 'case_2'), { status: 0 })
+  me = { ...support, operator_id: 'op_other' }
+  await gate.enter('case_1')
+  await assert.rejects(answerCase(gate), { status: 0 })
+  me = support
+  await gate.enter('case_1')
+  await assert.rejects(answerCase(gate), { status: 0 })
+  assert.deepEqual(posted(), ['key-1', 'key-2', 'key-3', 'key-1'])
+})
+
+test('답변을 보낸 화면이 결과를 받지 못하면 자료를 전하지 않고 키를 남긴다', async () => {
+  const screens = [
+    ['다른 문의로 이동', (gate) => { gate.leave(); return gate.enter('case_2') }, () => true, 0],
+    ['같은 문의로 다시 들어옴', (gate) => { gate.leave(); return gate.enter('case_1') }, () => true, 0],
+    ['로그인이 바뀜', () => store.set('moata-admin-token', 'token-2'), () => true, 0],
+    ['화면이 사라짐', () => {}, () => false, 1],
+  ]
+  for (const [why, depart, accept, offered] of screens) {
+    restart()
+    const gate = openGate(counter())
+    const late = deferred()
+    let save = () => late.promise
+    let asked = 0
+    serve(() => reply(200, support), () => save())
+    await gate.enter('case_1')
+    const sending = answerCase(gate, ANSWER, () => {
+      asked += 1
+      return accept()
+    })
+    await until(() => posted().length === 1)
+    await depart(gate)
+    late.resolve(reply(202, queued))
+    assert.deepEqual(await sending, offered ? queued : undefined, why)
+    assert.equal(asked, offered, why)
+    assert.equal(replySlots().length, 1, why)
+
+    save = () => reply(202, queued)
+    await gate.enter('case_1')
+    assert.deepEqual(await answerCase(gate), queued, why)
+    assert.deepEqual(posted(), ['key-1', 'key-1'], why)
+    assert.equal(replySlots().length, 0, why)
+  }
+})
+
+test('처음 보낸 답변이 거절되면 키를 버리고, 결과를 몰랐던 답변은 거절돼도 키를 지킨다', async () => {
+  for (const status of [400, 401, 403, 404, 409, 422]) {
+    for (const lost of [false, true]) {
+      restart()
+      const gate = openGate(counter())
+      let save = offline
+      serve(() => reply(200, support), () => save())
+      await gate.enter('case_1')
+      if (lost) await assert.rejects(answerCase(gate), { status: 0 })
+      save = () => reply(status, null)
+      await assert.rejects(answerCase(gate), { status })
+      assert.equal(replySlots().length, lost ? 1 : 0)
+      save = () => reply(202, queued)
+      if (lost) await assert.rejects(answerCase(gate, '다른 답변'), REPLY_DIFFERENT)
+      assert.deepEqual(await answerCase(gate), queued)
+      assert.deepEqual(posted(), lost ? ['key-1', 'key-1', 'key-1'] : ['key-1', 'key-2'])
+    }
+  }
+})
+
+test('같은 답변을 새 화면에서 다시 보낸 뒤에는 처음 요청이 늦게 거절돼도 키를 지킨다', async () => {
+  const newKey = counter()
+  const late = deferred()
+  let save = () => late.promise
+  serve(() => reply(200, support), () => save())
+  const old = openGate(newKey)
+  await old.enter('case_1')
+  const sending = answerCase(old)
+  await until(() => posted().length === 1)
+  old.leave()
+  const next = openGate(newKey)
+  await next.enter('case_1')
+  save = offline
+  await assert.rejects(answerCase(next), { status: 0 })
+  late.resolve(reply(403, null))
+  assert.equal(await sending, undefined)
+  await assert.rejects(answerCase(next), { status: 0 })
+  assert.deepEqual(posted(), ['key-1', 'key-1', 'key-1'])
+})
+
+test('답변을 여러 번 눌러도 한 번만 보내고, 확인 중에 화면·로그인·역할이 바뀌면 보내지 않는다', async () => {
+  const gate = openGate(counter())
+  serve(() => reply(200, support), () => reply(202, queued))
+  await gate.enter('case_1')
+  assert.deepEqual(await Promise.all([1, 2, 3].map(() => answerCase(gate))), [queued, undefined, undefined])
+  assert.deepEqual(posted(), ['key-1'])
+
+  const changes = [
+    (moving) => { moving.leave(); return support },
+    () => { store.set('moata-admin-token', 'token-2'); return support },
+    () => admin,
+  ]
+  for (const change of changes) {
+    restart()
+    const moving = openGate(counter())
+    let me = () => support
+    serve(() => reply(200, me()), () => reply(202, queued))
+    await moving.enter('case_1')
+    me = () => change(moving)
+    assert.equal(await answerCase(moving), undefined)
+    assert.deepEqual(posted(), [])
+    assert.equal(replySlots().length, 0)
+    if (!moving.read().open) { // 역할만 바뀌면 화면을 바로 다시 열며 알린다
+      me = () => support
+      await moving.enter('case_1')
+    }
+    assert.match(moving.read().open.notice, FIRST)
+  }
+})
+
+test('열려 있는 문의가 아니거나 권한이 없으면 답변을 보내지 않는다', async () => {
+  const gate = openGate(counter())
+  serve(() => reply(200, support))
+  await gate.enter('case_1')
+  assert.equal(await answerCase(gate, ANSWER, () => true, 'case_2'), undefined)
+  serve(() => reply(200, { ...support, permissions: ['CASE_READ'] }))
+  await gate.enter('case_1')
+  assert.equal(await answerCase(gate), undefined)
+  assert.deepEqual(posted(), [])
+})
+
+test('답변 기록을 남기지 못하거나 지문을 만들지 못하거나 기록이 손상되면 보내지 않는다', async () => {
+  const gate = openGate(counter())
+  let save = offline
+  serve(() => reply(200, support), () => save())
+  await gate.enter('case_1')
+  const { setItem } = sessionStorage
+  try {
+    for (const broken of [() => { throw new Error('quota') }, () => {}]) {
+      sessionStorage.setItem = broken
+      await assert.rejects(answerCase(gate), { status: 0, message: /접수하지 않았습니다/ })
+    }
+  } finally {
+    sessionStorage.setItem = setItem
+  }
+  Object.defineProperty(globalThis.crypto, 'subtle', { value: undefined, configurable: true })
+  try {
+    await assert.rejects(answerCase(gate), { status: 0, message: /접수하지 않았습니다/ })
+  } finally {
+    delete globalThis.crypto.subtle
+  }
+  assert.deepEqual(posted(), [])
+
+  await assert.rejects(answerCase(gate), { status: 0 })
+  assert.equal(posted().length, 1)
+  const text = store.get(REPLY_SLOT)
+  save = () => reply(202, queued)
+  const fresh = openGate(() => 'new-key')
+  await fresh.enter('case_1')
+  const broken = ['{', 'null', '{}', '{"key":"key-1","retried":false}', '{"key":"key-1","proof":"짧음","retried":false}', JSON.stringify({ ...JSON.parse(text), key: '' })]
+  for (const damaged of broken) {
+    store.set(REPLY_SLOT, damaged)
+    for (const screen of [gate, fresh]) for (const body of [ANSWER, '다른 답변']) await assert.rejects(answerCase(screen, body), REPLY_BROKEN)
+    assert.equal(store.get(REPLY_SLOT), damaged)
+  }
+  // 보낸 화면은 기록이 사라지거나 다른 키로 바뀐 것도 알아챈다
+  store.set(REPLY_SLOT, JSON.stringify({ ...JSON.parse(text), key: 'other' }))
+  await assert.rejects(answerCase(gate), REPLY_BROKEN)
+  store.delete(REPLY_SLOT)
+  for (const body of [ANSWER, '다른 답변']) await assert.rejects(answerCase(gate, body), REPLY_BROKEN)
+  assert.equal(posted().length, 1)
+
+  store.set(REPLY_SLOT, text)
+  assert.deepEqual(await answerCase(gate), queued)
+  const { key } = JSON.parse(text)
+  assert.deepEqual(posted(), [key, key])
+})
+
+test('답변을 받은 뒤 기록을 지우지 못하면 다른 본문은 막고 같은 본문은 원래 키로만 보낸다', async () => {
+  const gate = openGate(counter())
+  serve(() => reply(200, support), () => reply(202, queued))
+  await gate.enter('case_1')
+  const { removeItem } = sessionStorage
+  sessionStorage.removeItem = () => { throw new Error('denied') }
+  try {
+    assert.deepEqual(await answerCase(gate), queued)
+  } finally {
+    sessionStorage.removeItem = removeItem
+  }
+  assert.deepEqual(replySlots(), [REPLY_SLOT])
+  await assert.rejects(answerCase(gate, '다른 답변'), REPLY_DIFFERENT)
+  assert.deepEqual(await answerCase(gate), queued)
+  assert.deepEqual(posted(), ['key-1', 'key-1'])
+  assert.equal(replySlots().length, 0)
+})
+
+test('답변을 이어 접수해도 각 답변의 상태를 따로 지키고, 늦은 조회와 같은 답변의 재접수가 다른 상태를 덮지 않는다', async () => {
+  const gate = openGate(counter())
+  const [a, b] = [queued, { ...queued, reply_id: 'reply_2', body: '둘째 답변' }]
+  const lateA = deferred()
+  let made = a
+  serve(() => reply(200, support), (url, init) => {
+    if (init.method === 'POST') return reply(202, made)
+    return url.endsWith('/reply_1') ? lateA.promise : reply(200, { reply_id: 'reply_2', status: 'FAILED', sent_at: null })
+  })
+  await gate.enter('case_1')
+  let replies = []
+  const accept = (item) => {
+    replies = addReply(replies, item)
+    return true
+  }
+  // 카드마다 createLatest를 하나씩 쓰는 화면처럼 조회한다
+  const refresh = (id) => createLatest().run(() => gate.look(() => readReply('case_1', id)), ({ data }) => { replies = updateReply(replies, data) })
+
+  await answerCase(gate, a.body, accept)
+  const readingA = refresh('reply_1')
+  made = b
+  await answerCase(gate, b.body, accept)
+  assert.deepEqual(replies, [a, b])
+  await refresh('reply_2')
+  assert.deepEqual(replies, [a, { ...b, status: 'FAILED' }])
+  const sent = { status: 'SENT', sent_at: '2026-12-24T13:00:00Z' }
+  lateA.resolve(reply(200, { reply_id: 'reply_1', ...sent }))
+  await readingA
+  const known = [{ ...a, ...sent }, { ...b, status: 'FAILED' }]
+  assert.deepEqual(replies, known)
+
+  // 멱등 재접수는 최초 결과(QUEUED)를 준다
+  for (const again of [b, a]) assert.deepEqual(addReply(replies, again), known)
+  assert.deepEqual(addReply(addReply([], b), a), [b, a])
+  assert.deepEqual(updateReply(known, { reply_id: 'reply_9', status: 'SENT', sent_at: null }), known)
+})
+
+test('접수한 답변의 세 상태를 조회하고, 떠난 화면이나 바뀐 로그인의 응답은 전하지 않는다', async () => {
+  const gate = openGate(counter())
+  let read
+  serve(() => reply(200, support), () => read())
+  await gate.enter('case_1')
+  const look = () => gate.look(() => readReply('case/1', 'reply/1'))
+  for (const [status, sent_at] of [['QUEUED', null], ['SENT', '2026-12-24T13:00:00Z'], ['FAILED', null]]) {
+    read = () => reply(200, { reply_id: 'reply/1', status, sent_at })
+    assert.deepEqual(await look(), { reply_id: 'reply/1', status, sent_at })
+  }
+  assert.equal(calls.at(-1).url, '/api/v1/admin/cases/case%2F1/replies/reply%2F1')
+  read = () => reply(404, null)
+  await assert.rejects(look(), { status: 404 })
+
+  const seen = []
+  const latest = createLatest()
+  const late = deferred()
+  read = () => late.promise
+  const leaving = latest.run(look, (result) => seen.push(result))
+  latest.cancel()
+  late.resolve(reply(200, queued))
+  await leaving
+  assert.deepEqual(seen, [])
+
+  read = () => {
+    store.set('moata-admin-token', 'token-2')
+    return reply(200, queued)
+  }
+  await assert.rejects(look(), { status: 0, message: /로그인이 바뀌었습니다/ })
+  read = refuse
+  assert.equal(await look(), undefined)
+  assert.deepEqual(gate.read(), { place: 'case_1', checking: false, error: '권한 없음' })
+})
+
+test('재진입 상태는 ID로 합치고 본문을 복원하지 않으며 보낸 답변은 카드에서 뺀다', () => {
+  const first = { reply_id: 'reply_1', status: 'FAILED', sent_at: null }
+  const second = { reply_id: 'reply_2', status: 'QUEUED', sent_at: null }
+  const detail = { case_id: 'case_1', replies: [], reply_statuses: [first, { ...second, body: ANSWER }, first] }
+  const restored = restoreReplies(detail, [])
+  assert.deepEqual(restored, [first, second].map((item) => ({ ...item, case_id: 'case_1' })))
+  assert.deepEqual(addReply(restored, queued), restored)
+  assert.deepEqual(restoreReplies(detail, [queued])[0], { ...queued, ...first })
+  const sent = { reply_id: 'reply_1', sent_at: '2026-12-29T12:00:00Z', status: 'SENT' }
+  const known = updateReply(restored, sent)
+  assert.deepEqual(updateReply(known, first), known)
+  assert.deepEqual(restoreReplies({ ...detail, replies: [{ ...sent, body: ANSWER }] }, [queued]), [restored[1]])
+  assert.deepEqual(restoreReplies({ case_id: 'case_2', replies: [] }, [queued]), [])
+  assert.deepEqual(restoreReplies({ case_id: 'case_1', replies: [] }, [queued]), [queued])
+})
+
+test('미확정 키는 재진입 상세와 전용 GET의 SENT로 풀리지 않고 같은 본문의 명시 재시도만 받는다', async () => {
+  const first = openGate(counter())
+  serve(() => reply(200, support), offline)
+  await first.enter('case_1')
+  await assert.rejects(answerCase(first), { status: 0 })
+  const saved = store.get(REPLY_SLOT)
+  first.leave()
+  const next = openGate(() => 'new-key')
+  const status = { reply_id: queued.reply_id, status: 'QUEUED', sent_at: null }
+  const sent = { ...status, status: 'SENT', sent_at: '2026-12-29T12:00:00Z' }
+  let detail = { case_id: 'case_1', replies: [], reply_statuses: [status] }
+  serve(() => reply(200, support), (url, init) => {
+    if (init.method === 'POST') return reply(202, queued)
+    if (url.endsWith('/events')) return reply(200, { items: [] })
+    return reply(200, url.endsWith('/reply_1') ? sent : detail)
+  })
+  await next.enter('case_1')
+  const load = () => next.look(() => readCase('case_1'), 'case_1')
+  const [card] = restoreReplies((await load()).detail, [])
+  assert.equal(card.body, undefined)
+  assert.deepEqual(await next.look(() => readReply(card.case_id, card.reply_id), card.case_id), sent)
+  detail = { ...detail, replies: [{ ...sent, body: ANSWER }], reply_statuses: [] }
+  assert.deepEqual(restoreReplies((await load()).detail, [card]), [])
+  assert.equal(store.get(REPLY_SLOT), saved)
+  await assert.rejects(answerCase(next, '다른 본문'), REPLY_DIFFERENT)
+  assert.deepEqual(posted(), ['key-1'])
+  assert.deepEqual(await answerCase(next), queued)
+  assert.deepEqual(posted(), ['key-1', 'key-1'])
+  assert.equal(store.has(REPLY_SLOT), false)
+})
+
+/** 상세 화면(useCase)과 같은 함수로 상태를 바꾸고, 그 상태를 그렸을 때 답변이 보일 때만 받았다고 답한다. */
+function openScreen(gate) {
+  let now = { loading: true, replies: [] }
+  const latest = createLatest()
+  const load = () => latest.run(() => gate.look(() => readCase('case_1'), 'case_1'), (result) => { now = nextLoaded(now, result) })
+  return {
+    read: () => now,
+    load,
+    reload() {
+      now = { ...nextLoading(now, false), replies: now.replies }
+      return load()
+    },
+    send: (body) => answerCase(gate, body, (made) => {
+      now = acceptReply(now, made)
+      return isReplyShown(now, made.reply_id)
+    }),
+  }
+}
+
+test('PR #432 5086920726: 상세 조회가 실패한 화면에 늦게 온 202는 키를 지우지 않고, 답변이 그려진 화면에서 같은 본문을 다시 보내야 끝난다', async () => {
+  const waiting = { reply_id: 'reply_1', status: 'QUEUED', sent_at: null }
+  const sent = { reply_id: 'reply_1', body: ANSWER, sent_at: '2026-12-29T12:00:00Z' }
+  const before = { case_id: 'case_1', original: '비밀 원문', replies: [], reply_statuses: [{ ...waiting, reply_id: 'reply_0' }] }
+  const failed = { error: '메시지', loading: false, replies: [] }
+  for (const recovered of [false, true]) {
+    for (const merged of [false, true]) {
+      const why = `자동 재조회 ${recovered ? '성공' : '실패 뒤 재진입'}, ${merged ? '보낸 답변에 합쳐짐' : '카드로 보임'}`
+      restart()
+      const newKey = counter()
+      const late = deferred()
+      let gate = openGate(newKey)
+      let detail = () => reply(200, before)
+      let post = () => late.promise
+      serve(() => reply(200, support), (url, init) => {
+        if (init.method === 'POST') return post(init)
+        return url.endsWith('/events') ? reply(200, { items: [] }) : detail()
+      })
+      await gate.enter('case_1')
+      let screen = openScreen(gate)
+      await screen.load()
+      const sending = screen.send(ANSWER)
+      await until(() => posted().length === 1)
+
+      // 이전 답변이 SENT로 확인돼 다시 조회한 상세가 실패한 뒤에 202가 온다
+      detail = () => reply(500, null)
+      await screen.reload()
+      assert.deepEqual(screen.read(), failed, why)
+      late.resolve(reply(202, queued))
+      assert.deepEqual(await sending, queued, why)
+      assert.equal(isReplyShown(screen.read(), 'reply_1'), false, why)
+      assert.equal(JSON.parse(store.get(REPLY_SLOT)).key, 'key-1', why)
+
+      const open = () => reply(200, merged ? { ...before, replies: [sent], reply_statuses: [] } : { ...before, reply_statuses: [waiting] })
+      if (recovered) detail = open
+      const reloading = screen.reload()
+      assert.equal(isReplyShown(screen.read(), 'reply_1'), false, why) // 다시 불러오는 동안에도 그려지지 않는다
+      await reloading
+      if (!recovered) {
+        assert.deepEqual(screen.read(), failed, why)
+        detail = open
+        gate.leave()
+        gate = openGate(newKey)
+        await gate.enter('case_1')
+        screen = openScreen(gate)
+        await screen.load()
+      }
+      assert.equal(isReplyShown(screen.read(), 'reply_1'), true, why)
+      assert.equal(JSON.parse(store.get(REPLY_SLOT)).key, 'key-1', why)
+
+      // 서버처럼 같은 키에는 이미 보냈어도 최초 접수 결과(QUEUED)를 준다
+      const next = { ...queued, reply_id: 'reply_2', body: '다른 답변' }
+      post = (init) => reply(202, init.headers['Idempotency-Key'] === 'key-1' ? queued : next)
+      await assert.rejects(screen.send(next.body), REPLY_DIFFERENT, why)
+      assert.deepEqual(posted(), ['key-1'], why)
+      assert.deepEqual(await screen.send(ANSWER), queued, why)
+      assert.deepEqual(posted(), ['key-1', 'key-1'], why)
+      assert.equal(store.has(REPLY_SLOT), false, why)
+      assert.equal(screen.read().replies.filter((item) => item.reply_id === 'reply_1').length, merged ? 0 : 1, why)
+
+      assert.deepEqual(await screen.send(next.body), next, why)
+      assert.deepEqual(posted(), ['key-1', 'key-1', 'key-2'], why)
+      assert.equal(isReplyShown(screen.read(), 'reply_2'), true, why)
+      assert.equal(store.has(REPLY_SLOT), false, why)
+    }
+  }
+})
+
+test('문의 재방문·운영자 교체·토큰 변경·권한 회수 뒤 이전 상세와 답변의 지연 응답을 폐기한다', async () => {
+  for (const change of ['visit', 'operator', 'token', 'denied']) {
+    restart()
+    const gate = openGate(counter())
+    const late = deferred()
+    let me = support
+    serve(() => reply(200, me), (url) => url.endsWith('/events') ? reply(200, { items: [] }) : late.promise.then(() => reply(200, queued)))
+    await gate.enter('case_1')
+    const look = (job) => gate.look(job, 'case_1')
+    const detail = look(() => readCase('case_1'))
+    const status = look(() => readReply('case_1', 'reply_1'))
+    if (change === 'token') store.set('moata-admin-token', 'token-2')
+    else if (change === 'denied') await look(() => Promise.reject(new ApiError(403, '권한 없음')))
+    else {
+      gate.leave()
+      if (change === 'operator') me = { ...support, operator_id: 'op_next' }
+      await gate.enter('case_1')
+    }
+    late.resolve()
+    assert.deepEqual(await Promise.all([detail, status]), [undefined, undefined], change)
+    if (change === 'token' || change === 'denied') assert.equal(gate.read().open, undefined)
+    else assert.equal(gate.read().open.operator.operator_id, me.operator_id)
+    assert.equal(await gate.look(() => assert.fail('다른 문의를 조회함'), 'case_2'), undefined)
+  }
+})
+
+test('잘못 연결된 문의와 답변 결과는 표시하지 않고 미확정 키를 지킨다', async () => {
+  const gate = openGate(counter())
+  serve(() => reply(200, support), () => reply(200, { ...queued, case_id: 'case_2', reply_id: 'wrong' }))
+  await gate.enter('case_1')
+  await assert.rejects(readCase('case_1'), /문의 번호/)
+  await assert.rejects(readReply('case_1', 'reply_1'), /답변 번호/)
+  await assert.rejects(answerCase(gate, ANSWER, () => assert.fail('다른 문의의 답변')), /접수 결과/)
+  assert.equal(JSON.parse(store.get(REPLY_SLOT)).key, 'key-1')
+})
+
 test('상태와 담당자에 맞는 작업만 보인다', () => {
   const me = { operator_id: 'op_me', permissions: ['CASE_READ', 'CASE_WRITE'] }
   const shown = (status, assignee_id, operator = me) => Object.entries(actionsFor({ status, assignee_id }, operator)).filter(([, on]) => on).map(([name]) => name)
   assert.deepEqual(shown('RECEIVED', null), ['assign'])
-  assert.deepEqual(shown('IN_PROGRESS', 'op_me'), ['transfer', 'note', 'resolve'])
+  assert.deepEqual(shown('IN_PROGRESS', 'op_me'), ['transfer', 'note', 'resolve', 'reply'])
   assert.deepEqual(shown('IN_PROGRESS', 'op_other'), ['takeOver'])
-  assert.deepEqual(shown('RESOLVED', 'op_me'), ['reopen'])
+  assert.deepEqual(shown('RESOLVED', 'op_me'), ['reopen', 'reply'])
   assert.deepEqual(shown('RESOLVED', 'op_other'), [])
   const reader = { operator_id: 'op_me', permissions: ['CASE_READ'] }
   for (const [status, assignee] of [['RECEIVED', null], ['IN_PROGRESS', 'op_me'], ['RESOLVED', 'op_me']]) assert.deepEqual(shown(status, assignee, reader), [])

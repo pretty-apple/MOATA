@@ -12,6 +12,12 @@ log = logging.getLogger("uvicorn.error")
 
 # 확보한 뒤 호출의 대기 한도가 앞당겨졌으면 아직 지나지 않았어도 골라 마감을 함께 줄이고, 한도가 사라졌으면 바로 닫는다
 SENT = f"select 1 from dispatch_events h where h.proposal_id = p.proposal_id and h.version = p.version and h.kind = '{repo.HANDOFF}'"
+# 단독 예약은 저장한 한도가 접수·승차 시각에서 분 내림한 그대로일 때만 승차 시각까지 기다린다. 따로 앞당긴 한도는 그대로 지킨다
+WAIT_UNTIL = """case when c.wait_limit_at is null then '-infinity'
+                   when c.mode is distinct from 'SOLO' or c.scheduled_at is null then c.wait_limit_at
+                   when k.wait_limit = floor(extract(epoch from c.scheduled_at - c.requested_at) / 60)
+                    and c.wait_limit_at = c.requested_at + k.wait_limit * interval '1 minute' then c.scheduled_at
+                   else least(c.wait_limit_at, c.scheduled_at) end"""
 HELD = f"""
     with held as (
       select p.proposal_id, r.expires_at,
@@ -24,8 +30,9 @@ HELD = f"""
                  where q.proposal_id = p.proposal_id and q.decision = 'ACCEPTED') as is_torn,
              (select min(q.expires_at) from driver_requests q where q.proposal_id = p.proposal_id and q.closed_at is null and q.decision is null) as reply_by,
              case when p.status = 'REP_PENDING' then x.rep_by end as rep_by,
-             least(x.secure_by, x.quote_until, p.pickup_at, (select min(coalesce(c.wait_limit_at, '-infinity'))
-               from offer_parties o join calls c using (call_id) where o.proposal_id = p.proposal_id)) as sooner
+             least(x.secure_by, x.quote_until, p.pickup_at, (select min({WAIT_UNTIL})
+               from offer_parties o join calls c using (call_id) left join call_conditions k using (call_id)
+              where o.proposal_id = p.proposal_id)) as sooner
         from proposals p join dispatch_context x using (proposal_id) join reservations r using (proposal_id)
        where p.status in ('REP_PENDING', 'DRIVER_PENDING') and r.status = 'HELD'
     )

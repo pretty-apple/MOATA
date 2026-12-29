@@ -11,7 +11,7 @@ from core.auth import Driver
 from core.db import db
 from core.http import ApiError, ok, text, utc_z
 from core.idempotency import IdempotencyKey, fingerprint, once
-from dispatch import cancel, finalize, pipeline, shifts
+from dispatch import cancel, finalize, pickup_change, pipeline, shifts
 from dispatch import repository as repo
 from dispatch.schemas import TripCancelIn
 
@@ -86,11 +86,17 @@ async def end_shift(request: Request, user: Driver, key: IdempotencyKey, body: E
 async def read_current(request: Request, user: Driver):
     data = await pipeline.driver_current(db.connection, user)
     data["duty_status"] = data["duty_status"] or "OFFLINE"  # 앱은 근무가 없으면 OFFLINE을 기다린다
+    async with db.connection() as conn:
+        data["pickup_change"] = await pickup_change.read_for_driver(conn, data["trip"]["trip_id"]) if data["trip"] else None
     return ok(request, data, "현재 배차 조회를 완료했습니다.")
 
 
 @router.post("/dispatch-proposals/{proposal_id}/responses")
 async def reply_proposal(request: Request, user: Driver, proposal_id: str, key: IdempotencyKey, body: Reply):
+    async with db.connection() as conn:
+        if await pickup_change.is_change(conn, proposal_id):
+            data = await pickup_change.respond_as_driver(conn, user, proposal_id, body.model_dump(), key, await fingerprint(request))
+            return ok(request, data, "승차장 변경 응답을 완료했습니다.")
     started = getattr(request.state, "started", None) or time.monotonic()  # 인증 전에 잰 수신 시각
     try:
         reply = await pipeline.driver_respond(db.connection, user, proposal_id, body.model_dump(), key, await fingerprint(request), started)

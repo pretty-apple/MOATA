@@ -19,7 +19,7 @@ NOW = datetime(2026, 12, 29, 8, 0, tzinfo=timezone.utc)
 
 def state(**changes):
     return {"is_representative": True, "is_trip_active": True, "has_boarded": False, "arrived_at": None,
-            "canceled_at": NOW - timedelta(minutes=1), "wait_limits": [NOW + timedelta(minutes=10)]} | changes
+            "canceled_at": NOW - timedelta(minutes=1), "wait_limits": [NOW + timedelta(minutes=10)], "is_pickup_failed": False} | changes
 
 
 def names(cap=30000, now=NOW, **changes):
@@ -193,6 +193,7 @@ def serve(monkeypatch, now=NOW, **changes):
              "current_rep_id": "P-1", "participant_id": "P-1", "wait_limit_at": NOW + timedelta(minutes=10)} | changes
     answers = {"max(y.left_at)": {"at": NOW - timedelta(minutes=1)}, "min(arrived_at)": {"at": None}, "x.status = 'BOARDED'": None,
                "count(*)": {"n": 1}, "event_type = 'DEPART_WITH_REMAINING'": None,
+               "from trips t join shifts s using (shift_id) where t.trip_id = %s": None,  # 승차장 변경 실패(#364)가 아니다
                CALL_ROW: {"status": "CONFIRMED", "state_version": 7}, "select 1 from trip_parties": None}
     keys = Keys()
 
@@ -255,6 +256,24 @@ def test_only_the_representative_may_choose(connected, monkeypatch):
     with pytest.raises(ApiError) as e:
         server.send(REMATCH)
     assert e.value.error == "NOT_CALL_REPRESENTATIVE" and connected == []
+
+
+def test_a_failed_pickup_change_comes_before_rematch(connected, monkeypatch):
+    """실행기가 있고 기한 안에 상대가 취소했어도 승차장 변경 실패(#364)가 먼저다. 실패 판정만 대신한다."""
+    server, other = serve(monkeypatch), serve(monkeypatch, current_rep_id="P-2")
+    before = server.shown()
+    assert "REMATCH" in before["options"] and before["decide_by"] == "2026-12-29T08:04:00Z"
+
+    async def is_failed(conn, trip_id, call_id, now):
+        return (trip_id, call_id, now) == ("T-1", "C-1", NOW)
+    monkeypatch.setattr(recovery_api.pickup_change_failure, "is_failed", is_failed)
+    for shown, options in ((server.shown(), ["FREE_CANCEL"]), (other.shown(), [])):
+        assert (shown["situation"], shown["options"], shown["decide_by"]) == ("PICKUP_CHANGE_FAILED", options, None)
+    server = serve(monkeypatch)  # 요청은 대표의 배정으로 보낸다
+    with pytest.raises(ApiError) as e:
+        server.send(REMATCH)
+    assert (e.value.status_code, e.value.error) == (409, "RECOVERY_OPTION_UNAVAILABLE")
+    assert connected == [] and server.keys.saved == {} and server.keys.written == []
 
 
 def test_the_same_key_and_body_runs_once(connected, monkeypatch):

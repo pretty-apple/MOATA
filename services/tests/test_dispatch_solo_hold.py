@@ -242,7 +242,8 @@ def registered_solo(w):
     assert got["outcome"] == "READY" and register(w, got) == ("APPLIED", None)
 
     async def make_quote(conn, basis):
-        candidate, (call_id, party), = basis["candidate"], basis["parties"].items()
+        candidate = basis["candidate"]
+        (call_id, party), = basis["parties"].items()
         fare = {"call_id": call_id, "policy_id": party["policy_id"], "solo_estimate_krw": 24000, "pooled_estimate_krw": 24000,
                 "saving_krw": 0, "offered_cap_krw": 24000,
                 "shares": [{"participant_id": party["participants"][0], "estimate_krw": 24000}]}

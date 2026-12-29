@@ -43,6 +43,20 @@ function setup() {
   return { server, store, move, search, breakOn, trip: () => store.get().trip?.trip_id ?? null };
 }
 
+test('평점·출발 권장·도착 예상은 상세가 준 값만 보여 주고 다시 읽을 때마다 바뀐다', async () => {
+  const { server, store } = setup();
+  const shown = () => {
+    const { trip } = store.get();
+    return [trip?.driver_rating, trip?.leave_at, trip?.driver_eta_seconds];
+  };
+  server.detail = { ...server.detail, driver: { display_name: '김**', rating: 4.7 }, leave_at: '2026-12-24T13:08:00Z', driver_eta_seconds: 420 };
+  await store.load();
+  assert.deepEqual(shown(), [4.7, '2026-12-24T13:08:00Z', 420]);
+  server.detail = { ...server.detail, driver: { display_name: '김**', rating: null }, leave_at: null, driver_eta_seconds: null };
+  await store.load();
+  assert.deepEqual(shown(), [null, null, null]);
+});
+
 test('요약과 상세가 같은 배정이면 차량·칸·시각·내 하차를 보여 준다', async () => {
   const { store } = setup();
   await store.load();

@@ -31,6 +31,8 @@ READERS = {
                          " where call_id = %s and invite_status = 'ACCEPTED' and member_id is not null"),
     "CONTACT": ("customer", "select member_id from contact_attempts join meet_sessions using (session_id)"
                             " join trip_passengers using (ride_id) join party_members using (participant_id) where request_id = %s"),
+    "SHARE": ("customer", "select member_id from order_shares join trip_passengers using (ride_id)"
+                          " join party_members using (participant_id) where share_id = %s and member_id is not null"),
     "SHIFT": ("driver", "select driver_id from shifts where shift_id = %s"),
     "DRIVER": ("driver", "select driver_id from drivers where driver_id = %s"),
 }

@@ -5,6 +5,7 @@ from core.db import db
 from core.http import ApiError
 from core.idempotency import once
 from payments import benefits, pg, views
+from payments.finalized import add_finalized_event
 from payments.locks import fetch_one, lock_payment, lock_share
 from payments.schemas import HoldDecisionIn
 from payments.service import insert_refund, mark_share_paid
@@ -62,6 +63,7 @@ async def decide_hold(
             is_on_site = share.basis["payment_type"] == "ON_SITE"
             if share.status == "UNPAID" and (is_on_site or not share.effective_amount):
                 await mark_share_paid(conn, share_id)
+            await add_finalized_event(conn, share_id)
         await _update_order(conn, share.order_id)
         after = await fetch_one(
             conn,

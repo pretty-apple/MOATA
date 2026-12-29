@@ -7,6 +7,8 @@ from test_notice_events import NOTICES, publish
 from test_payments import fake_pg, receipt, ride, work  # noqa: F401
 
 FINALIZED = "settlement.finalized"
+# 두 명 일행과 한 명 일행이 같이 탄다
+PARTIES = [{"민지": 1, "윤서": 2}, {"지호": 3}]
 
 
 def list_notices(api, trip, who):
@@ -33,7 +35,7 @@ def list_events(api, trip):
 
 
 def test_everyone_is_told_once_after_settlement(api, ride):  # noqa: F811
-    trip = ride()
+    trip = ride(parties=PARTIES)
     for who in trip.people:
         assert list_notices(api, trip, who) == expected(trip)
     # 발행이 겹쳐도 알림은 하나다
@@ -53,7 +55,7 @@ def test_only_the_owner_hears_about_a_share(api, ride):  # noqa: F811
     """같은 차나 같은 일행이라도 남의 분담금 이벤트는 받지 않고, 금액도 싣지 않는다."""
     from realtime import READERS
 
-    trip = ride()
+    trip = ride(parties=PARTIES)
     app, readers = READERS["SHARE"]
     events = {
         key: (kind, version, data)

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from psycopg import AsyncConnection
 
 from dispatch import repository as repo
@@ -47,8 +49,9 @@ async def _reuse(conn: AsyncConnection, job_id: str, candidate_id: str, request_
 
 async def _held(conn: AsyncConnection, job_id: str, candidate_id: str | None = None) -> dict | None:
     async with conn.transaction():
-        return await repo.row(conn, "select proposal_id, candidate_id from dispatch_context where job_id = %s"
-                                    " and (%s::text is null or candidate_id = %s)", job_id, candidate_id, candidate_id)
+        return await repo.row(conn, "select c.proposal_id, c.candidate_id, p.status, p.expires_at from dispatch_context c"
+                                    " join proposals p using (proposal_id) where c.job_id = %s"
+                                    " and (%s::text is null or c.candidate_id = %s)", job_id, candidate_id, candidate_id)
 
 
 async def _refuse_alone(conn: AsyncConnection, job_id: str) -> str | None:
@@ -66,10 +69,23 @@ async def _refuse_alone(conn: AsyncConnection, job_id: str) -> str | None:
     return None
 
 
-async def hold_single(conn: AsyncConnection, job_id: str, build_alone, make_quote, supply: dict) -> dict:
-    """build_alone(conn, job_id) -> (후보, 칸 ID) 또는 None."""
+async def _replayed(conn: AsyncConnection, held: dict) -> dict:
+    """확정됐거나 아직 살아 있는 확보만 다시 돌려준다."""
+    async with conn.transaction():
+        now = await repo.clock(conn)
+    if not service.is_live(held["status"], held["expires_at"], now):
+        return service.rejected("HOLD_LOST")
+    return service.result("REPLAY", {"proposal_id": held["proposal_id"]})
+
+
+async def hold_single(conn: AsyncConnection, job_id: str, build_alone, make_quote, supply: dict,
+                      cost_until: datetime | None = None) -> dict:
+    """build_alone(conn, job_id) -> (후보, 칸 ID) 또는 None. 확보 잠금 안에서 한 번 더 불러 근거가 그대로인지 본다.
+
+    cost_until은 후보를 고른 비용의 유효기한이다. 주면 저장하는 순간까지 검사한다.
+    """
     if held := await _held(conn, job_id):
-        return service.result("REPLAY", {"proposal_id": held["proposal_id"]})
+        return await _replayed(conn, held)
     if error := await _refuse_alone(conn, job_id):
         return service.rejected(error)
     built = await build_alone(conn, job_id)
@@ -79,6 +95,7 @@ async def hold_single(conn: AsyncConnection, job_id: str, build_alone, make_quot
     quoted = await quote_for(conn, job_id, candidate["candidate_id"], make_quote, candidate)
     if quoted["outcome"] not in ("APPLIED", "REPLAY"):
         return quoted
+    supply = {**supply, "recheck": lambda: build_alone(conn, job_id), "cost_until": cost_until}
     return await service.hold_alone(conn, job_id, candidate, bay_id, quoted["data"]["quote"], supply)
 
 

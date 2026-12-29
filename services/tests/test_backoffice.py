@@ -102,6 +102,7 @@ def test_failed_login_is_listed(api, get):
 def test_search_drivers(api, get, approved, applied):  # noqa: F811
     me, waiting = approved(), applied()
     no = api.sql("update drivers set name = '한 가람', affiliation = '한빛운수' where driver_id = %s returning driver_no", me["driver_id"])[0][0]
+    waiting_no = f"D-{api.sql('select driver_no from drivers where driver_id = %s', waiting['driver_id'])[0][0]:04d}"
     plate = me["app"]["vehicle"]["plate_number"]
 
     def ids(**params):
@@ -112,14 +113,15 @@ def test_search_drivers(api, get, approved, applied):  # noqa: F811
         assert me["driver_id"] in ids(keyword=keyword), keyword
     assert ids(keyword="한가람") == [me["driver_id"]] == ids(affiliation="한빛")
     assert ids(keyword="%") == [] == ids(affiliation="_")
-    assert waiting["driver_id"] in ids(account_status="PENDING") and me["driver_id"] not in ids(account_status="PENDING")
-    assert {me["driver_id"], waiting["driver_id"]} <= set(ids(duty_status="OFFLINE"))
+    assert ids(keyword=waiting_no, account_status="PENDING") == [waiting["driver_id"]] and ids(keyword="한가람", account_status="PENDING") == []
+    assert ids(keyword=waiting_no, duty_status="OFFLINE") == [waiting["driver_id"]] and ids(keyword="한가람", duty_status="OFFLINE") == [me["driver_id"]]
     start_shift(api, me, "ON_TRIP")
-    assert me["driver_id"] in ids(duty_status="ON_TRIP") and me["driver_id"] not in ids(duty_status="OFFLINE")
+    assert ids(keyword="한가람", duty_status="ON_TRIP") == [me["driver_id"]] and ids(keyword="한가람", duty_status="OFFLINE") == []
     assert get("drivers", keyword="한가람")["items"] == [{
         "driver_id": me["driver_id"], "driver_no": f"D-{no:04d}", "display_name": "한 가람", "affiliation": "한빛운수",
         "approval_status": "APPROVED", "account_status": "ACTIVE", "duty_status": "ON_TRIP", "plate_number": plate}]
-    assert next(i for i in get("drivers", size=100)["items"] if i["driver_id"] == waiting["driver_id"])["plate_number"] is None
+    [found] = get("drivers", keyword=waiting_no)["items"]
+    assert (found["driver_id"], found["plate_number"]) == (waiting["driver_id"], None)
     for bad in ({"duty_status": "X"}, {"account_status": "X"}, {"size": 0}):
         get("drivers", 400, "INVALID_REQUEST", **bad)
 

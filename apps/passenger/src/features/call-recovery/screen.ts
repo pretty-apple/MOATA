@@ -21,7 +21,7 @@ const TEXT: Record<Exclude<View['stage'], 'LEFT' | 'ENDED' | 'FAILED' | 'UNAVAIL
   INVALID: NOT_FOUND,
   NONE: { title: '진행 중인 호출이 없어요' },
   SEARCHING: { title: '같이 탈 사람을 찾고 있어요', note: '찾으면 바로 알려 드릴게요.' },
-  PROPOSAL: { title: '동승 제안이 왔어요', note: '제안 동의 화면을 준비하고 있어요.' },
+  PROPOSAL: { title: '동승 제안이 왔어요', note: '호출 보기에서 제안 내용을 확인해 주세요.' },
   WAITING: { title: '택시를 찾고 있어요', note: '아직 배차가 확정되지 않았어요.' },
   PICKUP: { title: '택시가 배정됐어요', note: '차량 번호와 승차 지점을 확인해 주세요.' },
   RIDING: { title: '택시에 타고 있어요' },

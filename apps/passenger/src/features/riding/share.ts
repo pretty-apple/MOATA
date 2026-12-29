@@ -18,11 +18,20 @@ function createLine() {
 
 export function createShelf({ read, write }: Disk) {
   const inLine = createLine();
+  const watchers = new Set<(removed: Shared) => void>();
   return {
+    ended: new Set<string>(),
+    onRemove(watch: (removed: Shared) => void) {
+      watchers.add(watch);
+      return () => void watchers.delete(watch);
+    },
     update: (change: (saved: Shared | null) => Shared | null) => inLine(async () => {
       const saved = await read();
       const next = change(saved);
-      if (next !== saved) await write(next).catch(() => console.warn('공유 기록을 저장하지 못했어요'));
+      if (next !== saved) {
+        const isWritten = await write(next).then(() => true, () => console.warn('공유 기록을 저장하지 못했어요'));
+        if (isWritten && saved && !next) watchers.forEach((watch) => watch(saved));
+      }
       return next;
     }),
   };
@@ -46,7 +55,13 @@ export function createShare({ request, shelf, getMe, now }: Links) {
     get: () => (isUsable(state.record) ? state : none),
     subscribe(notify: () => void) {
       listeners.add(notify);
-      return () => void listeners.delete(notify);
+      const unwatch = shelf.onRemove((removed) => {
+        if (isSameShare(state.record, removed)) set(null);
+      });
+      return () => {
+        unwatch();
+        listeners.delete(notify);
+      };
     },
     load: () => inLine(async () => {
       if (!getMe()) return;
@@ -61,11 +76,14 @@ export function createShare({ request, shelf, getMe, now }: Links) {
       const { share_id, share_url, started_at, expires_at } = await request<Omit<Shared, keyof Me>>('POST', `/customer/calls/${encodeURIComponent(me.call_id)}/share-links`);
       const check = () => {
         if (!isSameMe(me, getMe())) throw new ApiError(0, 'CHANGED', '운행 상태가 바뀌었어요. 다시 확인해 주세요.');
+        if (!shelf.ended.has(share_id)) return;
+        if (state.record?.share_id === share_id) set(null);
+        throw new ApiError(0, 'ENDED', '방금 공유를 종료했어요. 다시 눌러 주세요.');
       };
       check();
       const record = { ...me, share_id, share_url, started_at, expires_at };
       set(record);
-      await shelf.update((saved) => (isSameMe(me, getMe()) ? record : saved));
+      await shelf.update((saved) => (isSameMe(me, getMe()) && !shelf.ended.has(share_id) ? record : saved));
       check();
       return record;
     }),
@@ -75,6 +93,7 @@ export function createShare({ request, shelf, getMe, now }: Links) {
       await request('DELETE', `/customer/share-links/${encodeURIComponent(record.share_id)}`).catch((e) => {
         if (!(e instanceof ApiError) || e.code !== 'SHARE_LINK_NOT_FOUND') throw e;
       });
+      shelf.ended.add(record.share_id);
       if (state.record === record) set(null);
       await shelf.update((saved) => (isSameShare(saved, record) ? null : saved));
     }),

@@ -30,20 +30,22 @@ async def hold(conn: AsyncConnection, job_id: str, area: dict, walks, legs, cost
     if done := await _replayed(conn, job_id):
         return done
     found, built = await _choose(conn, job_id, area, walks, legs, cost_version)
-    if not built:
-        return found
+    if not built:  # 먼저 본 뒤에 다른 실행이 확보했을 수 있다
+        return await _replayed(conn, job_id) or found
     # 저장하지 못할 것이 분명하면 묻지 않는다. 주기마다 견적 행만 쌓인다
     if supply["route_cost_version"] != found["route_cost_version"]:
         return service.rejected("STALE_COST")
     asked = await ask(conn, job_id, built[0], found["route_cost_version"])
     if asked["outcome"] != "APPLIED":
-        return asked
+        return await _replayed(conn, job_id) or asked
     quote = asked["data"]["quote"]
     if quote is None:
         quote = await make_quote(asked["data"]["basis"])
         recorded = await service.record_quote(conn, asked["data"]["quote_request_id"], quote)
-        if recorded["outcome"] not in ("APPLIED", "REPLAY"):
-            return recorded
+        if recorded["outcome"] not in ("APPLIED", "REPLAY"):  # 같은 요청에 다른 실행의 견적이 먼저 묶였으면 그 견적으로 잇는다
+            again = await ask(conn, job_id, built[0], found["route_cost_version"])
+            if again["outcome"] != "APPLIED" or (quote := again["data"]["quote"]) is None:
+                return await _replayed(conn, job_id) or recorded
     again, rebuilt = await _choose(conn, job_id, area, walks, legs, cost_version)  # 견적을 받는 동안 바뀐 것을 다시 본다
     if not rebuilt:
         return await _replayed(conn, job_id) or again

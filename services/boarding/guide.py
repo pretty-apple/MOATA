@@ -91,6 +91,7 @@ async def _read(member_id: str, call_id: str, here: GuideQuery) -> dict:
             # 출발하면 칸을 풀어 RELEASED가 된다. 그 전에는 확정된 칸이어야 한다
             " and f.status = 'CONFIRMED' and (r.status in ('RESERVED', 'OCCUPIED') or t.status = 'IN_PROGRESS' and r.status = 'RELEASED')"
             " and exists (select 1 from trip_passengers x join party_members m using (participant_id)"
+            " join trip_parties y on y.trip_party_id = x.trip_party_id join calls c on c.call_id = y.call_id and c.party_id = m.party_id"
             " where x.trip_party_id = %s and m.member_id = %s and m.invite_status = 'ACCEPTED' and x.status not in ('ALIGHTED', 'NO_SHOW'))",
             here.lng, here.lat, trip.trip_id, trip.trip_party_id, member_id)
         if not row or trip.call_status == "NO_SHOW":

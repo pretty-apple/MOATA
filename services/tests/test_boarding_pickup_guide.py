@@ -192,3 +192,15 @@ def test_moved_pickup_while_routing_drops_the_old_route(api, ride, walking):  # 
     data = read(api, x, HERE)
     assert (data["pickup"]["lng"], data["walk_polyline"]) == (127.0751, None)
     assert data["walk_seconds"] != 140
+
+
+def test_a_passenger_row_of_another_party_shows_nothing(api, ride, walking):  # noqa: F811
+    """회원이 호출의 일행이어도 탑승 행의 참여자가 그 일행 소속이 아니면 안내하지 않는다."""
+    x = ride()
+    rider = x.people[1]
+    other = add(api, "parties", party_status="ACTIVE", mode="PARTY_ONLY")
+    api.sql("update party_members set party_id = %s where participant_id = %s", other, rider.participant)
+    add(api, "party_members", party_id=x.call.party, member_id=rider.id, role="MEMBER", invite_status="ACCEPTED", invite_seq=3,
+        invite_channel="LINK", invite_expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+    assert read(api, x, HERE, person=1, status=409, error="ASSIGNMENT_NOT_READY") is None
+    assert walking["asked"] == []

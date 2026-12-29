@@ -1,4 +1,4 @@
-"""운영자 문의 처리: 조회, 대리 접수, 담당 지정·인수·이관, 메모·정정, 완료, 재개.
+"""운영자 문의 처리: 조회, 대리 접수, 담당 지정·인수·이관, 메모·정정, 답변 접수, 완료, 재개.
 
 잠금 순서는 항상 문의 → 운영자(ID순) → 본인 세션 → 중복 요청 키다. 순서를 바꾸면 교착이 생긴다.
 기다리는 동안 로그아웃되거나 권한이 바뀔 수 있어, 잠근 뒤와 끝내기 직전에 세션과 권한을 다시 확인한다.
@@ -93,6 +93,11 @@ class NoteIn(_Strict):
 
 class CorrectionIn(NoteIn):
     reason: text(500)
+
+
+class ReplyIn(_Strict):
+    """받는 사람은 문의의 접수자로 정해져 있어 입력받지 않는다."""
+    body: text(2000)
 
 
 class ResolutionIn(_Strict):
@@ -278,14 +283,19 @@ async def read_detail(who: Who, case_id: str) -> dict:
     async with _enter(who, case_id) as (conn, _, _):
         row = await (await conn.execute(f"select {ITEM}, c.original, c.plate_reported from cases c where c.case_id = %s", (case_id,))).fetchone()
         links = await _read_links(conn, case_id)
+        # 워커가 문의와 별도로 답변을 확정한다. 한 SELECT에서 나눠야 두 목록 사이로 빠지거나 양쪽에 나오지 않는다.
         replies = await (await conn.execute(
-            "select reply_id, body, sent_at from replies where case_id = %s and status = 'SENT' order by sent_at, reply_id", (case_id,))).fetchall()
+            "select reply_id, case when status = 'SENT' then body end, sent_at, status"
+            " from replies where case_id = %s order by sent_at, reply_id", (case_id,))).fetchall()
         resolved = await (await conn.execute(
             "select evidence, result, occurred_at from case_events where case_id = %s and type = 'RESOLVE'"
             " order by occurred_at desc, entry_id desc limit 1", (case_id,))).fetchone()
     return {**_view(row), "original": row[12], "reported_plate_number": row[13],
             "links": links,
-            "replies": [{"reply_id": r[0], "body": r[1], "sent_at": r[2] and utc_z(r[2])} for r in replies],
+            "replies": [{"reply_id": rid, "body": body, "sent_at": sent and utc_z(sent)}
+                        for rid, body, sent, status in replies if status == "SENT"],
+            "reply_statuses": [{"reply_id": rid, "status": status, "sent_at": sent and utc_z(sent)}
+                               for rid, _, sent, status in replies if status in ("QUEUED", "FAILED")],
             "resolution": resolved and {"evidence": resolved[0], "result": resolved[1], "resolved_at": utc_z(resolved[2])}}
 
 
@@ -382,6 +392,32 @@ async def correct_note(who: Who, case_id: str, entry_id: str, body: CorrectionIn
         return await _save(conn, who, key, request_hash, work)
 
 
+async def add_reply(who: Who, case_id: str, body: ReplyIn, key: UUID, request_hash: str) -> dict:
+    """답변을 보낼 차례에 넣기만 한다. 문의의 상태와 버전은 바꾸지 않고, 이력과 감사에는 본문을 남기지 않는다."""
+    async def work():
+        reply_id, = await (await conn.execute(
+            "insert into replies (case_id, operator_id, body, status) values (%s, %s, %s, 'QUEUED') returning reply_id",
+            (case_id, who.operator_id, body.body))).fetchone()
+        event = await _add_event(conn, who, case_id, "REPLY")
+        await audit(conn, who.operator_id, "CASE_REPLY", "CHANGE", "CASE", case_id, after={"reply_id": reply_id, "entry_id": event["entry_id"]})
+        return {"reply_id": reply_id, "case_id": case_id, "body": body.body, "status": "QUEUED", "sent_at": None}
+
+    async with _enter(who, case_id, True) as (conn, case, _):
+        if case.assignee_id != who.operator_id:  # 이관한 뒤에는 같은 키로도 답변을 돌려주지 않는다
+            raise _not_assignee()
+        return await _save(conn, who, key, request_hash, work)
+
+
+async def read_reply(who: Who, case_id: str, reply_id: str) -> dict:
+    """문의가 없든, 답변이 없든, 다른 문의의 답변이든 같은 404를 준다."""
+    async with _enter(who) as (conn, _, _):
+        row = await (await conn.execute(
+            "select reply_id, status, sent_at from replies where case_id = %s and reply_id = %s", (case_id, reply_id))).fetchone()
+        if not row:
+            raise ApiError(404, "REPLY_NOT_FOUND", "답변을 찾을 수 없습니다.")
+    return {"reply_id": row[0], "status": row[1], "sent_at": row[2] and utc_z(row[2])}
+
+
 async def resolve(who: Who, case_id: str, body: ResolutionIn, key: UUID | None, request_hash: str) -> dict:
     if not body.evidence or not body.result:
         raise ApiError(400, "RESOLUTION_REQUIRED", "처리 근거와 결과를 입력해 주세요.")
@@ -456,6 +492,16 @@ async def post_note(request: Request, who: Writer, case_id: PathId, body: NoteIn
 @router.post("/{case_id}/notes/{entry_id}/corrections", status_code=201)
 async def post_correction(request: Request, who: Writer, case_id: PathId, entry_id: PathId, body: CorrectionIn, key: OptionalKey = None):
     return ok(request, await correct_note(who, case_id, entry_id, body, key, await fingerprint(request)), "메모 정정을 완료했습니다.")
+
+
+@router.post("/{case_id}/replies", status_code=202)
+async def post_reply(request: Request, who: Writer, case_id: PathId, key: IdempotencyKey, body: ReplyIn):
+    return ok(request, await add_reply(who, case_id, body, key, await fingerprint(request)), "답변을 접수했습니다.")
+
+
+@router.get("/{case_id}/replies/{reply_id}")
+async def get_reply(request: Request, who: Reader, case_id: PathId, reply_id: PathId):
+    return ok(request, await read_reply(who, case_id, reply_id), "답변 상태 조회를 완료했습니다.")
 
 
 @router.post("/{case_id}/resolution")

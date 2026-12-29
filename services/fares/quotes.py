@@ -106,13 +106,18 @@ async def price_route(rule: FareRule, origin: LatLng, destination: LatLng, via: 
 
     def point(name: str, place: LatLng) -> RoutePoint:
         return RoutePoint(point_id=name, lat=place[0], lng=place[1])
-    route = await calculate_route(RouteIn(depart_at=at, origin=point("origin", origin), waypoints=[point("via", via)] if via else [],
-                                          destination=point("destination", destination)))
+    route = await find_route(at, point("origin", origin), point("destination", destination), [point("via", via)] if via else [])
+    return route, {taxi_type: meter_fare(meter, route.distance_meters, route.duration_seconds, at) for taxi_type, meter in rule.meters.items()}
+
+
+async def find_route(at: datetime, origin: RoutePoint, destination: RoutePoint, waypoints: list[RoutePoint]) -> RouteOut:
+    """찾지 못하면 승객에게 보여 줄 오류로 바꾼다."""
+    route = await calculate_route(RouteIn(depart_at=at, origin=origin, waypoints=waypoints, destination=destination))
     if route.status == "NO_ROUTE":
         raise ApiError(422, "OUT_OF_SERVICE_AREA", "서비스 지역이 아닙니다.")
     if route.status != "OK":
         raise ApiError(503, "ROUTE_UNAVAILABLE", "지금은 경로를 계산할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
-    return route, {taxi_type: meter_fare(meter, route.distance_meters, route.duration_seconds, at) for taxi_type, meter in rule.meters.items()}
+    return route
 
 
 async def estimate_pool(q: PoolEstimateIn) -> dict:

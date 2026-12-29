@@ -85,7 +85,8 @@ async def _process(conn: AsyncConnection, trip: Any, call_id: str, ids: set[str]
     await conn.execute(
         "with done as (update trip_passengers set status = %(status)s, boarded_at = case when %(status)s = 'BOARDED' then clock_timestamp() end"
         " where trip_party_id = %(party)s and participant_id = any(%(ids)s) returning ride_id)"
-        " insert into trip_events (trip_id, ride_id, event_type, reason, actor) select %(trip)s, ride_id, %(status)s, %(reason)s, 'DRIVER' from done",
+        " insert into trip_events (trip_id, ride_id, event_type, reason, actor, occurred_at)"
+        " select %(trip)s, ride_id, %(status)s, %(reason)s, 'DRIVER', clock_timestamp() from done",
         {"status": status, "party": trip.trip_party_id, "ids": list(ids), "trip": trip.trip_id, "reason": reason})
     passengers = await _passengers(conn, trip.trip_party_id)
     call_status = trip.call_status

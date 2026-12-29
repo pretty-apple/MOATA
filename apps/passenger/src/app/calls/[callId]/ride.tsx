@@ -14,6 +14,8 @@ import { BoardingScreen, OverScreen, RidingScreen } from '../../../features/ridi
 import { createShare } from '../../../features/riding/share';
 import { ShareScreen } from '../../../features/riding/share-screen';
 import { shelf } from '../../../features/riding/shelf';
+import { createTakeover } from '../../../features/riding/takeover';
+import { TakeoverNotice, TakeoverScreen } from '../../../features/riding/takeover-screen';
 
 type Panel = 'boarding' | 'share' | 'emergency' | 'report' | null;
 
@@ -27,7 +29,7 @@ export default function RidePage() {
 
 function Riding({ callId, session }: { callId: string; session: number }) {
   const router = useRouter();
-  const { store, route, share, report } = useMemo(() => {
+  const { store, route, share, report, takeover } = useMemo(() => {
     const request = api.inSession(session);
     const ride = createRide({ request, callId });
     const getMe = () => (ride.isOpen() && api.getSession() === session ? confirmedMe(ride.get()) : null);
@@ -35,10 +37,15 @@ function Riding({ callId, session }: { callId: string; session: number }) {
       request, recheck: ride.sync, tick: api.clock.tick,
       getTripId: () => (ride.isOpen() && api.getSession() === session ? tripOf(ride.get()) : null),
     });
-    return { store: ride, route: drive, share: createShare({ request, shelf, getMe, now }), report: createReport({ request, callId, newKey: randomUUID }) };
+    const handover = createTakeover({
+      request, callId, newKey: randomUUID, recheck: ride.load, tick: api.clock.tick,
+      getView: () => (ride.isOpen() && api.getSession() === session ? ride.get().view : null),
+    });
+    return { store: ride, route: drive, share: createShare({ request, shelf, getMe, now }), report: createReport({ request, callId, newKey: randomUUID }), takeover: handover };
   }, [callId, session]);
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
   const drive = useSyncExternalStore(route.subscribe, route.get, route.get);
+  const offer = useSyncExternalStore(takeover.subscribe, takeover.get, takeover.get);
   const { record } = useSyncExternalStore(share.subscribe, share.get, share.get);
   const { view, me, error } = state;
   const [isFocused, setFocused] = useState(false);
@@ -62,6 +69,14 @@ function Riding({ callId, session }: { callId: string; session: number }) {
     route.show(isRouteVisible(isFocused, appState, panel));
     return () => route.show(false);
   }, [route, isFocused, appState, panel]);
+  useEffect(() => {
+    takeover.follow();
+    return store.subscribe(takeover.follow);
+  }, [store, takeover]);
+  useEffect(() => {
+    takeover.show(isRouteVisible(isFocused, appState, panel));
+    return () => takeover.show(false);
+  }, [takeover, isFocused, appState, panel]);
   useFocusEffect(
     useCallback(() => {
       setFocused(true);
@@ -105,8 +120,12 @@ function Riding({ callId, session }: { callId: string; session: number }) {
     return <ReportScreen text={text} onText={setText} onBack={close} onSend={async () => { const done = await report(text); setReported(done); return done; }} />;
   if (view.stage === 'RIDING' && panel === 'share')
     return <ShareScreen share={share} record={record} vehicle={ride.vehicle} onBack={close} onEmergency={() => setPanel('emergency')} />;
+  const { confirm, isChanged, isBusy } = offer;
+  if (view.stage === 'BOARDING' && confirm)
+    return <TakeoverScreen confirm={confirm} isChanged={isChanged} isBusy={isBusy} onSend={() => void takeover.send(confirm)} onBack={takeover.close} />;
+  const notice = <TakeoverNotice state={offer} onOpen={takeover.open} onRetry={() => void takeover.retry()} onReload={takeover.reload} />;
   if (view.stage === 'BOARDING' || panel === 'boarding')
-    return <BoardingScreen ride={ride} failure={failure} report={reporting} onBack={view.stage === 'BOARDING' ? goHome : close} />;
+    return <BoardingScreen ride={ride} failure={failure} takeover={notice} report={reporting} onBack={view.stage === 'BOARDING' ? goHome : close} />;
   return (
     <RidingScreen
       ride={ride} drive={drive} now={now()} failure={failure} report={reporting} onBack={goHome}

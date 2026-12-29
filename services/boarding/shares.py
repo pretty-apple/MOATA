@@ -44,11 +44,15 @@ async def share_location(member_id: str, call_id: str, body: LocationIn) -> dict
 async def read_locations(driver_id: str, call_id: str) -> dict:
     async with db.connection() as conn:
         trip = await driver_trip(conn, driver_id, call_id)
+        # 확정 제안이 바뀌면 그 전에 보낸 위치는 이전 승차장 기준이라 내주지 않는다
         rows = await (await conn.execute(
             "select l.location_share_id, participant_id, st_y(l.location::geometry), st_x(l.location::geometry), l.note, l.shared_at"
             " from trip_passengers p cross join lateral"
-            " (select * from location_shares where ride_id = p.ride_id order by shared_at desc, location_share_id limit 1) l"
-            " where p.trip_party_id = %s and p.status = any(%s) order by l.shared_at desc", (trip.trip_party_id, list(WAITING)))).fetchall()
+            " (select * from location_shares where ride_id = p.ride_id and shared_at > coalesce((select max(created_at)"
+            "  from dispatch_events where call_id = %s and proposal_id = %s and kind = 'CONFIRMED'), '-infinity')"
+            "  order by shared_at desc, location_share_id limit 1) l"
+            " where p.trip_party_id = %s and p.status = any(%s) order by l.shared_at desc",
+            (call_id, trip.final_proposal_id, trip.trip_party_id, list(WAITING)))).fetchall()
     return {"items": [{"location_share_id": row[0], "participant_id": row[1], "lat": row[2], "lng": row[3], "note": row[4], "shared_at": utc_z(row[5])}
                       for row in rows]}
 

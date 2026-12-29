@@ -1,4 +1,5 @@
 """전환 이력을 최초 호출에 묶어 성과를 분류한다. 비율과 분모는 정하지 않는다."""
+import asyncio
 import os
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -105,6 +106,17 @@ def test_unassigned_wait_runs_to_the_real_end_and_is_kept_apart():
     assert (d.wait_seconds, d.unassigned_wait_seconds) == (None, 9 * 60)
     for still in (call("C1", "REQUESTED"), call("C1", "UNMATCHED"), call("C1", "UNMATCHED", ended=9, reserved=True), call("C1", ended=9)):
         assert one(still).unassigned_wait_seconds is None
+
+
+def test_a_ride_lost_after_assignment_is_not_an_unassigned_wait():
+    d = one(call("C1", "UNMATCHED", assigned=3, ended=9))
+    assert (d.outcome, d.is_final_assigned, d.unassigned_wait_seconds) == ("UNASSIGNED", False, None)
+
+
+@pytest.mark.parametrize("since, until", [(T.replace(tzinfo=None), T), (T, T.replace(tzinfo=None))])
+def test_a_period_without_a_time_zone_is_refused_before_reading(since, until):
+    with pytest.raises(ValueError):
+        asyncio.run(summarize_period(None, since, until))
 
 
 def test_zone_change_is_reported_as_leaving_and_entering():

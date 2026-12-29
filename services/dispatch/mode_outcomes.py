@@ -67,6 +67,8 @@ def summarize(demands: Iterable[Demand]) -> dict:
 
 async def summarize_period(conn: AsyncConnection, since: datetime, until: datetime) -> dict:
     """최초 호출을 [since, until)에 접수한 수요만 센다. 후속 호출이 기간에 들어와도 다시 세지 않는다."""
+    if since.utcoffset() is None or until.utcoffset() is None:
+        raise ValueError("since와 until에는 시간대가 있어야 한다")
     return summarize(d for d in classify(await read(conn, since, until)) if since <= d.requested_at < until)
 
 
@@ -114,7 +116,7 @@ def _judge(chain: list[Call], found: dict, children: dict, conflicts: set, is_cy
     else:
         outcome = "ASSIGNMENT_CANCELED" if last.assigned_at else "CANCELED"
     done = outcome == "ASSIGNED"
-    is_over = outcome in ("UNASSIGNED", "CANCELED")
+    is_over = outcome in ("UNASSIGNED", "CANCELED") and not last.assigned_at  # 배정된 뒤 차량 고장 등으로 끝난 UNMATCHED는 뺀다
     moves = tuple((a.zone_id, b.zone_id) for a, b in zip(chain, chain[1:]) if a.zone_id != b.zone_id)
     return Demand(ids[0], ids, None, outcome, switches, done and switches == 0, done, done and switches > 0,
                   _seconds(first, last.assigned_at) if done else None, first.is_reserved, first.headcount or len(first.members),

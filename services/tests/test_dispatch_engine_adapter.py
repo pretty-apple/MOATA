@@ -6,10 +6,11 @@ from datetime import datetime, timezone
 
 import pytest
 from psycopg.types.json import Jsonb
-from test_dispatch_views import ask, dsn, run, trip_view, w  # noqa: F401
+from test_dispatch_views import ask, confirm, dsn, run, trip_view, w  # noqa: F401
 
 from dispatch import engine_adapter as adapter
 from dispatch import views
+from dispatch.service import request_view
 
 needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 NOW = datetime(2026, 12, 24, 13, 4, tzinfo=timezone.utc)
@@ -103,6 +104,18 @@ def test_request_material_without_private_data(w):
     p, attempt = shown[0]
     assert (p["place"]["bay"]["bay_id"], p["snapshot"]["seat_count"], attempt["attempt_no"]) == ("B-3", 3, 1)
     assert set(p["calls"]["C-1042"]["people"][0]) == {"participant_id", "dropoff_address"}
+
+
+@needs_db
+def test_driver_sees_the_bay_name(w):
+    name = w.one("select bay_no from bays where bay_id = 'B-3'") + "번 칸"
+    ask(w)
+    material(w)
+    pending = run(w, views.driver_current, "D-V1", adapter.request_viewer(request_view), trip_view)["pending_request"]
+    assert (pending["pickup"]["bay_id"], pending["pickup"]["bay_name"]) == ("B-3", name)
+    trip = confirm(w)
+    shown = run(w, views.trip_view, "D-V1", trip)["pickup"]
+    assert (shown["bay_id"], shown["bay_name"]) == ("B-3", name)
 
 
 @needs_db

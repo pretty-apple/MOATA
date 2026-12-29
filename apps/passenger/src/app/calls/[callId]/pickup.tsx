@@ -103,6 +103,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       {isHeld || isBlocked ? null : (
         <Rows items={[...(trip.leave_at ? [['출발 권장', koreaTime(trip.leave_at)] as Row] : []), ['승차 시각', koreaTime(trip.pickup_at)], ...(trip.boarding_deadline_at ? [['승차 마감', koreaTime(trip.boarding_deadline_at)] as Row] : [])]} />
       )}
+      {trip.party_pin && !isHeld && !isBlocked ? <Note title={`일행 PIN ${trip.party_pin}`}>기사님이 물어보면 이 번호를 알려 주세요.</Note> : null}
       {guide ? (
         <>
           {isBlocked ? null : (
@@ -136,7 +137,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       ) : isHeld ? null : error ? (
         <Rows
           items={[
-            ...(trip.pickup && !isBlocked ? [['승차 지점', `${trip.pickup.name} · ${trip.pickup.bay_id}`] as Row] : []),
+            ...(trip.pickup && !isBlocked ? [['승차 지점', `${trip.pickup.name} ${trip.pickup.bay_name}`] as Row] : []),
             ['차량 번호', vehicle.plate_number],
             ['차량', [vehicle.color, vehicle.model].filter(Boolean).join(' · ') || '확인 중'],
             ['기사님', trip.driver_name],

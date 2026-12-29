@@ -21,8 +21,9 @@ export type NextConditions = { readyInMinutes: ReadyMinutes; routePlanId: string
 export type Ride = {
   readyInMinutes: ReadyMinutes;
   detourLimitMinutes?: number; // P04에서 고른 값. 경로를 만들 때 먼저 골라 둔다
-  // 호출부가 보관한 출발지·목적지와 조건에 이 두 값을 덮어쓴 후 confirmHref를 호출한다.
-  openReview: (next: NextConditions) => void;
+  // 호출부가 보관한 출발지·목적지와 조건에 이 두 값을 덮어쓴 후 confirmHref를 호출한다. route는 방금 다시 읽은 경로다.
+  // false를 돌려주면 넘어가지 않은 것이라 다시 누를 수 있다
+  openReview: (next: NextConditions, route: Plan) => boolean | void;
 };
 
 export function canReview(state: PlanState, viewer: Viewer, readyInMinutes: unknown) {

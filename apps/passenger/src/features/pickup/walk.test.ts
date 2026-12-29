@@ -18,5 +18,12 @@ test('경로가 없으면 승차 지점만 표시하고 직선을 그리지 않�
   const pins = [{ lat: 37.5154, lng: 127.0731, name: 'B구역 3번 칸', order: 1, isMine: true }];
   assert.deepEqual(walkMap({ pickup: PICKUP, walk_polyline: null }), { line: [], pins });
   assert.deepEqual(walkMap({ pickup: PICKUP, walk_polyline: '_p~iF~ps|U' }), { line: [], pins });
-  assert.equal(walkMap({ pickup: PICKUP, walk_polyline: ENCODED }).line.length, 3);
+  assert.equal(walkMap({ pickup: PICKUP, walk_polyline: ENCODED })?.line.length, 3);
+});
+
+test('승차 지점의 좌표가 없거나 범위를 벗어나면 지도를 만들지 않는다', () => {
+  for (const wrong of [{ lat: null }, { lng: undefined }, { lat: NaN }, { lat: 90.1 }, { lng: -180.1 }, { lng: '127' }]) {
+    const pickup = { ...PICKUP, ...wrong } as unknown as typeof PICKUP;
+    assert.equal(walkMap({ pickup, walk_polyline: ENCODED }), null);
+  }
 });

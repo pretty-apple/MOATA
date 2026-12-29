@@ -4,7 +4,7 @@ import { Alternatives } from '../../../features/pickup/alternatives';
 import { Button, Failure, Note, Rows, Screen, color, fileUrl, koreaTime, useLive, useStream } from '@moata/shared';
 import * as Location from 'expo-location';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
 import { api, useSession } from '../../../features/auth/api';
@@ -95,6 +95,9 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   const changes = useMemo(() => createChanges({ request: api.inSession(session), callId }), [session, callId]);
   const change = useSyncExternalStore(changes.subscribe, changes.get, changes.get);
   const walk = useMemo(() => guide && walkMap(guide), [guide]);
+  // 위치를 놓쳐 길이 잠깐 사라져도 승객이 옮긴 지도를 되돌리지 않게, 한 번 맞춘 뒤에는 그대로 둔다
+  const [hasLine, setHasLine] = useState(false);
+  if (!hasLine && walk?.line.length) setHasLine(true);
   const isBlocked = isMoveBlocked(trip, guide) || isPending(change.data) || !!change.data?.current?.is_closed;
   useLive(store, api.clock, GUIDE_WATCH);
   useLive(changes, api.clock, watchChanges(change.data, isBlocked));
@@ -117,7 +120,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       {trip.party_pin && !isHeld && !isBlocked ? <Note title={`일행 PIN ${trip.party_pin}`}>기사님이 물어보면 이 번호를 알려 주세요.</Note> : null}
       {guide ? (
         <>
-          {walk && !isBlocked ? <RideMap {...walk} car={null} fit={walk.line.length > 1 ? 1 : 0} /> : null}
+          {walk && !isBlocked ? <RideMap {...walk} car={null} fit={hasLine ? 1 : 0} /> : null}
           {isBlocked ? null : (
             <Rows
               items={[

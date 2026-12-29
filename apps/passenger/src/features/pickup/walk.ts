@@ -25,8 +25,11 @@ export function decodePolyline(text: string | null | undefined): LatLng[] {
   return line;
 }
 
-/** 지도에 그릴 걷는 길과 승차 지점. 길이 없으면 직선을 대신 그리지 않는다. */
-export function walkMap({ pickup, walk_polyline }: Pick<Guide, 'pickup' | 'walk_polyline'>): { line: LatLng[]; pins: Pin[] } {
+const isWithin = (value: unknown, limit: number) => typeof value === 'number' && Math.abs(value) <= limit;
+
+/** 지도에 그릴 걷는 길과 승차 지점. 길이 없으면 직선을 대신 그리지 않는다. 승차 지점의 좌표가 잘못됐으면 null. */
+export function walkMap({ pickup, walk_polyline }: Pick<Guide, 'pickup' | 'walk_polyline'>): { line: LatLng[]; pins: Pin[] } | null {
+  if (!isWithin(pickup.lat, 90) || !isWithin(pickup.lng, 180)) return null;
   const line = decodePolyline(walk_polyline);
   return { line: line.length > 1 ? line : [], pins: [{ lat: pickup.lat, lng: pickup.lng, name: `${pickup.name} ${pickup.bay_name}`, order: 1, isMine: true }] };
 }

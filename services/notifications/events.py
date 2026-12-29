@@ -13,11 +13,13 @@ TITLES = [
     ("CALL", "call.unmatched", "DISPATCH", "택시를 찾지 못했어요", None),
     ("CALL", "driver.arrived", "DISPATCH", "기사님이 승차 지점에 도착했어요", None),
     ("CALL", "pickup.change_proposed", "DISPATCH", "승차장이 통제됐어요. 새 승차장을 확인해 주세요", None),
+    ("CALL", "pickup.changed", "DISPATCH", "승차장이 바뀌었어요. 새 승차장을 확인해 주세요", None),
     ("CALL", "message.received", "DISPATCH", "기사님이 메시지를 보냈어요", None),
     ("CALL", "trip.interrupted", "TRIP", "운행이 중단됐어요", None),
     ("SHARE", "settlement.finalized", "PAYMENT", "이용 요금이 확정됐어요", None),
     ("SHIFT", "dispatch.requested", "DISPATCH", "새 배차 요청이 왔어요. 시간 안에 답해 주세요", None),
     ("SHIFT", "pickup.change_proposed", "DISPATCH", "승차장이 통제됐어요. 새 승차장에 답해 주세요", None),
+    ("SHIFT", "pickup.changed", "DISPATCH", "승차장이 바뀌었어요. 새 승차장으로 가 주세요", None),
     ("SHIFT", "dispatch.assigned", "DISPATCH", "배차가 확정됐어요", None),
 ]
 COLUMNS = [*map(list, zip(*TITLES))]

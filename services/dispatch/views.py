@@ -111,7 +111,7 @@ async def assignment(conn: AsyncConnection, member_id: str, call_id: str) -> dic
 async def trip_view(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
     """D5의 배정된 운행. 기사 앱이 읽는 모양이라 #93 운행 상세와 다르다."""
     found = await repo.row(
-        conn, "select t.status, s.state_version, t.final_proposal_id, t.boarding_deadline_at, p.pickup_at, p.entrance, z.zone_id, z.name, b.bay_id,"
+        conn, "select t.status, s.state_version, t.final_proposal_id, t.boarding_deadline_at, p.pickup_at, p.entrance, z.zone_id, z.name, b.bay_id, b.bay_no,"
         " st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng from trips t join shifts s using (shift_id)"
         " join proposals p on p.proposal_id = t.final_proposal_id join reservations r on r.proposal_id = p.proposal_id"
         " join bays b on b.bay_id = r.bay_id join zones z on z.zone_id = b.zone_id where t.trip_id = %s and s.driver_id = %s",
@@ -136,7 +136,7 @@ async def trip_view(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict
     deadline = found["boarding_deadline_at"]
     return {"trip_id": trip_id, "proposal_id": found["final_proposal_id"], "trip_status": found["status"],
             "state_version": found["state_version"],  # D8·D9와 같은 근무 순번. 앱의 취소 버튼이 비교한다
-            "pickup": {"pickup_zone_id": found["zone_id"], "name": found["name"], "bay_id": found["bay_id"], "lat": found["lat"],
-                       "lng": found["lng"]},
+            "pickup": {"pickup_zone_id": found["zone_id"], "name": found["name"], "bay_id": found["bay_id"], "bay_name": f"{found['bay_no']}번 칸",
+                       "lat": found["lat"], "lng": found["lng"]},
             "pickup_at": utc_z(found["pickup_at"]), "boarding_deadline_at": deadline and utc_z(deadline),
             "entrance_name": found["entrance"], "parties": list(parties.values()), "stops": shown}

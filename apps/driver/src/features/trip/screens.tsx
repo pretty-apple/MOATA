@@ -86,6 +86,10 @@ function MapPage({ guidance, title, tool, toolLabel, onLeave, pins, place, onlyT
 
 const isAtStop = ({ state }: Guided['guidance']) => state !== null && hasArrived(state.route.maneuvers, state.guide.along, state.guide.legIndex);
 
+function ViaRow({ via }: { via: Trip['via'] }) {
+  return via ? <Row icon={require('../../../assets/navigation/route.png')} title={via.name} detail="하차지로 가기 전에 들러요" right="경유지" /> : null;
+}
+
 function leftOf({ state }: Guided['guidance']) {
   return state ? distanceText(Math.max(0, legEnd(state.route.maneuvers, state.guide.legIndex) - state.guide.along)) : UNKNOWN;
 }
@@ -213,6 +217,7 @@ export function DepartScreen({ trip, busy, error, onLeave, guidance, onStart }: 
       footer={<Button title="운행 시작" busy={busy} onPress={onStart} />}>
       <Heading title="모두 탑승했어요" subtitle={pickupName(trip)} />
       <Stats items={[['탑승', `${count} / ${count}명`], ['하차 지점', `${stops.length}곳`], ['예상 시간', seconds === null ? UNKNOWN : `${Math.max(1, Math.round(seconds / 60))}분`]]} />
+      <ViaRow via={trip.via} />
       <Text accessibilityRole="header" style={styles.section}>하차 순서</Text>
       <View>
         {stops.length > 1 ? <View style={styles.orderLine} /> : null}
@@ -247,7 +252,10 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
   const stops = dropoffs(trip);
   const who = names(party.members);
   const pins = useMemo(
-    () => stops.map((one, i) => ({ lat: one.lat, lng: one.lng, name: one.name, order: i + 1, active: one.stop_id === stop.stop_id })),
+    () => [
+      ...(trip.via ? [{ ...trip.via, active: false }] : []),
+      ...stops.map((one, i) => ({ lat: one.lat, lng: one.lng, name: one.name, order: i + 1, active: one.stop_id === stop.stop_id })),
+    ],
     [trip, stop.stop_id],
   );
   const groupOf = (callId: string) => parties(trip).find((one) => one.callId === callId)!;
@@ -270,6 +278,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
         compact={(
           <>
             <Stats items={[['목적지', stop.name], ['도착 예정', etaOf(guidance, stop.stop_id)], ['남은 거리', leftOf(guidance)]]} />
+            <ViaRow via={trip.via} />
             {button}
             {links}
           </>
@@ -277,6 +286,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
         footer={<View style={styles.fill}>{button}{links}</View>}>
         <Heading title={arrived ? `${stop.name}에 도착했어요` : `${stop.name}으로 이동하고 있어요`} subtitle={`${who} 님이 내리면 하차를 확인하세요.`} />
         <StopCard passenger={who} code={`일행 ${party.order}`} name={stop.name} count={party.members.length} />
+        <ViaRow via={trip.via} />
         {later.length ? <Text accessibilityRole="header" style={styles.section}>다음 하차</Text> : null}
         {later.map((one, i) => (
           <Row

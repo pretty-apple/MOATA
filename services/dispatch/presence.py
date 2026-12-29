@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from psycopg import AsyncConnection
 
 from dispatch import repository as repo
+from dispatch import via
 from dispatch.eta import _is_time
 
 log = logging.getLogger("uvicorn.error")
@@ -149,6 +150,9 @@ async def receive(pool, client, data, *, driver_id: str, session_id: str, shift_
         return False
     async with pool.connection() as conn:
         is_saved = await record_location(conn, shift_id, sample, driver_id=driver_id, session_id=session_id)
+        if is_saved:
+            # 근무 행을 쥔 채 운행을 참조하면 출발·종료 처리와 교착되므로 위치를 커밋한 뒤 따로 남긴다
+            await via.note_passed(conn, shift_id, sample)
     if is_saved:
         try:
             await cache_location(client, shift_id, sample)

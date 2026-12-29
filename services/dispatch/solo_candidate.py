@@ -18,7 +18,7 @@ from dispatch import repository as repo
 
 SECOND = timedelta(seconds=1)
 TAXI_TYPES = (rules.TAXI_TYPE, "DELUXE")
-ORIGINAL = "select c.mode, k.taxi_type from calls c join call_conditions k using (call_id) where c.call_id = %s"
+ORIGINAL = "select c.mode, c.via is not null as goes_via, k.taxi_type from calls c join call_conditions k using (call_id) where c.call_id = %s"
 
 
 class InvalidInput(Exception):
@@ -44,6 +44,8 @@ def builder(found: Mapping) -> Callable:
         # 호출에 저장된 차종이 모은 입력과 다르거나 없으면 다른 차종으로 대신하지 않는다
         if found.get("outcome") == "READY" and (not original or (original["mode"], original["taxi_type"]) != ("SOLO", found.get("taxi_type"))):
             raise InvalidInput("CALL_CHANGED")
+        if found.get("outcome") == "READY" and bool(original.get("goes_via")) != ("via_id" in found):
+            raise InvalidInput("ROUTE_CHANGED")
         return choose(found, job["request_body"], call["dispatch_generation"], now)
     return build_alone
 
@@ -84,7 +86,7 @@ def _choose(found: Mapping, request: Mapping, generation: int, now: datetime) ->
         return None
     _check(found["outcome"] == "READY", "NOT_READY_INPUT")
     rep, wait_limit = _check_basis(found, request, call, generation, now)
-    stop_id = found["dropoff_ids"][rep]
+    stop_id, via = found["dropoff_ids"][rep], found.get("via_id")
     legs = _legs(found, request, now)
     registered = _registered_pickups(call)
     ready_at = _time(found["ready_at"])
@@ -98,30 +100,32 @@ def _choose(found: Mapping, request: Mapping, generation: int, now: datetime) ->
         _check(point not in points, "DUPLICATE_PICKUP")
         points.add(point)
         _check(registered.get(point) == (pickup["zone_id"], walk), "PICKUP_CHANGED")
-        _check((point, stop_id) in legs, "COST_MISSING")
-        leg = legs[point, stop_id]
+        ways = [(point, via), (via, stop_id)] if via else [(point, stop_id)]
+        _check(all(way in legs for way in ways), "COST_MISSING")
+        path = [legs[way] for way in ways]
         bays = [b["bay_id"] for b in pickup["bays"]]
         _check(len(set(bays)) == len(bays), "DUPLICATE_BAY")
-        if leg["status"] != "OK":
+        if any(leg["status"] != "OK" for leg in path):
             continue
         # 확보 마감(승차 - 여유)은 지금보다 뒤여야 한다
         earliest = max(_ceil(max(ready_at, now + timedelta(seconds=walk))), (now + lead).replace(microsecond=0) + SECOND)
         for bay in pickup["bays"]:
             if window := _first_window(bay, pickup["blocked"], earliest, wait_limit, stop):
-                order = (window[0], walk, leg["duration_seconds"], leg["distance_m"], pickup["zone_id"], point, bay["bay_id"])
-                options.append((order, window[1]))
+                order = (window[0], walk, *(sum(leg[k] for leg in path) for k in ("duration_seconds", "distance_m")), pickup["zone_id"], point, bay["bay_id"])
+                options.append((order, window[1], path))
     if not options:
         return None
-    (pickup_at, walk, duration, distance, zone, point, bay_id), until = min(options)
+    (pickup_at, walk, duration, distance, zone, point, bay_id), until, path = min(options, key=lambda option: option[0])
+    route = [{k: leg[k] for k in ("from", "to", "duration_seconds", "distance_m")} | {"on_board": [rep]} for leg in path]
 
     refs = [{"call_id": call["call_id"], "version": call["version"], "party_route_version": call["party_route_version"]}]
     key = json.dumps([request["job_id"], found["expected"], found["route_cost_version"], zone, point, bay_id, utc_z(pickup_at),
-                      stop_id, duration, distance, walk], ensure_ascii=False)
+                      stop_id, duration, distance, walk, *(route if via else ())], ensure_ascii=False)
     name = hashlib.sha256(key.encode()).hexdigest()[:24]
     plan = {"pickup_at": utc_z(pickup_at),
             "stops": [{"sequence": 1, "stop_id": stop_id, "alight": [rep], "eta": utc_z(pickup_at + timedelta(seconds=duration))}],
             "passenger_times": [{"participant_id": rep, "solo_seconds": duration, "pooled_seconds": duration, "detour_seconds": 0}],
-            "legs": [{"from": point, "to": stop_id, "duration_seconds": duration, "distance_m": distance, "on_board": [rep]}]}
+            "legs": route}
     candidate = {"candidate_id": f"S-{name}", "route_plan_id": f"SR-{name}", "route_plan_version": 1, "calls": refs, "zone_id": zone,
                  "pickup_point_id": point, "boarding_window": {"from": utc_z(pickup_at), "until": utc_z(until)},
                  "seat_count": found["headcount"], "route_plan": plan}

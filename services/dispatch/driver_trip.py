@@ -8,6 +8,7 @@ from core.auth import Driver
 from core.db import db
 from core.http import ApiError, ok, utc_z
 from dispatch import repository as repo
+from dispatch import via
 
 router = APIRouter(prefix="/api/v1/driver")
 
@@ -66,7 +67,7 @@ async def _read(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
         raise ApiError(403, "NOT_ASSIGNED_DRIVER", "본인 운행만 볼 수 있습니다.")
 
     canceled = trip["status"] == "CANCELED"
-    pickup, riders, stops = None, [], []
+    pickup, riders, stops, stopover = None, [], [], None
     if not canceled:
         pickup = await repo.row(
             conn, """select z.zone_id as pickup_zone_id, z.name, b.bay_id, b.bay_no || '번 칸' as bay_name,
@@ -75,6 +76,7 @@ async def _read(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
                      where r.proposal_id = %s""", trip["proposal_id"])
         riders = await _riders(conn, trip_id)
         stops = await _stops(conn, trip, riders)
+        stopover = await via.of_trip(conn, trip_id)
     else:  # 취소된 운행은 이력으로만 보인다. 사유와 시각 말고는 주지 않는다
         trip |= dict.fromkeys(("entrance", "pickup_at", "boarding_deadline_at", "started_at", "estimated_income_krw", "meter_total_krw"))
     return {
@@ -83,6 +85,7 @@ async def _read(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
         "boarding_deadline_at": trip["boarding_deadline_at"] and utc_z(trip["boarding_deadline_at"]),
         "started_at": trip["started_at"] and utc_z(trip["started_at"]),
         "passenger_count": sum(r["seats"] for r in riders), "party_count": len({r["call_id"] for r in riders}), "stops": stops,
+        "via": stopover and {k: stopover[k] for k in ("name", "lat", "lng")},
         "estimated_income_krw": trip["estimated_income_krw"], "meter_total_krw": trip["meter_total_krw"],
         "cancel_reason": trip["cancel_reason"] if canceled else None,
         "canceled_at": utc_z(trip["ended_at"]) if canceled and trip["ended_at"] else None,

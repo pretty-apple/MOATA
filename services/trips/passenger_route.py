@@ -13,6 +13,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.redis import r
 from dispatch import repository as repo
+from dispatch import via
 from dispatch.presence import read_cached
 from navigation import service
 from navigation.schemas import Coordinate, RouteIn, RoutePoint
@@ -102,7 +103,8 @@ async def _read(member_id: str, trip_id: str) -> dict:
                   " join trip_parties y on y.trip_party_id = p.trip_party_id and y.trip_id = s.trip_id"
                   " where s.trip_id = %s and s.kind = 'DROPOFF' and s.sequence <= %s and p.status = 'BOARDED' and y.left_at is null"
                   " group by s.stop_id order by s.sequence", trip["ride_id"], trip["trip_party_id"], trip_id, trip["my_sequence"])
-    return {**trip, "stops": stops}
+        stopover = await via.of_trip(conn, trip_id)
+    return {**trip, "stops": stops, "via": stopover if stopover and not stopover["is_passed"] else None}
 
 
 def _is_fresh(view: dict) -> bool:
@@ -129,9 +131,9 @@ async def _calculate(cache: _Cache, view: dict) -> SavedRoute | None:
         return None
     now = _now()
     points = [RoutePoint(point_id=stop["stop_id"], lat=stop["lat"], lng=stop["lng"]) for stop in view["stops"]]
-    found = await service.calculate_route(RouteIn(
+    found = via.hide(await service.calculate_route(RouteIn(
         depart_at=now, origin=RoutePoint(point_id="vehicle", lat=view["lat"], lng=view["lng"], heading_degrees=known and known["heading_degrees"]),
-        waypoints=points[:-1], destination=points[-1]))
+        waypoints=[*([via.point(view["via"])] if view["via"] else []), *points[:-1]], destination=points[-1])))
     if found.status != "OK" or not found.polyline:
         return None
     return SavedRoute(computed_at=now, origin_at=view["recorded_at"], polyline=found.polyline,
@@ -143,7 +145,7 @@ async def _find_route(view: dict) -> SavedRoute | None:
     if not _is_fresh(view):
         return None
     cache = _Cache()
-    key = f"trip-route:{view['trip_id']}:{','.join(stop['stop_id'] for stop in view['stops'])}"
+    key = f"trip-route:{view['trip_id']}:{','.join(stop['stop_id'] for stop in view['stops'])}{':via' if view['via'] else ''}"
     lock, token = f"{key}:lock", uuid4().hex
     deadline = time.monotonic() + WAIT_SECONDS
     while True:

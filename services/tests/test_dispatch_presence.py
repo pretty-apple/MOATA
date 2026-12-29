@@ -354,6 +354,20 @@ def test_receive_caches_only_after_commit(w, fails):
 
 
 @needs_db
+def test_only_a_saved_location_can_pass_a_waypoint(w, monkeypatch):
+    seen = []
+
+    async def note_passed(conn, shift_id, sample):
+        seen.append((saved(w)[0], shift_id, sample["seq"]))  # 위치가 먼저 커밋돼 있어야 한다
+    monkeypatch.setattr(presence.via, "note_passed", note_passed)
+
+    async def go(data):
+        return await presence.receive(Pool(w), Cache(w), data, driver_id="D-V1", session_id="SES-1", shift_id="S-V1")
+    assert asyncio.run(go(report())) is True and asyncio.run(go(report())) is False
+    assert seen == [(5, "S-V1", 5)]
+
+
+@needs_db
 def test_location_from_a_revoked_login_is_not_used(w):  # noqa: F811
     def recorded():
         return run(w, lambda conn: repo.load_driver(conn, "S-V1"))["recorded_at"]

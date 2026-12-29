@@ -10,6 +10,7 @@ export type Trip = {
   trip_id: string; status: 'ASSIGNED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELED' | 'INTERRUPTED'; state_version: number;
   pickup: (LatLng & { name: string; bay_id: string; bay_name: string }) | null; entrance_name: string | null; pickup_at: string | null;
   boarding_deadline_at: string | null; started_at: string | null; meter_total_krw: number | null; passenger_count: number; stops: Stop[];
+  via?: (LatLng & { name: string }) | null;
 };
 export type Party = { callId: string; order: number; members: Passenger[] };
 export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' } | { type: 'alight'; ids: string[] };

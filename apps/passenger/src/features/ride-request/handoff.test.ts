@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { readPartyConditions, readPartyPlan } from './conditions.ts';
 import {
   conditionsHref, confirmHref, matchingHref, partyRouteHref, pickupZoneHref, readCreatedCall, readRideConditions, readRidePlan, readReservation, readRideRoute, rebookHref, reservationHref,
   type RideConditions, type RidePlan,
@@ -76,6 +77,34 @@ test('P07 → P06: 일행과 조건은 넘기고, 바뀌기 전 경로 번호는
   assert.equal('routePlanId' in params, false);
   assert.deepEqual(readRidePlan(params), plan);
   assert.deepEqual(readRideConditions(params), { ...party, routePlanId: undefined });
+});
+
+const partyOnly: RideConditions = {
+  mode: 'PARTY_ONLY', taxiType: 'MEDIUM', headcount: 2, readyInMinutes: 5, waitLimitMinutes: 10, walkLimitMinutes: 8, detourLimitMinutes: 10, groupId: 'pty_10',
+};
+
+test('P04, P06, P07은 빈 주소, 겹친 값, 범위 밖 좌표, 같은 두 장소를 받지 않는다', () => {
+  const { params } = conditionsHref(plan);
+  assert.deepEqual(readPartyPlan(params), plan);
+  assert.deepEqual(readPartyPlan(conditionsHref({ origin, destination, pickupZone: null }).params), { origin, destination, pickupZone: null });
+  for (const changes of [
+    { originAddress: undefined }, { destinationAddress: ' ' }, { originName: '가'.repeat(101) }, { originAddress: '가'.repeat(201) },
+    { originLat: '90.1' }, { destinationLng: '-180.1' }, { originLat: ['37.5154', '37.5154'] }, { destinationName: ['강남역'] },
+    { destinationLat: params.originLat, destinationLng: params.originLng }, { pickupZoneName: undefined }, { pickupZoneId: undefined }, { pickupZoneId: ' ' },
+  ]) assert.equal(readPartyPlan({ ...params, ...changes }), null, JSON.stringify(changes));
+  // 다른 화면이 쓰는 기존 읽기는 그대로다
+  assert.equal(readRidePlan({ ...params, originAddress: undefined })?.origin.address, '');
+});
+
+test('P06과 P07은 일행끼리 타는 중형 2~3명과 고를 수 있는 한도만 받는다', () => {
+  const { params } = partyRouteHref(plan, partyOnly);
+  assert.deepEqual(readPartyConditions(params), { ...partyOnly, genderRule: undefined, maxSize: undefined, routePlanId: undefined });
+  assert.ok(readPartyConditions({ ...params, headcount: '3' }));
+  for (const changes of [
+    { mode: 'EXTERNAL_POOL', genderRule: 'SAME_GENDER' }, { taxiType: 'LARGE' }, { headcount: '1' }, { headcount: '4' }, { groupId: undefined }, { groupId: ' ' },
+    { walkLimitMinutes: undefined }, { walkLimitMinutes: '4' }, { waitLimitMinutes: undefined }, { waitLimitMinutes: '7' }, { waitLimitMinutes: '5' },
+    { detourLimitMinutes: undefined }, { detourLimitMinutes: '0' }, { readyInMinutes: undefined }, { readyInMinutes: '10' }, { headcount: ['2', '2'] },
+  ]) assert.equal(readPartyConditions({ ...params, ...changes }), null, JSON.stringify(changes));
 });
 
 test('P07 → P18: state_version 0은 0으로 넘어가고, 없을 때만 null이다', () => {

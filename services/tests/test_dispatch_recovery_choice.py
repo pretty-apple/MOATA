@@ -1,8 +1,12 @@
 """#295 재탐색 선택을 기존 복구 API에 잇는다. 실행기가 없으면 지금 동작 그대로다. DB를 쓰지 않는다."""
 import asyncio
+import subprocess
+import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
+from importlib.util import find_spec
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -20,6 +24,20 @@ def state(**changes):
 
 def names(cap=30000, now=NOW, **changes):
     return recovery_api._choices(state(**changes), now, cap, is_decided=False)
+
+
+@pytest.fixture(autouse=True)
+def switches_off(monkeypatch):
+    """돌리는 곳의 환경 변수에 흔들리지 않게 한다."""
+    switch(monkeypatch, None, None)
+
+
+def switch(monkeypatch, *values):
+    for name, value in zip(("DISPATCH_ENABLED", "DISPATCH_REMATCH_ENABLED"), values, strict=True):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
 
 
 @pytest.fixture
@@ -260,3 +278,104 @@ def test_the_same_key_and_body_runs_once(connected, monkeypatch):
             server.send(body, key)
         assert e.value.error == error
     assert len(ran) == 2
+
+
+def install(monkeypatch, **names):
+    """dispatch.rematch(#386)가 없는 브랜치에서도 돌게 그 자리를 대신한다."""
+    module = ModuleType("dispatch.rematch")
+    vars(module).update(names)
+    monkeypatch.setitem(sys.modules, "dispatch.rematch", module)
+
+
+def read_options(monkeypatch):
+    async def read(*args):
+        return {"is_representative_absent": False, "can_take_over": False}
+    if hasattr(recovery_api, "recovery"):  # 대표 승계(trips.recovery)가 없는 브랜치에서는 대신할 조회도 없다
+        monkeypatch.setattr(recovery_api.recovery, "read", read)
+    return asyncio.run(recovery_api.read_options(None, "U-1", "C-1"))["options"]
+
+
+def test_both_switches_connect_the_executor_for_reading_and_deciding(monkeypatch):
+    server, ran = serve(monkeypatch), []
+
+    async def recover(conn, call_id, found):
+        ran.append((conn, call_id, found["trip_id"], found["participant_id"], found["state_version"]))
+        server.answers[CALL_ROW] = {"status": "REQUESTED", "state_version": 8}
+    install(monkeypatch, recover=recover)
+    switch(monkeypatch, "1", "1")
+    assert read_options(monkeypatch) == ["REMATCH", "DEPART_WITH_REMAINING", "FREE_CANCEL"] and ran == []
+    first = server.send(REMATCH)
+    assert first["call_status"] == "REQUESTED" and server.send(REMATCH) == first
+    assert ran == [(server.keys, "C-1", "T-1", "P-1", 7)]  # 선택 요청의 연결로 한 번만 부른다
+    assert recovery_api._rematch is None
+
+
+@pytest.mark.parametrize("values", [
+    (None, None), ("1", None), (None, "1"), ("1", "0"), ("0", "1"), ("1", ""), ("1", "true"), ("true", "1"), ("1", " 1"), ("1", "01"),
+])
+def test_any_other_switch_value_neither_offers_nor_runs(monkeypatch, values):
+    server, ran = serve(monkeypatch), []
+
+    async def recover(conn, call_id, found):
+        ran.append(call_id)
+    install(monkeypatch, recover=recover)
+    switch(monkeypatch, *values)
+    refuses_rematch(monkeypatch, server)
+    assert ran == []
+
+
+def refuses_rematch(monkeypatch, server):
+    assert read_options(monkeypatch) == ["DEPART_WITH_REMAINING", "FREE_CANCEL"]
+    with pytest.raises(ApiError) as e:
+        server.send(REMATCH)
+    assert e.value.error == "RECOVERY_OPTION_UNAVAILABLE" and server.keys.saved == {}
+
+
+@pytest.mark.parametrize("has_module", [False, True], ids=["모듈 없음", "함수 없음"])
+def test_switches_without_the_executor_code_keep_the_other_choices(monkeypatch, has_module):
+    if has_module:
+        install(monkeypatch)
+    else:
+        monkeypatch.setitem(sys.modules, "dispatch.rematch", None)  # import하면 ModuleNotFoundError가 난다
+    switch(monkeypatch, "1", "1")
+    refuses_rematch(monkeypatch, serve(monkeypatch))
+
+
+def test_an_injected_executor_comes_first_and_can_be_released(monkeypatch):
+    async def given(conn, call_id, found):
+        return None
+
+    async def recover(conn, call_id, found):
+        return None
+    monkeypatch.setattr(recovery_api, "_rematch", None)  # 끝나면 되돌린다
+    install(monkeypatch, recover=recover)
+    recovery_api.connect_rematch(given)
+    assert recovery_api._executor() is given  # 직접 이은 것은 스위치를 보지 않는다
+    switch(monkeypatch, "1", "1")
+    assert recovery_api._executor() is given
+    recovery_api.connect_rematch(None)
+    assert recovery_api._executor() is recover and recovery_api._rematch is None
+    switch(monkeypatch, "1", None)
+    assert recovery_api._executor() is None  # 앞에서 찾은 것을 기억하지 않는다
+
+
+def test_an_executor_released_after_the_check_is_a_refusal(monkeypatch):
+    with pytest.raises(ApiError) as e:
+        call_after(monkeypatch)
+    assert e.value.error == "RECOVERY_OPTION_UNAVAILABLE"
+
+
+def test_the_api_loads_without_the_executor_module():
+    code = "import sys; sys.modules['dispatch.rematch'] = None; import dispatch.recovery_api"
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(recovery_api.__file__).parents[1], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_real_executor_is_the_one_connected(monkeypatch):
+    switch(monkeypatch, "1", "1")
+    if find_spec("dispatch.rematch") is None:  # #386이 없는 브랜치. 파일이 있는데 import가 깨지면 아래에서 그대로 실패한다
+        assert recovery_api._executor() is None
+        refuses_rematch(monkeypatch, serve(monkeypatch))
+    else:
+        from dispatch.rematch import recover
+        assert recovery_api._executor() is recover

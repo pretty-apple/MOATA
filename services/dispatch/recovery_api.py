@@ -1,6 +1,7 @@
 """남은 일행의 선택(P7·P8)과 대체 승차 칸 조회(P9). 팀 노션 명세를 확정하기 전의 로컬 형식이다.
 
-shortcut: 재배차(REMATCH)는 connect_rematch로 실행기(#294 판정·#291 재등록)를 잇기 전까지 선택지에서 뺀다. 칸 변경의 제안·동의(Q9)는 없다.
+재배차(REMATCH)는 실행기가 있을 때만 선택지에 낸다. 실행기는 _executor가 정한다.
+shortcut: 칸 변경의 제안·동의(Q9)는 없다.
 """
 import os
 from collections.abc import Awaitable, Callable
@@ -25,19 +26,38 @@ PUBLIC = {"DEPART_WITH_REMAINING": "DEPART_WITH_REMAINING", "CANCEL_FREE": "FREE
 
 
 # rematch(conn, call_id, found): 배차 잠금과 선택 요청의 트랜잭션 안에서 이전 배정을 풀고 다시 찾게 한다. 못 하면 예외를 올린다
-_rematch: Callable[[AsyncConnection, str, dict], Awaitable[None]] | None = None
+Rematch = Callable[[AsyncConnection, str, dict], Awaitable[None]]
+_rematch: Rematch | None = None
+SWITCHES = ("DISPATCH_ENABLED", "DISPATCH_REMATCH_ENABLED")
 
 
-def connect_rematch(rematch) -> None:
+def connect_rematch(rematch: Rematch | None) -> None:
     global _rematch
     _rematch = rematch
+
+
+def _executor() -> Rematch | None:
+    """선택지 조회와 결정이 함께 쓰는 재배차 실행기. 직접 이은 것이 먼저다.
+
+    없으면 두 스위치가 모두 1일 때만 dispatch.rematch.recover를 부를 때마다 찾고, _rematch에 남기지 않는다.
+    그 모듈이나 함수가 아직 없는 서버면 None이다. 모듈 안의 다른 import가 깨진 것은 숨기지 않는다.
+    """
+    if _rematch or any(os.getenv(name) != "1" for name in SWITCHES):
+        return _rematch
+    try:
+        from dispatch.rematch import recover
+    except ImportError as e:
+        if e.name != "dispatch.rematch":
+            raise
+        return None
+    return recover
 
 
 def _choices(state: dict, now: datetime, cap_krw: int | None, *, is_decided) -> list[str]:
     """앱에 낼 선택. 상한을 모르면 그 상한으로 진행하는 선택을 내지 않는다."""
     if not state["canceled_at"] or is_decided:
         return []
-    names = PUBLIC | ({"REMATCH_WITH_CAP": "REMATCH"} if _rematch else {})
+    names = PUBLIC | ({"REMATCH_WITH_CAP": "REMATCH"} if _executor() else {})
     return [names[c] for c in party_recovery.options(state, now)["choices"] if c in names and (c == "CANCEL_FREE" or cap_krw is not None)]
 
 
@@ -46,11 +66,14 @@ async def _rematched(conn: AsyncConnection, call_id: str, found: dict) -> str:
 
     상태 버전이 오르지 않았으면 앱이 이전 배정과 가릴 수 없어 성공으로 보지 않는다.
     """
-    await _rematch(conn, call_id, found)
+    unavailable = ApiError(409, "RECOVERY_OPTION_UNAVAILABLE", "지금은 다시 찾을 수 없습니다. 상태를 다시 확인해 주세요.")
+    if not (rematch := _executor()):  # 선택지를 확인한 뒤 연결이 풀렸다
+        raise unavailable
+    await rematch(conn, call_id, found)
     call = await repo.row(conn, "select status, state_version from calls where call_id = %s", call_id)
     held = await repo.row(conn, "select 1 from trip_parties where trip_id = %s and call_id = %s and left_at is null", found["trip_id"], call_id)
     if call["status"] != "REQUESTED" or call["state_version"] <= found["state_version"] or held:
-        raise ApiError(409, "RECOVERY_OPTION_UNAVAILABLE", "지금은 다시 찾을 수 없습니다. 상태를 다시 확인해 주세요.")
+        raise unavailable
     return call["status"]
 
 

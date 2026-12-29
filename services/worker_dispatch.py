@@ -14,7 +14,7 @@ import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from core.config import database_url
-from dispatch import eta, pickup_change, pipeline, recovery
+from dispatch import eta, pickup_change, pipeline, recovery, reservation_registration
 from navigation import service as navigation
 from navigation import traffic
 
@@ -58,13 +58,20 @@ def solo_sources() -> pipeline.SoloSources | None:
     return None
 
 
+def reservation_sources() -> pipeline.SoloSources | None:
+    """예약 확보의 공급자를 조립하는 곳. 보행·비용 공급이 없으면 등록과 마감 해제만 돌고 확보는 하지 않는다."""
+    return None
+
+
 async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str | None = None, interval: float = INTERVAL,
-              is_resuming: bool = False, solo: pipeline.SoloSources | None = None) -> None:
+              is_resuming: bool = False, solo: pipeline.SoloSources | None = None,
+              reservation: pipeline.SoloSources | None = None) -> None:
     """stop이 켜지면 돌던 회차를 마치고 끝낸다. 만료 정리는 느린 길찾기를 기다리지 않게 따로 돈다."""
     # solo를 받으면 비용 버전의 근거는 그 공급자 하나다. 시작 때 값으로 고정하지 않는다
-    async with pipeline.process(estimate, solo.cost_version if solo and solo.cost_version else cost_version):
+    supplied = solo or reservation
+    async with pipeline.process(estimate, supplied.cost_version if supplied and supplied.cost_version else cost_version):
         ports = pipeline.recovery_ports(connect)
-        cursors = ["", "", "", 0]
+        cursors = ["", "", "", 0, "", ""]
 
         async def hand_over():
             _, cursors[0] = await recovery.hand_off(ports, cursors[0])
@@ -75,8 +82,15 @@ async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str 
         async def start_solo():  # 공급이 느려도 인계를 늦추지 않게 따로 돈다
             _, cursors[3] = await pipeline.start_solo(connect, solo, cursors[3])
 
+        async def register_reservations():  # 마감 해제와 등록은 공급이 없거나 멈춰도 돈다
+            _, cursors[4] = await reservation_registration.advance(connect, cursors[4])
+
+        async def hold_reservations():
+            _, cursors[5] = await pipeline.hold_reservations(connect, reservation, cursors[5])
+
         await asyncio.gather(*(_every(stop, interval, step) for step in (
-            lambda: recovery.expire(ports), hand_over, start_solo, lambda: pickup_change.sweep(connect, cost_version))))
+            lambda: recovery.expire(ports), hand_over, start_solo, register_reservations, hold_reservations,
+            lambda: pickup_change.sweep(connect, cost_version))))
 
 
 async def _every(stop: asyncio.Event, interval: float, step) -> None:
@@ -97,7 +111,7 @@ async def main():
         async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate, navigation_lifecycle():
             print("배차 복구 워커 시작", flush=True)
             await run(db.connection, stop, estimate=estimate, cost_version=os.getenv("DISPATCH_ROUTE_COST_VERSION"),
-                      solo=solo_sources())
+                      solo=solo_sources(), reservation=reservation_sources())
 
 
 if __name__ == "__main__":

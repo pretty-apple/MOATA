@@ -14,7 +14,7 @@ from psycopg.rows import dict_row
 
 from core.http import utc_z
 from core.outbox import add_event
-from dispatch import rules
+from dispatch import reservation_hold, rules
 from matching.engine import Candidate
 from payments.calls import release_benefits
 
@@ -140,6 +140,21 @@ async def load_offers(conn: AsyncConnection, proposal_id: str) -> dict | None:
         conn, "select * from offer_parties where proposal_id = %s order by call_id for update", proposal_id)}}
 
 
+def deadline_of(call: dict) -> datetime | None:
+    """호출을 기다리는 마감. 단독 예약은 저장한 분 내림 값이 접수·승차 시각에서 나온 그대로일 때만 승차 시각으로 본다.
+
+    앞당겨졌거나 설명할 수 없는 값은 저장한 대로 닫되, 단독 예약은 어떤 경우에도 승차 시각을 넘기지 않는다.
+    """
+    stored, scheduled_at = call["wait_limit_at"], call.get("scheduled_at")
+    if stored is None or scheduled_at is None or call.get("mode") != "SOLO":
+        return stored
+    if call.get("limits"):
+        minutes = int((scheduled_at - call["requested_at"]).total_seconds() // 60)
+        if (call["limits"]["wait_limit"], stored) == (minutes, call["requested_at"] + timedelta(minutes=minutes)):
+            return scheduled_at
+    return min(stored, scheduled_at)
+
+
 async def shorten(conn: AsyncConnection, p: dict, now: datetime) -> None:
     """확보한 뒤 앞당겨진 한도가 있으면 예약·대표·기사 마감을 함께 줄인다. 늘리지 않는다.
 
@@ -147,7 +162,7 @@ async def shorten(conn: AsyncConnection, p: dict, now: datetime) -> None:
     매칭이 닫을 제안은 지났어도 예약과 대표 마감을 써 두고, 제안 행의 마감은 매칭이 그것을 읽어 맞춘다.
     """
     pid, attempt = p["proposal_id"], open_attempt_of(p)
-    until = min(p["expires_at"], p["secure_by"], p["quote_until"], p["pickup_at"], *(c["wait_limit_at"] for c in p["calls"].values() if c["wait_limit_at"]))
+    until = min(p["expires_at"], p["secure_by"], p["quote_until"], p["pickup_at"], *filter(None, map(deadline_of, p["calls"].values())))
     if until >= p["expires_at"]:
         return
     if is_ours(p):
@@ -207,8 +222,12 @@ def leave_by_of(p: dict) -> datetime:
 
 
 def need_of(p: dict) -> dict:
-    return {"proposal_id": p["proposal_id"], "zone_id": p["zone_id"], "pickup_at": p["pickup_at"],
+    need = {"proposal_id": p["proposal_id"], "zone_id": p["zone_id"], "pickup_at": p["pickup_at"],
             "seat_count": p["reservation"]["seat_count"], "is_pool": p["rep_by"] is not None}
+    if "calls" in p:  # 차종 키가 없으면 규칙은 중형으로 보고, 호출들이 다르면 어떤 차도 고르지 않는다
+        taxi_types = {(c.get("limits") or {}).get("taxi_type") for c in p["calls"].values()}
+        need["taxi_type"] = taxi_types.pop() if len(taxi_types) == 1 else None
+    return need
 
 
 async def find_job_calls(conn: AsyncConnection, call_id: str) -> list[str]:
@@ -216,6 +235,32 @@ async def find_job_calls(conn: AsyncConnection, call_id: str) -> list[str]:
     return [c["call_id"] for c in await rows(
         conn, "select call_id from calls where status = 'REQUESTED' and dispatch_job_id = (select job_id from dispatch_jobs"
         " join calls c on c.dispatch_job_id = job_id where c.call_id = %s and result_body is null) order by call_id", call_id)]
+
+
+async def load_reservation(conn: AsyncConnection, job_id: str) -> tuple[reservation_hold.Fixed, reservation_hold.Call] | None:
+    """예약 작업을 reservation_hold.decide에 넘길 값으로 읽고 호출을 잠근다. 예약 작업이 아니면 None이다. lock을 얻고 부른다."""
+    job = await row(conn, "select request_body from dispatch_jobs where job_id = %s", job_id)
+    if not job or "reservation" not in job["request_body"]:
+        return None
+    body = job["request_body"]
+    sent, party, fixed = body["calls"][0], body["party_snapshots"][0], body["reservation"]
+    call = (await load_calls(conn, [sent["call_id"]]))[sent["call_id"]]
+    # 지금 호출을 쥔 제안이 먼저고, 없으면 이 작업이 마지막으로 만든 제안이다
+    held = await row(
+        conn, "select d.job_id, p.status, p.expires_at,"
+        " exists (select 1 from driver_requests r where r.proposal_id = p.proposal_id and r.decision = 'ACCEPTED')"
+        " or exists (select 1 from trip_parties t where t.accepted_proposal_id = o.proposal_id and t.call_id = o.call_id) as has_acceptance"
+        " from offer_parties o join proposals p using (proposal_id) left join dispatch_context d using (proposal_id)"
+        " where o.call_id = %s and (p.proposal_id = %s or d.job_id = %s)"
+        " order by p.proposal_id is not distinct from %s desc, d.held_at desc limit 1",
+        sent["call_id"], call["active_proposal_id"], job_id, call["active_proposal_id"])
+    scheduled_at = datetime.fromisoformat(fixed["scheduled_at"])
+    return (
+        reservation_hold.Fixed(sent["call_id"], sent["version"], job_id, scheduled_at, scheduled_at - reservation_hold.LEAD,
+                               datetime.fromisoformat(body["deadline"]), party["headcount"], party["taxi_type"], fixed["dispatch_generation"]),
+        reservation_hold.Call(call["dispatch_job_id"], call["status"], call["version"], call["route_version"], call["policy_id"], call["rep_id"],
+                              held and reservation_hold.Proposal(held["job_id"] or "", held["status"], held["expires_at"], held["has_acceptance"]),
+                              call["dispatch_generation"], call["scheduled_at"]))
 
 
 async def leave_job(conn: AsyncConnection, call_ids: list[str]) -> None:
@@ -348,13 +393,16 @@ async def find_change(conn: AsyncConnection, p: dict, now: datetime, cost_versio
         if call["wait_limit_at"] is None or not call["limits"] or (call["requested_at"], call["limits"]["wait_limit"]) != (
                 datetime.fromisoformat(was["requested_at"]), was["wait_limit"]):
             return "MISSING_LIMIT"  # 최초 대기 한도를 설명할 수 없다. 앞당겨진 wait_limit_at은 마감을 줄여 따로 지킨다
-        if now >= call["wait_limit_at"]:
+        if now >= deadline_of(call):
             return "WAIT_EXPIRED"
         if dropoffs_of(call) != was["dropoffs"]:
             return "ROUTE_CHANGED"
     if error := rules.check_group(p["calls"], saved["seat_count"]):
         return error
-    if not rules.is_ready(p["calls"], saved["as_of"], now):
+    # 단독 예약의 ready_at은 탐색 시작이 아니라 승차 시각이라, 그 값이 그대로면 T 전에도 요청·수락한다
+    searching = {i: c for i, c in p["calls"].items() if not (
+        c.get("mode") == "SOLO" and c.get("scheduled_at") and c["limits"]["ready_at"] == c["scheduled_at"])}
+    if not rules.is_ready(searching, saved["as_of"], now):
         return "NOT_READY"
     if error := rules.check_limits(p["calls"], {i: c["walk_seconds"] for i, c in saved["calls"].items()}, saved["route_plan"], now):
         return error
@@ -412,7 +460,9 @@ async def load_needs(conn: AsyncConnection, now: datetime, except_id: str | None
     """차가 필요하지만 아직 요청을 열지 않은 다른 조. 요청 중인 차는 load_drivers의 asked_by로 이미 빠진다. late는 요청이 끝난 것으로 볼 제안이다."""
     return await rows(
         conn, "select p.proposal_id, x.zone_id, p.pickup_at, r.seat_count, x.rep_by is not null as is_pool,"
-        " array(select driver_id from driver_requests q where q.proposal_id = p.proposal_id and driver_id is not null) as tried"
+        " array(select driver_id from driver_requests q where q.proposal_id = p.proposal_id and driver_id is not null) as tried,"
+        " (select case when count(distinct coalesce(k.taxi_type, '')) = 1 then min(k.taxi_type) end from offer_parties o"
+        "   left join call_conditions k using (call_id) where o.proposal_id = p.proposal_id) as taxi_type"
         " from proposals p join dispatch_context x using (proposal_id) join reservations r using (proposal_id)"
         " where p.status = any(%s) and p.expires_at > %s and p.proposal_id is distinct from %s and not exists"
         " (select 1 from driver_requests q where q.proposal_id = p.proposal_id and q.closed_at is null and q.proposal_id <> all(%s)) order by p.proposal_id",
@@ -475,7 +525,8 @@ async def end_call(conn: AsyncConnection, call: dict, now: datetime, reason: str
     if canceled and canceled.call_id == call["call_id"]:
         status, now, reason, detail, actor = "CANCELED", canceled.at, canceled.reason, canceled.detail, "CUSTOMER"
     else:
-        status = "UNMATCHED" if call["wait_limit_at"] and now >= call["wait_limit_at"] else "REQUESTED"
+        until = deadline_of(call)
+        status = "UNMATCHED" if until and now >= until else "REQUESTED"
     if await change(conn, "update calls set status = %s, active_proposal_id = null, dispatch_job_id = null, dispatch_generation = dispatch_generation + 1"
                           " where call_id = %s and status = %s and active_proposal_id is not distinct from %s",
                     status, call["call_id"], call["status"], call["active_proposal_id"]) != 1:

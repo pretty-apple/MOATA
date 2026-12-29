@@ -176,7 +176,8 @@ def _as_of(job: dict, calls: dict) -> str | None:
 
 def _quote_basis(job: dict, candidate: dict, calls: dict) -> dict:
     """견적을 물은 조건. 작업·호출 버전·경로·비용 버전·승차 시각·차종·정책·참여자 중 하나라도 다르면 다른 견적이 필요하다."""
-    return {"job_id": job["job_id"], "route_cost_version": job["request_body"]["route_cost_version"], "taxi_type": rules.TAXI_TYPE,
+    taxi = next(iter(calls.values()))["limits"]["taxi_type"]  # 합승은 check_group이 한 차종만 받는다
+    return {"job_id": job["job_id"], "route_cost_version": job["request_body"]["route_cost_version"], "taxi_type": taxi,
             "candidate": candidate, "parties": rules.fare_parties(calls)}
 
 
@@ -398,7 +399,8 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
             return rejected("RESELECT_RESOURCE")
 
         is_pool = proposal_id is not None
-        need = {"proposal_id": proposal_id or "", "zone_id": place["zone_id"], "pickup_at": pickup_at, "seat_count": seats, "is_pool": is_pool}
+        need = {"proposal_id": proposal_id or "", "zone_id": place["zone_id"], "pickup_at": pickup_at, "seat_count": seats, "is_pool": is_pool,
+                "taxi_type": next(iter(calls.values()))["limits"]["taxi_type"]}
         if reply := await _check_cars(conn, need, supply, now):
             return reply
 

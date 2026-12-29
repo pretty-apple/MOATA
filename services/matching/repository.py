@@ -27,6 +27,9 @@ REP_SECONDS, TOTAL_SECONDS = 45, 90  # P08: 칸을 잡은 때부터 대표 응�
 REP_TIMEOUT, DEADLINE_PASSED = "REP_TIMEOUT", "DEADLINE_PASSED"  # 마감이 지난 까닭. 앞의 것만 대표 탓이다
 GENDER_RULES = {"SAME_GENDER": "SAME", "ANY": "ANY"}
 ACTIVE = "('HELD', 'REP_PENDING', 'DRIVER_PENDING')"
+# 승차장을 바꾼 호출은 확정 제안이 둘 이상이다. 지금 운행이 쓰는 제안 (p: proposals, c: calls)
+IN_USE = ("exists (select 1 from trip_parties y join trips t using (trip_id)"
+          " where y.call_id = c.call_id and y.left_at is null and t.final_proposal_id = p.proposal_id)")
 WAIT_LIMIT_AT = "coalesce(c.wait_limit_at, c.requested_at + make_interval(mins => k.wait_limit))"
 # 이 제안을 확보한 이력(HELD)이 있는지 (o: offer_parties). 둘은 같은 뜻이다. 앞의 것은 제안마다 찾고, 뒤의 것은 이력을 한꺼번에 읽어 두고
 # 찾으므로 제안도 호출도 지정하지 않은 정리에서만 쓴다. 목록에 null이 있으면 없는 제안도 없다고 답하지 못하므로 뺀다
@@ -192,7 +195,7 @@ async def excluded_pairs(conn: AsyncConnection, call_ids: list[str]) -> list[tup
     rows = await _all(
         conn, "select a.call_id as one, b.call_id as other from proposals p join offer_parties a on a.proposal_id = p.proposal_id"
               " join offer_parties b on b.proposal_id = p.proposal_id and a.call_id < b.call_id"
-              " where p.status = 'CLOSED' and p.close_reason in ('REP_REJECTED', 'REP_TIMEOUT')"
+              " where p.status = 'CLOSED' and p.kind = 'INITIAL' and p.close_reason in ('REP_REJECTED', 'REP_TIMEOUT')"
               " and a.call_id = any(%(calls)s) and b.call_id = any(%(calls)s)"
               " union select call_lo, call_hi from dispatch_exclusions where call_lo = any(%(calls)s) and call_hi = any(%(calls)s)", {"calls": call_ids})
     return sorted({(min(row), max(row)) for row in rows})  # 두 표의 정렬 기준이 달라도 같은 짝은 한 번만 준다
@@ -312,7 +315,7 @@ async def read_proposal(conn: AsyncConnection, proposal_id: str) -> Any | None:
               " coalesce(r.expires_at > clock_timestamp(), false) as is_hold_live, h.rep_by, h.leave_by,"
               " coalesce(h.leave_by < clock_timestamp(), false) as is_walk_late"
               " from proposals p left join reservations r on r.proposal_id = p.proposal_id and r.status = 'HELD'"
-              f" left join lateral ({HELD_LIMITS}) h on true where p.proposal_id = %s", (HOLD_RELEASE, proposal_id))
+              f" left join lateral ({HELD_LIMITS}) h on true where p.proposal_id = %s and p.kind = 'INITIAL'", (HOLD_RELEASE, proposal_id))
 
 
 async def read_offers(conn: AsyncConnection, proposal_id: str, member_id: str | None = None) -> list[Any]:
@@ -927,8 +930,9 @@ async def latest_proposal(conn: AsyncConnection, call_id: str, member_id: str) -
               " left join lateral (select coalesce(max(e.created_at) filter (where e.kind = %(kind)s), max(e.created_at)) as ended_at"
               " from dispatch_events e where e.proposal_id = p.proposal_id and p.status = 'CLOSED') h on true"
               " where o.call_id = %(call)s and (c.status <> 'REQUESTED' or p.status = 'CLOSED')"
+              " and (p.kind = 'INITIAL' or p.status = 'CONFIRMED')"
               f" order by case when {OWNED} then 0 when p.status = 'CONFIRMED' and c.status <> 'PROVISIONAL' then 1 when p.status = 'CLOSED' then 2 else 3 end,"
-              " coalesce(h.ended_at, p.expires_at) desc, p.proposal_id limit 1",
+              f" {IN_USE} desc, coalesce(h.ended_at, p.expires_at) desc, p.proposal_id limit 1",
         {"kind": HOLD_RELEASE, "call": call_id, "member": member_id})
 
 

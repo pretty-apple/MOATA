@@ -8,7 +8,7 @@ proposal = {change_id, version, trip_id, trip_version, driver_id, expires_at, af
   탑승 상태는 trip_passengers.status다. 승객 행은 대표만 있을 수 있어 좌석은 headcounts로 센다.
   결정은 ACCEPTED, DECLINED 계열, 아직 없으면 None. consent_calls는 #360이 고른 재동의 대상이다.
 current = {latest_version, committed_version, trip: {trip_id, version, status, driver_id}, passengers: {호출: {참여자: 탑승 상태}},
-           seats, headcounts: {호출: 예약 실인원}, is_blocked, is_bay_free, is_driver_available, is_fare_kept: {호출: bool}}
+           seats, headcounts: {호출: 예약 실인원}, has_boarding: 운행의 누구든 탄 이력(boarded_at), is_blocked, is_bay_free, is_driver_available, is_fare_kept: {호출: bool}}
 """
 from collections.abc import Mapping
 from datetime import datetime
@@ -17,6 +17,7 @@ from typing import NamedTuple
 NEW = ("zone_id", "pickup_point_id", "bay_id", "pickup_at", "end_at")
 ON_BOARD = ("BOARDED", "ALIGHTED")
 BEFORE_BOARDING = ("WAITING", "CHECKED_IN", "PIN_VERIFIED", "RECHECK")
+KNOWN = (*BEFORE_BOARDING, *ON_BOARD, "NO_SHOW")
 
 
 class Decision(NamedTuple):
@@ -42,6 +43,7 @@ def _judge(proposal: Mapping, current: Mapping, now: datetime) -> Decision:
     if (not all(map(_is_name, (proposal["change_id"], new["zone_id"], new["pickup_point_id"], new["bay_id"])))
             or set(headcounts) != set(passengers)
             or any(type(headcounts.get(i)) is not int or headcounts[i] < max(len(people), 1) for i, people in passengers.items())
+            or type(current["has_boarding"]) is not bool or any(status not in KNOWN for p in passengers.values() for status in p.values())
             or not affected or not set(consent) <= set(affected) or any(not passengers.get(i) for i in affected)
             or any(m.utcoffset() is None for m in moments) or type(current["seats"]) is not int
             or any(type(current[name]) is not bool for name in ("is_blocked", "is_bay_free", "is_driver_available"))):
@@ -49,6 +51,12 @@ def _judge(proposal: Mapping, current: Mapping, now: datetime) -> Decision:
     answers = [proposal["driver_decision"], *(proposal["rep_decisions"].get(i) for i in consent)]
     if reason := _closed(proposal, current, trip, answers, now):
         return Decision("REFUSE", reason)
+    # 동의를 기다리기 전에도, 확정 직전에도 옮기지 않는 일행까지 본다. 임시 칸 반환은 #364가 한다
+    if current["has_boarding"] or any(status in ON_BOARD for p in passengers.values() for status in p.values()):
+        return Decision("REFUSE", "BOARDED")
+    states = [status for i in affected for status in passengers[i].values()]
+    if any(status not in BEFORE_BOARDING for status in states):
+        return Decision("REFUSE", "PASSENGER_STATE")
     if answers[0] is None:
         return Decision("WAIT", "AWAITING_DRIVER")
     if None in answers:
@@ -57,11 +65,8 @@ def _judge(proposal: Mapping, current: Mapping, now: datetime) -> Decision:
     fares = [current["is_fare_kept"][i] for i in affected]
     if any(type(kept) is not bool for kept in fares):
         return Decision("REFUSE", "BASIS_INSUFFICIENT")
-    states = [status for i in affected for status in passengers[i].values()]
     riders = sum(headcounts[i] for i in passengers)
     for failed, reason in (
-            (any(status in ON_BOARD for status in states), "BOARDED"),
-            (any(status not in BEFORE_BOARDING for status in states), "PASSENGER_STATE"),
             (current["seats"] < riders, "NO_SEAT"), (current["is_blocked"], "CONTROLLED"), (not current["is_bay_free"], "BAY_TAKEN"),
             (not current["is_driver_available"], "DRIVER_UNAVAILABLE"), (not all(fares), "FARE_CHANGED"),
             (new["pickup_at"] <= now or new["end_at"] <= new["pickup_at"], "PICKUP_PASSED")):

@@ -22,7 +22,7 @@ def current(**changes):
             "trip": {"trip_id": "T-1", "version": 7, "status": "ASSIGNED", "driver_id": "D-1"},
             "passengers": {"C-1": {"P-1": "CHECKED_IN", "P-2": "PIN_VERIFIED"}, "C-2": {"P-3": "CHECKED_IN"}},
             "seats": 4, "headcounts": {"C-1": 2, "C-2": 1}, "is_blocked": False, "is_bay_free": True, "is_driver_available": True,
-            "is_fare_kept": {"C-1": True}} | changes
+            "is_fare_kept": {"C-1": True}, "has_boarding": False} | changes
 
 
 def ask(p=None, c=None, now=NOW):
@@ -115,10 +115,11 @@ def test_a_rider_who_has_not_boarded_can_be_moved(status):
     assert ask(c=current(passengers={"C-1": {"P-1": status}, "C-2": {"P-3": "WAITING"}})) == ("COMMIT", None)
 
 
-@pytest.mark.parametrize("status", ["NO_SHOW", "CANCELED", "UNKNOWN", None])
-def test_an_ended_or_unknown_rider_is_not_moved(status):
+@pytest.mark.parametrize("status, reason", [("NO_SHOW", "PASSENGER_STATE"), ("CANCELED", "BASIS_INSUFFICIENT"),
+                                            ("UNKNOWN", "BASIS_INSUFFICIENT"), (None, "BASIS_INSUFFICIENT")])
+def test_an_ended_or_unknown_rider_is_not_moved(status, reason):
     got = judge(proposal(), current(passengers={"C-1": {"P-1": status}, "C-2": {"P-3": "WAITING"}}), NOW)
-    assert (got.action, got.reason, got.plan) == ("REFUSE", "PASSENGER_STATE", None)
+    assert (got.action, got.reason, got.plan) == ("REFUSE", reason, None)
 
 
 @pytest.mark.parametrize("p", [
@@ -132,3 +133,20 @@ def test_blank_identifiers_never_make_a_plan(p):
 def test_a_call_missing_from_the_passenger_list_never_commits():
     got = judge(proposal(), current(passengers={"C-1": {"P-1": "CHECKED_IN"}}, headcounts={"C-1": 2, "C-2": 2}, seats=2), NOW)
     assert (got.action, got.reason, got.plan) == ("REFUSE", "BASIS_INSUFFICIENT", None)
+
+
+WAITING_ANSWERS = [proposal(driver_decision=None), proposal(rep_decisions={}), proposal()]
+ON_ANOTHER_PARTY = [current(passengers={"C-1": {"P-1": "WAITING"}, "C-2": {"P-3": "BOARDED"}}), current(has_boarding=True)]
+
+
+@pytest.mark.parametrize("p", WAITING_ANSWERS, ids=["기사 대기", "대표 대기", "확정 직전"])
+@pytest.mark.parametrize("c", ON_ANOTHER_PARTY, ids=["다른 일행 탑승", "탑승 이력"])
+def test_boarding_anywhere_on_the_trip_stops_the_change_even_while_waiting(p, c):
+    got = judge(p, c, NOW)
+    assert (got.action, got.reason, got.plan) == ("REFUSE", "BOARDED", None)
+
+
+@pytest.mark.parametrize("c", [current(has_boarding=None), current(passengers={"C-1": {"P-1": "WAITING"}, "C-2": {"P-3": "?"}})],
+                         ids=["이력 불명", "다른 일행 상태 불명"])
+def test_unknown_boarding_evidence_never_commits(c):
+    assert ask(c=c) == ("REFUSE", "BASIS_INSUFFICIENT")

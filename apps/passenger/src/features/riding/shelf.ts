@@ -1,11 +1,11 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
-import type { Shared, Shelf } from './share';
+import { createShelf, type Shared } from './share';
 
 const KEY = 'moata-share';
 
-export const shelf: Shelf = {
+export const shelf = createShelf({
   async read() {
     try {
       const saved = Platform.OS === 'web' ? sessionStorage.getItem(KEY) : await SecureStore.getItemAsync(KEY);
@@ -21,4 +21,4 @@ export const shelf: Shelf = {
     } else if (record) await SecureStore.setItemAsync(KEY, JSON.stringify(record));
     else await SecureStore.deleteItemAsync(KEY);
   },
-};
+});

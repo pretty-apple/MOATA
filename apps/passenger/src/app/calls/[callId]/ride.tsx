@@ -8,7 +8,7 @@ import { api, useSession } from '../../../features/auth/api';
 import { EmergencyScreen, ReportScreen } from '../../../features/riding/help-screens';
 import { createReport, reportText, type Report } from '../../../features/riding/help';
 import { Page } from '../../../features/riding/parts';
-import { canReport, createRide, watchOf } from '../../../features/riding/ride';
+import { canReport, confirmedMe, createRide, watchOf } from '../../../features/riding/ride';
 import { BoardingScreen, OverScreen, RidingScreen } from '../../../features/riding/screens';
 import { createShare } from '../../../features/riding/share';
 import { ShareScreen } from '../../../features/riding/share-screen';
@@ -29,7 +29,7 @@ function Riding({ callId, session }: { callId: string; session: number }) {
   const { store, share, report } = useMemo(() => {
     const request = api.inSession(session);
     const ride = createRide({ request, callId });
-    const getMe = () => (ride.isOpen() && api.getSession() === session && ride.get().view.stage !== 'OVER' ? ride.get().me : null);
+    const getMe = () => (ride.isOpen() && api.getSession() === session ? confirmedMe(ride.get()) : null);
     return { store: ride, share: createShare({ request, shelf, getMe, now }), report: createReport({ request, callId, newKey: randomUUID }) };
   }, [callId, session]);
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -51,7 +51,7 @@ function Riding({ callId, session }: { callId: string; session: number }) {
   );
   useEffect(() => {
     if (view.stage === 'OVER') {
-      if (view.tripId) void share.forget({ call_id: callId, trip_id: view.tripId, ...(me?.trip_id === view.tripId ? { participant_id: me.participant_id } : {}) });
+      void share.forget(me?.trip_id === view.tripId ? me : null);
     } else void share.load();
   }, [state]);
 

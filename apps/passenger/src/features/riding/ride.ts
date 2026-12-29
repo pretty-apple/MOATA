@@ -149,6 +149,8 @@ export const watchOf = (view: View): Watch => ({
   deadline: null,
 });
 
+export const confirmedMe = ({ view }: { view: View }): Me | null => ('ride' in view ? view.ride.me : null);
+
 export const canReport = (view: View) => view.stage === 'RIDING' && view.ride.hasDeparted && view.ride.isBoarded;
 
 export const boardedCount = ({ passengers }: Ride) => passengers.filter((p) => p.status === 'BOARDED').length;

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { ApiError } from '../../../../packages/shared/src/api.ts';
-import { boardedCount, boardingTitle, canReport, createRide, ridingTitle, seatOf, stopTime, watchOf } from './ride.ts';
+import { boardedCount, boardingTitle, canReport, confirmedMe, createRide, ridingTitle, seatOf, stopTime, watchOf } from './ride.ts';
+import { createShare, createShelf } from './share.ts';
 
 const CALL = 'C-1';
 const AT = '2026-12-29T13:00:00Z';
@@ -324,4 +325,34 @@ test('지난 도착 예정 시각은 보여 주지 않는다', () => {
 
 test('좌석은 아는 값이 있을 때만 보여 준다', () => {
   assert.deepEqual([seatOf('REAR_RIGHT'), seatOf(null), seatOf('X')], ['뒷좌석 오른쪽', '', '']);
+});
+
+test('운행 중 화면이 확인된 동안에만 내 운행으로 인정한다', async () => {
+  const { server, store, view } = setup();
+  assert.equal(confirmedMe(store.get()), null);
+  await store.load();
+  assert.deepEqual(confirmedMe(store.get()), { call_id: CALL, trip_id: 'T-1', participant_id: ME });
+  server.current.trip = null;
+  await store.load();
+  assert.equal(view().stage, 'CHECKING');
+  assert.equal(confirmedMe(store.get()), null);
+});
+
+test('확인하는 중에 온 공유 답은 쓰지 않고 공유 창도 열지 않는다', async () => {
+  const { server, store, view } = setup();
+  await store.load();
+  let reply = (_: object) => {};
+  let saved: unknown = null;
+  const share = createShare({
+    request: (() => new Promise((resolve) => (reply = resolve))) as never,
+    shelf: createShelf({ read: async () => null, write: async (next) => void (saved = next) }),
+    getMe: () => confirmedMe(store.get()), now: () => Date.parse(AT),
+  });
+  const starting = share.start().then(() => '열림', (e: ApiError) => e.code);
+  await new Promise((resolve) => setTimeout(resolve));
+  server.current.trip = null;
+  await store.load();
+  assert.equal(view().stage, 'CHECKING');
+  reply({ share_id: 'L-1', share_url: 'https://share.example/#x', started_at: AT, expires_at: '2026-12-29T16:00:00Z' });
+  assert.deepEqual([await starting, saved], ['CHANGED', null]);
 });

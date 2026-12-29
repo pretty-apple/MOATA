@@ -262,8 +262,9 @@ def test_a_pair_the_driver_canceled_gets_another_car(w, connect):  # noqa: F811
     recover(connect)
     recover(connect)
     assert w.sql("select driver_id from driver_requests where proposal_id = %s", new) == [(f"D-{other}",)]
+    w.set("13:04:30")  # 요청과 같은 시각의 답은 STALE_ATTEMPT다
     body = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED"}
     done = asyncio.run(pipeline.driver_respond(connect, f"D-{other}", new, body, uuid.uuid4(), "h", time.monotonic()))
-    assert done["data"]["proposal_status"] == "CONFIRMED", done
+    assert done["data"] and done["data"]["proposal_status"] == "CONFIRMED", done
     assert w.count("trips") == 2 and w.count("trips", "status = 'ASSIGNED'") == 1
     assert asyncio.run(group_rematch.run_kept(connect, pool))[0] == {}

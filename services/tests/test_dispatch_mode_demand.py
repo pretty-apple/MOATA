@@ -1,15 +1,19 @@
 """호출 방식을 거듭 바꿔도 같은 사람의 수요는 한 번만 센다 (#306).
 
 1회 전환과 구역·연결·사유 대조는 test_live에 있다. 여기서는 반복 전환과 그 대조군을 저장한 호출에서 집계까지 잇는다.
-아직 전환을 실행하는 서비스(#302)가 없어, 저장 모양은 이 파일이 직접 만든다. 서비스 연결의 증거가 아니다.
+앞쪽은 저장 모양을 이 파일이 직접 만든다. 뒤쪽(served)은 전환 서비스 mode_switch.switch(#302)와 종료 저장 repo.end_call이 남긴 이력을 센다.
+견적 재검사(#301)와 후속 접수(#339)는 아직 연결되지 않아 거기서도 이 파일이 대신한다. 공개 API까지 이은 증거는 아니다.
 """
 import os
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import psycopg
 import pytest
-from test_dispatch_store import dsn, w  # noqa: F401
+from test_dispatch_store import dsn, run, w  # noqa: F401
 
+from dispatch import mode_switch
+from dispatch import repository as repo
 from prediction import live
 
 needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
@@ -129,3 +133,74 @@ def test_rolled_back_switch_leaves_demand_as_it_was(w, base):
         switch(w, "M-1", "M-2", first)
         raise RuntimeError("후속 저장 뒤 실패")
     assert counted(w, as_of) == before == (0, 0, 2)
+
+
+# --- 전환 서비스가 남긴 이력
+
+def served(w, old, new, clock, *, open_=None, reason=None):
+    """clock에 대표가 동의한 전환 한 번. 원호출 종료와 이력은 서비스가 저장한다."""
+    w.set(clock)
+
+    async def recheck(conn):
+        call = (await repo.load_calls(conn, [old]))[old]
+        basis = {name: call[name] for name in ("call_id", *mode_switch.SAME)}
+        now = await repo.clock(conn)
+        return SimpleNamespace(reason=reason, data={"target_mode": "PARTY_ONLY", "basis": basis, "valid_until": now + timedelta(seconds=30)})
+
+    async def end_original(conn, data, now):
+        call = (await repo.load_calls(conn, [old]))[old]
+        await repo.end_call(conn, call, now, canceled=repo.Canceled(old, "MODE_CHANGED", None, now))
+
+    async def open_successor(conn, data, now):
+        await conn.execute("insert into parties (party_id, party_status, mode) values (%s, 'ACTIVE', 'PARTY_ONLY')", (f"PA-{new}",))
+        await conn.execute("insert into calls (call_id, party_id, parent_call_id, policy_id, origin, origin_name, mode, requested_at, wait_limit_at,"
+                           " payment_type, request_key) select %s, %s, call_id, policy_id, origin, origin_name, mode, %s, wait_limit_at, payment_type, %s"
+                           " from calls where call_id = %s", (new, f"PA-{new}", now, new, old))
+        await conn.execute("insert into call_conditions (call_id, zone_id, ready_at, headcount, taxi_type, gender_rule, max_size, walk_limit, wait_limit,"
+                           " detour_limit) select %s, zone_id, ready_at, headcount, taxi_type, gender_rule, max_size, walk_limit, wait_limit, detour_limit"
+                           " from call_conditions where call_id = %s", (new, old))
+        return new
+
+    async def step(conn):
+        async with conn.transaction():
+            return await mode_switch.switch(conn, old, recheck=recheck, end_original=end_original, open_successor=open_ or open_successor)
+    return run(w, step).reason
+
+
+@needs_db
+def test_served_switches_keep_two_people(w, base):
+    *_, as_of = base
+    for old, new, clock in (("M-1", "M-2", "13:09:20"), ("M-2", "M-3", "13:09:40")):
+        assert served(w, old, new, clock) is None
+        assert counted(w, as_of) == (0, 0, 2)
+        assert totals(aggregated(w, as_of)) == (2, 0, 2)
+    assert w.sql("select before_status, after_status, reason, occurred_at from call_events where call_id = 'M-1'") == [
+        ("REQUESTED", "CANCELED", "MODE_CHANGED", w.at("13:09:20"))]
+
+
+@needs_db
+def test_sending_a_served_switch_again_is_not_counted_twice(w, base):
+    *_, as_of = base
+    assert served(w, "M-1", "M-2", "13:09:20") is None
+    assert served(w, "M-1", "M-9", "13:09:40") == "ALREADY_SWITCHED"
+    assert w.count("call_events", "call_id = 'M-1'") == 1
+    assert (counted(w, as_of), totals(aggregated(w, as_of))) == ((0, 0, 2), (2, 0, 2))
+
+
+@needs_db
+@pytest.mark.parametrize("refused", [True, False])
+def test_served_switch_that_did_not_happen_leaves_demand_as_it_was(w, base, refused):
+    async def broken(conn, data, now):
+        raise RuntimeError("후속 접수 거절")
+    *_, as_of = base
+    done = served(w, "M-1", "M-2", "13:09:20", reason="PRICE_INCREASED") if refused else served(w, "M-1", "M-2", "13:09:20", open_=broken)
+    assert done == ("PRICE_INCREASED" if refused else "SWITCH_FAILED")
+    assert (counted(w, as_of), totals(aggregated(w, as_of))) == ((0, 0, 2), (2, 0, 2))
+
+
+@needs_db
+def test_rebooking_after_a_served_switch_is_new_demand(w, base):
+    *_, second, as_of = base
+    assert served(w, "M-1", "M-2", "13:09:20") is None
+    switch(w, "M-2", "M-3", second, reason="CHANGE_OF_PLAN")  # 직접 취소하고 다시 부름
+    assert totals(aggregated(w, as_of)) == (4, 2, 2)

@@ -37,5 +37,7 @@ export function complete({ trip_id, state_version, meter_total_krw }: Trip, keyO
 export function interrupt({ trip_id, state_version }: Trip, { reason, detail, meter, position }: Interruption, keyOf: KeyOf) {
   const path = `/driver/trips/${trip_id}/interruption`;
   const body = { state_version, reason, detail: detail || null, lat: position.lat, lng: position.lng, meter_total_krw: meter };
-  return api.request('POST', path, { body, idempotencyKey: keyOf([path, body]), canResend: () => isFresh(position, Date.now()) });
+  return api.request('POST', path, { body, idempotencyKey: keyOf([path, body]), canResend: () => isFresh(position, Date.now()) }).catch((e) => {
+    throw e instanceof ApiError && e.code === 'NOT_RESENT' ? new ApiError(0, 'NO_LOCATION', '위치를 다시 확인해야 해요. 한 번 더 눌러 주세요.') : e;
+  });
 }

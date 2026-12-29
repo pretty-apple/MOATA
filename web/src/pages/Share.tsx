@@ -63,8 +63,8 @@ export default function Share({ token }: { token: string }) {
                   '공유 끝': `늦어도 ${time(shared.expires_at)}`,
                 }} />
                 {place
-                  ? <a href={`https://map.kakao.com/link/map/${encodeURIComponent('승객 위치')},${place.lat},${place.lng}`} target="_blank" rel="noreferrer">지도에서 위치 보기 ({time(place.recorded_at)})</a>
-                  : <p className="sub">승객 위치는 아직 볼 수 없어요.</p>}
+                  ? <a href={`https://map.kakao.com/link/map/${encodeURIComponent('승객이 탄 택시')},${place.lat},${place.lng}`} target="_blank" rel="noreferrer">지도에서 택시 위치 보기 ({time(place.recorded_at)} 위치)</a>
+                  : <p className="sub">승객이 탄 택시 위치는 아직 볼 수 없어요.</p>}
                 <p className="sub">승객이 내리면 공유가 바로 끝나요.</p>
               </>
             )}

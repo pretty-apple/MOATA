@@ -5,9 +5,10 @@ import { respond } from '@moata/shared/src/respond.ts';
 import { createSequence, isStateEvent, type StreamEvent } from '@moata/shared/src/sequence.ts';
 import { createKeys, messageOf } from '@moata/shared/src/synced.ts';
 
-import type { Current as DutyCurrent, Duty, Me } from '../shift/duty.ts';
+import { isShiftId, type Current as DutyCurrent, type Duty, type Me } from '../shift/duty.ts';
 
 import { pickupParties } from '../shift/controls.ts';
+import { canEnter, isDriverId, type Entry } from './entry.ts';
 
 type Pickup = { pickup_zone_id: string; name: string; bay_id: string; lat: number; lng: number };
 export type Request = {
@@ -43,7 +44,10 @@ export type PastTrip = { trip_id: string; status: string; cancel_reason: string 
 /** 근무가 조회한 현재 배차. 요청과 운행의 내용은 여기서만 읽는다. */
 export type Current = Omit<DutyCurrent, 'pending_request' | 'trip'> & { pending_request: Request | null; trip: Trip | null };
 export type Decision = 'ACCEPTED' | 'REJECTED';
-type OfferState = { notice: string; reply: { decision: Decision; isUnsure: boolean } | null };
+type Accepted = Entry & { proposalId: string };
+/** 버튼을 누른 화면에 보이던 요청과 기사·근무. */
+export type Shown = Attempt & { driverId?: string; shiftId?: string };
+type OfferState = { notice: string; reply: { decision: Decision; isUnsure: boolean; proposalId?: string } | null; entry: Accepted | null };
 type Links = { duty: Duty; request: Api['request']; now: () => number | null; newKey: () => string; wait: () => Promise<void> };
 export type Offer = ReturnType<typeof createOffer>;
 
@@ -90,7 +94,8 @@ const CANCELED: Record<string, string> = { DRIVER_CANCELED: '기사님이 취소
 
 export const canReply = ({ me, current, reply }: { me: Me | null; current: Current | null } & Pick<OfferState, 'reply'>, now: number | null) => {
   const request = requestOf(current);
-  return !reply && now !== null && !!me?.shift && current?.duty_status === 'ONLINE' && !current.trip && !!request
+  // 누구의 어느 근무인지 확인하지 못한 답은 보내지 않는다.
+  return !reply && now !== null && isDriverId(me?.driver_id) && isShiftId(me?.shift?.shift_id) && current?.duty_status === 'ONLINE' && !current.trip && !!request
     && request.can_respond !== false && !request.is_pickup_blocked && now < Date.parse(request.respond_by);
 };
 
@@ -103,7 +108,10 @@ export function createOffer({ duty, request, now, newKey, wait }: Links) {
   const sequence = createSequence();
   const keyFor = createKeys(newKey);
   const listeners = new Set<() => void>();
-  let state: OfferState = { notice: '', reply: null };
+  let state: OfferState = { notice: '', reply: null, entry: null };
+  let taken: Accepted | null = null; // 이미 운행 화면으로 보낸 수락
+  let accepting: Attempt | null = null; // 마지막으로 수락한 회차
+  let isReplaced = false; // 그 뒤에 다른 요청을 봤다. 자동으로 이동하지 않는다
   let before = currentOf(duty);
   let ended: Attempt | null = null; // 마지막으로 답이 저장됐거나 닫힌 회차. 늦은 조회에 아직 열려 있어도 다시 띄우지 않는다
 
@@ -134,6 +142,7 @@ export function createOffer({ duty, request, now, newKey, wait }: Links) {
 
   duty.subscribe(() => {
     const [last, current] = [before, currentOf(duty)];
+    if (accepting && current?.pending_request && !isSame(current.pending_request, accepting)) isReplaced = true;
     if (current && ended && isSame(current.pending_request, ended)) return duty.set({ current: { ...current, pending_request: null } });
     before = current;
     if (!current || last === current) return;
@@ -149,27 +158,50 @@ export function createOffer({ duty, request, now, newKey, wait }: Links) {
       listeners.add(notify);
       return () => void listeners.delete(notify);
     },
-    async reply(decision: Decision, reason?: string) {
+    /** 수락을 확인하는 중이거나 운행 화면으로 가는 중이다. 이때 홈으로 보내면 이동이 서로 겹친다. */
+    isEntering: (proposalId: string) => !!proposalId &&
+      ((state.reply?.decision === 'ACCEPTED' && state.reply.proposalId === proposalId) || state.entry?.proposalId === proposalId),
+    /** 확정을 확인한 수락의 운행 ID를 한 번만 내준다. 이동 직전의 조회 결과와 다시 대조한다. */
+    takeEntry(proposalId: string) {
+      const { entry } = state;
+      if (!entry || entry.proposalId !== proposalId || entry === taken) return null;
+      if (isReplaced || !canEnter(duty, entry)) {
+        set({ entry: null });
+        return null;
+      }
+      taken = entry;
+      return entry.tripId;
+    },
+    async reply(decision: Decision, reason?: string, shown?: Shown) {
       const asked = currentOf(duty)?.pending_request;
       if (!asked || !canReply(view(), now())) return;
+      // 화면이 다시 그려지기 전에 눌린 버튼은 지금 요청에 답하지 않는다.
+      if (shown && !(isSame(asked, shown) && duty.get().me?.driver_id === shown.driverId && shiftOf() === shown.shiftId)) return;
       const { proposal_id } = asked;
       const shiftId = shiftOf();
+      const driverId = duty.get().me?.driver_id;
+      let entry: Accepted | null = null;
       const path = `/driver/dispatch-proposals/${encodeURIComponent(proposal_id)}/responses`;
       const body = bodyOf(asked, decision, reason);
-      const canSend = () => duty.isOpen() && shiftOf() === shiftId && isSame(currentOf(duty)?.pending_request, asked) && canReply({ ...view(), reply: null }, now());
+      const canSend = () => duty.isOpen() && duty.get().me?.driver_id === driverId && shiftOf() === shiftId && isSame(currentOf(duty)?.pending_request, asked) && canReply({ ...view(), reply: null }, now());
       const isStillOpen = () => isSame(currentOf(duty)?.pending_request, asked) && (now() ?? 0) < Date.parse(asked.respond_by); // 막혀 있어도 풀리면 다시 답할 수 있다
-      set({ reply: { decision, isUnsure: false }, notice: '' });
+      accepting = decision === 'ACCEPTED' ? asked : null;
+      isReplaced = false;
+      set({ reply: { decision, isUnsure: false, proposalId: proposal_id }, notice: '', entry: null });
       try {
-        const saved = await respond({
-          send: () => request<{ trip_id?: string | null }>('POST', path, { body, idempotencyKey: keyFor(path, body), canResend: canSend }),
+        type Saved = { trip_id?: string | null; proposal_id?: string; decision?: string; result?: string } | null | undefined;
+        // 성공 응답은 감싸 둔다. `sent`가 null이면 응답을 잃은 것이고, 본문이 빈 성공과는 다르다.
+        const sent = await respond({
+          send: () => request<Saved>('POST', path, { body, idempotencyKey: keyFor(path, body), canResend: canSend }).then((data) => ({ data })),
           isOpen: async () => {
             if (!duty.isOpen()) return false;
             await duty.sync();
             return canSend();
           },
-          onUnsure: () => set({ reply: { decision, isUnsure: true } }),
+          onUnsure: () => set({ reply: { decision, isUnsure: true, proposalId: proposal_id } }),
           wait,
         });
+        const saved = sent?.data;
         if (saved) ended = asked; // 저장을 확인하지 못했으면 아직 열려 있을 수 있다
         close(asked, '');
         await duty.load();
@@ -178,6 +210,11 @@ export function createOffer({ duty, request, now, newKey, wait }: Links) {
         const isMine = !!trip && (saved?.trip_id ? trip.trip_id === saved.trip_id && (!trip.proposal_id || trip.proposal_id === proposal_id) : trip.proposal_id === proposal_id);
         if (decision === 'ACCEPTED' && !duty.get().error && !state.notice && !isMine && !isStillOpen())
           set({ notice: trip ? '수락한 배정이 바뀌었어요. 지금 보이는 운행을 확인해 주세요.' : '배정이 확정되지 않았어요. 다음 요청을 기다려 주세요.' });
+        // 응답을 잃었으면 D5의 제안으로만 확인한다. 온 응답은 내 제안의 확정과 운행 ID가 있어야 한다.
+        const isConfirmed = !sent || (saved?.proposal_id === proposal_id && saved.decision === 'ACCEPTED' && saved.result === 'CONFIRMED');
+        const tripId = sent ? saved?.trip_id : trip?.trip_id;
+        const target = driverId && shiftId && tripId ? { driverId, shiftId, tripId, proposalId: proposal_id } : null;
+        if (decision === 'ACCEPTED' && isConfirmed && !isReplaced && !state.notice && target && canEnter(duty, target)) entry = target;
       } catch (e) {
         if (e instanceof ApiError && e.status === 400) return set({ notice: messageOf(e) });
         const code = e instanceof ApiError ? e.code : '';
@@ -188,7 +225,7 @@ export function createOffer({ duty, request, now, newKey, wait }: Links) {
         await duty.load();
         if (code !== 'NOT_RESENT' || !isStillOpen()) set({ notice: messageOf(e) });
       } finally {
-        set({ reply: null });
+        set({ reply: null, entry });
       }
     },
     /** 근무도 같은 이벤트로 다시 조회한다. 여기서는 끝난 요청과 취소된 운행을 조회 전에 치우기만 한다. */

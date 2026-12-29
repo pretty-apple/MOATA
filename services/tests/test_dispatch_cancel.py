@@ -269,10 +269,10 @@ def test_scheduled_call_is_left_to_the_reservation(w, step):  # noqa: F811
     """시간 예약은 상태나 번호가 맞지 않아도 먼저 시간 예약 취소로 안내한다. 권한이 없으면 예약인지도 알리지 않는다."""
     register(w) if step == "대기" else hold_alone(w)
     book_benefits(w, "P1", "P2")
+    if step == "기사 요청 중":  # 두 사람 일행으로 확보했으므로 단독으로 바꾸기 전에 요청을 연다. 저장된 단독 호출은 대표 한 명뿐이다
+        assert ask(w, 0)["outcome"] == "APPLIED" and w.count("driver_requests", "closed_at is null") == 1
     w.sql("update calls set mode = 'SOLO', scheduled_at = %s where call_id = 'C-1042'", w.at("13:15:00"))
     trip = confirm_by_hand(w) if step == "확정" else None
-    if step == "기사 요청 중":
-        assert ask(w, 0)["outcome"] == "APPLIED" and w.count("driver_requests", "closed_at is null") == 1
     for asked in ({}, {"trip_id": "T-old", "state_version": 99}, {"trip_id": trip, "confirmed_fee_krw": 2000}):
         refused(w, "RESERVATION_CANCELLATION_REQUIRED", **asked)
     refused(w, "NOT_CALL_REPRESENTATIVE", who="P1")

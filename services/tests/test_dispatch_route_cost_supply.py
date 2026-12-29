@@ -1,12 +1,17 @@
-"""#288 길찾기의 방향별 비용을 배차 입력 모양으로 바꾸기. 공급자는 대역이며 실제 발급 응답이 아니다."""
+"""#288 길찾기의 방향별 비용을 배차 입력 모양으로 바꾸기. 공급자와 교통 스냅샷·경로 계산은 대역이다."""
 import asyncio
 import copy
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
+from test_nav_engine import BLOCK, at, block, build  # noqa: F401
+from test_navigation import jam, use_map  # noqa: F401
 
 from dispatch import planning
-from dispatch.route_cost_supply import legs_source, route_supply
+from dispatch.route_cost_supply import current_traffic, legs_source, route_supply, traffic_source
+from navigation import service as navigation
 from navigation.schemas import RouteOut
 
 NOW = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
@@ -165,3 +170,123 @@ def test_todays_navigation_answer_has_no_issue_basis_so_it_is_held_back(status, 
     with pytest.raises(planning.CostsUnavailable) as e:
         through_navigation(answer)
     assert str(e.value) == reason
+
+
+# 교통 스냅샷으로 발급하기
+
+LIMIT = NOW + timedelta(minutes=15)
+FIRST, SECOND = SimpleNamespace(id="t1", graph_version="g1"), SimpleNamespace(id="t2", graph_version="g1")
+
+
+class World:
+    def __init__(self, seconds=2):
+        self.now, self.traffic, self.seconds, self.used = NOW, FIRST, seconds, []
+        self.during = lambda: None
+
+    async def clock(self):
+        return self.now
+
+    async def current(self):
+        return self.traffic
+
+    async def calculate(self, req, snapshot):
+        self.used.append(snapshot)
+        self.now += timedelta(seconds=self.seconds)
+        self.during()
+        return RouteOut(status="OK", distance_meters=5200, duration_seconds=900)
+
+    def source(self, limit=LIMIT):
+        return traffic_source(self.clock, limit, current=self.current, calculate=self.calculate)
+
+
+def legs(source):
+    return asyncio.run(source.legs(QUERIES, NOW))
+
+
+def blocked(source):
+    with pytest.raises(planning.CostsUnavailable):
+        legs(source)
+
+
+def test_every_direction_is_calculated_and_issued_from_one_snapshot():
+    w = World()
+    source = w.source()
+    got = legs(source)
+    assert w.used == [FIRST, FIRST]
+    assert {(a["route_cost_version"], a["valid_until"]) for a in got} == {("g1:t1", NOW + timedelta(seconds=300))}
+    assert asyncio.run(source.is_current("g1:t1", got[0]["valid_until"]))
+
+
+def test_the_call_wait_limit_shortens_the_expiry():
+    got = legs(World().source(NOW + timedelta(seconds=40)))
+    assert {a["valid_until"] for a in got} == {NOW + timedelta(seconds=40)}
+
+
+@pytest.mark.parametrize("after", [SECOND, None, SimpleNamespace(id="t1", graph_version="g2")], ids=["교체", "소실", "도로망 변경"])
+def test_a_snapshot_that_changes_during_the_calculation_is_discarded(after):
+    w = World()
+    w.during = lambda: setattr(w, "traffic", after)
+    blocked(w.source())
+
+
+@pytest.mark.parametrize("traffic", [None, SimpleNamespace(id="", graph_version="g1")], ids=["교통 없음", "ID 없음"])
+def test_without_a_snapshot_nothing_is_calculated(traffic):
+    w = World()
+    w.traffic = traffic
+    blocked(w.source())
+    assert w.used == []
+
+
+@pytest.mark.parametrize("limit, seconds", [(NOW, 0), (NOW + timedelta(seconds=3), 2), (LIMIT, 150)],
+                         ids=["마감 정각", "계산 중 마감", "계산 중 한 주기 지남"])
+def test_a_cost_that_is_already_over_is_not_issued(limit, seconds):
+    blocked(World(seconds).source(limit))
+
+
+@pytest.mark.parametrize("change", [
+    {"traffic": SECOND}, {"traffic": None}, {"now": NOW + timedelta(seconds=300)},
+], ids=["교체 또는 다른 프로세스", "소실", "만료 정각"])
+def test_the_check_before_saving_rejects_a_changed_or_expired_cost(change):
+    w = World()
+    source = w.source()
+    until = legs(source)[0]["valid_until"]
+    w.__dict__.update(change)
+    assert not asyncio.run(source.is_current("g1:t1", until))
+
+
+def test_the_default_snapshot_is_the_one_navigation_routes_with(monkeypatch):
+    graph = object()
+    monkeypatch.setattr(navigation, "_graph", lambda: graph)
+    monkeypatch.setattr(navigation, "_traffic_for", lambda g: FIRST if g is graph else None)
+    assert asyncio.run(current_traffic()) is FIRST
+
+
+@pytest.mark.parametrize("after", [SECOND, None], ids=["교체", "소실"])
+def test_a_snapshot_that_changes_while_the_clock_is_read_is_not_current(after):
+    w = World()
+
+    async def clock():
+        w.traffic = after
+        return w.now
+    source = traffic_source(clock, LIMIT, current=w.current, calculate=w.calculate)
+    assert not asyncio.run(source.is_current("g1:t1", LIMIT))
+
+
+def test_real_navigation_on_a_synthetic_map_becomes_the_planner_input(use_map, monkeypatch):  # noqa: F811
+    """지도와 교통 값은 합성이고 calculate_route와 스냅샷 선택은 실제 코드다. 실지도·실교통 확인은 아니다."""
+    graph = use_map(BLOCK, block())
+    monkeypatch.setattr(navigation.traffic, "_current", jam(graph, 6))
+    (lat, lng), (to_lat, to_lng) = at(-100, 0), at(500, 0)
+    queries = [{"from": "P1", "to": "S1", "origin": {"lat": lat, "lng": lng}, "destination": {"lat": to_lat, "lng": to_lng}}]
+
+    async def clock():
+        return NOW
+    source = traffic_source(clock, LIMIT)
+    got = asyncio.run(source.legs(queries, NOW))
+    costs = planning.build_costs([("P1", "S1")], got, {"ptc": "S1"}, NOW)
+
+    assert [(c["from"], c["to"], c["duration_seconds"]) for c in costs["route_costs"]] == [("P1", "S1", 360)]
+    assert costs["route_cost_version"] == asyncio.run(source.cost_version())
+    assert asyncio.run(source.is_current(costs["route_cost_version"], got[0]["valid_until"]))
+    monkeypatch.setattr(navigation.traffic, "_current", replace(jam(graph, 3), id="t2"))  # 실제 갱신은 새 ID를 붙인다
+    assert not asyncio.run(source.is_current(costs["route_cost_version"], got[0]["valid_until"]))

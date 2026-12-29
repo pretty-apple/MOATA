@@ -6,16 +6,21 @@ supply(queries, depart_at) -> [{from, to, origin, destination, depart_at, status
 cost_version() -> 지금 믿을 수 있는 비용 버전
 clock() -> 믿을 수 있는 지금 시각(DB 시각). 답을 받은 뒤에 묻고, 이보다 뒤에 발급됐거나 이미 끝난 값은 버린다.
 
-버전·발급 시각·유효기한은 공급자가 발급한 값만 쓰고 여기서 만들지 않는다. route_supply는 길찾기의 실제 응답을 supply로 바꾸는데,
-지금 RouteOut에는 이 값이 없어 모두 차단된다. traffic_at은 교통 기준 시각이라 발급 시각으로 쓰지 않는다.
+legs_source는 버전·발급 시각·유효기한을 공급자가 준 값으로만 확인한다. route_supply가 바꾼 길찾기 응답에는 이 값이 없어 그대로는 모두
+차단된다. traffic_source가 B 내부의 발급자다. 한 교통 스냅샷으로 모든 방향을 계산하고, 계산을 마친 신뢰 시각을 발급 시각으로,
+조회를 시작한 때부터 교통 갱신 한 주기와 호출 마감 중 이른 쪽을 유효기한으로 붙인다. traffic_at은 교통 기준 시각이라 쓰지 않는다.
 NO_ROUTE는 확인한 답이라 그대로 넘기고, 믿을 수 없는 공급은 planning.CostsUnavailable로 올린다.
 """
+import asyncio
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from dispatch import planning
+from navigation import service as navigation
 from navigation.schemas import RouteIn, RouteOut, RoutePoint
+from navigation.traffic import UPDATE_SECONDS, Traffic
 
 
 def legs_source(supply: Callable[..., Awaitable[list]] | None, cost_version: Callable[[], Awaitable[str | None]] | None,
@@ -67,6 +72,53 @@ def route_supply(calculate: Callable[[RouteIn], Awaitable[RouteOut]]) -> Callabl
         return rows
 
     return supply
+
+
+class TrafficSource(NamedTuple):
+    legs: Callable[[list[dict], datetime], Awaitable[list[dict]]] | None
+    cost_version: Callable[[], Awaitable[str | None]]
+    is_current: Callable[[str, datetime], Awaitable[bool]]  # 저장 직전에 legs가 준 버전과 가장 이른 유효기한으로 묻는다
+
+
+async def current_traffic() -> Traffic | None:
+    """이 프로세스가 지금 길찾기에 쓰는 교통. 도로망 버전이 다르거나 교통이 없으면 None."""
+    graph = await asyncio.to_thread(navigation._graph)
+    return navigation._traffic_for(graph)
+
+
+def traffic_source(clock: Callable[[], Awaitable[datetime]], wait_limit_at: datetime, *, current=current_traffic,
+                   calculate=navigation.calculate_route) -> TrafficSource:
+    """버전은 도로망 버전과 교통 스냅샷 ID다. 스냅샷 ID는 프로세스마다 새로 만들어 다른 프로세스의 비용은 버전이 어긋나 버려진다."""
+    async def cost_version() -> str | None:
+        return _version(await current())
+
+    async def supply(queries: list[dict], depart_at: datetime) -> list[dict]:
+        started = await clock()
+        valid_until = min(started + timedelta(seconds=UPDATE_SECONDS), wait_limit_at)
+        snapshot = await current()
+        version = _version(snapshot)
+        if version is None or started >= valid_until:
+            raise planning.CostsUnavailable("STALE")
+        rows = await route_supply(lambda req: calculate(req, snapshot))(queries, depart_at)
+        if await cost_version() != version:  # 계산 중에 교체되거나 사라졌다
+            raise planning.CostsUnavailable("VERSION_MISMATCH")
+        issued_at = await clock()
+        return [{**row, "route_cost_version": version, "issued_at": issued_at, "valid_until": valid_until} for row in rows]
+
+    async def is_current(version: str, valid_until: datetime) -> bool:
+        try:
+            now = await clock()
+            return now < valid_until and await cost_version() == version  # 시계를 기다리는 사이의 교체도 보도록 스냅샷을 마지막에 본다
+        except Exception:
+            return False
+
+    return TrafficSource(legs_source(supply, cost_version, clock), cost_version, is_current)
+
+
+def _version(snapshot: Traffic | None) -> str | None:
+    if snapshot is None or not (_is_text(snapshot.id) and _is_text(snapshot.graph_version)):
+        return None
+    return f"{snapshot.graph_version}:{snapshot.id}"
 
 
 def _answers(queries: list[dict], rows, depart_at: datetime, now: datetime) -> list[dict]:

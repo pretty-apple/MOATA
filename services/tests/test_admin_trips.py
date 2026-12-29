@@ -3,6 +3,7 @@ from itertools import count
 from types import SimpleNamespace
 
 import pytest
+from backoffice.pools import POOLS
 from test_boarding import add, make_call, make_shift
 from test_drivers import operator  # noqa: F401
 
@@ -196,7 +197,8 @@ def test_details_are_audited(api, get, day):
 
 def test_slow_pool_reads_are_stopped(api, get, day, monkeypatch):
     x = travel(api, day)
-    monkeypatch.setattr("backoffice.pools.TIME_LIMIT", "1ms")
+    monkeypatch.setattr("backoffice.pools.TIME_LIMIT", "100ms")
+    monkeypatch.setattr("backoffice.pools.POOLS", f"{POOLS} cross join (select pg_sleep(1)) slow")
     for path in ("pools", f"pools/{pool_id(x.proposal)}"):
         get(path, 500, "INTERNAL_SERVER_ERROR")
     monkeypatch.undo()

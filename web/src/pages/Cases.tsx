@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { accessOf, actionsFor, casePath, createGate, createLatest, isStale, messageOf, nextLoading, nextSearch, readCase, readCases, type CaseEvent, type CaseItem, type CasePage, type Gate, type LoadedCase, type Receive, type Sender } from '../api/cases.ts'
-import type { Operator } from '../api/client.ts'
+import { acceptReply, accessOf, actionsFor, casePath, createGate, createLatest, isReplyShown, isStale, messageOf, nextLoaded, nextLoading, nextSearch, readCase, readCases, readReply, updateReply, type CaseEvent, type CaseItem, type CasePage, type CaseScreen, type Gate, type LoadedCase, type Receive, type Reply, type ReplyCardData, type ReplyStatus, type Sender } from '../api/cases.ts'
+import { ApiError, type Operator } from '../api/client.ts'
 import { Facts, Failed, Filter, Period, Table } from '../components.tsx'
 import { label, time } from '../labels.ts'
 
@@ -21,6 +21,10 @@ const BOXES = [['OPEN', '미처리'], ['MINE', '내 문의'], ['UNASSIGNED', '�
 const PRIORITIES = ['NORMAL', 'HIGH', 'URGENT']
 const REASON: Field = { name: 'reason', title: '사유', max: 500, rows: 2 }
 const NOTE: Field = { name: 'note', title: '메모', max: 2000, rows: 4 }
+const REPLY: Field = { name: 'body', title: '답변 내용', max: 2000, rows: 5 }
+// 접수 응답의 QUEUED는 최초 접수 결과라, 다시 보내 받은 때에는 이미 발송됐을 수 있다
+const REPLIES: Record<ReplyStatus['status'], string> = { QUEUED: '접수됨 (실제 발송 여부는 상태 새로고침으로 확인)', SENT: '보냄', FAILED: '보내지 못함' }
+const REPLY_UNSEEN = '답변 접수 응답을 받았지만 화면에 표시하지 못해 확인을 끝내지 않았습니다. 문의가 다시 열리면 같은 내용으로 한 번 더 접수해 주세요. 중복으로 접수되지 않고, 그 전에는 다른 답변을 접수할 수 없어요.'
 
 const options = (codes: string[]) => codes.map((code) => <option key={code} value={code}>{label(code)}</option>)
 const categoryOptions = (codes: string[]) => codes.map((code) => <option key={code} value={code}>{CATEGORIES[code]}</option>)
@@ -28,7 +32,7 @@ const categoryOptions = (codes: string[]) => codes.map((code) => <option key={co
 /**
  * 들어올 때마다 로그인과 권한을 확인한다. App이 로그인할 때 받은 operator는 낡았을 수 있어 쓰지 않는다.
  * 목록과 상세를 오가는 동안은 이 화면이 유지돼 재시도 키를 이어 쓰고, 다른 메뉴로 나가거나 로그아웃하면 키와 본문도 함께 버린다.
- * 결과를 모르는 대리 접수만은 본문 없이 키와 검증값을 이 탭에 남겨, 같은 운영자가 같은 내용을 다시 입력하면 원래 키로 보낸다.
+ * 결과를 모르는 대리 접수와 답변만은 본문 없이 키와 검증값을 이 탭에 남겨, 같은 운영자가 같은 내용을 다시 입력하면 원래 키로 보낸다.
  */
 export default function Cases({ id = '' }: { id?: string }) {
   const [gate] = useState(() => createGate())
@@ -233,40 +237,51 @@ function ReceiveForm({ sender, gate, busy, recover, onStart, onDone, onDenied }:
   )
 }
 
-type Loading = { data?: LoadedCase; error?: string; loading: boolean }
-
 function useCase(id: string, sender: Sender, gate: Gate) {
-  const [state, setState] = useState<Loading>({ loading: true })
+  const [state, setState] = useState<CaseScreen>({ loading: true, replies: [] })
+  const drawn = useRef(state) // 마지막으로 화면에 실제로 그린 상태
+  useLayoutEffect(() => { drawn.current = state })
   const [latest] = useState(createLatest)
   const load = useCallback(() => {
     // 조회에 실패하면 이전 내용도 지운다. 권한을 잃은 사람에게 원문을 계속 보이지 않는다
-    void latest.run(() => gate.look(() => readCase(id)), (result) => setState({ ...result, loading: false }))
+    void latest.run(() => gate.look(() => readCase(id), id), (result) => {
+      setState((now) => nextLoaded(now, result))
+    })
   }, [id, gate, latest])
-  useEffect(() => {
+  useLayoutEffect(() => {
     load()
     return latest.cancel
   }, [load, latest])
   const reload = useCallback(() => {
     const denied = sender.wasDenied()
-    setState((now) => nextLoading(now, denied))
+    setState((now) => ({ ...nextLoading(now, denied), replies: denied ? [] : now.replies }))
     load()
   }, [load, sender])
-  return { ...state, reload }
+  /** 접수 결과를 바로 그리고, 번호와 상태가 실제로 그려졌을 때만 true를 준다. 조회 실패나 첫 조회 중이면 그려지지 않는다. */
+  const accepted = (made: Reply) => {
+    flushSync(() => setState((now) => acceptReply(now, made)))
+    return isReplyShown(drawn.current, made.reply_id)
+  }
+  const showReply = useCallback((next: ReplyStatus) => {
+    setState((now) => ({ ...now, replies: updateReply(now.replies, next) }))
+    if (next.status === 'SENT') reload()
+  }, [reload])
+  return { ...state, reload, accepted, showReply }
 }
 
 function CaseView({ id, operator, sender, gate, draining }: { id: string; operator: Operator; sender: Sender; gate: Gate; draining: boolean }) {
-  const { data, error, loading, reload } = useCase(id, sender, gate)
+  const { data, error, loading, reload, replies, accepted, showReply } = useCase(id, sender, gate)
   const alive = useAlive()
   const busy = useSending(sender, reload) || draining
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
 
-  const send: Send = async (action, body, done) => {
+  const submit = async (job: () => Promise<unknown>, done: string) => {
     if (sender.isBusy()) return false
     setNotice('')
     setFailure('')
     try {
-      const saved = await gate.write(`${casePath(id)}/${action}`, body)
+      const saved = await job()
       if (saved === undefined || !alive.current) return false
       setNotice(done)
       reload()
@@ -278,6 +293,19 @@ function CaseView({ id, operator, sender, gate, draining }: { id: string; operat
       return false
     }
   }
+  const send: Send = (action, body, done) =>
+    submit(() => gate.write(`${casePath(id)}/${action}`, body, undefined, action === 'links' ? 'PATCH' : 'POST'), done)
+  const sendReply = (body: string) => submit(async () => {
+    let shown = false
+    const saved = await gate.reply(id, body, (made) => {
+      // 답변 번호와 상태가 화면에 그려진 뒤에만 받았다고 알린다. 화면이 닫혔거나 상세를 못 불러왔으면 복구 기록이 남아야 한다
+      shown = alive.current && accepted(made) && alive.current
+      return shown
+    })
+    if (!saved || shown || !alive.current) return saved
+    reload()
+    throw new ApiError(0, REPLY_UNSEEN)
+  }, '답변을 접수했습니다. 실제 발송 여부는 아래에서 상태를 새로고침해 확인해 주세요.')
 
   return (
     <>
@@ -288,7 +316,8 @@ function CaseView({ id, operator, sender, gate, draining }: { id: string; operat
       {error ? <Failed message={error} retry={reload} /> : !data ? <p aria-busy="true">불러오고 있어요</p> : (
         <div aria-busy={loading}>
           <Summary data={data} operator={operator} />
-          <Actions data={data} operator={operator} disabled={busy || loading} send={send} />
+          {replies.map((reply) => <ReplyCard key={reply.reply_id} reply={reply} loading={loading} gate={gate} onRead={showReply} />)}
+          <Actions data={data} operator={operator} disabled={busy || loading} send={send} sendReply={sendReply} />
           <History data={data} operator={operator} disabled={busy || loading} send={send} />
         </div>
       )}
@@ -318,7 +347,7 @@ function Summary({ data: { detail }, operator }: { data: LoadedCase; operator: O
       {detail.replies.length > 0 && (
         <section className="card narrow">
           <h2>보낸 답변</h2>
-          <ul>{detail.replies.map((reply) => <li key={reply.reply_id}><pre>{reply.body}</pre><span className="sub">{time(reply.sent_at)}</span></li>)}</ul>
+          <ul>{detail.replies.map((reply) => <li key={reply.reply_id}><pre>{reply.body}</pre><span className="sub">답변 번호 {reply.reply_id} · {REPLIES.SENT} · {time(reply.sent_at)}</span></li>)}</ul>
         </section>
       )}
       {detail.resolution && (
@@ -331,7 +360,44 @@ function Summary({ data: { detail }, operator }: { data: LoadedCase; operator: O
   )
 }
 
-function Actions({ data: { detail }, operator, disabled, send }: { data: LoadedCase; operator: Operator; disabled: boolean; send: Send }) {
+/** 복원한 답변은 처음 한 번 현재 상태를 확인한다. 새 상세 조회가 시작되면 이전 카드의 응답을 버린다. */
+function ReplyCard({ reply, loading, gate, onRead }: { reply: ReplyCardData; loading: boolean; gate: Gate; onRead: (next: ReplyStatus) => void }) {
+  const [latest] = useState(createLatest)
+  const [initial] = useState(reply)
+  const [lookup, setLookup] = useState({ item: reply, reading: reply.body === undefined, error: '' })
+  const { reading, error } = lookup.item === reply ? lookup : { reading: false, error: '' }
+  useLayoutEffect(() => latest.cancel, [latest, loading, reply])
+
+  const check = useCallback((item: ReplyCardData) => {
+    void latest.run(() => gate.look(() => readReply(item.case_id, item.reply_id), item.case_id), (result) => {
+      setLookup({ item, reading: false, error: result.error ?? '' })
+      if (result.data) onRead(result.data)
+    })
+  }, [latest, gate, onRead])
+  useEffect(() => {
+    if (initial.body === undefined) check(initial)
+  }, [initial, check])
+
+  function refresh() {
+    setLookup({ item: reply, reading: true, error: '' })
+    check(reply)
+  }
+
+  return (
+    <section className="card narrow">
+      <h2>접수한 답변</h2>
+      <p className="sub">답변 번호 {reply.reply_id}</p>
+      {reply.body !== undefined && <pre>{reply.body}</pre>}
+      <div role="status"><Facts items={{ 상태: REPLIES[reply.status], '보낸 시각': time(reply.sent_at) }} /></div>
+      {error && <p role="alert" className="error">{error}</p>}
+      {reply.status !== 'SENT' && <button className="soft" disabled={reading || loading} onClick={refresh}>{reading ? '확인하고 있어요' : '상태 새로고침'}</button>}
+    </section>
+  )
+}
+
+function Actions({ data: { detail }, operator, disabled, send, sendReply }: {
+  data: LoadedCase; operator: Operator; disabled: boolean; send: Send; sendReply: (body: string) => Promise<boolean>
+}) {
   const can = actionsFor(detail, operator)
   const { version } = detail
   const me = operator.operator_id
@@ -350,9 +416,16 @@ function Actions({ data: { detail }, operator, disabled, send }: { data: LoadedC
         <ActionForm title="인수" hint="담당자가 계정 중지나 권한 변경으로 처리할 수 없을 때만 넘겨받을 수 있어요." fields={[REASON]} button="넘겨받기" disabled={disabled}
           onSend={(values) => send('assignments', { ...values, assignee_id: me, version }, '문의를 넘겨받았습니다.')} />
       )}
+      {can.reply && (
+        <ActionForm title="답변" hint="접수자에게 보낼 내용이에요. 접수 결과를 확인하지 못했다면 그때와 똑같은 내용으로 다시 접수해 주세요. 중복으로 접수되지 않고, 그 전에는 다른 답변을 접수할 수 없어요."
+          fields={[REPLY]} button="답변 접수" disabled={disabled} onSend={(values) => sendReply(values.body)} />
+      )}
       {can.note && (
         <ActionForm title="메모" hint="운영자만 볼 수 있어요." fields={[NOTE]} button="메모 저장" disabled={disabled}
           onSend={(values) => send('notes', values, '메모를 저장했습니다.')} />
+      )}
+      {detail.reporter_type === 'CUSTOMER' && detail.assignee_id === me && operator.permissions.includes('CASE_WRITE') && (
+        <LinkForm key={version} version={version} disabled={disabled} send={send} />
       )}
       {can.resolve && (
         <ActionForm title="완료" fields={[{ name: 'evidence', title: '처리 근거', max: 2000, rows: 3 }, { name: 'result', title: '처리 결과', max: 2000, rows: 3 }]}
@@ -367,6 +440,52 @@ function Actions({ data: { detail }, operator, disabled, send }: { data: LoadedC
           onSend={(values) => send('reopen', { ...values, version }, '문의를 재개했습니다.')} />
       )}
     </>
+  )
+}
+
+function LinkField({ field, title, disabled }: { field: 'call_id' | 'trip_id'; title: string; disabled: boolean }) {
+  const [mode, setMode] = useState('keep')
+  const modeId = useId()
+  return (
+    <>
+      <label htmlFor={modeId}>{title} 연결</label>
+      <select id={modeId} name={`${field}_mode`} value={mode} disabled={disabled} onChange={(event) => setMode(event.target.value)}>
+        <option value="keep">유지</option>
+        <option value="set">연결 또는 변경</option>
+        <option value="clear">연결 해제</option>
+      </select>
+      {mode === 'set' && <label>{title} ID<input name={field} maxLength={50} required disabled={disabled} /></label>}
+    </>
+  )
+}
+
+function LinkForm({ version, disabled, send }: { version: number; disabled: boolean; send: Send }) {
+  const [empty, setEmpty] = useState(false)
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const changes: Record<string, string | null> = {}
+    for (const name of ['call_id', 'trip_id']) {
+      const mode = fields.get(`${name}_mode`)
+      if (mode === 'clear') changes[name] = null
+      if (mode === 'set') changes[name] = String(fields.get(name) ?? '').trim()
+    }
+    const reason = String(fields.get('reason') ?? '').trim()
+    const missing = !reason || Object.keys(changes).length === 0 || Object.values(changes).includes('')
+    setEmpty(missing)
+    if (missing) return
+    await send('links', { ...changes, reason, version }, '관련 기록을 저장했습니다.')
+  }
+
+  return (
+    <form className="card narrow" onSubmit={submit}>
+      <h2>관련 기록 연결</h2>
+      <LinkField field="call_id" title="호출" disabled={disabled} />
+      <LinkField field="trip_id" title="운행" disabled={disabled} />
+      <label>연결 변경 사유<input name="reason" maxLength={500} required disabled={disabled} /></label>
+      {empty && <p role="alert" className="error">변경할 기록과 사유를 입력해 주세요.</p>}
+      <button disabled={disabled}>관련 기록 저장</button>
+    </form>
   )
 }
 

@@ -1,4 +1,4 @@
-"""운영자 문의 처리: 조회, 대리 접수, 담당 지정·인수·이관, 메모·정정, 완료, 재개.
+"""운영자 문의 처리: 조회, 대리 접수, 담당 지정·인수·이관, 메모·정정, 답변 접수, 완료, 재개.
 
 잠금 순서는 항상 문의 → 운영자(ID순) → 본인 세션 → 중복 요청 키다. 순서를 바꾸면 교착이 생긴다.
 기다리는 동안 로그아웃되거나 권한이 바뀔 수 있어, 잠근 뒤와 끝내기 직전에 세션과 권한을 다시 확인한다.
@@ -11,7 +11,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request
 from psycopg import AsyncConnection
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from core.audit import audit
 from core.auth import unauthorized
@@ -20,6 +20,7 @@ from core.http import ApiError, ok, text, utc_z
 from core.idempotency import IdempotencyKey, fingerprint, once
 from core.pages import CASE_PREFIX, case_no, read_page
 from core.permissions import PERMISSIONS, allowed
+from support import admin_case_links
 
 ITEM = ("c.case_id, c.case_no, c.kind, c.category, left(c.original, 100), c.member_id, c.driver_id, c.assignee_id, c.priority,"
         " c.status, c.version, c.created_at")
@@ -73,12 +74,30 @@ class AssignmentIn(_Strict):
     version: Version
 
 
+class LinkIn(_Strict):
+    call_id: text(50) | None = None
+    trip_id: text(50) | None = None
+    reason: text(500)
+    version: Version
+
+    @model_validator(mode="after")
+    def require_target(self):
+        if not self.model_fields_set.intersection(admin_case_links.EDITABLE):
+            raise ValueError("변경할 기록을 선택해 주세요.")
+        return self
+
+
 class NoteIn(_Strict):
     note: text(2000)
 
 
 class CorrectionIn(NoteIn):
     reason: text(500)
+
+
+class ReplyIn(_Strict):
+    """받는 사람은 문의의 접수자로 정해져 있어 입력받지 않는다."""
+    body: text(2000)
 
 
 class ResolutionIn(_Strict):
@@ -175,13 +194,18 @@ async def _add_event(conn: AsyncConnection, who: Who, case_id: str, type: str, n
         (case_id, who.operator_id, type, note, reason, evidence, result, previous))).fetchone())
 
 
-async def _update(conn: AsyncConnection, who: Who, case_id: str, case: Case, action: str, status: str, assignee_id: str | None, entry_id: str) -> int:
+async def _update(conn: AsyncConnection, who: Who, case_id: str, case: Case, action: str, status: str,
+                  assignee_id: str | None, entry_id: str, *, links: admin_case_links.LinkChange | None = None) -> int:
     """문의를 바꾸고 감사를 남긴다. 사유와 결과의 원문은 이력(entry_id)에만 둔다."""
     version = (await (await conn.execute(
         "update cases set status = %s, assignee_id = %s, version = version + 1 where case_id = %s returning version",
         (status, assignee_id, case_id))).fetchone())[0]
-    await audit(conn, who.operator_id, action, "CHANGE", "CASE", case_id, before=case._asdict(),
-                after={**Case(status, assignee_id, version)._asdict(), "entry_id": entry_id})
+    before = case._asdict()
+    after = {**Case(status, assignee_id, version)._asdict(), "entry_id": entry_id}
+    if links is not None:
+        before["links"] = links.before
+        after["links"] = links.after
+    await audit(conn, who.operator_id, action, "CHANGE", "CASE", case_id, before=before, after=after)
     return version
 
 
@@ -258,16 +282,20 @@ async def read_list(who: Who, query: CaseQuery) -> dict:
 async def read_detail(who: Who, case_id: str) -> dict:
     async with _enter(who, case_id) as (conn, _, _):
         row = await (await conn.execute(f"select {ITEM}, c.original, c.plate_reported from cases c where c.case_id = %s", (case_id,))).fetchone()
-        links = await (await conn.execute(
-            f"select link_id, relation, {', '.join(LINKS.values())} from case_links where case_id = %s order by linked_at, link_id", (case_id,))).fetchall()
+        links = await _read_links(conn, case_id)
+        # 워커가 문의와 별도로 답변을 확정한다. 한 SELECT에서 나눠야 두 목록 사이로 빠지거나 양쪽에 나오지 않는다.
         replies = await (await conn.execute(
-            "select reply_id, body, sent_at from replies where case_id = %s and status = 'SENT' order by sent_at, reply_id", (case_id,))).fetchall()
+            "select reply_id, case when status = 'SENT' then body end, sent_at, status"
+            " from replies where case_id = %s order by sent_at, reply_id", (case_id,))).fetchall()
         resolved = await (await conn.execute(
             "select evidence, result, occurred_at from case_events where case_id = %s and type = 'RESOLVE'"
             " order by occurred_at desc, entry_id desc limit 1", (case_id,))).fetchone()
     return {**_view(row), "original": row[12], "reported_plate_number": row[13],
-            "links": _links(links),
-            "replies": [{"reply_id": r[0], "body": r[1], "sent_at": r[2] and utc_z(r[2])} for r in replies],
+            "links": links,
+            "replies": [{"reply_id": rid, "body": body, "sent_at": sent and utc_z(sent)}
+                        for rid, body, sent, status in replies if status == "SENT"],
+            "reply_statuses": [{"reply_id": rid, "status": status, "sent_at": sent and utc_z(sent)}
+                               for rid, _, sent, status in replies if status in ("QUEUED", "FAILED")],
             "resolution": resolved and {"evidence": resolved[0], "result": resolved[1], "resolved_at": utc_z(resolved[2])}}
 
 
@@ -275,6 +303,29 @@ async def read_events(who: Who, case_id: str) -> dict:
     async with _enter(who, case_id) as (conn, _, _):
         rows = await (await conn.execute(f"select {EVENT} from case_events where case_id = %s order by occurred_at, entry_id", (case_id,))).fetchall()
     return {"items": [_event_view(row) for row in rows]}
+
+
+async def _read_links(conn: AsyncConnection, case_id: str) -> list[dict]:
+    rows = await (await conn.execute(
+        f"select link_id, relation, {', '.join(LINKS.values())} from case_links where case_id = %s order by linked_at, link_id", (case_id,))).fetchall()
+    return _links(rows)
+
+
+async def change_links(who: Who, case_id: str, body: LinkIn, key: UUID | None, request_hash: str) -> dict:
+    changes = body.model_dump(include=set(admin_case_links.EDITABLE), exclude_unset=True)
+
+    async def work():
+        _check_version(case, body.version)
+        version = case.version
+        if links := await admin_case_links.change(conn, case_id, changes):
+            event = await _add_event(conn, who, case_id, "LINK", reason=body.reason)
+            version = await _update(conn, who, case_id, case, "CASE_LINK", case.status, case.assignee_id, event["entry_id"], links=links)
+        return {"case_id": case_id, "links": await _read_links(conn, case_id), "version": version}
+
+    async with _enter(who, case_id, True) as (conn, case, _):
+        if case.assignee_id != who.operator_id:
+            raise _not_assignee()
+        return await _save(conn, who, key, request_hash, work)
 
 
 async def receive(who: Who, body: CaseIn, key: UUID, request_hash: str) -> dict:
@@ -341,6 +392,32 @@ async def correct_note(who: Who, case_id: str, entry_id: str, body: CorrectionIn
         return await _save(conn, who, key, request_hash, work)
 
 
+async def add_reply(who: Who, case_id: str, body: ReplyIn, key: UUID, request_hash: str) -> dict:
+    """답변을 보낼 차례에 넣기만 한다. 문의의 상태와 버전은 바꾸지 않고, 이력과 감사에는 본문을 남기지 않는다."""
+    async def work():
+        reply_id, = await (await conn.execute(
+            "insert into replies (case_id, operator_id, body, status) values (%s, %s, %s, 'QUEUED') returning reply_id",
+            (case_id, who.operator_id, body.body))).fetchone()
+        event = await _add_event(conn, who, case_id, "REPLY")
+        await audit(conn, who.operator_id, "CASE_REPLY", "CHANGE", "CASE", case_id, after={"reply_id": reply_id, "entry_id": event["entry_id"]})
+        return {"reply_id": reply_id, "case_id": case_id, "body": body.body, "status": "QUEUED", "sent_at": None}
+
+    async with _enter(who, case_id, True) as (conn, case, _):
+        if case.assignee_id != who.operator_id:  # 이관한 뒤에는 같은 키로도 답변을 돌려주지 않는다
+            raise _not_assignee()
+        return await _save(conn, who, key, request_hash, work)
+
+
+async def read_reply(who: Who, case_id: str, reply_id: str) -> dict:
+    """문의가 없든, 답변이 없든, 다른 문의의 답변이든 같은 404를 준다."""
+    async with _enter(who) as (conn, _, _):
+        row = await (await conn.execute(
+            "select reply_id, status, sent_at from replies where case_id = %s and reply_id = %s", (case_id, reply_id))).fetchone()
+        if not row:
+            raise ApiError(404, "REPLY_NOT_FOUND", "답변을 찾을 수 없습니다.")
+    return {"reply_id": row[0], "status": row[1], "sent_at": row[2] and utc_z(row[2])}
+
+
 async def resolve(who: Who, case_id: str, body: ResolutionIn, key: UUID | None, request_hash: str) -> dict:
     if not body.evidence or not body.result:
         raise ApiError(400, "RESOLUTION_REQUIRED", "처리 근거와 결과를 입력해 주세요.")
@@ -392,6 +469,11 @@ async def get_events(request: Request, who: Reader, case_id: PathId):
     return ok(request, await read_events(who, case_id), "문의 처리 이력 조회를 완료했습니다.")
 
 
+@router.patch("/{case_id}/links")
+async def patch_case_links(request: Request, who: Writer, case_id: PathId, body: LinkIn, key: OptionalKey = None):
+    return ok(request, await change_links(who, case_id, body, key, await fingerprint(request)), "문의 관련 기록 연결을 완료했습니다.")
+
+
 @router.post("", status_code=201)
 async def post_case(request: Request, who: Writer, key: IdempotencyKey, body: CaseIn):
     return ok(request, await receive(who, body, key, await fingerprint(request)), "문의 접수를 완료했습니다.")
@@ -410,6 +492,16 @@ async def post_note(request: Request, who: Writer, case_id: PathId, body: NoteIn
 @router.post("/{case_id}/notes/{entry_id}/corrections", status_code=201)
 async def post_correction(request: Request, who: Writer, case_id: PathId, entry_id: PathId, body: CorrectionIn, key: OptionalKey = None):
     return ok(request, await correct_note(who, case_id, entry_id, body, key, await fingerprint(request)), "메모 정정을 완료했습니다.")
+
+
+@router.post("/{case_id}/replies", status_code=202)
+async def post_reply(request: Request, who: Writer, case_id: PathId, key: IdempotencyKey, body: ReplyIn):
+    return ok(request, await add_reply(who, case_id, body, key, await fingerprint(request)), "답변을 접수했습니다.")
+
+
+@router.get("/{case_id}/replies/{reply_id}")
+async def get_reply(request: Request, who: Reader, case_id: PathId, reply_id: PathId):
+    return ok(request, await read_reply(who, case_id, reply_id), "답변 상태 조회를 완료했습니다.")
 
 
 @router.post("/{case_id}/resolution")

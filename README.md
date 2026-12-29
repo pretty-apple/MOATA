@@ -117,6 +117,21 @@ docker compose run --rm -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_ch
 - 길찾기는 OSRM 없이 동작한다. OSRM은 결과를 비교할 때만 쓴다. 비교가 끝나면 `docker compose --profile osrm stop osrm`으로 끈다.
 - 기사 앱에서 보는 방법은 [apps/README.md](apps/README.md)의 "길 안내 시연"에 있다.
 
+### 도보 지도
+
+`navigation/walking.py`의 `find_walk_route(here, pickup)`가 승객 위치에서 승차 지점까지 걷는 경로와 시간을 계산한다. 지도는 저장소에 든 `services/navigation/walk_jamsil.json.gz`(약 330KB)이고 처음 쓸 때 한 번 읽는다. 범위는 잠실·올림픽공원 주변인 위도 37.49~37.54, 경도 127.04~127.15다.
+
+`roads.osm`을 새로 받았거나 `services/tools/pack_walk.py`를 고쳤으면 저장소 루트에서 다시 만들어 커밋한다. 같은 `roads.osm`이면 같은 파일이 나온다.
+
+```bash
+docker compose run --rm --build --no-deps -v "$PWD/services/navigation:/app/navigation" api python -m tools.pack_walk /map/roads.osm
+```
+
+- 신호 대기 시간은 들어 있지 않다.
+- 범위 밖은 계산하지 않고 `None`을 준다. 두 곳이 10m 이내일 때만 범위와 상관없이 답한다.
+- 계단을 피하는 경로는 없다. 계단은 절반 속도로 계산할 뿐이다.
+- 출처: © OpenStreetMap contributors. `walk_jamsil.json.gz`는 OpenStreetMap 데이터로 만들었고 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)을 따른다.
+
 ### 실시간 교통 짝짓기 (선택)
 
 ITS 교통 정보의 도로 번호(`linkId`)를 우리 도로와 잇는 `osrm/traffic_links.csv`, `osrm/traffic_links.json`을 만든다. ITS 국가교통정보센터(its.go.kr)에서 표준노드링크를 받아 `osrm/nodelink/`에 푼다. 아래 폴더 이름은 받은 날짜에 맞춘다. 원본은 읽기만 하고, 결과는 커밋되지 않는다.

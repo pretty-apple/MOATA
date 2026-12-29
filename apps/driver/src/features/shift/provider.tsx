@@ -1,4 +1,4 @@
-import { useLive, useStream } from '@moata/shared';
+import { restartStream, useLive, useStream } from '@moata/shared';
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 
 import { api } from '../auth/api';
@@ -27,7 +27,11 @@ function Watch({ duty }: { duty: Duty }) {
   const { state } = useDuty();
   useLive(duty, api.clock, watchOf(state));
   const send = useStream('driver', api, duty.onEvent);
-  const problem = useLocationReport({ duty, shiftId: state.me?.shift?.shift_id, send, now: api.clock.past });
+  const shiftId = state.me?.shift?.shift_id;
+  useEffect(() => {
+    if (shiftId) restartStream('driver', api);
+  }, [shiftId]);
+  const problem = useLocationReport({ duty, shiftId, send, now: api.clock.past });
 
   useEffect(() => duty.set({ locationProblem: problem }), [duty, problem]);
   return null;

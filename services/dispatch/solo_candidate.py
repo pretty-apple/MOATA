@@ -17,6 +17,8 @@ from dispatch import quoting, rules
 from dispatch import repository as repo
 
 SECOND = timedelta(seconds=1)
+TAXI_TYPES = (rules.TAXI_TYPE, "DELUXE")
+ORIGINAL = "select c.mode, k.taxi_type from calls c join call_conditions k using (call_id) where c.call_id = %s"
 
 
 class InvalidInput(Exception):
@@ -28,16 +30,20 @@ class InvalidInput(Exception):
 
 
 def builder(found: Mapping) -> Callable:
-    """quoting.hold_single에 넘길 build_alone(conn, job_id). 작업과 호출 세대와 지금 시각만 읽는다."""
+    """quoting.hold_single에 넘길 build_alone(conn, job_id). 작업, 호출 세대, 호출의 방식·차종, 지금 시각만 읽는다."""
     found = deepcopy(dict(found))
 
     async def build_alone(conn: AsyncConnection, job_id: str) -> tuple[dict, str] | None:
         async with conn.transaction():
             job = await repo.row(conn, "select request_body from dispatch_jobs where job_id = %s", job_id)
             call = await repo.row(conn, "select dispatch_job_id, dispatch_generation from calls where call_id = %s", found.get("call_id"))
+            original = await repo.row(conn, ORIGINAL, found.get("call_id"))
             now = await repo.clock(conn)
         if not job or not call or call["dispatch_job_id"] != job_id or job["request_body"].get("job_id") != job_id:
             raise InvalidInput("JOB_MISMATCH")
+        # 호출에 저장된 차종이 모은 입력과 다르거나 없으면 다른 차종으로 대신하지 않는다
+        if found.get("outcome") == "READY" and (not original or (original["mode"], original["taxi_type"]) != ("SOLO", found.get("taxi_type"))):
+            raise InvalidInput("CALL_CHANGED")
         return choose(found, job["request_body"], call["dispatch_generation"], now)
     return build_alone
 
@@ -129,7 +135,7 @@ def _check_basis(found: Mapping, request: Mapping, call: Mapping, generation: in
     rep, headcount = found["rep_id"], _count(found["headcount"], 1)
     version, route_version, was = found["expected"]
     _check((version, route_version) == (call["version"], call["party_route_version"]) and generation == was + 1, "CALL_CHANGED")
-    _check((party["mode"], party["taxi_type"], found["taxi_type"]) == ("SOLO", rules.TAXI_TYPE, rules.TAXI_TYPE), "NOT_SOLO")
+    _check(party["mode"] == "SOLO" and party["taxi_type"] == found["taxi_type"] in TAXI_TYPES, "NOT_SOLO")
     _check(headcount <= quoting.SEATS and headcount == party["headcount"], "PARTY_CHANGED")
     _check((found["party_id"], rep, rep) == (party["party_id"], party["rep_id"], rider["participant_id"]), "PARTY_CHANGED")
     _check(found["dropoff_ids"] == {rep: rider["dropoff_id"]}, "ROUTE_CHANGED")

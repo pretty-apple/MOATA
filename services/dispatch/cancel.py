@@ -124,18 +124,35 @@ async def _end_unmatched(conn: AsyncConnection, call: dict, now: datetime) -> st
     return "UNMATCHED"
 
 
+# 아무것에도 묶이지 않은 대기 가운데 끝낼 것. 운행 이력이 없으면 최초 미배정이고(시간 예약 제외), 있으면 마지막이 기사 취소이며 모두 빠졌을 때만 재대기다.
+# 잡힌 자원은 기한이 지났어도 소유한 쪽이 풀 때까지 건너뛴다.
+EXPIRED_WAITING = """
+    c.status = 'REQUESTED' and c.wait_limit_at <= clock_timestamp()
+    and c.dispatch_job_id is null and c.active_proposal_id is null
+    and (c.scheduled_at is null and not exists (select 1 from trip_parties y where y.call_id = c.call_id)
+      or (select t.cancel_reason from trip_parties y join trips t using (trip_id) where y.call_id = c.call_id
+            order by t.assigned_at desc, t.trip_no desc limit 1) = 'DRIVER_CANCELED'
+         and not exists (select 1 from trip_parties y where y.call_id = c.call_id and y.left_at is null))
+    and not exists (select 1 from dispatch_member_holds h where h.call_id = c.call_id)
+    and not exists (select 1 from offer_parties o join proposals p using (proposal_id)
+          left join reservations r using (proposal_id) left join driver_requests q using (proposal_id)
+         where o.call_id = c.call_id and (p.status in ('HELD', 'REP_PENDING', 'DRIVER_PENDING')
+           or r.status <> 'RELEASED' or q.proposal_id is not null and q.closed_at is null and q.decision is null))
+"""
+
+
 async def close_expired_waiting(conn: AsyncConnection, limit: int = 100) -> int:
-    """기사 취소로 다시 대기하다 한도가 지난, 아무 작업·제안에도 묶이지 않은 호출만 UNMATCHED로 끝낸다."""
+    """대기 한도가 지난 최초 미배정 호출과 기사 취소 뒤 재대기 호출을 무료로 끝낸다(TIM-04). 조건은 EXPIRED_WAITING이다."""
     async with conn.transaction():
         await repo.lock(conn)
-        found = await repo.rows(
-            conn, "select c.* from calls c where c.status = 'REQUESTED' and c.wait_limit_at <= clock_timestamp()"
-            " and c.dispatch_job_id is null and c.active_proposal_id is null and (select t.cancel_reason from trip_parties y"
-            " join trips t using (trip_id) where y.call_id = c.call_id order by t.assigned_at desc, t.trip_no desc limit 1)"
-            " = 'DRIVER_CANCELED' order by c.call_id limit %s for update of c", limit)
+        locked = await repo.rows(conn, f"select c.call_id from calls c where {EXPIRED_WAITING} order by c.call_id limit %s for update of c", limit)
+        # 행 잠금을 기다리는 동안 작업·점유가 생겼을 수 있어 새 조회로 다시 본다
+        found = await repo.rows(conn, f"select c.* from calls c where c.call_id = any(%s) and {EXPIRED_WAITING} order by c.call_id",
+                                [c["call_id"] for c in locked])
         now = await repo.clock(conn)
         for call in found:
-            await repo.end_call(conn, call, now, "WAIT_EXPIRED")
+            if await repo.end_call(conn, call, now, "WAIT_EXPIRED") != "UNMATCHED":
+                raise repo.DispatchLost(call["call_id"])
             await repo.tell_unmatched(conn, call)
     return len(found)
 

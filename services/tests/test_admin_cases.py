@@ -502,7 +502,10 @@ def test_detail_hides_internal_records(desk):
     for body, status, sent in (("보낸 답변", "SENT", "2026-12-24T13:00:00Z"), ("보내는 중", "QUEUED", None), ("못 보냄", "FAILED", None)):
         desk.sql("insert into replies (case_id, operator_id, body, status, sent_at) values (%s, %s, %s, %s, %s)", case["case_id"], op["id"], body, status, sent)
     seen = get(desk, op, f"/{case['case_id']}")
-    assert set(seen) == ITEM | {"original", "reported_plate_number", "links", "replies", "resolution"}
+    assert set(seen) == ITEM | {"original", "reported_plate_number", "links", "replies", "reply_statuses", "resolution"}
+    assert seen["reply_statuses"] == [{"reply_id": rid, "status": status, "sent_at": None} for rid, status in desk.sql(
+        "select reply_id, status from replies where case_id = %s and status <> 'SENT' order by reply_id", case["case_id"])]
+    assert all(body not in str(seen) for body in ("보내는 중", "못 보냄"))
     assert (seen["original"], seen["reported_plate_number"], seen["links"], seen["resolution"]) == ("원문이에요.", None, [], None)
     assert [(set(r), r["body"], r["sent_at"]) for r in seen["replies"]] == [({"reply_id", "body", "sent_at"}, "보낸 답변", "2026-12-24T13:00:00Z")]
     assert "내부 메모예요" not in str(seen)
@@ -730,7 +733,9 @@ def test_reply_is_queued_once_and_keeps_the_case(desk, reporter_type, reporter):
     made = reply(desk, op, case, headers=h, body="  비밀답변 ")
     assert made == {"reply_id": made["reply_id"], "case_id": case["case_id"], "body": "비밀답변", "status": "QUEUED", "sent_at": None}
     assert replies(desk, case) == [(made["reply_id"], op["id"], "비밀답변", "QUEUED", None)]
-    assert get(desk, op, f"/{case['case_id']}") == before  # 상태·버전이 그대로고, 보내기 전 답변은 상세에 없다
+    assert before["reply_statuses"] == []
+    assert get(desk, op, f"/{case['case_id']}") == {
+        **before, "reply_statuses": [{"reply_id": made["reply_id"], "status": "QUEUED", "sent_at": None}]}
 
     history = events(desk, op, case)
     assert [(e["type"], e["operator_id"], e["note"]) for e in history] == [("ASSIGN", op["id"], None), ("REPLY", op["id"], None)]
@@ -820,7 +825,7 @@ def test_reply_is_not_saved_when_logged_out_while_waiting(desk, url):
 
 
 def test_reply_status(desk):
-    """보내는 작업은 아직 없어 상태값을 직접 넣고 조회만 확인한다."""
+    """자동으로 만들지 않는 FAILED도 기존 상태 조회에서 읽을 수 있다."""
     op, reader = operator(desk), operator(desk)
     case, other = started(desk, op), started(desk, op)
     for status, sent in (("QUEUED", None), ("SENT", "2026-12-24T13:00:00Z"), ("FAILED", None)):
@@ -832,3 +837,36 @@ def test_reply_status(desk):
             get(desk, op, path, 404, "REPLY_NOT_FOUND")
     desk.sql("update admin_sessions set revoked_at = now() where admin_session_id = %s", reader["session"])
     get(desk, reader, f"/{case['case_id']}/replies/{reply_id}", 401, "UNAUTHORIZED")
+    get(desk, reader, f"/{case['case_id']}", 401, "UNAUTHORIZED")
+
+
+def test_reply_snapshot_during_delivery_and_after_transfer(desk, url):
+    from support.reply_delivery import Sweep, deliver_one
+    op, other = operator(desk), operator(desk)
+    case = started(desk, op)
+    rid = reply(desk, op, case, body="인계 전 답변")["reply_id"]
+    assign(desk, op, case, other, 2)
+    post(desk, other, case, "resolution", evidence="확인", result="완료", version=3)
+    history, log = events(desk, other, case), audits(desk, case)
+    path = f"/{case['case_id']}"
+    before = get(desk, other, path)
+    assert before["replies"] == [] and before["reply_statuses"] == [{"reply_id": rid, "status": "QUEUED", "sent_at": None}]
+
+    async def deliver():
+        async with await psycopg.AsyncConnection.connect(url) as conn:
+            async with conn.transaction():
+                # 같은 모듈의 다른 시험에서 남긴 접수는 잠금으로 제외한다.
+                assert await deliver_one(conn, Sweep(end=rid))
+                assert get(desk, other, path) == before
+
+    with psycopg.connect(url) as locks:
+        locks.execute("select reply_id from replies where status = 'QUEUED' and reply_id <> %s for update", (rid,))
+        asyncio.run(deliver())
+    sent = get(desk, other, f"{path}/replies/{rid}")
+    assert sent["status"] == "SENT" and sent["sent_at"]
+    assert get(desk, other, path) == {**before, "reply_statuses": [], "replies": [
+        {"reply_id": rid, "body": "인계 전 답변", "sent_at": sent["sent_at"]}]}
+    assert (events(desk, other, case), audits(desk, case)) == (history, log)
+    desk.sql("update operators set role = 'DRIVER_REVIEWER' where operator_id = %s", other["id"])
+    get(desk, other, path, 403, "PERMISSION_DENIED")
+    get(desk, other, f"{path}/replies/{rid}", 403, "PERMISSION_DENIED")

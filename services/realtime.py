@@ -19,6 +19,8 @@ from core.http import ApiError, utc_z
 from core.redis import EVENTS, REVOKED, STREAM_EVENTS, get_redis, r
 from dispatch import presence
 
+from notifications.events import CASE_EVENTS
+
 AUTH_SECONDS = 5
 RETRY_SECONDS = 1
 DELIVER_RETRY_SECONDS = 0.5
@@ -32,6 +34,7 @@ READERS = {
                             " join trip_passengers using (ride_id) join party_members using (participant_id) where request_id = %s"),
     "SHIFT": ("driver", "select driver_id from shifts where shift_id = %s"),
     "DRIVER": ("driver", "select driver_id from drivers where driver_id = %s"),
+    "CASE": ("customer", f"select member_id from ({CASE_EVENTS}) e where case_id = %s and event_id = %s"),
 }
 
 log = logging.getLogger("uvicorn.error")
@@ -67,11 +70,19 @@ async def _send(ws: WebSocket, text: str):
 
 async def deliver(text: str):
     event = json.loads(text)
+    args = None
+    if event["scope"] == "CASE" or event.get("type") == "case.replied":
+        if event["scope"] != "CASE" or event.get("type") != "case.replied" or event.get("data") != {}:
+            return
+        if event.get("state_version") is not None or not event.get("event_id"):
+            return
+        args = (event["scope_id"], event["event_id"])
+        text = json.dumps({k: event[k] for k in ("event_id", "type", "occurred_at", "scope", "scope_id", "state_version", "data") if k in event})
     app_name, query = READERS.get(event["scope"], (None, None))
     if not any(getattr(ws.state, "user", ("",))[0] == app_name for ws in streams):
         return
     async with db.connection() as conn:
-        rows = await (await conn.execute(query, (event["scope_id"],))).fetchall()
+        rows = await (await conn.execute(query, args or (event["scope_id"],))).fetchall()
     users = {(app_name, user_id) for user_id, in rows}
     await asyncio.gather(*[_send(ws, text) for ws in list(streams) if getattr(ws.state, "user", None) in users])
 

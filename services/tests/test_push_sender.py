@@ -343,3 +343,61 @@ def test_event_becomes_a_notice_and_then_a_push(api, fcm, send):
     publish(api)
     send()
     assert [(m["notification"]["title"], m["token"]) for m, _ in fcm.sent] == [("새 배차 요청이 왔어요. 시간 안에 답해 주세요", phone)]
+
+
+@pytest.mark.parametrize("mode", ["on", "pending_off", "before_send_off", "retry_off", "failure", "no_device"])
+def test_case_push_checks_setting_and_never_changes_reply(api, join, fcm, send, monkeypatch, mode):  # noqa: F811
+    from test_boarding import add
+    from test_notice_events import connect
+
+    from notifications import sender
+    from notifications.events import CASE_TITLE, make_notices
+
+    me, other = join(), join()
+    token = device(api, me) if mode != "no_device" else None
+    device(api, other)
+    op = add(api, "operators", auth_subject=uuid.uuid4().hex, password_hash="x", display_name="담당", role="CUSTOMER_SUPPORT")
+    case = add(api, "cases", member_id=me["member_id"], kind="INQUIRY", category="FARE", original="문의")
+    rid = add(api, "replies", case_id=case, operator_id=op, status="SENT", sent_at="2026-12-29T00:00:00Z", body="비공개 본문")
+    oid = add(api, "outbox", event_type="case.replied", entity_kind="CASE", entity_key=case, payload=Jsonb({}), dedupe_key=rid)
+
+    async def prepare():
+        async with await connect(api) as conn:
+            await make_notices(conn, [oid])
+            await make_notices(conn, [oid])
+    asyncio.run(prepare())
+    api.sql("update outbox set published_at = now() where outbox_id = %s", oid)
+    [(nid,)] = api.sql("select notice_id from notices where outbox_id = %s and channel = 'PUSH' and result = 'PENDING'", oid)
+
+    def disable():
+        api.sql("update members set notification_settings = %s where member_id = %s", Jsonb({"is_case_result_enabled": False}), me["member_id"])
+        return 503
+
+    if mode == "pending_off":
+        disable()
+    elif mode == "before_send_off":
+        find = sender._find_devices
+
+        async def turn_off(*args):
+            devices = await find(*args)
+            disable()
+            return devices
+        monkeypatch.setattr(sender, "_find_devices", turn_off)
+    elif mode == "retry_off":
+        fcm.answers[token] = [disable]
+    elif mode == "failure":
+        fcm.answers[token] = [500]
+
+    assert send(2) == [1, 0]
+    assert fcm.tokens() == ([token] if mode in ("on", "retry_off", "failure") else [])
+    if fcm.sent:
+        message = fcm.sent[0][0]
+        assert message["notification"] == {"title": CASE_TITLE}
+        assert message["data"] == {"notification_id": nid, "target_type": "CASE", "target_id": case}
+        assert "비공개 본문" not in str(message)
+    expected = {"failure": "FAILED", "no_device": "NO_DEVICE"}.get(mode, "SENT")
+    assert api.sql("select channel, result from notices where outbox_id = %s", oid) == [("APP" if mode.endswith("_off") else "PUSH", expected)]
+    assert api.sql("select status, sent_at is not null from replies where reply_id = %s", rid) == [("SENT", True)]
+    items = api("GET", "/customer/me/notifications", me["access_token"])["items"]
+    assert [item["notification_id"] for item in items] == [nid]
+    assert not api("GET", "/customer/me/notifications", other["access_token"])["items"]

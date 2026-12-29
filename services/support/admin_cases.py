@@ -283,14 +283,19 @@ async def read_detail(who: Who, case_id: str) -> dict:
     async with _enter(who, case_id) as (conn, _, _):
         row = await (await conn.execute(f"select {ITEM}, c.original, c.plate_reported from cases c where c.case_id = %s", (case_id,))).fetchone()
         links = await _read_links(conn, case_id)
+        # 워커가 문의와 별도로 답변을 확정한다. 한 SELECT에서 나눠야 두 목록 사이로 빠지거나 양쪽에 나오지 않는다.
         replies = await (await conn.execute(
-            "select reply_id, body, sent_at from replies where case_id = %s and status = 'SENT' order by sent_at, reply_id", (case_id,))).fetchall()
+            "select reply_id, case when status = 'SENT' then body end, sent_at, status"
+            " from replies where case_id = %s order by sent_at, reply_id", (case_id,))).fetchall()
         resolved = await (await conn.execute(
             "select evidence, result, occurred_at from case_events where case_id = %s and type = 'RESOLVE'"
             " order by occurred_at desc, entry_id desc limit 1", (case_id,))).fetchone()
     return {**_view(row), "original": row[12], "reported_plate_number": row[13],
             "links": links,
-            "replies": [{"reply_id": r[0], "body": r[1], "sent_at": r[2] and utc_z(r[2])} for r in replies],
+            "replies": [{"reply_id": rid, "body": body, "sent_at": sent and utc_z(sent)}
+                        for rid, body, sent, status in replies if status == "SENT"],
+            "reply_statuses": [{"reply_id": rid, "status": status, "sent_at": sent and utc_z(sent)}
+                               for rid, _, sent, status in replies if status in ("QUEUED", "FAILED")],
             "resolution": resolved and {"evidence": resolved[0], "result": resolved[1], "resolved_at": utc_z(resolved[2])}}
 
 

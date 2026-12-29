@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { accessOf, actionsFor, addReply, casePath, createGate, createLatest, isStale, messageOf, nextLoading, nextSearch, readCase, readCases, readReply, updateReply, type CaseEvent, type CaseItem, type CasePage, type Gate, type LoadedCase, type Receive, type Reply, type ReplyStatus, type Sender } from '../api/cases.ts'
+import { accessOf, actionsFor, addReply, casePath, createGate, createLatest, isStale, messageOf, nextLoading, nextSearch, readCase, readCases, readReply, restoreReplies, updateReply, type CaseEvent, type CaseItem, type CasePage, type Gate, type LoadedCase, type Receive, type Reply, type ReplyCardData, type ReplyStatus, type Sender } from '../api/cases.ts'
 import type { Operator } from '../api/client.ts'
 import { Facts, Failed, Filter, Period, Table } from '../components.tsx'
 import { label, time } from '../labels.ts'
@@ -236,34 +236,41 @@ function ReceiveForm({ sender, gate, busy, recover, onStart, onDone, onDenied }:
   )
 }
 
-type Loading = { data?: LoadedCase; error?: string; loading: boolean }
+type Loading = { data?: LoadedCase; error?: string; loading: boolean; replies: ReplyCardData[] }
 
 function useCase(id: string, sender: Sender, gate: Gate) {
-  const [state, setState] = useState<Loading>({ loading: true })
+  const [state, setState] = useState<Loading>({ loading: true, replies: [] })
   const [latest] = useState(createLatest)
   const load = useCallback(() => {
     // 조회에 실패하면 이전 내용도 지운다. 권한을 잃은 사람에게 원문을 계속 보이지 않는다
-    void latest.run(() => gate.look(() => readCase(id)), (result) => setState({ ...result, loading: false }))
+    void latest.run(() => gate.look(() => readCase(id), id), (result) => {
+      setState((now) => ({ ...result, loading: false, replies: result.data ? restoreReplies(result.data.detail, now.replies) : [] }))
+    })
   }, [id, gate, latest])
-  useEffect(() => {
+  useLayoutEffect(() => {
     load()
     return latest.cancel
   }, [load, latest])
   const reload = useCallback(() => {
     const denied = sender.wasDenied()
-    setState((now) => nextLoading(now, denied))
+    setState((now) => ({ ...nextLoading(now, denied), replies: denied ? [] : now.replies }))
     load()
   }, [load, sender])
-  return { ...state, reload }
+  const accepted = (made: Reply) => setState((now) => now.data?.detail.replies.some((r) => r.reply_id === made.reply_id)
+    ? now : { ...now, replies: addReply(now.replies, made) })
+  const showReply = useCallback((next: ReplyStatus) => {
+    setState((now) => ({ ...now, replies: updateReply(now.replies, next) }))
+    if (next.status === 'SENT') reload()
+  }, [reload])
+  return { ...state, reload, accepted, showReply }
 }
 
 function CaseView({ id, operator, sender, gate, draining }: { id: string; operator: Operator; sender: Sender; gate: Gate; draining: boolean }) {
-  const { data, error, loading, reload } = useCase(id, sender, gate)
+  const { data, error, loading, reload, replies, accepted, showReply } = useCase(id, sender, gate)
   const alive = useAlive()
   const busy = useSending(sender, reload) || draining
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
-  const [replies, setReplies] = useState<Reply[]>([]) // 이 화면에서 접수한 답변
 
   const submit = async (job: () => Promise<unknown>, done: string) => {
     if (sender.isBusy()) return false
@@ -287,13 +294,9 @@ function CaseView({ id, operator, sender, gate, draining }: { id: string; operat
   const sendReply = (body: string) => submit(() => gate.reply(id, body, (made) => {
     if (!alive.current) return false
     // 답변 ID를 화면에 바로 반영한 뒤에만 받았다고 알린다. 그 전에 화면이 닫히면 복구 기록이 남아야 한다
-    flushSync(() => setReplies((now) => addReply(now, made)))
+    flushSync(() => accepted(made))
     return alive.current
   }), '답변을 접수했습니다. 실제 발송 여부는 아래에서 상태를 새로고침해 확인해 주세요.')
-  const showReply = (next: ReplyStatus) => {
-    setReplies((now) => updateReply(now, next))
-    if (next.status === 'SENT') reload() // 보낸 답변 목록에도 보인다
-  }
 
   return (
     <>
@@ -304,7 +307,7 @@ function CaseView({ id, operator, sender, gate, draining }: { id: string; operat
       {error ? <Failed message={error} retry={reload} /> : !data ? <p aria-busy="true">불러오고 있어요</p> : (
         <div aria-busy={loading}>
           <Summary data={data} operator={operator} />
-          {replies.map((reply) => <ReplyCard key={reply.reply_id} caseId={id} reply={reply} gate={gate} onRead={showReply} />)}
+          {replies.map((reply) => <ReplyCard key={reply.reply_id} reply={reply} loading={loading} gate={gate} onRead={showReply} />)}
           <Actions data={data} operator={operator} disabled={busy || loading} send={send} sendReply={sendReply} />
           <History data={data} operator={operator} disabled={busy || loading} send={send} />
         </div>
@@ -348,30 +351,37 @@ function Summary({ data: { detail }, operator }: { data: LoadedCase; operator: O
   )
 }
 
-/** 이 화면에서 접수한 답변 하나의 상태. 버튼을 누를 때만 이 답변을 조회하고, 화면을 떠나면 늦은 응답을 버린다. */
-function ReplyCard({ caseId, reply, gate, onRead }: { caseId: string; reply: Reply; gate: Gate; onRead: (next: ReplyStatus) => void }) {
+/** 복원한 답변은 처음 한 번 현재 상태를 확인한다. 새 상세 조회가 시작되면 이전 카드의 응답을 버린다. */
+function ReplyCard({ reply, loading, gate, onRead }: { reply: ReplyCardData; loading: boolean; gate: Gate; onRead: (next: ReplyStatus) => void }) {
   const [latest] = useState(createLatest)
-  const [reading, setReading] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => latest.cancel, [latest])
+  const [initial] = useState(reply)
+  const [lookup, setLookup] = useState({ item: reply, reading: reply.body === undefined, error: '' })
+  const { reading, error } = lookup.item === reply ? lookup : { reading: false, error: '' }
+  useLayoutEffect(() => latest.cancel, [latest, loading, reply])
+
+  const check = useCallback((item: ReplyCardData) => {
+    void latest.run(() => gate.look(() => readReply(item.case_id, item.reply_id), item.case_id), (result) => {
+      setLookup({ item, reading: false, error: result.error ?? '' })
+      if (result.data) onRead(result.data)
+    })
+  }, [latest, gate, onRead])
+  useEffect(() => {
+    if (initial.body === undefined) check(initial)
+  }, [initial, check])
 
   function refresh() {
-    setReading(true)
-    setError('')
-    void latest.run(() => gate.look(() => readReply(caseId, reply.reply_id)), (result) => {
-      setReading(false)
-      if (result.error !== undefined) setError(result.error)
-      else if (result.data) onRead(result.data)
-    })
+    setLookup({ item: reply, reading: true, error: '' })
+    check(reply)
   }
 
   return (
     <section className="card narrow">
       <h2>접수한 답변</h2>
-      <pre>{reply.body}</pre>
+      <p className="sub">답변 번호 {reply.reply_id}</p>
+      {reply.body !== undefined && <pre>{reply.body}</pre>}
       <div role="status"><Facts items={{ 상태: REPLIES[reply.status], '보낸 시각': time(reply.sent_at) }} /></div>
       {error && <p role="alert" className="error">{error}</p>}
-      {reply.status !== 'SENT' && <button className="soft" disabled={reading} onClick={refresh}>{reading ? '확인하고 있어요' : '상태 새로고침'}</button>}
+      {reply.status !== 'SENT' && <button className="soft" disabled={reading || loading} onClick={refresh}>{reading ? '확인하고 있어요' : '상태 새로고침'}</button>}
     </section>
   )
 }

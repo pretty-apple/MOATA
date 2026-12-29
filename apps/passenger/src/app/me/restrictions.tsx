@@ -1,4 +1,4 @@
-import { ApiError, Button, Failure, Field, koreaTime, Note, Rows, Screen, Theme, useTask } from '@moata/shared';
+import { ApiError, Button, Failure, Field, koreaTime, Note, Rows, Screen, Theme } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react';
@@ -17,7 +17,7 @@ type Restriction = {
 };
 /** 보내는 순간부터 답이 확정될 때까지의 신청. 키와 본문은 처음 보낸 그대로다. isLost는 답을 받지 못했다는 뜻이다. */
 type Sent = { key: string; grounds: string; busy: boolean; isLost: boolean };
-/** answers는 확정된 답의 수, received는 제한마다 접수가 확정된 때의 answers다. notice와 error는 마지막 신청의 안내다. */
+/** answers는 제한을 다시 읽어야 하는 답(접수나 명시적 거절)의 수, received는 제한마다 접수가 확정된 때의 answers다. notice와 error는 마지막 신청의 안내다. */
 type State = { sent: Record<string, Sent | undefined>; answers: number; received: Record<string, number>; notice: string; error: string };
 
 const PATH = '/customer/me/restrictions';
@@ -49,27 +49,34 @@ api.subscribe(() => {
 
 const isSending = (sent: State['sent']) => Object.values(sent).some((one) => one?.busy);
 
+function messageOf(e: unknown) {
+  if (e instanceof ApiError) return e.message;
+  console.error(e);
+  return '잠시 후 다시 시도해 주세요.';
+}
+
 /** 확정되지 않은 신청이 있으면 grounds 대신 처음 보낸 본문과 키를 그대로 보낸다. 사람이 누를 때만 부른다. */
 async function deliver(id: string, grounds: string) {
   if (isSending(state.sent)) return;
   const sent = state.sent[id] ?? { key: randomUUID(), grounds, busy: false, isLost: false };
   put({ sent: { ...state.sent, [id]: { ...sent, busy: true } }, notice: '', error: '' });
   let error = '';
-  let isAnswered = true;
+  let isAccepted = false;
+  let isRefused = false;
   try {
     await api.request('POST', `${PATH}/${encodeURIComponent(id)}/appeals`, { body: { grounds: sent.grounds }, idempotencyKey: sent.key });
+    isAccepted = true;
   } catch (e) {
-    if (!(e instanceof ApiError)) console.error(e);
-    const status = e instanceof ApiError ? e.status : 0;
-    error = e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.';
-    // 답을 잃은 신청은 다시 보낸 시도가 실패해도 앞선 시도의 결과를 알 수 없다. 성공할 때까지 키와 본문을 남긴다
-    isAnswered = !sent.isLost && REFUSED.includes(status);
+    error = messageOf(e);
+    isRefused = e instanceof ApiError && REFUSED.includes(e.status);
   }
   if (state.sent[id]?.key !== sent.key) return; // 로그인이 바뀌어 지운 신청이다. 늦은 답을 다음 로그인에 남기지 않는다
-  if (!isAnswered) return put({ sent: { ...state.sent, [id]: { ...sent, busy: false, isLost: true } }, error });
-  const answers = state.answers + 1;
-  const accepted = error ? {} : { notice: id, received: { ...state.received, [id]: answers } };
-  put({ sent: { ...state.sent, [id]: undefined }, answers, error, ...accepted });
+  // 거절은 서버의 상태가 화면과 다르다는 뜻이라, 신청이 확정되지 않았어도 제한은 다시 읽는다
+  const answers = isAccepted || isRefused ? state.answers + 1 : state.answers;
+  // 답을 잃은 신청은 다시 보낸 시도가 거절돼도 앞선 시도의 결과를 알 수 없다. 성공할 때까지 키와 본문을 남긴다
+  const isUnknown = !isAccepted && (sent.isLost || !isRefused);
+  const accepted = isAccepted ? { notice: id, received: { ...state.received, [id]: answers } } : {};
+  put({ sent: { ...state.sent, [id]: isUnknown ? { ...sent, busy: false, isLost: true } : undefined }, answers, error, ...accepted });
 }
 
 const ACTIONS: Record<string, string> = { WARNING: '경고', SUSPENSION: '기간 정지', CALL_LIMIT: '새 호출 제한' };
@@ -91,21 +98,27 @@ function Restrictions({ session }: { session: number }) {
   const router = useRouter();
   const [read, setRead] = useState<{ items: Restriction[]; answers: number } | null>(null);
   const { sent, answers, received, notice, error } = useSyncExternalStore(watch, () => state, () => EMPTY);
-  const loading = useTask();
+  const [loading, setLoading] = useState({ busy: true, error: '' });
+  const [tries, setTries] = useState(0);
 
-  const load = () =>
-    loading.run(async () => {
-      let before: number;
-      let next: Restriction[];
-      do {
-        before = state.answers;
-        next = (await api.request<{ items: Restriction[] }>('GET', PATH)).items;
-      } while (before !== state.answers); // 답을 받기 전에 시작한 조회는 접수 전의 상태일 수 있어 버린다
-      setRead({ items: next, answers: before });
-    });
-  useFocusEffect(useCallback(() => void load(), []));
-  // 앞 화면에서 보낸 신청의 답이 와도 다시 읽는다. 이미 읽는 중이면 위의 반복이 새로 읽는다
-  useEffect(() => void load(), [answers]);
+  // 화면이 보일 때만 읽는다. 답이 오거나 화면을 나가면 앞선 조회의 늦은 결과는 버리고, 돌아오면 새로 읽는다
+  useFocusEffect(
+    useCallback(() => {
+      let current = true;
+      const finish = (error: string) => current && setLoading({ busy: false, error });
+      setLoading({ busy: true, error: '' });
+      api.request<{ items: Restriction[] }>('GET', PATH).then(
+        ({ items }) => {
+          if (current) setRead({ items, answers });
+          finish('');
+        },
+        (e) => finish(messageOf(e)),
+      );
+      return () => {
+        current = false;
+      };
+    }, [answers, tries]),
+  );
   useEffect(() => () => put({ notice: '', error: '' }), []); // 본 안내만 지운다. 확정되지 않은 신청은 남긴다
 
   const appeal = (id: string, grounds: string) => {
@@ -121,7 +134,7 @@ function Restrictions({ session }: { session: number }) {
       {loading.error ? (
         <>
           <Failure>{loading.error}</Failure>
-          <Button kind="soft" title="다시 불러오기" busy={loading.busy} onPress={load} />
+          <Button kind="soft" title="다시 불러오기" busy={loading.busy} onPress={() => setTries(tries + 1)} />
         </>
       ) : null}
       <Failure>{error}</Failure>
@@ -163,15 +176,25 @@ function RestrictionCard({ item, sent, busy, onAppeal }: CardProps) {
       <Rows items={rows} />
       {isWarning ? <Note title="경고만으로는 이용이 막히지 않아요" /> : null}
       {item.appeal_status === 'RECEIVED' ? (
-        <Note title="이의 신청을 심사하고 있어요">심사가 끝날 때까지 제한은 그대로예요.</Note>
+        <>
+          <Note title="이의 신청을 심사하고 있어요">심사가 끝날 때까지 제한은 그대로예요.</Note>
+          {/* 담당자가 대신 접수한 이의일 수 있어, 심사 중이라는 조회만으로 보낸 신청을 확정하지 않는다 */}
+          {sent?.isLost ? (
+            <Note title="앞서 보낸 신청은 접수됐는지 확인하지 못했어요">
+              심사가 끝나면 같은 내용으로 다시 보내 결과를 확인해 주세요. 확인하기 전에는 새 내용을 적을 수 없어요.
+            </Note>
+          ) : null}
+        </>
       ) : (
         <>
-          {item.appeal_status === 'UPHELD' ? <Note title="앞선 이의 신청은 받아들여지지 않았어요">새로 알릴 내용이 있으면 다시 신청할 수 있어요.</Note> : null}
+          {item.appeal_status === 'UPHELD' ? (
+            <Note title="앞선 이의 신청은 받아들여지지 않았어요">{sent?.isLost ? undefined : '새로 알릴 내용이 있으면 다시 신청할 수 있어요.'}</Note>
+          ) : null}
           <Field
             label="이의 사유" value={sent ? sent.grounds : grounds} onChangeText={setGrounds} multiline maxLength={2000} editable={!busy && !sent}
             placeholder="승차장이 통제돼 안내된 곳에 갈 수 없었어요."
           />
-          {sent?.isLost ? <Note title="접수됐는지 확인하지 못했어요">같은 내용으로 다시 보내면 두 번 접수되지 않아요.</Note> : null}
+          {sent?.isLost ? <Note title="접수됐는지 확인하지 못했어요">같은 내용으로 다시 보내면 두 번 접수되지 않아요. 결과를 확인하기 전에는 새 내용을 적을 수 없어요.</Note> : null}
           <Pressable
             onPress={() => onAppeal(item.restriction_id, words)}
             disabled={off}

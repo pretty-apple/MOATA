@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { ApiError, getToken, request, type Operator } from '../api/client.ts'
-import type { Page } from '../api/customers.ts'
+import { pagePath, type Page } from '../api/customers.ts'
 import { useFetch } from '../api/useFetch.ts'
 import { useSearch } from '../api/useSearch.ts'
 import { Facts, Failed, Filter, List, Period, Table } from '../components.tsx'
@@ -157,7 +157,8 @@ function useSubmit(place: string, refresh?: (isLatest: () => boolean) => Promise
     place, draft,
     readError: read.turn === draft.turn ? read.error : '',
     busy: draft.busy, saved: draft.saved, reads: read.turn,
-    isLocked: draft.busy || !!draft.sent || draft.turn > read.turn,
+    // 다시 읽지 못했으면 폼이 옛 상태를 보고 있을 수 있어, 읽을 때까지 새로 보내지 못하게 한다
+    isLocked: draft.busy || !!draft.sent || draft.turn > read.turn || !!read.error,
     submit: (path: string, body: Sent['body'], done: string) => {
       if (!draftAt(place).sent) void deliver(place, { path, body, done, key: crypto.randomUUID() })
     },
@@ -165,13 +166,24 @@ function useSubmit(place: string, refresh?: (isLatest: () => boolean) => Promise
 }
 type Sending = ReturnType<typeof useSubmit>
 
-function useItem<T>(place: string, first: T, path: string, isSame: (item: T) => boolean) {
+function useItem<T>(place: string, first: T, find: (isLatest: () => boolean) => Promise<T | undefined>) {
   const [item, setItem] = useState(first)
   const sending = useSubmit(place, async (isLatest) => {
-    const found = (await request<Page<T>>('GET', path)).items.find(isSame)
+    const found = await find(isLatest)
     if (found && isLatest()) setItem(found)
   })
   return { item, sending }
+}
+
+/** 이의는 하나만 읽는 조건이 없어 그 제재의 이의를 찾을 때까지 쪽을 넘긴다. 마지막 쪽까지 없거나 더 새로운 조회가 시작되면 멈춘다. */
+async function findAppeal({ appeal_id, sanction_id }: Appeal, isLatest: () => boolean): Promise<Appeal | undefined> {
+  const query = new URLSearchParams({ size: '100', sanction_id }).toString()
+  for (let page = 1; isLatest(); page += 1) {
+    const { items, size, total_count } = await request<Page<Appeal>>('GET', pagePath('/appeals', query, page))
+    const found = items.find((one) => one.appeal_id === appeal_id)
+    if (found) return found
+    if (!items.length || page * size >= total_count) throw new ApiError(404, '이 이의 신청을 찾을 수 없습니다.')
+  }
 }
 
 /** 처리한 것이 있을 때마다 달라진다. 목록의 key에 넣어 다시 읽게 한다. */
@@ -188,12 +200,18 @@ const summaryOf = ({ path, body }: Sent) => Object.entries(body).map(([field, va
 }).join(' · ')
 
 function Outcome({ place, draft, readError = '' }: { place: string; draft: Draft; readError?: string }) {
-  const { sent, isLost, busy, notice } = draft
-  const error = draft.error || readError
+  const { sent, isLost, busy, error, notice } = draft
   return (
     <>
       {notice && <p role="status" className="ok">{notice}</p>}
       {error && <p role="alert" className="error">{error}</p>}
+      {readError && (
+        <div className="failed">
+          <p role="alert" className="error">최신 상태를 읽지 못했습니다. {readError}</p>
+          {/* 답을 잃은 제출이 있으면 아래의 '최신 상태 확인'이 같은 일을 한다 */}
+          {!sent && <button type="button" className="soft" onClick={() => reload(place)}>최신 상태 다시 읽기</button>}
+        </div>
+      )}
       {sent && isLost && (
         <div className="warn">
           <p>처리됐는지 확인하지 못했습니다. 다시 보내도 두 번 처리되지 않습니다.</p>
@@ -358,7 +376,9 @@ function SignalDetail({ first, canWrite, onBack }: { first: Signal; canWrite: bo
     query.set('target_type', first.target_type)
     query.set('target_id', first.target_id)
   }
-  const { item, sending } = useItem(`징후 ${first.signal_id} 판단`, first, `/signals?${query}`, (one) => one.signal_id === first.signal_id)
+  const { item, sending } = useItem(`징후 ${first.signal_id} 판단`, first, async () => (
+    (await request<Page<Signal>>('GET', `/signals?${query}`)).items.find((one) => one.signal_id === first.signal_id)
+  ))
   return (
     <Detail
       title="징후 상세"
@@ -492,7 +512,9 @@ function Sanctions({ given, canWrite }: Access & { given: URLSearchParams }) {
 const sanctionPath = (sanctionId: string) => `/sanctions?${new URLSearchParams({ sanction_id: sanctionId })}`
 
 function SanctionDetail({ first, canWrite, onBack }: { first: Sanction; canWrite: boolean; onBack: () => void }) {
-  const { item, sending } = useItem(`조치 ${first.sanction_id} 처리`, first, sanctionPath(first.sanction_id), (one) => one.sanction_id === first.sanction_id)
+  const { item, sending } = useItem(`조치 ${first.sanction_id} 처리`, first, async () => (
+    (await request<Page<Sanction>>('GET', sanctionPath(first.sanction_id))).items.find((one) => one.sanction_id === first.sanction_id)
+  ))
   const ofThis = new URLSearchParams({ sanction_id: item.sanction_id }).toString()
   return (
     <Detail
@@ -640,8 +662,7 @@ function Appeals({ given, operator, canWrite }: Access & { given: URLSearchParam
 }
 
 function AppealDetail({ first, operator, canWrite, onBack }: Access & { first: Appeal; onBack: () => void }) {
-  const path = `/appeals?${new URLSearchParams({ size: '100', sanction_id: first.sanction_id })}`
-  const { item, sending } = useItem(`이의 신청 ${first.appeal_id} 재심`, first, path, (one) => one.appeal_id === first.appeal_id)
+  const { item, sending } = useItem(`이의 신청 ${first.appeal_id} 재심`, first, (isLatest) => findAppeal(first, isLatest))
   // 다시 읽는 동안에도 앞에서 찾은 원조치를 남겨, 적던 재심 근거가 사라지지 않게 한다
   const [original, setOriginal] = useState<Sanction | null>(null)
   return (

@@ -15,10 +15,11 @@ import {
   type PartyBlock, type PartyCheck, type Review, type RideFlow,
 } from '../../features/ride-request/conditions';
 import { minuteRange, minutes, won } from '../../features/ride-request/format';
-import { matchingHref, PATHS } from '../../features/ride-request/handoff';
+import { matchingHref, PATHS, readIsSolo, readRideConditions, readRidePlan } from '../../features/ride-request/handoff';
 import { openOnly, PartyStop, RestartRide } from '../../features/ride-request/restart';
+import { SoloConfirm } from '../../features/ride-request/solo-confirm';
 
-/** P07 신청 전 지연 안내. P06에서 일행 모두가 확인한 경로로만 열린다. 주소를 직접 열면 처음부터 다시 고른다. */
+/** P07 신청 전 지연 안내. 일행끼리 타기는 P06에서 모두가 확인한 경로로만 열리고, 혼자 타기는 P03에서 바로 온다. 주소를 직접 열면 처음부터 다시 고른다. */
 export default function Confirm() {
   const params = useLocalSearchParams();
   const { tokens, session } = useSession();
@@ -33,7 +34,11 @@ function Opened({ session, params }: { session: number; params: Parameters<typeo
   const [shown, setShown] = useState(found);
   if (found && found !== shown) setShown(found);
   const review = found ?? shown;
-  if (!review) return <RestartRide />;
+  if (!review) {
+    const plan = readIsSolo(params) ? readRidePlan(params) : null;
+    const conditions = plan && readRideConditions(params);
+    return plan && conditions ? <SoloConfirm session={session} plan={plan} conditions={conditions} /> : <RestartRide />;
+  }
   return <ConfirmRide key={JSON.stringify([review.plan, review.conditions, review.checked])} session={session} flow={flow} review={review} />;
 }
 

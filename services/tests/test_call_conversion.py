@@ -38,6 +38,7 @@ from test_call_create import (  # noqa: F401
 )
 from test_fare_estimates import RULE
 
+from core.http import ApiError
 from fares.estimates import KOREA, FareRule, meter_fare
 from navigation.schemas import Leg, RouteOut
 
@@ -144,6 +145,19 @@ def wait_for(api, waiters):
         time.sleep(0.01)
 
 
+def is_behind(api, other):
+    """바로 other가 쥔 잠금을 기다리는 요청이 있는지."""
+    return api.sql("select count(*) from pg_stat_activity where datname = current_database() and %s = any(pg_blocking_pids(pid))",
+                   other.info.backend_pid)[0][0] > 0
+
+
+def wait_behind(api, other):
+    until = time.monotonic() + 3
+    while not is_behind(api, other):
+        assert time.monotonic() < until, "잠금을 기다리지 않음"
+        time.sleep(0.01)
+
+
 # --- 견적
 
 def test_solo_estimate(api, road):
@@ -173,6 +187,27 @@ def test_people_dropped_together_are_one_stop(api, road):
     quote = estimate(api, searching(api, 2, is_together=True))
     assert (quote["total_fare_estimate_krw"], quote["my_fare_estimate_krw"]) == (fare(*FAR), fare(*FAR) // 2)
     assert road.asked[0].waypoints == []
+
+
+@pytest.mark.parametrize("size, is_together, stops", [(1, False, 1), (2, False, 2), (2, True, 1)], ids=["단독", "일행", "함께 내리는 일행"])
+def test_issued_quote_is_the_answer_the_record_and_the_road(api, road, redis_, monkeypatch, size, is_together, stops):
+    """안에서 쓰는 견적은 앱에 준 답과 Redis에 남긴 근거 그대로이고, 시간은 그 금액을 계산한 구간의 합이다. 길이 바뀌면 새 견적은 새 길을 따른다."""
+    from calls import conversion
+    g, issue, issued = searching(api, size, is_together), conversion._issue, []
+
+    async def watch(*args):
+        issued.append(await issue(*args))
+        return issued[-1]
+    monkeypatch.setattr(conversion, "_issue", watch)
+    for legs in ([FAR, NEAR], [(5000, 750), (3000, 450)]):
+        road.legs = legs
+        quote = estimate(api, g)
+        latest, driven = issued[-1], legs[:stops]
+        assert set(quote) == FIELDS and latest.data == quote  # 시간은 앱에 주지 않는다
+        assert latest.saved == quote_of(redis_, quote)
+        assert latest.duration_seconds == sum(seconds for _, seconds in driven)
+        assert quote["total_fare_estimate_krw"] == latest.saved["total"] == fare(sum(meters for meters, _ in driven), latest.duration_seconds)
+    assert len(issued) == 2
 
 
 def test_fare_is_for_the_time_the_party_is_ready(api, road):
@@ -493,6 +528,7 @@ def test_checked_consent_reaches_the_dispatch_side(api, road, redis_, monkeypatc
     assert (plan.quote_id, plan.confirmed_total) == (quote["quote_id"], quote["total_fare_estimate_krw"])
     assert (plan.total, plan.mine) == (total, total if size == 1 else total - first // 2)
     assert plan.total < plan.confirmed_total and plan.mine < quote["my_fare_estimate_krw"]
+    assert plan.duration_seconds == (750 if size == 1 else 750 + 450)  # 견적 때가 아니라 지금 금액을 계산한 길의 시간
     assert (plan.policy_id, plan.policy_version) == (kept["basis"]["policy_id"], kept["basis"]["policy_version"])
     issued_at, expires_at = (datetime.fromisoformat(kept[name]) for name in ("issued_at", "expires_at"))
     assert plan.quote_expires_at == expires_at and issued_at <= plan.at < expires_at
@@ -561,6 +597,45 @@ def test_party_keeps_its_people_and_route(api, connected):
     assert [s["participant_ids"] for s in stops] == [[new_ids[i] for i in s["participant_ids"]] for s in old_stops]
     assert api.sql("select stops from route_plans where party_id = %s", g.id) == [(old_stops,)]
     assert deadline_of(api, data["call_id"]) == api.sql("select wait_limit_at from calls where call_id = %s", g.call)[0][0]
+
+
+@pytest.mark.parametrize("size", [1, 2])
+def test_ending_and_opening_share_one_transaction_and_moment(api, connected, road, monkeypatch, size):
+    """원호출의 종료와 새 호출의 접수는 따로 부를 수 있는 두 단계지만, 같은 연결과 트랜잭션에서 같은 시각으로 저장한다."""
+    from calls import conversion
+    g, steps = searching(api, size), []
+
+    def watch(name):
+        step = getattr(conversion, name)
+
+        async def run(conn, plan):
+            result = await step(conn, plan)
+            steps.append(SimpleNamespace(
+                name=name, conn=conn, plan=plan, transaction=await conversion.row(conn, "select txid_current() as id"),
+                original=await conversion.row(conn, "select status from calls where call_id = %s", g.call),
+                ended=await conversion.rows(conn, "select after_status, reason, occurred_at from call_events where call_id = %s", g.call),
+                followed=await conversion.rows(conn, "select call_id, requested_at, wait_limit_at, fare_est from calls where parent_call_id = %s", g.call)))
+            return result
+        monkeypatch.setattr(conversion, name, run)
+    watch("_end_original")
+    watch("_open_successor")
+    body = agree(estimate(api, g))
+    road.legs = [(5000, 750), (3000, 450)]  # 동의한 뒤 싸졌다. 저장한 금액과 시간은 모두 지금 길의 것이다
+    data = convert(api, g, body)
+
+    ending, opening = steps
+    assert (ending.name, opening.name) == ("_end_original", "_open_successor")
+    assert ending.conn is opening.conn and ending.plan is opening.plan and ending.transaction == opening.transaction
+    plan, driven = ending.plan, road.legs[:size]
+    assert ending.original == opening.original == {"status": "CANCELED"}
+    assert ending.ended == opening.ended == [{"after_status": "CANCELED", "reason": "MODE_CHANGED", "occurred_at": plan.at}]
+    assert ending.followed == []  # 종료만으로는 새 호출이 생기지 않는다
+    assert plan.duration_seconds == sum(seconds for _, seconds in driven)
+    total = fare(sum(meters for meters, _ in driven), plan.duration_seconds)
+    assert opening.followed == [{"call_id": data["call_id"], "requested_at": plan.at, "wait_limit_at": plan.deadline, "fare_est": total}]
+    # 커밋한 뒤에도 두 시각은 같다
+    assert api.sql("select occurred_at from call_events where call_id = %s", g.call) == [(plan.at,)]
+    assert api.sql("select requested_at from calls where call_id = %s", data["call_id"]) == [(plan.at,)]
 
 
 @pytest.mark.parametrize("step", ["prepare_payment", "ok"])
@@ -673,11 +748,8 @@ def test_waiting_for_a_lock_uses_up_the_quote(api, connected):
     before = saved(api, g)
     with ThreadPoolExecutor(1) as pool, connect(api) as other:
         other.execute("select 1 from members where member_id = %s for update", (g.rep.id,))
-        asking, until = pool.submit(convert, api, g, body, 409, "FARE_ESTIMATE_CHANGED"), time.monotonic() + 3
-        while not api.sql("select count(*) from pg_stat_activity where datname = current_database() and %s = any(pg_blocking_pids(pid))",
-                          other.info.backend_pid)[0][0]:
-            assert time.monotonic() < until, "잠금을 기다리지 않음"
-            time.sleep(0.01)
+        asking = pool.submit(convert, api, g, body, 409, "FARE_ESTIMATE_CHANGED")
+        wait_behind(api, other)
         other.execute("select pg_sleep_until(wait_limit_at) from calls where call_id = %s", (g.call,))
         other.commit()
         asking.result(timeout=10)
@@ -780,12 +852,16 @@ def traces_of(api, g):
                    " (select count(*) from idempotency_keys where user_id = %s)", g.rep.id, g.rep.id, g.rep.id)[0]
 
 
-@pytest.mark.parametrize("is_conversion_first", [True, False], ids=["전환 먼저", "재예약 먼저"])
-def test_conversion_and_rebooking_at_once(api, connected, rebook, is_conversion_first):
-    """대표의 회원 줄을 쥔 동안 둘을 차례로 줄 세우고 놓는다. 어느 쪽이 먼저여도 바로 이어진 호출은 전환 하나이고, 거절된 예약은 아무것도 남기지 않는다."""
-    g = searching(api)
-    body = agree(estimate(api, g))
-    assert traces_of(api, g) == (1, 1, 1)
+def is_follow_up_found_first():
+    """재예약이 회원을 잠그기 전에 이미 이어진 호출부터 찾는지. 아니면 회원을 잠근 뒤 _check_parent로만 확인한다. 둘 다 없으면 모르는 계약이므로 실패한다."""
+    from reservations import service
+    is_found_first = hasattr(service, "find_follow_up")
+    assert is_found_first or hasattr(service, "_check_parent"), "재예약이 이어진 호출을 확인하는 방식을 알 수 없음"
+    return is_found_first
+
+
+def race_in_line(api, g, body, rebook, is_conversion_first):
+    """재예약도 회원 줄을 기다리는 계약. 대표의 회원 줄을 쥔 동안 둘을 차례로 줄 세우고 놓는다."""
     steps = [lambda: send(api, g, body), lambda: rebook(g)]
     with ThreadPoolExecutor(2) as pool, connect(api) as other:
         other.execute("select 1 from members where member_id = %s for update", (g.rep.id,))
@@ -795,10 +871,101 @@ def test_conversion_and_rebooking_at_once(api, connected, rebook, is_conversion_
             wait_for(api, len(jobs))
         other.commit()
         converted, rebooked = [job.result(timeout=10) for job in (jobs if is_conversion_first else jobs[::-1])]
-    assert converted.status_code == 201, converted.json()
     assert (rebooked.status_code, rebooked.json()["error"]) == ((409, "FOLLOW_UP_CALL_EXISTS") if is_conversion_first else (400, "INVALID_REQUEST"))
-    assert api.sql("select call_id, mode, scheduled_at from calls where parent_call_id = %s", g.call) == [(converted.json()["data"]["call_id"], "SOLO", None)]
+    return converted
+
+
+def race_past_the_lookup(api, g, body, rebook, is_conversion_first, monkeypatch):
+    """재예약이 회원을 잠그기 전에 거절되는 계약. 전환이 회원 줄을 기다리는 동안 재예약은 기다리지 않고 거절되고, 그때까지 아무것도 바뀌지 않는다.
+
+    두 순서는 실제 선조회가 끝난 때를 기준으로 나눈다. is_asked는 선조회가 INVALID_REQUEST로 판정한 뒤, 그 오류가 나가기 전에 켜진다.
+    """
+    from reservations import service
+    find, is_asked, may_go = service.find_follow_up, threading.Event(), threading.Event()
+
+    async def find_follow_up(*args, **kwargs):
+        try:
+            return await find(*args, **kwargs)
+        except ApiError as e:
+            if e.error == "INVALID_REQUEST":
+                is_asked.set()
+                await asyncio.to_thread(may_go.wait, 10)  # 그동안 서버는 전환 요청을 처리한다
+            raise
+    monkeypatch.setattr(service, "find_follow_up", find_follow_up)
+    before = saved(api, g)
+    # 중간에 실패해도 선조회를 먼저 놓고, 회원 줄을 놓고, 요청이 끝나기를 기다린다
+    with ThreadPoolExecutor(2) as pool, connect(api) as other:
+        try:
+            other.execute("select 1 from members where member_id = %s for update", (g.rep.id,))
+            if is_conversion_first:
+                converting = pool.submit(send, api, g, body)
+                wait_behind(api, other)
+            rebooking = pool.submit(rebook, g)
+            assert is_asked.wait(5), "선조회가 INVALID_REQUEST로 판정하지 않음"
+            if not is_conversion_first:
+                converting = pool.submit(send, api, g, body)
+                wait_behind(api, other)
+            may_go.set()
+            rebooked = rebooking.result(timeout=5)
+            assert (rebooked.status_code, rebooked.json()["error"]) == (400, "INVALID_REQUEST")
+            assert is_behind(api, other) and not converting.done()  # 회원 줄은 아직 other가 쥐고 있다
+            assert saved(api, g) == before
+            other.commit()
+            return converting.result(timeout=10)
+        finally:
+            may_go.set()
+
+
+@pytest.mark.parametrize("is_conversion_first", [True, False], ids=["전환 먼저", "재예약 먼저"])
+def test_conversion_and_rebooking_at_once(api, connected, rebook, monkeypatch, is_conversion_first):
+    """어느 쪽이 먼저여도 바로 이어진 호출은 전환 하나이고, 거절된 예약은 아무것도 남기지 않는다. 전환이 끝난 뒤의 재예약도 새 호출을 만들지 않는다."""
+    g, is_found_first = searching(api), is_follow_up_found_first()
+    body = agree(estimate(api, g))
+    assert traces_of(api, g) == (1, 1, 1)
+    if is_found_first:
+        converted = race_past_the_lookup(api, g, body, rebook, is_conversion_first, monkeypatch)
+    else:
+        converted = race_in_line(api, g, body, rebook, is_conversion_first)
+    assert converted.status_code == 201, converted.json()
+    new_id = converted.json()["data"]["call_id"]
+    assert api.sql("select call_id, mode, scheduled_at from calls where parent_call_id = %s", g.call) == [(new_id, "SOLO", None)]
+    assert api.sql("select count(*) from call_events where call_id = %s and reason = 'MODE_CHANGED'", g.call) == [(1,)]
     assert traces_of(api, g) == (2, 2, 2)
+
+    follow_up = "select c::text from calls c where parent_call_id = %s"
+    before, followed = saved(api, g), api.sql(follow_up, g.call)
+    again = rebook(g)
+    if is_found_first:
+        assert again.status_code == 201, again.json()
+        assert again.json()["data"]["call_id"] == new_id
+        assert saved(api, g)[:-1] == before[:-1] and traces_of(api, g)[:2] == (2, 2)  # 성공한 요청의 멱등 키만 남을 수 있다
+    else:
+        assert (again.status_code, again.json()["error"]) == (409, "FOLLOW_UP_CALL_EXISTS")
+        assert saved(api, g) == before and traces_of(api, g) == (2, 2, 2)
+    assert api.sql(follow_up, g.call) == followed
+
+
+def test_rebooking_after_the_conversion_gets_the_converted_call(api, connected, rebook):
+    """경합 없이 전환이 끝난 뒤의 재예약. 이어진 호출부터 찾는 계약이면 전환한 호출을 그대로 받고, 아니면 거절된다. 어느 쪽도 새 호출을 만들지 않는다."""
+    g, is_found_first = searching(api), is_follow_up_found_first()
+    body = agree(estimate(api, g))
+    call_id = convert(api, g, body)["call_id"]
+    assert traces_of(api, g) == (2, 2, 2)
+
+    follow_up = "select c::text from calls c where parent_call_id = %s"
+    before, followed = saved(api, g), api.sql(follow_up, g.call)
+    rebooked = rebook(g)
+    if is_found_first:
+        assert rebooked.status_code == 201, rebooked.json()
+        data = rebooked.json()["data"]
+        assert [data[name] for name in ("call_id", "status", "reservation_id", "scheduled_at", "fare_estimate_krw", "booking_fee_krw")] == [
+            call_id, "REQUESTED", None, None, body["confirmed_fare_estimate_krw"], 0]
+        assert saved(api, g)[:-1] == before[:-1] and traces_of(api, g) == (2, 2, 3)  # 재예약의 멱등 키만 늘었다
+    else:
+        assert (rebooked.status_code, rebooked.json()["error"]) == (409, "FOLLOW_UP_CALL_EXISTS")
+        assert saved(api, g) == before and traces_of(api, g) == (2, 2, 2)
+    assert api.sql("select call_id, mode, scheduled_at from calls where parent_call_id = %s", g.call) == [(call_id, "SOLO", None)]
+    assert api.sql(follow_up, g.call) == followed
 
 
 def test_canceled_call_is_followed_by_the_rebooking_only(api, connected, rebook):

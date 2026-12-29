@@ -63,6 +63,14 @@ class Plan(NamedTuple):
     mine: int
     at: datetime
     basis: dict  # 잠근 뒤 at으로 마지막에 통과한 판정의 근거(Verdict.basis)
+    duration_seconds: int  # total과 mine을 계산한 길의 시간
+
+
+class Issued(NamedTuple):
+    """새로 낸 견적. data는 앱에 주는 응답이고 saved는 Redis에 남긴 것 그대로다."""
+    data: dict
+    saved: dict
+    duration_seconds: int
 
 
 def _changed() -> ApiError:
@@ -80,6 +88,10 @@ def _unavailable() -> ApiError:
 # --- 견적
 
 async def estimate(member_id: str, call_id: str, query: ConversionQuery) -> dict:
+    return (await _issue(member_id, call_id, query)).data
+
+
+async def _issue(member_id: str, call_id: str, query: ConversionQuery) -> Issued:
     async with db.connection() as conn, conn.transaction():
         await conn.execute("set transaction isolation level repeatable read, read only")
         call = await _read_call(conn, call_id)
@@ -98,11 +110,13 @@ async def estimate(member_id: str, call_id: str, query: ConversionQuery) -> dict
     _check_convertible(facts, member_id, query.target_mode, now)
     total, mine = _price(policy["rule"], call, query.target_mode, legs, now)
     quote_id, expires_at = f"cq_{uuid4().hex}", min(now + QUOTE_LIFE, basis["wait_limit_at"])
-    await _save_quote(quote_id, {"basis": _to_saved(facts, basis, policy, member_id), "total": total, "mine": mine,
-                                 "calculated_at": _exact(now), "issued_at": _exact(now), "expires_at": _exact(expires_at)}, expires_at - now)
+    saved = {"basis": _to_saved(facts, basis, policy, member_id), "total": total, "mine": mine,
+             "calculated_at": _exact(now), "issued_at": _exact(now), "expires_at": _exact(expires_at)}
+    await _save_quote(quote_id, saved, expires_at - now)
     is_party = query.target_mode == "PARTY_ONLY"
-    return {"target_mode": query.target_mode, "route_plan_id": basis["conditions"]["route_plan_id"], "route_version": basis["route_version"] if is_party else None,
+    data = {"target_mode": query.target_mode, "route_plan_id": basis["conditions"]["route_plan_id"], "route_version": basis["route_version"] if is_party else None,
             "total_fare_estimate_krw": total, "my_fare_estimate_krw": mine, "calculated_at": utc_z(now), "quote_id": quote_id, "expires_at": utc_z(expires_at)}
+    return Issued(data, saved, sum(leg.seconds for leg in legs))
 
 
 def _quote_key(quote_id: str) -> str:
@@ -380,7 +394,8 @@ async def _prepare(conn: AsyncConnection, member_id: str, session_id: str, call_
     return Plan(
         call=call, route=facts["route"] if body.target_mode == "PARTY_ONLY" else None, member_id=member_id, request_key=f"{member_id}:{key}",
         target_mode=body.target_mode, deadline=basis["wait_limit_at"], policy_id=policy_id, policy_version=policy["version"], quote_id=body.quote_id,
-        quote_expires_at=datetime.fromisoformat(quote["expires_at"]), confirmed_total=body.confirmed_fare_estimate_krw, total=total, mine=mine, at=now, basis=basis)
+        quote_expires_at=datetime.fromisoformat(quote["expires_at"]), confirmed_total=body.confirmed_fare_estimate_krw, total=total, mine=mine, at=now, basis=basis,
+        duration_seconds=sum(leg.seconds for leg in legs))
 
 
 async def _apply(conn: AsyncConnection, plan: Plan) -> dict:
@@ -393,10 +408,19 @@ async def _apply(conn: AsyncConnection, plan: Plan) -> dict:
 
 async def _accept(conn: AsyncConnection, plan: Plan) -> dict:
     """원호출을 끝내고 후속 호출을 접수한다. _prepare의 잠금과 같은 트랜잭션에서만 부르며, 배차의 정리와 소비는 여기에 없다."""
+    await _end_original(conn, plan)
+    return await _open_successor(conn, plan)
+
+
+async def _end_original(conn: AsyncConnection, plan: Plan) -> None:
     old, at = plan.call, plan.at
     await repo.end_call(conn, old, at, canceled=repo.Canceled(old["call_id"], "MODE_CHANGED", None, at))  # 잡아 둔 혜택도 돌려준다
     await repo.bump(conn, old["call_id"])
 
+
+async def _open_successor(conn: AsyncConnection, plan: Plan) -> dict:
+    """_end_original과 같은 트랜잭션, 같은 plan.at으로 부른다. 두 시각이 다르면 최초 마감을 물려받은 것으로 보지 않는다."""
+    old, at = plan.call, plan.at
     party = await row(conn, "insert into parties (party_status, mode, origin, origin_name, origin_address, ready_at, route_version)"
                             " select 'ACTIVE', %s, origin, origin_name, origin_address, ready_at, route_version from parties where party_id = %s returning party_id",
                       plan.target_mode, old["party_id"])

@@ -1,4 +1,4 @@
-"""기사가 취소한 원 운행의 저장 근거를 읽어 #292 판정·후보·상한 대조에 잇고, 그 조를 한 작업으로 등록한다 (#293). 워커에는 연결하지 않았다.
+"""기사가 취소한 원 운행의 저장 근거를 읽어 #292 판정·후보·상한 대조에 잇고, 그 조를 한 작업으로 등록한다 (#293). 워커는 pool 공급자를 받았을 때만 부른다.
 
 다시 태워도 되는지는 #292가 판정한다. 여기서는 원 운행에 실제로 남은 값만 내주고 현재 값으로 채우지 않는다.
 원 대기 마감은 수락한 제안의 작업 요청에 초 단위로 남아 있다. 해제 직후 세대는 기사 취소 거래가 record_release로 남긴다.
@@ -6,13 +6,15 @@
 """
 from collections.abc import Mapping
 from datetime import datetime
+from functools import partial
 from typing import NamedTuple
 
 from psycopg import AsyncConnection, Rollback
 
-from dispatch import kept_pair, search, service
+from dispatch import kept_pair, recovery, registration, search, service
 from dispatch import repository as repo
 from dispatch.basis import JobBasis
+from matching.repository import KEPT_JOB
 
 TRIP = "select trip_id, status, cancel_reason, final_proposal_id, ended_at from trips where trip_id = %s"
 REASONS = "select reason from trip_events where trip_id = %s and event_type = 'DRIVER_CANCEL_REASON'"
@@ -46,6 +48,8 @@ RELEASED = ("select e.call_id, c.dispatch_generation from dispatch_events e join
             " join calls c using (call_id) where t.trip_id = %s and e.kind = 'CALL_RELEASED' and e.reason::int <= c.dispatch_generation")
 LIVE_JOBS = ("select job_id from dispatch_jobs where job_id = any(%s)"
              " and (request_body->>'deadline')::timestamptz > clock_timestamp()")
+
+JOB_PREFIX = KEPT_JOB  # 이 머리로 시작하는 작업만 유지할 조를 제안까지 잇는다. 조가 되기 전의 일반 작업은 잇지 않는다
 
 NOT_STORED = ("released_generation", "wait_limit_at")
 
@@ -219,3 +223,61 @@ async def _find_replay_problem(conn: AsyncConnection, trip_id: str, body: Mappin
     if latest != {i: trip_id for i in ids} or {r["call_id"]: r["dispatch_job_id"] for r in found} != {i: job_id for i in ids}:
         return "BASIS_CHANGED"
     return None
+
+
+# 커밋 뒤 등록 회차
+
+async def run_kept(connect, supply, after: str = "", limit: int = 20) -> tuple[dict, str]:
+    """({원 운행: 등록 결과}, 다음 시작점). 저장된 값에서 다시 찾으므로 재시작 뒤에 그대로 돌린다. supply는 reregistration.Supply다."""
+    async def fetch(after, limit):
+        async with connect() as conn:
+            return await pending(conn, after, limit)
+    return await recovery.each(fetch, partial(register_kept, connect, supply), str, after, limit)
+
+
+async def pending(conn: AsyncConnection, after: str = "", limit: int = 20) -> list[str]:
+    """다시 태울 조가 기다리는 원 운행. 답이 오는 중인 조는 kept에 없다."""
+    async with conn.transaction():
+        ids = [i for pair in (await search.waiting_groups(conn))["kept"] for i in pair]
+        trips = {r["trip_id"] for r in await repo.rows(conn, LATEST, ids)}
+    return sorted(i for i in trips if i > after)[:limit]
+
+
+async def register_kept(connect, supply, trip_id: str) -> dict | None:
+    async with connect() as conn:
+        origin = await read(conn, trip_id)
+        if origin.reason:
+            return None
+        ids = sorted(origin.source["calls"])
+        async with conn.transaction():
+            await repo.lock(conn)
+            kept = _judge(origin, await released_generations(conn, trip_id), await current(conn, ids), await repo.clock(conn))
+    if kept.reason or (supplied := await supply(ids)) is None:
+        return None
+    call_ids, places, costs, seconds = supplied  # 공급자가 다른 대기 호출을 함께 줘도 조에는 넣지 않는다
+    if not set(ids) <= set(call_ids) or (costs := in_order(costs, kept.basis["dropoff_order"])) is None:
+        return None
+    # 시도가 실패해 풀릴 때마다 세대가 올라 새 작업이 된다
+    job_id = f"{JOB_PREFIX}{trip_id}-" + "-".join(str(kept.basis["calls"][i]["dispatch_generation"]) for i in ids)
+    async with connect() as conn:
+        async with conn.transaction():
+            left = int((kept.basis["wait_limit_at"] - await repo.clock(conn)).total_seconds())
+        if (seconds := min(seconds, left)) <= 0:
+            return None
+        request, expected = await registration.prepare(conn, job_id, ids, places, costs, seconds)
+        return await register(conn, trip_id, request, expected, basis=request.basis)
+
+
+def in_order(costs: Mapping, dropoff_order: list[list[str]]) -> dict | None:
+    """원 하차 순서를 거스르는 구간을 뺀 비용. 매칭은 비용이 없는 순서를 고르지 않는다. 하차지가 원 정차와 다르게 묶이면 None."""
+    places = [{costs["dropoff_ids"].get(who) for who in stop} for stop in dropoff_order]
+    turn = {place: n for n, stop in enumerate(places) for place in stop}
+    if None in turn or any(len(stop) != 1 for stop in places) or len(turn) != len(places):
+        return None
+    return {**costs, "route_costs": [c for c in costs["route_costs"]
+                                     if not (c["from"] in turn and c["to"] in turn and turn[c["to"]] < turn[c["from"]])]}
+
+
+def can_propose(groups: Mapping, call_ids, job_id: str) -> bool:
+    """이 작업의 호출을 지금 제안해도 되는지. groups는 waiting_groups(conn, job_id)다."""
+    return set(call_ids) <= set(groups["open"]) or job_id.startswith(JOB_PREFIX) and sorted(call_ids) in groups["kept"]

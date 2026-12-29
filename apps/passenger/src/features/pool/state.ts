@@ -1,4 +1,4 @@
-import type { Dispatch, LimitChanges, LimitName, Limits, Matching, Preferences, Proposal, Stop } from './api';
+import type { Dispatch, FareEstimates, LimitChanges, LimitName, Limits, Matching, MatchingReceipt, Preferences, Proposal, Stop } from './api';
 
 export const OPTIONS: Record<LimitName, number[]> = {
   walk_limit_minutes: [3, 5, 7, 8, 10],
@@ -78,6 +78,75 @@ export function createPendingKey(newKey: () => string) {
       followed = next;
     },
     settle: () => void (pending = null),
+  };
+}
+
+type ProposalReads = { reload: () => Promise<void>; drop: () => void };
+type BoundProposalReads = ProposalReads & { detached: Promise<void>; detach: () => void };
+
+function createProposalWrite(newKey: () => string) {
+  const keys = createPendingKey(newKey);
+  const listeners = new Set<() => void>();
+  let reads: BoundProposalReads | null = null;
+  let state = { busy: false, error: '' };
+  const show = (next: typeof state) => {
+    state = next;
+    listeners.forEach((listener) => listener());
+  };
+  return {
+    get: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    bind(next: ProposalReads) {
+      let detach!: () => void;
+      const detached = new Promise<void>((resolve) => { detach = resolve; });
+      const binding = { ...next, detached, detach };
+      reads?.detach();
+      reads = binding;
+      return () => {
+        if (reads === binding) reads = null;
+        detach();
+      };
+    },
+    async write(request: unknown, send: (key: string) => Promise<unknown>, reloadEntry: () => Promise<void>) {
+      if (state.busy || !reads) return;
+      show({ busy: true, error: '' });
+      let error = '';
+      let recheck = true;
+      try {
+        await send(keys.keyFor(request));
+        keys.settle();
+      } catch (e) {
+        if (isRefused(e)) keys.settle();
+        if (isDenied(e)) reads?.drop();
+        recheck = isUnsure(e);
+        error = failureOf(e).message;
+      } finally {
+        // 진입 조회는 상태를 알린다. 답변 완료는 현재 제안 화면의 조회에만 맞춘다.
+        if (recheck) void reloadEntry().catch(() => {});
+        for (let current = reads; current; current = reads) {
+          await Promise.race([current.reload().catch(() => {}), current.detached]);
+          if (reads === current) break;
+        }
+        show({ busy: false, error });
+      }
+    },
+  };
+}
+
+export type ProposalWrite = ReturnType<typeof createProposalWrite>;
+
+export function createProposalWrites(newKey: () => string) {
+  const byProposal = new Map<string, ProposalWrite>();
+  return (proposalId: string): ProposalWrite => {
+    let writer = byProposal.get(proposalId);
+    if (!writer) {
+      writer = createProposalWrite(newKey);
+      byProposal.set(proposalId, writer);
+    }
+    return writer;
   };
 }
 
@@ -262,7 +331,8 @@ export const NO_DRAFT: MatchingDraft = { version: -1, changes: {}, isDropped: fa
 
 type MatchingApi = {
   read: (turn: Turn) => Promise<Matching>;
-  change: (version: number, changes: LimitChanges, key: string) => Promise<unknown>;
+  change: (version: number, changes: LimitChanges, key: string) => Promise<MatchingReceipt>;
+  accept: () => Accept; // 부른 때의 로그인에 묶인다
   top: () => number;
 };
 // seen, draft, isReady, isSaving은 콜백을 만든 화면이 그린 것이고, current는 부를 때의 조회다
@@ -331,9 +401,15 @@ export function createMatchingEditor(api: MatchingApi, callId: string, newKey: (
       if (!canSave(screen)) return;
       const { load, drop, notify } = screen;
       const { version, key, body } = (unconfirmed ??= { version: draft.version, key: newKey(), body: draft.changes });
+      const accept = api.accept(); // 답이 오기 전에 로그인이 바뀌어도 보낸 로그인의 번호로 기억한다
       saving = true;
       try {
-        await api.change(version, body, key);
+        const receipt: MatchingReceipt | null | undefined = await api.change(version, body, key);
+        // 이 호출의 결과인지 알 수 없거나 보낸 순번보다 낮은 답은 성공으로 보지 않는다. 결과를 모르는 저장이라 키와 본문을 남긴다
+        // 안전한 정수를 넘는 번호를 기억하면 뒤이은 정상 조회가 모두 낡은 것이 되므로 기억하기 전에 막는다
+        if (!receipt || receipt.call_id !== callId || !isVersion(receipt.state_version) || !Number.isSafeInteger(receipt.state_version) || isBehind(receipt, version)) throw new Error(TEXT.failed);
+        // 다시 받은 첫 응답이면 이미 본 번호보다 낮을 수 있다. 그래도 저장은 된 것이고, 기억한 번호는 낮아지지 않는다
+        accept(receipt);
         set(NO_DRAFT);
         notify();
       } catch (e) {
@@ -352,7 +428,8 @@ export function createMatchingEditor(api: MatchingApi, callId: string, newKey: (
   };
 }
 
-export type Turn = { isCurrent: () => boolean; discard: () => void };
+// shown은 이 조회를 시작할 때 보여 주던 값이다. 형식은 조회하는 쪽만 안다
+export type Turn = { isCurrent: () => boolean; discard: () => void; shown?: unknown };
 export type Seen<T> = { value: T; at: number; receivedAt: number };
 export type Live<T> = { seen: Seen<T> | null; failure: Failed | null; busy: boolean };
 
@@ -360,7 +437,12 @@ export type Live<T> = { seen: Seen<T> | null; failure: Failed | null; busy: bool
 export function createLive<T>(isActive: () => boolean, show: (change: Partial<Live<T>>) => void, isDroppedOnFailure = false) {
   const inOrder = createLatest();
   let fresh: Seen<T> | null = null;
+  let shown: T | null = null;
   let loading = false;
+  const put = (change: Partial<Live<T>>) => {
+    if (change.seen !== undefined) shown = change.seen && change.seen.value;
+    show(change);
+  };
   return {
     isActive,
     // 버튼이 다시 그려지기 전에 한 번 더 눌린 것을 가린다
@@ -372,18 +454,18 @@ export function createLive<T>(isActive: () => boolean, show: (change: Partial<Li
         const at = Date.now();
         fresh = null;
         loading = true;
-        show({ busy: true });
+        put({ busy: true });
         try {
-          const value = await read({ isCurrent, discard: () => void (isCurrent() && show({ seen: null })) });
+          const value = await read({ isCurrent, discard: () => void (isCurrent() && put({ seen: null })), shown });
           if (!isCurrent()) return;
           loading = false;
           fresh = { value, at, receivedAt: Date.now() };
-          show({ seen: fresh, failure: null, busy: false });
+          put({ seen: fresh, failure: null, busy: false });
         } catch (e) {
           if (!isCurrent()) return;
           loading = false;
           const failure = failureOf(e);
-          show({ failure, busy: false, ...(isDroppedOnFailure || failure.isFinal ? { seen: null } : {}) });
+          put({ failure, busy: false, ...(isDroppedOnFailure || failure.isFinal ? { seen: null } : {}) });
         }
       });
     },
@@ -392,7 +474,7 @@ export function createLive<T>(isActive: () => boolean, show: (change: Partial<Li
     // 권한이 거절되면 다시 조회하기 전에 부른다. 떠난 화면이어도 버린다. 진행 중이던 조회는 뒤이은 load가 밀어낸다
     drop(): void {
       fresh = null;
-      show({ seen: null, failure: null });
+      put({ seen: null, failure: null });
     },
   };
 }
@@ -551,6 +633,70 @@ export function phaseOf({ proposal: p, dispatch: d, isMatched }: Confirmed, entr
 
 export const isOngoing = ({ proposal: p, dispatch: d, isMatched }: Confirmed, entry: Entry) =>
   isMatched && p.status !== 'CLOSED' && d.dispatch_status !== 'ENDED' && !isAssigned(entry, p, d);
+
+const isAmount = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+const isCount = (value: unknown): value is number => isAmount(value) && value > 0;
+
+// 예상 분담금은 답을 기다리거나 기사를 찾는 동안, 마감 전의 맞는 제안에만 보인다
+export const canShowFare = (entry: Entry, { proposal: p, dispatch: d, isMatched }: Confirmed, now: number): boolean =>
+  isMatched && isAgreed(entry, p, d) && ['REP_PENDING', 'DRIVER_PENDING'].includes(p.status) && isCount(p.version) && now < Date.parse(p.expires_at);
+
+// 이 제안의 견적이고 금액끼리 맞는지 본다. 제안에는 견적 번호가 없어 quote_id는 형식만 볼 수 있다
+// ID와 version이 같아도 금액은 다를 수 있다. 제안의 금액과 한 화면에 보이므로 서로 같아야 하고, 제안에 금액이 없으면 확인하지 못한 견적이다
+export function isFareOf(fare: FareEstimates | null | undefined, p: Proposal): fare is FareEstimates {
+  if (!fare || fare.proposal_id !== p.proposal_id || fare.call_id !== p.call_id || fare.version !== p.version) return false;
+  const { quote_id, solo_fare_estimate_krw: solo, party_fare_estimate_krw: party, party_fare_cap_krw: cap, my_fare_estimate_krw: mine, segments } = fare;
+  if (solo !== p.solo_fare_est || party !== p.pooled_fare_est || cap !== p.fare_cap) return false;
+  if (typeof quote_id !== 'string' || !/^q_[0-9a-f]{32}$/.test(quote_id)) return false;
+  if (![solo, party, cap, mine].every(isAmount) || mine > party || party > cap || fare.saving_krw !== solo - party) return false;
+  if (!Array.isArray(segments) || !segments.length) return false;
+  let [last, sum] = [0, 0];
+  for (const one of segments) {
+    if (!one || !isCount(one.sequence) || one.sequence <= last || !isCount(one.rider_count) || !isAmount(one.fare_estimate_krw) || !isAmount(one.my_amount_krw)) return false;
+    last = one.sequence;
+    sum += one.my_amount_krw;
+  }
+  return Number.isSafeInteger(sum) && sum === mine;
+}
+
+// 견적을 받는 사이 제안이 그대로였는지 본다. 번호가 같아도 금액이 바뀌었으면 다른 제안이다. 두 조회끼리 맞는지는 isAgreed가 본다
+const isUnchanged = ({ proposal, dispatch }: Confirmed, p: Proposal, d: Dispatch): boolean =>
+  ([
+    'proposal_id', 'call_id', 'version', 'status', 'expires_at', 'is_representative', 'is_response_required', 'decision', 'state_version',
+    'solo_fare_est', 'pooled_fare_est', 'fare_cap',
+  ] as const).every((name) => proposal[name] === p[name]) &&
+  (['call_id', 'call_status', 'dispatch_status', 'state_version'] as const).every((name) => dispatch[name] === d[name]);
+
+// basis는 견적을 조회할 때 쓸 수 있던 제안이다. 실패도 basis에 묶어 다음 제안의 실패로 보이지 않게 한다
+export type FareRead = { basis: Seen<Confirmed>; fare: FareEstimates | null };
+type FareReads = { fare: () => Promise<FareEstimates>; pair: () => Promise<[Proposal, Dispatch]> };
+
+// 맞는 제안이 있을 때만 견적을 조회하고, 받은 뒤 제안을 다시 읽어 그대로일 때만 쓴다. 실패해도 던지지 않아 제안과 답에는 영향을 주지 않는다
+// pair는 견주기만 하고 accept에 넘기지 않는다. 그 번호를 기억하면 늦게 온 견적 때문에 보여 주던 제안과 답을 거두게 된다
+// accept에는 제안 조회가 이미 기억한 basis만 넘긴다. 번호를 올리지 않고 지금도 가장 높은 번호인지만 본다
+export async function readFare(entry: Entry, reads: FareReads, current: () => Seen<Confirmed> | null, accept: Accept, { isCurrent }: Pick<Turn, 'isCurrent'>): Promise<FareRead | null> {
+  const basis = current();
+  if (!basis || !canShowFare(entry, basis.value, Date.now())) return null;
+  const isLatest = () => accept(basis.value.proposal, basis.value.dispatch);
+  if (!isLatest()) return null;
+  const isSameTurn = () => isCurrent() && current() === basis;
+  try {
+    const fare = await reads.fare();
+    if (!isSameTurn() || !isFareOf(fare, basis.value.proposal)) return { basis, fare: null };
+    const [p, d] = await reads.pair();
+    const isRight = isSameTurn() && isLatest() && isUnchanged(basis.value, p, d) && canShowFare(entry, { proposal: p, dispatch: d, isMatched: true }, Date.now());
+    return { basis, fare: isRight ? fare : null };
+  } catch {
+    return { basis, fare: null };
+  }
+}
+
+// 예상 분담금 줄에 보일 것. null이면 줄도 오류도 두지 않는다. 다른 제안에서 받은 견적은 아직 받지 못한 것으로 본다
+export function fareLine(entry: Entry, shown: Seen<Confirmed> | null, top: number, read: FareRead | null, isIdle: boolean, now: number): number | 'loading' | 'failed' | null {
+  if (!isIdle || !shown || !canShowFare(entry, latestConfirmed(shown.value, top), now)) return null;
+  if (!read || read.basis !== shown) return 'loading';
+  return read.fare ? read.fare.my_fare_estimate_krw : 'failed';
+}
 
 export const won = (amount: number) => `${amount.toLocaleString('ko-KR')}원`;
 export const savingText = (solo: number, pooled: number) => (solo > pooled ? won(solo - pooled) : '없음');

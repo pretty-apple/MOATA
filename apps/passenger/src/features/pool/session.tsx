@@ -7,8 +7,8 @@ import { AppState } from 'react-native';
 import { api, useSession } from '../auth/api';
 import { createPoolApi, type LimitChanges } from './api';
 import {
-  NO_DRAFT, createLive, createMatchingEditor, createNotify, createOnce, createPendingKey, createPreferenceEditor, createVersions, isBehind, isDenied, isRefused,
-  isUnsure, readLatestMatching, sessionKey, type Deadline, type Live, type Turn,
+  NO_DRAFT, createLive, createMatchingEditor, createNotify, createOnce, createPreferenceEditor, createProposalWrites, createVersions, isBehind,
+  readLatestMatching, sessionKey, type Deadline, type Live, type Turn,
 } from './state';
 
 export const pool = createPoolApi(api);
@@ -127,6 +127,7 @@ export function useMatching(callId: string, onChange: () => void) {
     createMatchingEditor({
       read: (turn) => readLatestMatching(() => pool.readMatching(callId), acceptFor(callId), turn),
       change: (version, changes, key) => pool.changeMatching(callId, version, changes, key),
+      accept: () => acceptFor(callId),
       top: () => topOf(callId),
     }, callId, randomUUID, setDraft, draft),
   );
@@ -154,25 +155,8 @@ export function useReloadAt(deadline: Deadline | null, now: number, callId: stri
   }, [deadline?.key, deadline?.at, now]);
 }
 
-// 성공하든 실패하든 다시 조회한 뒤에야 버튼이 풀린다. 권한이 거절되면 조회를 기다리지 않고 onDenied로 화면부터 비운다
-// notify는 조회를 기다리지 않는다. 조회가 늦거나 실패해도 쓴 결과는 알려야 한다
-export function useWrite(reload: () => Promise<void>, onDenied: () => void, notify: () => void) {
-  const { busy, error, run } = useTask();
-  const [keys] = useState(() => createPendingKey(randomUUID));
-  const write = (request: unknown, send: (key: string) => Promise<unknown>) =>
-    run(async () => {
-      try {
-        await send(keys.keyFor(request));
-        keys.settle();
-        notify();
-      } catch (e) {
-        if (isRefused(e)) keys.settle();
-        if (isDenied(e)) onDenied();
-        if (isUnsure(e)) notify();
-        throw e;
-      } finally {
-        await reload();
-      }
-    });
-  return { busy, error, write };
+// 호출·로그인마다 다시 생성하며, 제안 화면이 새 순번으로 열려도 응답은 이어진다.
+export function useProposalWrites() {
+  const [writes] = useState(() => createProposalWrites(randomUUID));
+  return writes;
 }

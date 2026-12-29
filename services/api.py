@@ -8,11 +8,13 @@ from fastapi.staticfiles import StaticFiles
 
 from accounts.pool_preferences import router as pool_preferences_router
 from accounts.router import router as accounts_router
+from backoffice.customers import router as admin_customers_router
 from backoffice.router import router as backoffice_router
 from boarding.router import router as boarding_router
 from boarding.safety_router import router as safety_router
 from calls.router import router as calls_router
 from party.groups import router as groups_router
+from party.plan_router import router as party_plan_router
 from core import http, metrics
 from core.db import db
 from core.redis import r
@@ -75,8 +77,10 @@ app.include_router(driver_trip_router)
 app.include_router(saved_places_router)
 app.include_router(drivers_router)
 app.include_router(backoffice_router)
+app.include_router(admin_customers_router)
 app.include_router(notifications_router)
 app.include_router(groups_router)
+app.include_router(party_plan_router)
 app.include_router(boarding_router)
 app.include_router(safety_router)
 app.include_router(places_router)

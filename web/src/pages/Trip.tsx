@@ -1,7 +1,9 @@
 import type { Operator } from '../api/client.ts'
+import { poolOf, type Pool } from '../api/trip-display.ts'
 import { useFetch } from '../api/useFetch.ts'
 import { Facts, Failed } from '../components.tsx'
 import { label, time } from '../labels.ts'
+import TripParties from './TripParties.tsx'
 
 type Stop = { sequence: number; kind: string; name: string; arrived_at: string | null }
 type Detail = {
@@ -18,6 +20,13 @@ function CurrentPlate({ driverId }: { driverId: string }) {
   if (!data) return '불러오고 있어요'
   const [latest] = data.items
   return latest && !latest.valid_to ? latest.plate_number : '-'
+}
+
+function PoolLink({ tripId }: { tripId: string }) {
+  const { data, error, retry } = useFetch<{ items: Pool[] }>(`/pools?keyword=${encodeURIComponent(tripId)}`)
+  if (error) return <Failed message={`합승 이력을 찾지 못했습니다. ${error}`} retry={retry} />
+  const poolId = data && poolOf(data.items, tripId)
+  return poolId && <p><a href={`#pools/${poolId}`}>합승 이력 보기</a></p>
 }
 
 export default function Trip({ id, operator }: { id: string; operator: Operator }) {
@@ -41,6 +50,7 @@ export default function Trip({ id, operator }: { id: string; operator: Operator 
           종료: time(data.ended_at),
           '중단 사유': data.interruption_reason,
         }} />
+        {data.party_count >= 2 && <PoolLink tripId={data.trip_id} />}
       </section>
       <section className="card narrow">
         <h2>차량 대조</h2>
@@ -57,6 +67,7 @@ export default function Trip({ id, operator }: { id: string; operator: Operator 
           <ol>{data.stops.map((s) => <li key={s.sequence}>{label(s.kind)} · {s.name} <span className="sub">{s.arrived_at ? `${time(s.arrived_at)} 도착` : '도착 전'}</span></li>)}</ol>
         )}
       </section>
+      <TripParties tripId={data.trip_id} status={data.status} operator={operator} />
     </>
   )
 }

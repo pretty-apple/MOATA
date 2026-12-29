@@ -13,6 +13,7 @@ import { arrivalInbox } from '../../../features/pickup/arrival-received';
 import { createAssignment, watchOf, type Assigned } from '../../../features/pickup/assignment';
 import { CarPanel } from '../../../features/pickup/car-panel';
 import { DriverMessages } from '../../../features/pickup/driver-messages';
+import { createChanges, isPending, watchOf as watchChanges } from '../../../features/pickup/changes';
 import { createGuide, isMoveBlocked } from '../../../features/pickup/guide';
 import { ShareLocation } from '../../../features/pickup/share-location';
 
@@ -81,13 +82,18 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   const ride = JSON.stringify([session, callId, trip.trip_id, vehicle.plate_number]);
   const store = useMemo(() => createGuide({ request: api.inSession(session), assignment: trip, onDoubt: () => void recheck() }), []); // 배정이 바뀌면 key가 달라져 새로 만든다
   const { guide, isHeld, error } = useSyncExternalStore(store.subscribe, store.get, store.get);
-  const isBlocked = isMoveBlocked(trip, guide);
+  const changes = useMemo(() => createChanges({ request: api.inSession(session), callId }), [session, callId]);
+  const change = useSyncExternalStore(changes.subscribe, changes.get, changes.get);
+  const isBlocked = isMoveBlocked(trip, guide) || isPending(change.data) || !!change.data?.current?.is_closed;
   useLive(store, api.clock, GUIDE_WATCH);
+  useLive(changes, api.clock, watchChanges(change.data, isBlocked));
+  useStream('customer', api, changes.onEvent);
 
   return (
     <Frame title="승차 안내" subtitle={isHeld ? undefined : isBlocked ? '지금은 이동하지 마세요.' : '차량 번호를 확인하고 타세요.'}>
       {failure}
-      {isBlocked && !isHeld ? <Note title="승차 지점이 막혔어요">배차는 그대로예요. 지금은 승차 지점으로 이동하지 말고 기다려 주세요. 풀리면 다시 안내할게요.</Note> : null}
+      {isBlocked && !isHeld && !isPending(change.data) ? <Note title="승차 지점이 막혔어요">배차는 그대로예요. 지금은 승차 지점으로 이동하지 말고 기다려 주세요. 풀리면 다시 안내할게요.</Note> : null}
+      {!isHeld && !failure ? <Alternatives {...change} isBlocked={isBlocked} session={session} reload={changes.load} /> : null}
       {error ? (
         <>
           <Failure>{error}</Failure>
@@ -97,6 +103,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       {isHeld || isBlocked ? null : (
         <Rows items={[...(trip.leave_at ? [['출발 권장', koreaTime(trip.leave_at)] as Row] : []), ['승차 시각', koreaTime(trip.pickup_at)], ...(trip.boarding_deadline_at ? [['승차 마감', koreaTime(trip.boarding_deadline_at)] as Row] : [])]} />
       )}
+      {trip.party_pin && !isHeld && !isBlocked ? <Note title={`일행 PIN ${trip.party_pin}`}>기사님이 물어보면 이 번호를 알려 주세요.</Note> : null}
       {guide ? (
         <>
           {isBlocked ? null : (
@@ -130,7 +137,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       ) : isHeld ? null : error ? (
         <Rows
           items={[
-            ...(trip.pickup && !isBlocked ? [['승차 지점', `${trip.pickup.name} · ${trip.pickup.bay_id}`] as Row] : []),
+            ...(trip.pickup && !isBlocked ? [['승차 지점', `${trip.pickup.name} ${trip.pickup.bay_name}`] as Row] : []),
             ['차량 번호', vehicle.plate_number],
             ['차량', [vehicle.color, vehicle.model].filter(Boolean).join(' · ') || '확인 중'],
             ['기사님', trip.driver_name],
@@ -140,8 +147,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
         <ActivityIndicator accessibilityLabel="불러오는 중" />
       )}
       {!isHeld && !failure && <>
-        {isBlocked ? <Alternatives session={session} callId={callId} recheck={recheck} /> :
-          guide && <ArrivalPanel session={session} callId={callId} proposalId={trip.proposal_id} recheck={recheck} />}
+        {!isBlocked && guide ? <ArrivalPanel session={session} callId={callId} proposalId={trip.proposal_id} recheck={recheck} /> : null}
         <DriverMessages key={ride} callId={callId} session={session} tripId={trip.trip_id} />
         <CallActions callId={callId} tripId={trip.trip_id} onChange={recheck} />
       </>}

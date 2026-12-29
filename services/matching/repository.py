@@ -192,7 +192,7 @@ async def excluded_pairs(conn: AsyncConnection, call_ids: list[str]) -> list[tup
     rows = await _all(
         conn, "select a.call_id as one, b.call_id as other from proposals p join offer_parties a on a.proposal_id = p.proposal_id"
               " join offer_parties b on b.proposal_id = p.proposal_id and a.call_id < b.call_id"
-              " where p.status = 'CLOSED' and p.close_reason in ('REP_REJECTED', 'REP_TIMEOUT')"
+              " where p.status = 'CLOSED' and p.kind = 'INITIAL' and p.close_reason in ('REP_REJECTED', 'REP_TIMEOUT')"
               " and a.call_id = any(%(calls)s) and b.call_id = any(%(calls)s)"
               " union select call_lo, call_hi from dispatch_exclusions where call_lo = any(%(calls)s) and call_hi = any(%(calls)s)", {"calls": call_ids})
     return sorted({(min(row), max(row)) for row in rows})  # 두 표의 정렬 기준이 달라도 같은 짝은 한 번만 준다
@@ -312,7 +312,7 @@ async def read_proposal(conn: AsyncConnection, proposal_id: str) -> Any | None:
               " coalesce(r.expires_at > clock_timestamp(), false) as is_hold_live, h.rep_by, h.leave_by,"
               " coalesce(h.leave_by < clock_timestamp(), false) as is_walk_late"
               " from proposals p left join reservations r on r.proposal_id = p.proposal_id and r.status = 'HELD'"
-              f" left join lateral ({HELD_LIMITS}) h on true where p.proposal_id = %s", (HOLD_RELEASE, proposal_id))
+              f" left join lateral ({HELD_LIMITS}) h on true where p.proposal_id = %s and p.kind = 'INITIAL'", (HOLD_RELEASE, proposal_id))
 
 
 async def read_offers(conn: AsyncConnection, proposal_id: str, member_id: str | None = None) -> list[Any]:
@@ -927,6 +927,7 @@ async def latest_proposal(conn: AsyncConnection, call_id: str, member_id: str) -
               " left join lateral (select coalesce(max(e.created_at) filter (where e.kind = %(kind)s), max(e.created_at)) as ended_at"
               " from dispatch_events e where e.proposal_id = p.proposal_id and p.status = 'CLOSED') h on true"
               " where o.call_id = %(call)s and (c.status <> 'REQUESTED' or p.status = 'CLOSED')"
+              " and (p.kind = 'INITIAL' or p.status = 'CONFIRMED')"
               f" order by case when {OWNED} then 0 when p.status = 'CONFIRMED' and c.status <> 'PROVISIONAL' then 1 when p.status = 'CLOSED' then 2 else 3 end,"
               " coalesce(h.ended_at, p.expires_at) desc, p.proposal_id limit 1",
         {"kind": HOLD_RELEASE, "call": call_id, "member": member_id})

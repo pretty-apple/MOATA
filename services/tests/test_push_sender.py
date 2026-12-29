@@ -151,7 +151,7 @@ def test_leaves_other_notices_alone(api, join, fcm, send, kw):  # noqa: F811
     assert fcm.sent == [] and result(api, kept) == (kw.get("result", "PENDING"), False)
 
 
-@pytest.mark.parametrize("event, field", [("proposal.created", "expires_at"), ("dispatch.requested", "respond_by"), ("driver.arrived", "boarding_deadline_at")])
+@pytest.mark.parametrize("event, field", [("proposal.created", "expires_at"), ("pickup.change_proposed", "expires_at"), ("dispatch.requested", "respond_by"), ("driver.arrived", "boarding_deadline_at")])
 def test_deadline_from_the_event(api, join, fcm, send, event, field):  # noqa: F811
     me = join()
     device(api, me)

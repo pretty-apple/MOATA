@@ -167,6 +167,8 @@ async def _propose(conn: AsyncConnection, selected: Selected) -> dict:
         route_plan_version=quote["route_plan_version"], expires_at=datetime.fromisoformat(quote["valid_until"])) for f in quote["parties"]}
     shown = to_candidate(job["request_body"], candidate, {i: c["requested_at"] for i, c in calls.items()})
     proposal_id = await proposals.create(conn, shown, fares, place["entrance"], datetime.fromisoformat(candidate["route_plan"]["pickup_at"]), selected=selected)
+    if await search.is_rematch_over(conn, list(calls)):  # 잠금·칸을 기다리는 사이 재탐색 기한이 지났으면 방금 만든 것까지 모두 되돌린다
+        raise proposals.StaleCandidate("상한 유지 재탐색 기한이 지났다")
     return service.result("APPLIED", service.held(await repo.load_proposal(conn, proposal_id)))
 
 

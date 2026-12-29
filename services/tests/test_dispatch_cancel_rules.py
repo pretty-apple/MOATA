@@ -29,6 +29,15 @@ def test_after_cancel(limit, can, expected):
     assert rules.after_cancel(limit, NOW, can) == expected
 
 
+@pytest.mark.parametrize("count, clock, until", [
+    (2, "22:04:00", None), (3, "00:00:00", "23:00:00"), (3, "22:59:59", "23:00:00"), (9, "22:59:59", "23:00:00"),
+    (3, "23:00:00", None), (3, "23:59:59", None)])
+def test_third_self_cancel_blocks_new_calls_until_eleven(count, clock, until):
+    """시각은 모두 한국 시각이다. 23시가 지났으면 다음 날로 넘기지 않는다."""
+    found = rules.restricted_until(count, datetime.fromisoformat(f"2026-12-24T{clock}+09:00").astimezone(timezone.utc))
+    assert found == (until and datetime.fromisoformat(f"2026-12-24T{until}+09:00"))
+
+
 def kept_pair(registered=("A", "B"), selected=("B", "A"), kept=(("A", "B"), ("C", "D")), latest=None, source="t1"):
     latest = latest or dict.fromkeys("ABCD", ("t1", "DRIVER_CANCELED"))
     return rules.is_same_kept_pair(list(registered), list(selected), [list(k) for k in kept], latest, source)

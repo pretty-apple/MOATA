@@ -140,9 +140,9 @@ def test_the_order_of_answers_does_not_matter(ride, order):
     ride.w.sql("update proposals set route_plan = jsonb_set(route_plan, '{change,reasons,C-1043}', '[]') where kind = 'CHANGE'")
     say = {"rep": lambda: answer(ride, "P2", proposal), "driver": lambda: drive(ride, proposal)}
     first, last = say[order[0]](), say[order[1]]()
-    assert first["result"] == {"rep": "WAITING_DRIVER", "driver": "WAITING_CONSENT"}[order[0]] and last["result"] == "READY"
-    assert changes(ride) == [("HELD", None)] and held_bays(ride) == [("CHANGE", "HELD"), ("INITIAL", "RESERVED")]
-    assert say[order[0]]()["result"] == "READY"
+    assert first["result"] == {"rep": "WAITING_DRIVER", "driver": "WAITING_CONSENT"}[order[0]] and last["result"] == "CONFIRMED"
+    assert changes(ride) == [("CONFIRMED", None)] and held_bays(ride) == [("CHANGE", "RESERVED"), ("INITIAL", "RELEASED")]
+    assert say[order[0]]()["result"] == "CONFIRMED"
 
 
 def test_answers_at_the_same_moment_end_in_one_state(ride):
@@ -153,8 +153,8 @@ def test_answers_at_the_same_moment_end_in_one_state(ride):
         jobs = [pool.submit(answer, ride, "P2", proposal), pool.submit(drive, ride, proposal), pool.submit(sweep, ride), pool.submit(sweep, ride)]
         results = {job.result()["result"] for job in jobs[:2]}
         [job.result() for job in jobs[2:]]
-    assert "READY" in results and results <= {"READY", "WAITING_CONSENT", "WAITING_DRIVER"}
-    assert changes(ride) == [("HELD", None)]
+    assert "CONFIRMED" in results and results <= {"CONFIRMED", "WAITING_CONSENT", "WAITING_DRIVER"}
+    assert changes(ride) == [("CONFIRMED", None)]
 
 
 def test_two_workers_make_one_change(ride):
@@ -182,14 +182,14 @@ def test_a_late_repeat_does_not_look_ready(ride):
     assert answer(ride, "P2", proposal)["result"] == "CLOSED"
 
 
-def test_a_repeat_after_the_time_is_up_does_not_look_ready(ride):
+def test_a_repeat_after_the_time_is_up_keeps_the_confirmation(ride):
     make_dearer(ride)
     proposal, _ = proposed(ride)
     ride.w.sql("update proposals set route_plan = jsonb_set(route_plan, '{change,reasons,C-1043}', '[]') where kind = 'CHANGE'")
     answer(ride, "P2", proposal)
-    assert drive(ride, proposal)["result"] == "READY"
+    assert drive(ride, proposal)["result"] == "CONFIRMED"
     ride.w.sql("update proposals set expires_at = clock_timestamp() where proposal_id = %s", proposal)
-    assert (answer(ride, "P2", proposal)["result"], drive(ride, proposal)["result"]) == ("CLOSED", "CLOSED")
+    assert (answer(ride, "P2", proposal)["result"], drive(ride, proposal)["result"]) == ("CONFIRMED", "CONFIRMED")
 
 
 def test_a_place_that_closes_while_asking_is_withdrawn(ride):
@@ -270,7 +270,7 @@ def test_a_refusal_releases_only_the_new_bay(ride, who, reason):
     assert len(changes(ride)) == 1 and alternatives(ride.client, ride.w)["alternatives"] == []
 
 
-@pytest.mark.parametrize("answered, reason", [((), "REP_TIMEOUT"), (("rep",), "NO_DRIVER"), (("rep", "driver"), "RECHECK_FAILED")])
+@pytest.mark.parametrize("answered, reason", [((), "REP_TIMEOUT"), (("rep",), "NO_DRIVER")])
 def test_time_runs_out(ride, answered, reason):
     make_dearer(ride)
     proposal, _ = proposed(ride)

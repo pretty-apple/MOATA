@@ -28,6 +28,12 @@ export type ReservationDetail = Reservation & {
     fail_reason: string | null;
     cancel_fee_krw: number | null; // 지금 취소하면 낼 수수료. 취소할 수 없으면 null
 };
+/** 신청의 답. 원호출을 이어 신청했고 즉시 호출이 먼저였으면 예약 번호와 시각이 없다. */
+export type FollowUp = {
+    call_id: string;
+    reservation_id?: string | null;
+    scheduled_at?: string | null;
+};
 export type ReservationPage = {
     items: Reservation[];
     page: number;
@@ -47,14 +53,14 @@ export type ReservationChanges = Partial<RideRoute> & { scheduled_at?: string };
 export type CancellationRequest = { reason: string; confirmed_fee_krw: number };
 export type FareQuery = RideRoute & {
     via: Place | null;
-    scheduled_at: string;
+    scheduled_at?: string; // 없으면 지금
 };
 export type Fares = Partial<Record<string, number | null>>;
 
 const PATH = '/customer/reservations';
 const pathOf = (id: string) => `${PATH}/${encodeURIComponent(id)}`;
 
-/** 예약한 시각에 떠날 때의 차종별 예상 요금. 서버도 예약과 변경 때 같은 계산을 한다. */
+/** 예약한 시각(없으면 지금)에 떠날 때의 차종별 예상 요금. 서버도 예약과 변경 때 같은 계산을 한다. */
 export async function getFares(query: FareQuery): Promise<Fares> {
     const { origin, destination, via, scheduled_at } = query;
     const params = new URLSearchParams({
@@ -63,7 +69,7 @@ export async function getFares(query: FareQuery): Promise<Fares> {
         dest_lat: String(destination.lat),
         dest_lng: String(destination.lng),
         ...(via ? { via_lat: String(via.lat), via_lng: String(via.lng) } : null),
-        depart_at: scheduled_at,
+        ...(scheduled_at ? { depart_at: scheduled_at } : null),
     });
     const { options } = await api.request<{
         options: { taxi_type: string; fare_estimate_krw: number | null }[];
@@ -99,8 +105,8 @@ export function getReservation(id: string): Promise<ReservationDetail> {
 export function createReservation(
     body: ReservationCreateRequest,
     idempotencyKey: string,
-): Promise<Reservation> {
-    return api.request<Reservation>('POST', PATH, { body, idempotencyKey });
+): Promise<FollowUp> {
+    return api.request<FollowUp>('POST', PATH, { body, idempotencyKey });
 }
 
 /** 기사를 찾기 전에만 바뀐다. 거절되면 예약은 그대로다. */

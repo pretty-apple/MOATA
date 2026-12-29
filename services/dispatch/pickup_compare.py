@@ -12,8 +12,9 @@ async def other_zones(conn: AsyncConnection, proposal_id: str, call_id: str, cap
                       cost_version: str | None) -> dict:
     """원 호출의 도보 시간, 후보의 승차 시각, 저장된 견적의 본인 일행 금액으로 현재안과 비교한다."""
     job = await repo.row(
-        conn, "select j.request_body, j.result_body, x.candidate_id from dispatch_context x join dispatch_jobs j using (job_id)"
-        " where x.proposal_id = %s", proposal_id)
+        conn, "select j.request_body, j.result_body, coalesce(p.route_plan -> 'change' ->> 'candidate_id', x.candidate_id) as candidate_id,"
+        " case when p.kind = 'CHANGE' then p.pickup_at end as changed_at"
+        " from dispatch_context x join dispatch_jobs j using (job_id) join proposals p using (proposal_id) where x.proposal_id = %s", proposal_id)
     if not job or not job["result_body"]:
         return _none("NO_EVIDENCE")
     if not cost_version or job["request_body"]["route_cost_version"] != cost_version:
@@ -24,7 +25,7 @@ async def other_zones(conn: AsyncConnection, proposal_id: str, call_id: str, cap
     if not current or not asked or not await _same_parties(conn, job["request_body"], current):
         return _none("NO_EVIDENCE")
     walks = {p["pickup_point_id"]: p["walk_seconds"] for p in asked["pickup_candidates"]}
-    base = await _compared(conn, proposal_id, call_id, current, walks, now)
+    base = await _compared(conn, proposal_id, call_id, current, walks, now, job["changed_at"])
     here = await zone_of(conn, current["pickup_point_id"])
     if not base or not here:
         return _none("NO_EVIDENCE")
@@ -61,20 +62,22 @@ async def _same_parties(conn: AsyncConnection, request: dict, candidate: dict) -
     return True
 
 
-async def _compared(conn: AsyncConnection, proposal_id: str, call_id: str, candidate: dict, walks: dict, now: datetime) -> dict | None:
+async def _compared(conn: AsyncConnection, proposal_id: str, call_id: str, candidate: dict, walks: dict, now: datetime,
+                    changed_at: datetime | None = None) -> dict | None:
     walk = walks.get(candidate["pickup_point_id"])
-    pickup_at = candidate["route_plan"]["pickup_at"]
-    if walk is None or datetime.fromisoformat(pickup_at) <= now:
+    pickup_at = changed_at or datetime.fromisoformat(candidate["route_plan"]["pickup_at"])
+    if walk is None or pickup_at <= now:
         return None
     quotes = await repo.rows(
         conn, "select q.basis, q.quote_body from dispatch_quotes q join dispatch_context x using (job_id)"
-        " where x.proposal_id = %s and q.candidate_id = %s and q.quote_body is not null order by q.received_at desc",
+        " where x.proposal_id = %s and q.candidate_id = %s and q.quote_body is not null"
+        " order by q.quote_id = x.quote_id desc, q.received_at desc",  # 현재안은 확정할 때 쓴 견적을 먼저 본다
         proposal_id, candidate["candidate_id"])
     for q in quotes:
         if not rules.check_quote(q["basis"]["candidate"], q["basis"]["parties"], q["quote_body"], now):
             mine = next((f for f in q["quote_body"]["parties"] if f["call_id"] == call_id), None)
             if mine:
-                return {"pickup_at": utc_z(datetime.fromisoformat(pickup_at)), "walk_seconds": walk,
+                return {"pickup_at": utc_z(pickup_at), "walk_seconds": walk,
                         "estimate_krw": mine["pooled_estimate_krw"]}
     return None
 

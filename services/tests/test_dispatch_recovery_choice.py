@@ -1,6 +1,8 @@
 """#295 재탐색 선택을 기존 복구 API에 잇는다. 실행기가 없으면 지금 동작 그대로다. DB를 쓰지 않는다."""
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -60,20 +62,21 @@ def test_a_saved_choice_closes_the_others(connected):
     assert recovery_api._choices(state(), NOW, 30000, is_decided=True) == []
 
 
-def call_after(monkeypatch, status="REQUESTED", left=True):
+def call_after(monkeypatch, status="REQUESTED", left=True, version=8):
     async def row(conn, query, *args):
         if "from trip_parties" in query:
             return None if left else {"?column?": 1}
-        return {"status": status}
+        return {"status": status, "state_version": version}
     monkeypatch.setattr(repo, "row", row)
-    return asyncio.run(recovery_api._rematched(None, "C-1", {"trip_id": "T-1"}))
+    return asyncio.run(recovery_api._rematched(None, "C-1", {"trip_id": "T-1", "state_version": 7}))
 
 
 def test_success_is_what_the_call_says_afterwards(connected, monkeypatch):
     assert call_after(monkeypatch) == "REQUESTED" and connected == [("C-1", "T-1")]
 
 
-@pytest.mark.parametrize("kw", [{"status": "CONFIRMED"}, {"status": "UNMATCHED"}, {"left": False}], ids=["그대로", "끝남", "배정 남음"])
+@pytest.mark.parametrize("kw", [{"status": "CONFIRMED"}, {"status": "UNMATCHED"}, {"left": False}, {"version": 7}],
+                         ids=["그대로", "끝남", "배정 남음", "버전 그대로"])
 def test_an_unreleased_call_is_not_reported_as_success(connected, monkeypatch, kw):
     with pytest.raises(ApiError) as e:  # once의 트랜잭션이 되돌려 결정만 남지 않는다
         call_after(monkeypatch, **kw)
@@ -130,3 +133,130 @@ def test_a_stale_or_unoffered_choice_runs_nothing(connected, monkeypatch, body, 
     with pytest.raises(ApiError) as e:
         decide(monkeypatch, body, options)
     assert e.value.error == error and connected == []
+
+
+CALL_ROW, REMATCH = "select status, state_version from calls", {"state_version": 7, "decision": "REMATCH"}
+
+
+class Keys:
+    """once가 쓰는 만큼만 흉내 낸 연결. 실패하면 키도 되돌린다. 동시 요청의 잠금은 실제 DB에서만 확인할 수 있다."""
+    def __init__(self):
+        self.saved, self.written = {}, []
+
+    @asynccontextmanager
+    async def transaction(self):
+        before = dict(self.saved)
+        try:
+            yield
+        except BaseException:
+            self.saved = before
+            raise
+
+    async def execute(self, query, values=()):
+        if "idempotency_keys" not in query:
+            return self.written.append((query, values))
+        if query.startswith("insert"):
+            user, key, request_hash = values
+            is_new = (user, key) not in self.saved
+            self.saved.setdefault((user, key), [request_hash, None])
+            return SimpleNamespace(rowcount=int(is_new))
+        if query.startswith("update"):
+            self.saved[values[1:]][1] = values[0].obj
+            return None
+
+        async def fetchone():
+            return tuple(self.saved[values])
+        return SimpleNamespace(fetchone=fetchone)
+
+
+def serve(monkeypatch, now=NOW, **changes):
+    """선택지 계산과 중복 요청 방지는 실제 코드를 쓰고, DB의 답만 대신한다."""
+    found = {"trip_id": "T-1", "trip_party_id": "TP-1", "status": "ASSIGNED", "status_of_call": "CONFIRMED", "state_version": 7, "agreed_cap": 30000,
+             "current_rep_id": "P-1", "participant_id": "P-1", "wait_limit_at": NOW + timedelta(minutes=10)} | changes
+    answers = {"max(y.left_at)": {"at": NOW - timedelta(minutes=1)}, "min(arrived_at)": {"at": None}, "x.status = 'BOARDED'": None,
+               "count(*)": {"n": 1}, "event_type = 'DEPART_WITH_REMAINING'": None,
+               CALL_ROW: {"status": "CONFIRMED", "state_version": 7}, "select 1 from trip_parties": None}
+    keys = Keys()
+
+    async def row(conn, query, *args):
+        return next(answer for part, answer in answers.items() if part in query)
+
+    async def trip_of(conn, user, call_id):
+        if answers[CALL_ROW]["status"] != "CONFIRMED":
+            raise ApiError(409, "ASSIGNMENT_NOT_READY", "")
+        return dict(found)
+
+    async def clock(conn):
+        return now
+
+    async def lock(conn):
+        return None
+
+    @asynccontextmanager
+    async def connection():
+        yield keys
+    for target, name, fake in ((repo, "row", row), (repo, "clock", clock), (repo, "lock", lock), (recovery_api, "_trip_of", trip_of),
+                               (recovery_api, "ok", lambda r, data, message: data), (recovery_api, "db", SimpleNamespace(connection=connection))):
+        monkeypatch.setattr(target, name, fake)
+
+    def send(body, key="K-1"):
+        async def body_hash(request):
+            return repr(sorted(body.items()))
+        monkeypatch.setattr(recovery_api, "fingerprint", body_hash)
+        return asyncio.run(recovery_api.decide(None, "U-1", "C-1", key, recovery_api.Decision(**body)))
+    return SimpleNamespace(send=send, answers=answers, keys=keys, shown=lambda: asyncio.run(recovery_api._state(keys, found, "C-1"))[1])
+
+
+def test_the_deadline_is_the_earlier_of_five_minutes_and_the_first_limit(connected, monkeypatch):
+    assert serve(monkeypatch).shown()["decide_by"] == "2026-12-29T08:04:00Z"
+    assert serve(monkeypatch, wait_limit_at=NOW + timedelta(minutes=2)).shown()["decide_by"] == "2026-12-29T08:02:00Z"
+
+
+def test_the_deadline_is_only_for_rematch(connected, monkeypatch):
+    late = serve(monkeypatch, now=NOW + timedelta(minutes=4))
+    assert (late.shown()["options"], late.shown()["decide_by"]) == (["DEPART_WITH_REMAINING", "FREE_CANCEL"], None)
+    with pytest.raises(ApiError) as e:
+        late.send(REMATCH)
+    assert e.value.error == "RECOVERY_OPTION_UNAVAILABLE" and connected == []
+    asked = {"state_version": 7, "decision": "DEPART_WITH_REMAINING", "confirmed_headcount": 1, "confirmed_cap_krw": 30000}
+    assert late.send(asked)["call_status"] == "CONFIRMED"
+    assert [q.split(" ")[0] for q, _ in late.keys.written] == ["insert", "update"]
+
+
+def test_without_an_executor_rematch_is_refused_and_nothing_is_kept(monkeypatch):
+    server = serve(monkeypatch)
+    assert (server.shown()["options"], server.shown()["decide_by"]) == (["DEPART_WITH_REMAINING", "FREE_CANCEL"], None)
+    with pytest.raises(ApiError) as e:
+        server.send(REMATCH)
+    assert e.value.error == "RECOVERY_OPTION_UNAVAILABLE" and server.keys.saved == {} and server.keys.written == []
+
+
+def test_only_the_representative_may_choose(connected, monkeypatch):
+    server = serve(monkeypatch, current_rep_id="P-2")
+    assert (server.shown()["options"], server.shown()["decide_by"]) == ([], None)
+    with pytest.raises(ApiError) as e:
+        server.send(REMATCH)
+    assert e.value.error == "NOT_CALL_REPRESENTATIVE" and connected == []
+
+
+def test_the_same_key_and_body_runs_once(connected, monkeypatch):
+    server, ran = serve(monkeypatch), []
+
+    async def release(conn, call_id, found):
+        ran.append(call_id)
+        if len(ran) == 1:
+            raise RuntimeError
+        server.answers[CALL_ROW] = {"status": "REQUESTED", "state_version": 8}
+    recovery_api.connect_rematch(release)
+    with pytest.raises(RuntimeError):
+        server.send(REMATCH)
+    assert server.keys.saved == {}  # 실패한 시도는 키를 남기지 않아 같은 키로 다시 보낼 수 있다
+    first = server.send(REMATCH)
+    assert first["call_status"] == "REQUESTED"
+    assert server.send(REMATCH) == first and ran == ["C-1", "C-1"]  # 배정이 풀린 뒤의 재전송도 처음 답을 받는다
+    for body, key, error in (({"state_version": 7, "decision": "FREE_CANCEL"}, "K-1", "IDEMPOTENCY_KEY_REUSED"),
+                             (REMATCH, "K-2", "ASSIGNMENT_NOT_READY")):
+        with pytest.raises(ApiError) as e:
+            server.send(body, key)
+        assert e.value.error == error
+    assert len(ran) == 2

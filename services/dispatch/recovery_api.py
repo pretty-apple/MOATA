@@ -42,11 +42,14 @@ def _choices(state: dict, now: datetime, cap_krw: int | None, *, is_decided) -> 
 
 
 async def _rematched(conn: AsyncConnection, call_id: str, found: dict) -> str:
-    """실행기를 부르고, 호출이 실제로 대기로 돌아가고 이전 배정에서 빠졌을 때만 상태를 돌려준다."""
+    """실행기를 부르고, 호출이 실제로 대기로 돌아가고 이전 배정에서 빠졌을 때만 상태를 돌려준다.
+
+    상태 버전이 오르지 않았으면 앱이 이전 배정과 가릴 수 없어 성공으로 보지 않는다.
+    """
     await _rematch(conn, call_id, found)
-    call = await repo.row(conn, "select status from calls where call_id = %s", call_id)
+    call = await repo.row(conn, "select status, state_version from calls where call_id = %s", call_id)
     held = await repo.row(conn, "select 1 from trip_parties where trip_id = %s and call_id = %s and left_at is null", found["trip_id"], call_id)
-    if call["status"] != "REQUESTED" or held:
+    if call["status"] != "REQUESTED" or call["state_version"] <= found["state_version"] or held:
         raise ApiError(409, "RECOVERY_OPTION_UNAVAILABLE", "지금은 다시 찾을 수 없습니다. 상태를 다시 확인해 주세요.")
     return call["status"]
 
@@ -102,10 +105,12 @@ async def _state(conn: AsyncConnection, found: dict, call_id: str) -> tuple[dict
     state = {**facts, "is_representative": found["current_rep_id"] == found["participant_id"],
              "is_trip_active": found["status"] == "ASSIGNED", "wait_limits": [found["wait_limit_at"]]}
     options = _choices(state, now, found["agreed_cap"], is_decided=is_decided)
+    # 재탐색의 기한이다. 출발과 무료 취소에는 기한이 없어 재탐색을 내지 않으면 비운다
+    decide_by = utc_z(party_recovery.options(state, now)["decide_by"]) if "REMATCH" in options else None
     return state, {"call_id": call_id, "trip_id": found["trip_id"], "state_version": found["state_version"],
                    "situation": "OTHER_PARTY_CANCELED" if facts["canceled_at"] else "NONE", "remaining_passenger_count": headcount,
                    # 일행이 빠진 뒤의 요금은 다시 계산한 근거가 없다
-                   "party_fare_estimate_krw": None, "party_fare_cap_krw": found["agreed_cap"], "options": options, "decide_by": None}
+                   "party_fare_estimate_krw": None, "party_fare_cap_krw": found["agreed_cap"], "options": options, "decide_by": decide_by}
 
 
 @router.get("/calls/{call_id}/recovery-options")

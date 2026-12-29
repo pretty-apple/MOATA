@@ -23,7 +23,13 @@ export function NavigationMap({ line, stops, car, follow, moveMs }: MapProps) {
     const subscription = addNaverMapAuthFailureListener(({ code, message }) =>
       setError(`${REASONS[code] ?? message} (${code})`));
     setListening(true);
-    return () => subscription.remove();
+    return () => {
+      try {
+        subscription.remove();
+      } catch (e) {
+        console.warn(e);
+      }
+    };
   }, []);
   const coords = useMemo(() => line.map(coord), [line]);
   const { width } = useWindowDimensions();

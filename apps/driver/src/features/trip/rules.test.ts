@@ -2,23 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  canArrive, closedMeter, concerns, currentStop, dropoffs, goalsOf, isDone, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, type Trip,
+  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, goalsOf, isDone, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, viewOf, type Trip,
 } from './rules.ts';
-
-type Rider = [id: string, call: string, status: string, stop: number];
-
-function trip(riders: Rider[], more: Partial<Trip> = {}): Trip {
-  const passengers = riders.map(([id, call_id, status]) => ({ participant_id: id, call_id, display_name: `${id}*`, status, alighted_at: null }));
-  const stop = (sequence: number, own: Trip['stops'][0]['passengers']) =>
-    ({ stop_id: `s${sequence}`, sequence, kind: sequence === 1 ? 'PICKUP' : 'DROPOFF', name: `곳${sequence}`, lat: 37.5, lng: 127, arrive_at: null, passengers: own }) as Trip['stops'][0];
-  const places = [...new Set(riders.map(([, , , at]) => at))].sort((a, b) => a - b);
-  return {
-    trip_id: 't1', status: 'ASSIGNED', state_version: 5, pickup: null, entrance_name: '동문', pickup_at: null,
-    boarding_deadline_at: '2026-12-28T13:18:00Z', started_at: null, meter_total_krw: null,
-    stops: [stop(1, passengers), ...places.map((at) => stop(at, passengers.filter((_, i) => riders[i][3] === at)))], ...more,
-  } as Trip;
-}
-const riding = (...riders: Rider[]) => trip(riders, { status: 'IN_PROGRESS' });
+import { riding, trip } from './fixture.ts';
 
 test('운행 상세만 보고 화면을 고른다', () => {
   assert.equal(screenOf(trip([['a', 'c1', 'WAITING', 2]], { boarding_deadline_at: null })), 'ARRIVE');
@@ -162,4 +148,24 @@ test('하차지나 승객 정보가 비어 있어도 멈추거나 끝난 운행�
   const nobody = riding();
   assert.deepEqual([screenOf(nobody), lastAlightedAt(nobody)], ['FINISH', null]);
   assert.equal(lastAlightedAt(riding(['a', 'c1', 'ALIGHTED', 2])), null);
+});
+
+test('중단 화면은 타고 있는 승객이 있을 때만 열려 있다', () => {
+  assert.equal(viewOf(riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c1', 'BOARDED', 3]), true), 'INTERRUPT');
+  assert.equal(viewOf(riding(['a', 'c1', 'BOARDED', 2]), false), 'DROP');
+  assert.equal(viewOf(riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c1', 'ALIGHTED', 3]), true), 'FINISH');
+  for (const status of ['COMPLETED', 'INTERRUPTED', 'CANCELED'] as const) assert.equal(viewOf(trip([], { status, stops: [] }), true), 'ENDED');
+});
+
+test('중단 응답이 끊겨도 운행이 중단돼 있으면 처리된 것이다', () => {
+  assert.equal(isDone({ type: 'interrupt' }, trip([], { status: 'INTERRUPTED', stops: [] })), true);
+  assert.equal(isDone({ type: 'interrupt' }, riding(['a', 'c1', 'BOARDED', 2])), false);
+  assert.equal(isDone({ type: 'interrupt' }, trip([], { status: 'COMPLETED', stops: [] })), false);
+});
+
+test('같은 일행이 같은 곳에서 따로 내리면 내린 시각별로 보여 준다', () => {
+  const now = riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'ALIGHTED', 2], ['c', 'c2', 'ALIGHTED', 2], ['d', 'c2', 'ALIGHTED', 2]);
+  const times = ['10:03', '10:01', '10:02', '10:01'];
+  now.stops[1].passengers.forEach((p, i) => { p.alighted_at = `2026-12-29T${times[i]}:00Z`; });
+  assert.deepEqual(alightings(now).map(({ stop, members, at }) => [stop.sequence, members.map((m) => m.participant_id).join(''), at?.slice(11, 16)]), [[2, 'bd', '10:01'], [2, 'c', '10:02'], [2, 'a', '10:03']]);
 });

@@ -17,6 +17,7 @@ from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.pages import read_page
 from dispatch.repository import clock, row
+from fares.estimates import FareRule, cancel_fee
 from fares.quotes import price_route, read_current_policy
 from fares.reservation_fees import BOOKING_FEE_KRW
 from payments.calls import prepare_payment
@@ -30,6 +31,7 @@ from reservations.schemas import (
 EARLIEST = timedelta(minutes=10)
 MAX_WALK_SECONDS = 10 * 60
 ENDED = ("CANCELED", "UNMATCHED", "NO_SHOW")
+CANCELABLE = ("REQUESTED", "PROVISIONAL", "CONFIRMED")
 FIELDS = """c.reservation_id, c.call_id, c.status, c.scheduled_at,
     c.origin_name, c.origin_address, st_y(c.origin::geometry), st_x(c.origin::geometry),
     m.dropoff_name, m.dropoff_address, st_y(m.dropoff::geometry),
@@ -280,7 +282,10 @@ async def list_reservations(member_id: str, query: ReservationQuery) -> dict:
 
 
 async def get_reservation(member_id: str, reservation_id: str) -> dict:
-    """leave_at은 승차 구역까지 걸어갈 시간을 뺀 시각이다. 구역이 없으면 승차 시각이다."""
+    """leave_at은 승차 구역까지 걸어갈 시간을 뺀 시각이다. 구역이 없으면 승차 시각이다.
+
+    cancel_fee_krw는 지금 취소하면 낼 수수료다. 취소할 수 없는 예약이면 null이다.
+    """
     async with db.connection() as conn:
         found = await _fetch(conn, member_id, reservation_id)
         extra = await row(
@@ -289,8 +294,10 @@ async def get_reservation(member_id: str, reservation_id: str) -> dict:
             " walk_meters, case when c.status = 'UNMATCHED' then coalesce((select"
             " reason from call_events e where e.call_id = c.call_id and after_status ="
             " 'UNMATCHED' order by occurred_at desc, event_no desc limit 1),"
-            " 'NO_DRIVER') end as fail_reason from calls c join call_conditions k"
-            " using (call_id) left join lateral (select trip_id, final_proposal_id"
+            " 'NO_DRIVER') end as fail_reason, c.mode, p.fare_rule, y.trip_id is not"
+            " null and y.left_at is null as is_assigned from calls c join"
+            " call_conditions k using (call_id) join fare_policies p using (policy_id)"
+            " left join lateral (select trip_id, left_at, final_proposal_id"
             " from trip_parties join trips using (trip_id) where call_id = c.call_id"
             " order by left_at is not null, assigned_at desc limit 1) y on true left"
             " join (reservations r join bays using (bay_id)) on r.proposal_id ="
@@ -299,11 +306,22 @@ async def get_reservation(member_id: str, reservation_id: str) -> dict:
             found["call_id"],
         )
     walk = timedelta(seconds=(extra["walk_meters"] or 0) / WALK_METERS_PER_SECOND)
+    fee = None
+    if found["status"] in CANCELABLE:
+        fee = cancel_fee(
+            FareRule.model_validate(extra["fare_rule"]),
+            extra["mode"],
+            found["taxi_type"],
+            is_reserved=True,
+            is_assigned=extra["is_assigned"],
+            is_by_customer=True,
+        )
     return {
         **found,
         "trip_id": extra["trip_id"],
         "leave_at": utc_z(extra["scheduled_at"] - walk),
         "fail_reason": extra["fail_reason"],
+        "cancel_fee_krw": fee,
     }
 
 

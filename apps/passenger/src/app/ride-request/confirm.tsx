@@ -1,15 +1,17 @@
 import { Button, Check, color, Failure, Note, Rows, Screen, useIdempotencyKey, useTask } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
-import { createCall, getPoolEstimate, listCards, listZoneEstimates, type Card, type PoolEstimate } from '../../features/ride-request/api';
+import { READY_MINUTES } from '../../features/party/readiness';
+import { createCall, getPoolEstimate, getRouteEstimate, listCards, listZoneEstimates, type Card, type PoolEstimate, type RouteEstimate } from '../../features/ride-request/api';
 import { createApply, createdCall, isRouteConflict } from '../../features/ride-request/call';
 import { minuteRange, minutes, won } from '../../features/ride-request/format';
-import { matchingHref, partyRouteHref, PATHS, readRideConditions, readRidePlan, type RideConditions, type RidePlan } from '../../features/ride-request/handoff';
+import { matchingHref, partyRouteHref, PATHS, readRideConditions, readRidePlan, SOLO_HEADCOUNTS, soloConditions, type RideConditions, type RidePlan } from '../../features/ride-request/handoff';
 import { RestartRide } from '../../features/ride-request/restart';
 
 const TAXI = { MEDIUM: '중형', LARGE: '대형' };
+const readyText = (minutes: number) => (minutes ? `${minutes}분 뒤` : '지금');
 
 /** P07 신청 전 지연 안내 */
 export default function Confirm() {
@@ -19,9 +21,11 @@ export default function Confirm() {
   return plan && conditions ? <ConfirmRide key={JSON.stringify([plan, conditions])} plan={plan} conditions={conditions} /> : <RestartRide />;
 }
 
-function ConfirmRide({ plan, conditions }: { plan: RidePlan; conditions: RideConditions }) {
+function ConfirmRide({ plan, conditions: given }: { plan: RidePlan; conditions: RideConditions }) {
   const router = useRouter();
+  const [conditions, setConditions] = useState(given); // 혼자 타기는 P04를 거치지 않아 인원과 출발 시각을 여기서 고른다
   const [estimate, setEstimate] = useState<PoolEstimate | null>(null);
+  const [path, setPath] = useState<RouteEstimate | null>(null);
   const [walkSeconds, setWalkSeconds] = useState<number | null>(null);
   const [cards, setCards] = useState<Card[] | null>(null);
   const [methodId, setMethodId] = useState('');
@@ -32,8 +36,13 @@ function ConfirmRide({ plan, conditions }: { plan: RidePlan; conditions: RideCon
   const keyOf = useIdempotencyKey();
   const [send] = useState(() => createApply((body) => createCall(body, keyOf(body))));
   const { origin, destination, pickupZone } = plan;
+  const isSolo = conditions.mode === 'SOLO';
 
-  const loadEstimate = () => estimating.run(async () => setEstimate(await getPoolEstimate(plan, conditions.headcount, conditions.taxiType)));
+  const loadEstimate = () =>
+    estimating.run(async () => {
+      if (isSolo) setPath(await getRouteEstimate(plan));
+      else setEstimate(await getPoolEstimate(plan, conditions.headcount, conditions.taxiType));
+    });
   const loadCards = () =>
     loadingCards.run(async () => {
       const mine = await listCards();
@@ -69,7 +78,8 @@ function ConfirmRide({ plan, conditions }: { plan: RidePlan; conditions: RideCon
   const delay = estimate?.delay_notice;
   const option = estimate?.options.find((one) => one.mode === conditions.mode);
   const waiting = delay ? minuteRange(delay.wait_min_seconds, delay.wait_max_seconds) : option?.wait_seconds == null ? '확인 중' : `${minutes(option.wait_seconds)}분`;
-  const terms = [
+  const soloFare = path?.options.find((one) => one.taxi_type === conditions.taxiType)?.fare_estimate_krw;
+  const terms = isSolo ? `일반 택시 · ${conditions.headcount}명` : [
     TAXI[conditions.taxiType], `우리 일행 ${conditions.headcount}명`, conditions.maxSize ? `최대 ${conditions.maxSize}명` : '',
     conditions.genderRule === 'SAME_GENDER' ? '동성만' : '',
   ].filter(Boolean).join(' · ');
@@ -80,7 +90,7 @@ function ConfirmRide({ plan, conditions }: { plan: RidePlan; conditions: RideCon
       footer={
         <>
           <Failure>{applying.error}</Failure>
-          <Button kind="plain" title="승차장·조건 변경" disabled={applying.busy} onPress={() => (router.canGoBack() ? router.back() : router.replace(PATHS.route))} />
+          <Button kind="plain" title={isSolo ? '승차장 변경' : '승차장·조건 변경'} disabled={applying.busy} onPress={() => (router.canGoBack() ? router.back() : router.replace(PATHS.route))} />
           {isRouteChanged ? (
             // 이 화면을 닫고 연다. 뒤로 가기로 옛 경로를 다시 신청하지 않게 한다
             <Button title="일행 경로 다시 확인하기" onPress={() => router.dismissTo(partyRouteHref(plan, conditions))} />
@@ -90,22 +100,46 @@ function ConfirmRide({ plan, conditions }: { plan: RidePlan; conditions: RideCon
         </>
       }>
       {isRouteChanged ? <Note title="경로가 바뀌었어요">일행 모두 새 경로를 확인한 뒤 다시 신청해 주세요.</Note> : null}
+      {isSolo ? (
+        <>
+          <Text accessibilityRole="header" style={styles.heading}>타는 사람 (나 포함)</Text>
+          <View style={styles.choices}>
+            {SOLO_HEADCOUNTS.map((count) => (
+              <Button
+                key={count} small kind={conditions.headcount === count ? 'primary' : 'soft'} title={`${count}명`} disabled={applying.busy}
+                onPress={() => setConditions(soloConditions(count, conditions.readyInMinutes))}
+              />
+            ))}
+          </View>
+          <Text accessibilityRole="header" style={styles.heading}>출발 가능 시각</Text>
+          <View style={styles.choices}>
+            {READY_MINUTES.map((ready) => (
+              <Button
+                key={ready} small kind={conditions.readyInMinutes === ready ? 'primary' : 'soft'} title={readyText(ready)} disabled={applying.busy}
+                onPress={() => setConditions(soloConditions(conditions.headcount, ready))}
+              />
+            ))}
+          </View>
+        </>
+      ) : null}
       <Rows
         items={[
+          ...(isSolo ? [['호출 방식', '일반 호출'] as [string, string]] : []),
           ['출발지', origin.name],
           ['목적지', destination.name],
           ['희망 승차장', pickupZone ? pickupZone.pickupZoneName : '정하지 않음'],
-          ['출발 가능 시각', conditions.readyInMinutes ? `신청하고 ${conditions.readyInMinutes}분 뒤` : '지금'],
+          ['출발 가능 시각', conditions.readyInMinutes ? `신청하고 ${readyText(conditions.readyInMinutes)}` : '지금'],
           ['탑승 조건', terms],
-          ['예상 대기', waiting],
+          // 혼자 타기의 예상 대기는 서버가 아직 주지 않는다. 언제까지 찾는지만 알린다
+          isSolo ? ['택시 찾는 시간', `신청하고 최대 ${conditions.waitLimitMinutes}분`] : ['예상 대기', waiting],
           ...(walkSeconds === null ? [] : [['도보', `${minutes(walkSeconds)}분`] as [string, string]]),
-          ['예상 요금', option?.min_fare_estimate_krw == null ? won(null) : `${won(option.min_fare_estimate_krw)}~`],
+          ['예상 요금', isSolo ? won(soloFare) : option?.min_fare_estimate_krw == null ? won(null) : `${won(option.min_fare_estimate_krw)}~`],
         ]}
       />
       {delay?.is_delayed ? <Note title="신청은 24시간 가능하지만 매칭이 늦어질 수 있어요." /> : null}
       {estimating.error ? (
         <>
-          <Note title="예상 대기와 요금을 볼 수 없어요">{`${estimating.error} 이대로 신청할 수는 있어요.`}</Note>
+          <Note title={isSolo ? '예상 요금을 볼 수 없어요' : '예상 대기와 요금을 볼 수 없어요'}>{`${estimating.error} 이대로 신청할 수는 있어요.`}</Note>
           <Button kind="soft" title="예상 다시 보기" onPress={loadEstimate} />
         </>
       ) : null}
@@ -131,4 +165,5 @@ function ConfirmRide({ plan, conditions }: { plan: RidePlan; conditions: RideCon
 
 const styles = StyleSheet.create({
   heading: { fontSize: 17, fontWeight: '700', color: color.ink },
+  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 });

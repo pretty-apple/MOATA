@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { callBody, createApply, createdCall, isRouteConflict } from './call.ts';
-import { confirmHref, readRideConditions, readRidePlan, type RideConditions, type RidePlan } from './handoff.ts';
+import { confirmHref, readRideConditions, readRidePlan, soloConditions, type RideConditions, type RidePlan } from './handoff.ts';
 
 const plan: RidePlan = {
   origin: { name: '잠실종합운동장', address: '서울 송파구 올림픽로 25', lat: 37.5154, lng: 127.0731 },
@@ -25,6 +25,13 @@ test('POST /calls 본문은 명세의 칸 이름을 쓰고, 없는 선택값은 
   const party = sent(callBody({ ...plan, pickupZone: null }, { ...conditions, mode: 'PARTY_ONLY', headcount: 2, groupId: 'pty_10', routePlanId: 'rtp_8' }, 'pm_1', AT));
   assert.equal('preferred_zone_id' in party, false);
   assert.deepEqual([party.group_id, party.route_plan_id], ['pty_10', 'rtp_8']);
+});
+
+test('혼자 타기는 일반 택시와 카드로만 신청하고, 동승 조건과 일행을 보내지 않는다', () => {
+  assert.deepEqual(sent(callBody(plan, soloConditions(2, 5), 'pm_1', AT)), {
+    mode: 'SOLO', origin: plan.origin, destination: plan.destination, preferred_zone_id: 'zone_b', taxi_type: 'MEDIUM', headcount: 2,
+    ready_at: '2026-12-28T13:05:00Z', wait_limit_minutes: 15, payment_type: 'CARD', method_id: 'pm_1',
+  });
 });
 
 test('주소로 넘겨받은 값으로 다시 만들어도 본문이 글자까지 같다. 그래야 재시도가 같은 멱등키를 쓴다', () => {

@@ -18,6 +18,7 @@ export default function RideRequest() {
   const [ends, setEnds] = useState<Record<End, Place | null>>({ origin: null, destination: null });
   const [finding, setFinding] = useState<End | null>('origin');
   const [refused, setRefused] = useState({ route: '', reason: '' });
+  const [isSolo, setIsSolo] = useState(false);
 
   const { origin, destination } = ends;
   const route: RideRoute | null = origin && destination ? { origin, destination } : null;
@@ -36,7 +37,7 @@ export default function RideRequest() {
       title="어디로 갈까요?" onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
       footer={
         <>
-          <Button title="같이 타기 시작하기" disabled={!route || !!refusal} onPress={() => route && router.push(pickupZoneHref(route))} />
+          <Button title={isSolo ? '일반 호출 시작하기' : '같이 타기 시작하기'} disabled={!route || !!refusal} onPress={() => route && router.push(pickupZoneHref(route, isSolo))} />
           <Button kind="soft" title="오늘 탈 시각 예약하기" disabled={!route || !!refusal} onPress={() => route && router.push(reservationHref(route))} />
         </>
       }>
@@ -57,7 +58,7 @@ export default function RideRequest() {
       {finding ? <PlaceSearch key={finding} label={LABEL[finding]} canUseHere={finding === 'origin'} onChoose={(place) => choose(finding, place)} /> : null}
       {finding ? <SavedPlaces onChoose={(place) => choose(finding, place)} /> : null}
       <Failure>{refusal}</Failure>
-      {route && !isSamePlace ? <RideEstimates key={routeKey} route={route} onRefuse={(reason) => setRefused({ route: routeKey, reason })} /> : null}
+      {route && !isSamePlace ? <RideEstimates key={routeKey} route={route} isSolo={isSolo} onChoose={setIsSolo} onRefuse={(reason) => setRefused({ route: routeKey, reason })} /> : null}
     </Screen>
   );
 }

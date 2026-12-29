@@ -13,7 +13,7 @@ export type RouteEstimate = {
 };
 export type PoolEstimate = {
   solo_fare_estimate_krw: number | null;
-  options: { mode: RideConditions['mode']; min_fare_estimate_krw: number | null; max_saving_krw: number | null; wait_seconds: number | null; duration_seconds: number | null }[];
+  options: { mode: Exclude<RideConditions['mode'], 'SOLO'>; min_fare_estimate_krw: number | null; max_saving_krw: number | null; wait_seconds: number | null; duration_seconds: number | null }[];
   delay_notice: { is_delayed: boolean; reason: string | null; wait_min_seconds: number; wait_max_seconds: number } | null;
 };
 export type Card = { method_id: string; card_company: string; last_four: string; is_default: boolean };

@@ -225,7 +225,7 @@ def _windows(snap: dict, space: dict, walk_seconds: int) -> dict[str, list[tuple
     found = {}
     for bay in space["bays"]:
         spans = [(max(a, earliest, after_lead), b - timedelta(seconds=zone["stop_seconds"])) for a, b in bay["free"]]
-        if windows := [(low, last + SECOND) for low, last in spans if low <= last]:
+        if windows := [(low, last + SECOND) for low, last in spans if low <= last and low < snap["call"]["wait_limit_at"]]:
             found[bay["bay_id"]] = windows
     return found
 

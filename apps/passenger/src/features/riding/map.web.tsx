@@ -1,4 +1,5 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { color, Text } from '@moata/shared';
+import { StyleSheet, View } from 'react-native';
 
 import { MAP_HEIGHT, type MapProps } from './map-props';
 
@@ -7,6 +8,6 @@ export function RideMap(_: MapProps) {
 }
 
 const styles = StyleSheet.create({
-  box: { height: MAP_HEIGHT, padding: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: '#eef2f7' },
-  text: { fontSize: 14, lineHeight: 20, textAlign: 'center', color: '#62728a' },
+  box: { height: MAP_HEIGHT, padding: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: color.canvas },
+  text: { fontSize: 14, lineHeight: 20, textAlign: 'center', color: color.sub },
 });

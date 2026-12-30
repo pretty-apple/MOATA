@@ -13,7 +13,7 @@ from test_dispatch_store import dsn, run, w  # noqa: F401
 from test_fare_estimates import rule
 
 import worker_dispatch
-from dispatch import pipeline, recovery, service
+from dispatch import cancel, expiry, pipeline, recovery, service
 from dispatch.reservation_registration import advance
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
@@ -25,10 +25,9 @@ def prepare(w, monkeypatch, taxi="MEDIUM"):
     for table in ("vehicles", "registrations"):
         w.sql(f"update {table} set taxi_type = %s", taxi)
     w.sql("update fare_policies set fare_rule = %s", Jsonb(rule().model_dump(mode="json")))
-    given = w.supply({("V1", "A"): "13:08:00"})
 
     async def load(conn, *args, **kw):
-        return given
+        return w.supply({("V1", "A"): "13:08:00"})
     monkeypatch.setattr(pipeline.supply, "source", (None, "MAP-2"))
     monkeypatch.setattr(pipeline.supply, "load", load)
     fake = Sources(w)
@@ -133,3 +132,57 @@ def test_quote_that_would_shorten_the_hold_is_asked_again(w, monkeypatch, later,
     w.set(later)
     cycle(w, sources)
     assert w.count("dispatch_quotes") == asked
+
+
+def answer(w, supply, **reply):
+    pid, number = w.sql("select proposal_id, attempt_no from driver_requests where closed_at is null")[0]
+    body = {"version": 1, "attempt_no": number, "decision": "ACCEPTED", "decline_reason": None} | reply
+    return run(w, lambda c: service.reply_driver(c, "D-V1", pid, body, uuid4(), "h", supply))
+
+
+def fail_to_confirm(w, sources):
+    assert answer(w, w.supply({("V1", "A"): "13:30:00"}))["error"] == "RECHECK_FAILED"  # 수락한 뒤 도착이 늦어졌다
+
+
+def run_out_of_drivers(w, sources):
+    assert answer(w, w.supply({("V1", "A"): "13:08:00"}), decision="REJECTED", decline_reason="OTHER")["outcome"] == "APPLIED"
+
+    async def go():
+        await recovery.follow_up(pipeline.recovery_ports(connector(w)))
+    asyncio.run(go())
+
+
+def run_out_of_time(w, sources):
+    w.set("13:05:40")
+    w.seen("V1", "13:05:40")
+    assert run(w, expiry.settle) == 1
+
+
+@pytest.mark.parametrize("fail", [fail_to_confirm, run_out_of_drivers, run_out_of_time], ids=["확정 실패", "기사 소진", "확보 만료"])
+def test_reservation_whose_offer_closed_is_offered_again_before_the_scheduled_time(w, monkeypatch, fail):
+    sources = prepare(w, monkeypatch)
+    cycle(w, sources)
+    fail(w, sources)
+    assert w.sql("select status, dispatch_job_id from calls where call_id = %s", CALL) == [("REQUESTED", None)]
+    assert w.count("proposals", "status = 'CLOSED'") == 1
+    held = cycle(w, sources)
+    assert held[f"{JOB}-r2"]["outcome"] == "APPLIED"
+    assert w.count("driver_requests", "closed_at is null") == 1 and w.count("reservations", "status = 'HELD'") == 1
+    assert cycle(w, sources) == {} and w.count("dispatch_jobs") == 2  # 진행 중에는 새 회차를 만들지 않는다
+    done = answer(w, w.supply({("V1", "A"): "13:08:00"}))
+    assert done["data"]["proposal_status"] == "CONFIRMED" and w.count("trips") == 1
+
+
+def test_reservation_keeps_searching_only_until_the_scheduled_time_and_ends_free(w, monkeypatch):
+    sources = prepare(w, monkeypatch)
+    cycle(w, sources)
+    fail_to_confirm(w, sources)
+    cycle(w, sources)
+    fail_to_confirm(w, sources)
+    assert JOB + "-r3" in cycle(w, sources)
+    fail_to_confirm(w, sources)
+    w.set("13:12:00")
+    assert cycle(w, sources) == {} and w.count("dispatch_jobs") == 3
+    assert run(w, cancel.close_expired_waiting) == 1
+    assert w.one("select status from calls where call_id = %s", CALL) == "UNMATCHED"
+    assert w.count("order_shares", "cancel_fee > 0") == 0 and w.count("reservations", "status <> 'RELEASED'") == 0

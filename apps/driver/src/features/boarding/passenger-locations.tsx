@@ -1,7 +1,7 @@
-import { ApiError, Button, Failure, Note, useTask } from '@moata/shared';
+import { ApiError, Button, color, Failure, size, Text, useTask } from '@moata/shared';
 import { useFocusEffect } from 'expo-router';
-import { Fragment, useCallback, useState } from 'react';
-import { Linking } from 'react-native';
+import { useCallback, useState } from 'react';
+import { Linking, StyleSheet, View } from 'react-native';
 
 import { api } from '../auth/api';
 
@@ -35,17 +35,23 @@ export function PassengerLocations({ callId, participantIds }: { callId: string;
   return (
     <>
       {items.map((one) => (
-        <Fragment key={one.participant_id}>
-          <Note title={`${participantIds.includes(one.participant_id) ? `승객 ${participantIds.indexOf(one.participant_id) + 1}` : '승객'} 위치 · ${new Date(one.shared_at).toLocaleTimeString('ko-KR', { timeStyle: 'short' })}`}>
-            {`${one.note ? `${one.note}\n` : ''}배정된 승차 지점과 시각은 그대로예요.`}
-          </Note>
+        <View key={one.participant_id} style={styles.item}>
+          <Text style={styles.who}>{`${participantIds.includes(one.participant_id) ? `승객 ${participantIds.indexOf(one.participant_id) + 1}` : '승객'} 위치 · ${new Date(one.shared_at).toLocaleTimeString('ko-KR', { timeStyle: 'short' })}`}</Text>
+          <Text style={styles.note}>{one.note || '위치를 보냈어요'}</Text>
+          <Text style={styles.who}>배정된 승차 지점과 시각은 그대로예요.</Text>
           <Button
-            kind="soft" title="지도에서 보기"
+            kind="outline" title="지도에서 보기"
             onPress={() => opening.run(() => openMap(one))}
           />
-        </Fragment>
+        </View>
       ))}
       <Failure>{opening.error || (items.length ? loading.error : '')}</Failure>
     </>
   );
 }
+
+const styles = StyleSheet.create({
+  item: { gap: 8, paddingBottom: 18, borderBottomWidth: 1, borderBottomColor: color.line },
+  who: { fontSize: size.text, color: color.sub },
+  note: { fontSize: size.title, lineHeight: 30, fontWeight: '800', color: color.ink },
+});

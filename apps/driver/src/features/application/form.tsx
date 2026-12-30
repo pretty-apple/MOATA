@@ -1,6 +1,6 @@
-import { Button, Check, Failure, Field, Note, Screen, useIdempotencyKey, useTask } from '@moata/shared';
+import { Button, Choices, color, Done, Failure, Field, Icon, Note, Screen, size, useIdempotencyKey, useTask, Text } from '@moata/shared';
 import { useState, type ReactNode } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, View } from 'react-native';
 
 import { api } from '../auth/api';
 import { pickAndUpload, type State, type Uploaded } from './api';
@@ -69,21 +69,19 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, extra }:
       }>
       {previous?.reason ? <Note title={previous.status === 'REJECTED' ? '반려된 이유' : '보완할 내용'}>{previous.reason}</Note> : null}
       {page === 'LICENSE' ? (
-        <Field label={previous ? '택시운전자격번호 (바뀐 때만)' : '택시운전자격번호'} value={licenseNo} onChangeText={setLicenseNo} maxLength={30} />
+        <Field icon="license" label={previous ? '택시운전자격번호 (바뀐 때만)' : '택시운전자격번호'} value={licenseNo} onChangeText={setLicenseNo} maxLength={30} />
       ) : (
         <>
           <Field
-            label="차량번호" value={plate} onChangeText={setPlate} maxLength={20} placeholder="서울 32바 4821"
+            label="차량번호" icon="car" value={plate} onChangeText={setPlate} maxLength={20} placeholder="서울 32바 4821"
             hint={/[0-9]{4}$/.test(plate.trim()) && !validPlate ? '지역까지 써 주세요. 예: 서울 32바 4821' : ''}
           />
-          <View accessibilityRole="radiogroup" accessibilityLabel="차종">
+          <View>
             <Text style={styles.label}>차종</Text>
-            {(Object.keys(TAXI_TYPES) as TaxiType[]).map((value) => (
-              <Check key={value} label={TAXI_TYPES[value]} checked={taxiType === value} onChange={() => setTaxiType(value)} />
-            ))}
+            <Choices label="차종" items={(Object.keys(TAXI_TYPES) as TaxiType[]).map((value) => [value, TAXI_TYPES[value]] as const)} value={taxiType} onChange={setTaxiType} />
           </View>
           <Field
-            label="최대 탑승 인원" value={capacity} onChangeText={(value) => setCapacity(value.replace(/[^0-9]/g, ''))} maxLength={2} keyboardType="number-pad"
+            label="최대 탑승 인원" icon="seat" value={capacity} onChangeText={(value) => setCapacity(value.replace(/[^0-9]/g, ''))} maxLength={2} keyboardType="number-pad"
             hint={capacity && !validSeats ? '1명부터 10명까지 쓸 수 있어요.' : ''}
           />
         </>
@@ -92,10 +90,13 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, extra }:
         <Text style={styles.label}>{page === 'LICENSE' ? '사진과 서류' : '서류'} (JPG, PNG, PDF · 10MB까지)</Text>
         {shown.map((kind) => (
           <View key={kind} style={styles.file}>
-            {kind === 'DRIVER_PHOTO' && files[kind] ? <Image source={{ uri: files[kind].uri }} accessibilityLabel="찍은 얼굴 사진" style={styles.photo} /> : null}
+            {kind === 'DRIVER_PHOTO' && files[kind]
+              ? <Image source={{ uri: files[kind].uri }} accessibilityLabel="찍은 얼굴 사진" style={styles.photo} />
+              : <Icon name={files[kind] ? 'filed' : 'doc'} size={23} tint={files[kind] ? undefined : color.faint} />}
             <View style={styles.fileText}>
               <Text style={styles.name}>{KINDS[kind]}</Text>
               <Text style={styles.sub} numberOfLines={1}>{files[kind]?.name ?? (kind === 'DRIVER_PHOTO' ? '밝은 곳에서 정면을 찍어 주세요' : '아직 올리지 않았어요')}</Text>
+              {files[kind] ? <Done text="첨부 완료" /> : null}
             </View>
             <Button small kind="soft" title={(files[kind] ? '다시 ' : '') + (kind === 'DRIVER_PHOTO' ? '찍기' : '올리기')} disabled={upload.busy || submit.busy} onPress={() => pick(kind)} />
           </View>
@@ -109,11 +110,11 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, extra }:
 }
 
 const styles = StyleSheet.create({
-  label: { marginBottom: 8, fontSize: 14, fontWeight: '600', color: '#122440' },
-  files: { gap: 12 },
+  label: { marginBottom: 7, fontSize: size.text, fontWeight: '700', color: color.ink },
+  files: { paddingTop: 18, gap: 16, borderTopWidth: 1, borderTopColor: color.line },
   file: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   photo: { width: 56, height: 56, borderRadius: 28 },
-  fileText: { flex: 1, minWidth: 0 },
-  name: { fontSize: 14, fontWeight: '700', color: '#122440' },
-  sub: { fontSize: 13, color: '#62728a' },
+  fileText: { flex: 1, minWidth: 0, gap: 3 },
+  name: { fontSize: size.body, fontWeight: '700', color: color.ink },
+  sub: { fontSize: size.note, color: color.sub },
 });

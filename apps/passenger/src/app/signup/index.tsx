@@ -29,15 +29,15 @@ export default function Account() {
       label="회원가입 1 / 3" title="아이디와 비밀번호" progress={1 / 3} onBack={() => router.dismissTo('/')}
       footer={<Button title="기본 정보 입력하기" busy={busy} disabled={!validId || password.length < 8 || !!weak || password !== confirm} onPress={next} />}>
       <Field
-        label="아이디" value={loginId} onChangeText={(text) => update({ loginId: text.trim().toLowerCase() })} maxLength={20} autoComplete="username-new" hint={hint} ok={known?.free}
+        label="아이디" icon="user" value={loginId} onChangeText={(text) => update({ loginId: text.trim().toLowerCase() })} maxLength={20} autoComplete="username-new" hint={hint} ok={known?.free}
         right={<Button small kind="soft" title="중복 확인" disabled={!validId || busy} onPress={() => run(isFree)} />}
       />
       <Field
-        label="비밀번호" value={password} onChangeText={(text) => update({ password: text })} maxLength={64} secureTextEntry autoComplete="new-password"
+        label="비밀번호" icon="lock" value={password} onChangeText={(text) => update({ password: text })} maxLength={64} secureTextEntry autoComplete="new-password"
         hint={weak}
       />
       <Field
-        label="비밀번호 확인" value={confirm} onChangeText={(text) => update({ confirm: text })} maxLength={64} secureTextEntry autoComplete="new-password"
+        label="비밀번호 확인" icon="lock" value={confirm} onChangeText={(text) => update({ confirm: text })} maxLength={64} secureTextEntry autoComplete="new-password"
         hint={confirm ? (confirm === password ? '비밀번호가 일치해요.' : '비밀번호가 달라요.') : ''} ok={confirm === password}
       />
       <Failure>{error}</Failure>

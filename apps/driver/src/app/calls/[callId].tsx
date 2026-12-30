@@ -2,6 +2,7 @@ import { Button, Failure, Screen } from '@moata/shared';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useSession } from '../../features/auth/api';
+import { MainBar } from '../../features/entry/main-bar';
 import { Messages } from '../../features/boarding/messages';
 import { PassengerLocations } from '../../features/boarding/passenger-locations';
 import { Passengers } from '../../features/boarding/passengers';
@@ -24,7 +25,7 @@ function Boarding({ callId, tripId, ids }: { callId: string; tripId?: string; id
   return (
     <Screen
       label="승차 확인" title="승객을 확인해 주세요" subtitle="실제로 탄 승객만 고르세요."
-      onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
+      onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))} bar={<MainBar active="운행" disabled />}>
       <PassengerLocations key={`location/${callId}`} callId={callId} participantIds={ids} />
       {tripId && ids.length ? (
         <Passengers key={`${callId}/${tripId}/${ids.join(',')}`} callId={callId} tripId={tripId} participantIds={ids} />

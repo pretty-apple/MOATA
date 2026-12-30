@@ -1,19 +1,18 @@
 import { randomUUID } from 'expo-crypto';
-import { ApiError, Button, Check, Failure, Field, Note, useIdempotencyKey, useTask } from '@moata/shared';
+import { ApiError, Button, Check, Failure, Field, Heading, LinkRow, Note, Pair, useIdempotencyKey, useTask } from '@moata/shared';
 import { useState } from 'react';
+import { View } from 'react-native';
 
 import { api } from '../auth/api';
 import { canCancel, canEnd, endShift, preferencesPath, reasons, type Preferences } from './controls';
+import { Select } from '../trip/inputs';
 import { useDuty } from './provider';
 
-export function ShiftSettings() {
-  const { duty, state: { me, current, error } } = useDuty();
+export function DispatchSettings() {
+  const { duty } = useDuty();
   const request = api.inSession(api.getSession());
   const task = useTask();
   const [prefs, setPrefs] = useState<Preferences>();
-  const [ending, setEnding] = useState<{ duty: typeof duty; driver: string; shift: string }>();
-  const shiftId = me?.shift?.shift_id;
-  const confirming = ending?.duty === duty && ending.shift === shiftId && ending.driver === me?.driver_id;
 
   function update(change?: Partial<Preferences>) {
     void task.run(async () => {
@@ -22,6 +21,27 @@ export function ShiftSettings() {
       if (change) await duty.load();
     });
   }
+
+  return <>
+    <LinkRow icon="bell" title={prefs ? '배차 설정 닫기' : '배차 설정'} disabled={task.busy} onPress={() => (prefs ? setPrefs(undefined) : update())} />
+    <Failure>{task.error}</Failure>
+    {prefs ? <View style={{ gap: 8, paddingBottom: 12 }}>
+      <Check label="배차 알림 받기" checked={prefs.is_dispatch_notification_enabled} disabled={task.busy}
+        onChange={() => update({ is_dispatch_notification_enabled: !prefs.is_dispatch_notification_enabled })} />
+      <Check label="동승 배차 받기" checked={prefs.is_pool_dispatch_enabled} disabled={task.busy}
+        onChange={() => update({ is_pool_dispatch_enabled: !prefs.is_pool_dispatch_enabled })} />
+      <Note title="다음 요청부터 적용돼요">알림을 꺼도 영업 중에는 앱에 요청이 표시돼요.</Note>
+    </View> : null}
+  </>;
+}
+
+export function EndShift({ kind = 'primary' }: { kind?: 'primary' | 'outline' }) {
+  const { duty, state: { me, current, error } } = useDuty();
+  const request = api.inSession(api.getSession());
+  const task = useTask();
+  const [ending, setEnding] = useState<{ duty: typeof duty; driver: string; shift: string }>();
+  const shiftId = me?.shift?.shift_id;
+  const confirming = ending?.duty === duty && ending.shift === shiftId && ending.driver === me?.driver_id;
 
   function finish() {
     void task.run(async () => {
@@ -33,20 +53,12 @@ export function ShiftSettings() {
 
   return <>
     <Failure>{task.error}</Failure>
-    {prefs ? <>
-      <Check label="배차 알림 받기" checked={prefs.is_dispatch_notification_enabled} disabled={task.busy}
-        onChange={() => update({ is_dispatch_notification_enabled: !prefs.is_dispatch_notification_enabled })} />
-      <Check label="동승 배차 받기" checked={prefs.is_pool_dispatch_enabled} disabled={task.busy}
-        onChange={() => update({ is_pool_dispatch_enabled: !prefs.is_pool_dispatch_enabled })} />
-      <Note title="다음 요청부터 적용돼요">알림을 꺼도 영업 중에는 앱에 요청이 표시돼요.</Note>
-      <Button kind="plain" title="설정 닫기" disabled={task.busy} onPress={() => setPrefs(undefined)} />
-    </> : <Button kind="soft" title="배차 설정" busy={task.busy} onPress={() => update()} />}
-    {error ? <Button kind="soft" title="영업 상태 다시 확인" disabled={task.busy} onPress={() => void duty.load()} /> : null}
     {shiftId && me && !error && canEnd(me, current) ? confirming ? <>
       <Note title="영업을 마칠까요?">배차 요청과 위치 공유가 중단돼요.</Note>
-      <Button title="영업 종료 확인" busy={task.busy} onPress={finish} />
-      <Button kind="plain" title="계속 영업하기" onPress={() => setEnding(undefined)} />
-    </> : <Button kind="plain" title="영업 종료" disabled={task.busy} onPress={() => setEnding({ duty, driver: me.driver_id, shift: shiftId })} /> : null}
+      <Pair left={<Button kind="outline" title="계속 영업" onPress={() => setEnding(undefined)} />}>
+        <Button title="영업 종료 확인" busy={task.busy} onPress={finish} />
+      </Pair>
+    </> : <Button kind={kind} title="영업 종료" busy={task.busy} onPress={() => setEnding({ duty, driver: me.driver_id, shift: shiftId })} /> : null}
   </>;
 }
 
@@ -90,12 +102,13 @@ export function CancelTrip({ id, shownVersion }: { id: string; shownVersion?: nu
   }
   if (version === undefined) return <><Failure>{task.error}</Failure><Button kind="plain" title="출발 전 배차 취소" busy={task.busy} onPress={prepare} /></>;
   return <>
-    <Note title="취소 사유를 선택해 주세요">{reason === 'VEHICLE_BREAKDOWN' ? '차량 고장으로 취소하면 영업과 승객 호출이 종료돼요.' : '취소하면 현재 배차를 해제하고 승객의 택시를 다시 찾을 수 있어요.'}</Note>
-    {(Object.keys(reasons) as (keyof typeof reasons)[]).map(r =>
-      <Check key={r} label={reasons[r]} checked={r === reason} disabled={task.busy} onChange={() => choose(r)} />)}
-    <Field maxLength={500} label="상세 사유 (선택)" value={text} onChangeText={setText} editable={!task.busy} />
+    <Heading title="배차를 취소할까요?" />
+    <Select label="취소 사유" items={Object.entries(reasons) as [keyof typeof reasons, string][]} value={reason ?? null} disabled={task.busy} onChange={choose} />
+    <Field maxLength={500} label="상세 사유 (선택)" value={text} onChangeText={setText} editable={!task.busy} multiline />
+    <Note tone="bad" title="취소하면 되돌릴 수 없어요">{reason === 'VEHICLE_BREAKDOWN' ? '차량 고장으로 취소하면 영업과 승객 호출이 종료돼요.' : '취소하면 현재 배차를 해제하고 승객의 택시를 다시 찾을 수 있어요.'}</Note>
     <Failure>{task.error}</Failure>
-    <Button title="배차 취소 확정" disabled={!reason} busy={task.busy} onPress={cancel} />
-    <Button kind="plain" title="배차 유지" disabled={task.busy} onPress={() => setVersion(undefined)} />
+    <Pair left={<Button kind="outline" title="돌아가기" disabled={task.busy} onPress={() => setVersion(undefined)} />}>
+      <Button kind="danger" title="배차 취소하기" disabled={!reason} busy={task.busy} onPress={cancel} />
+    </Pair>
   </>;
 }

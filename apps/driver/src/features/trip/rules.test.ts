@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, goalsOf, headcount, isDone, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, viewOf, waitsForVia, type Trip,
+  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, follow, goalsOf, headcount, isDone, isOutdated, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, pickupKey, screenOf, viewOf, waitsForVia, type Trip,
 } from './rules.ts';
 import { riding, trip } from './fixture.ts';
 
@@ -191,4 +191,49 @@ test('경유지를 지나기 전에 읽은 상세가 늦게 와도 되돌리지 
   assert.equal(newer(passed, before), passed);
   assert.equal(newer(before, passed), passed);
   assert.equal(newer(passed, later), later);
+});
+
+const placed = (now: Trip, stopId: string, more: object): Trip => ({ ...now, stops: now.stops.map((s) => (s.stop_id === stopId ? { ...s, ...more } : s)) });
+
+test('같은 하차지의 이름이나 좌표가 바뀔 때마다 바뀐 횟수를 센다', () => {
+  const first = riding(['a', 'c1', 'BOARDED', 2]);
+  assert.equal(follow(null, first), first);
+  assert.equal(follow(first, { ...first }).moved, undefined);
+  for (const more of [{ name: '강남역' }, { lat: 37.51 }, { lng: 127.01 }]) {
+    assert.deepEqual(follow(first, placed(first, 's2', more)).moved, { count: 1, name: ({ name: '곳2', ...more }).name });
+  }
+  const second = follow(first, placed(first, 's2', { name: '강남역' }));
+  assert.deepEqual(follow(second, { ...first, state_version: 6 }).moved, { count: 2, name: '곳2' });
+  assert.deepEqual(follow(second, placed(first, 's2', { name: '강남역' })).moved, second.moved);
+  assert.equal(follow(second, { ...first, state_version: 4 }), second);
+});
+
+test('다음 하차지, 동승의 여러 정차, 경유지 통과, 승차장 변경은 목적지 변경이 아니다', () => {
+  const both = riding(['a', 'c1', 'BOARDED', 2], ['b', 'c2', 'BOARDED', 3]);
+  const via = { name: '경유', lat: 37.5, lng: 127, is_passed: false };
+  const cases: [Trip, Trip][] = [
+    [both, riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'BOARDED', 3])],
+    [both, riding(['b', 'c2', 'BOARDED', 3])],
+    [riding(['a', 'c1', 'BOARDED', 2]), both],
+    [{ ...both, via }, { ...both, via: { ...via, is_passed: true } }],
+    [both, placed(riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'BOARDED', 3]), 's2', { name: '지난 곳' })],
+    [both, placed(both, 's1', { name: '새 승차장', lat: 37.6 })],
+  ];
+  for (const [old, next] of cases) assert.equal(follow(old, next).moved, undefined);
+  const waiting = trip([['a', 'c1', 'WAITING', 2]], { boarding_deadline_at: null });
+  assert.equal(follow(waiting, placed(waiting, 's1', { name: '새 승차장', lat: 37.6 })).moved, undefined);
+});
+
+test('바뀐 목적지를 확인하는 동안에도 안내할 곳은 그대로라 화면이 꺼지지 않는다', () => {
+  const now = riding(['a', 'c1', 'BOARDED', 2]);
+  assert.deepEqual([isOutdated(now, 5), isOutdated(now, 6), isOutdated({ ...now, status: 'COMPLETED' }, 6)], [false, true, false]);
+  assert.equal(nextGoal({ ...now, outdated: true }), 's2');
+});
+
+test('승차장이 바뀌었을 때만 앞의 안내를 버린다', () => {
+  const waiting = trip([['a', 'c1', 'WAITING', 2]], { boarding_deadline_at: null });
+  assert.equal(pickupKey(waiting), pickupKey({ ...waiting, state_version: 9 }));
+  assert.equal(pickupKey(waiting), pickupKey(placed(waiting, 's2', { name: '새 하차지', lat: 37.6 })));
+  assert.notEqual(pickupKey(waiting), pickupKey(placed(waiting, 's1', { name: '새 승차장', lat: 37.6 })));
+  assert.equal(pickupKey({ ...waiting, stops: [] }), '');
 });

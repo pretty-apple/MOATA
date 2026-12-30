@@ -1,7 +1,7 @@
-import { Button, color, Failure, Rows, Screen, useTask } from '@moata/shared';
+import { Button, color, Failure, Rows, Screen, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, StyleSheet } from 'react-native';
 
 import {
     getPartyBreakdown,
@@ -58,7 +58,7 @@ function PartyFare({ orderId }: { orderId: string }) {
                     <Button kind="soft" title="다시 불러오기" onPress={load} />
                 </>
             ) : !data ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {data ? (
                 <>

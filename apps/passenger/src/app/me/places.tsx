@@ -1,7 +1,7 @@
-import { Button, color, Failure, Note, Screen, useTask } from '@moata/shared';
+import { Button, color, Failure, Note, Screen, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import {
     createFavorite,
@@ -96,7 +96,7 @@ export default function PlacesScreen() {
                 </>
             ) : null}
             {!data && loading.busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {data ? (
                 <>
@@ -206,7 +206,7 @@ export default function PlacesScreen() {
 
 const styles = StyleSheet.create({
     item: { gap: 8 },
-    actions: { flexDirection: 'row', gap: 8 },
+    actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     heading: {
         marginTop: 4,
         fontSize: 17,

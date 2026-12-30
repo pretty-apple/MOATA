@@ -1,5 +1,5 @@
 import { Button, Failure, Field, Note, koreaTime, useIdempotencyKey, useStream, useTask } from '@moata/shared';
-import { useState, useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { View } from 'react-native';
 
 import { api } from '../auth/api';
@@ -9,7 +9,9 @@ api.subscribe(() => arrivalInbox.keepSession(api.getSession()));
 
 type Message = { message_id: string; sender_type?: string; body: string; sent_at: string };
 
-export function DriverMessages({ callId, session, tripId }: { callId: string; session: number; tripId: string }) {
+type Props = { callId: string; session: number; tripId: string; driver: (right: ReactNode) => ReactNode };
+
+export function DriverMessages({ callId, session, tripId, driver }: Props) {
   const ride = { session, callId, tripId };
   const { ask, reply } = useSyncExternalStore(arrivalInbox.subscribe, () => arrivalInbox.get(ride), () => arrivalInbox.get(ride));
   const [messages, setMessages] = useState<Message[]>([]);
@@ -42,8 +44,10 @@ export function DriverMessages({ callId, session, tripId }: { callId: string; se
       edit('');
     });
   }
+  const person = open ? null : driver(<Button small kind="soft" title="메시지" label="기사님과 메시지" busy={task.busy} onPress={load} />);
   return (
     <View accessibilityLiveRegion="polite" style={{ gap: 12 }}>
+      {person ?? driver(null)}
       {ask && <Note title={'함께 타는 일행이 도착 예정 시각을 물었어요 · ' + koreaTime(ask.sentAt)} />}
       {reply && <Note title={'함께 타는 일행의 도착 예정 · ' + koreaTime(reply.expectedAt)} />}
       {messages.slice(open ? 0 : -1).map(m => (
@@ -51,7 +55,7 @@ export function DriverMessages({ callId, session, tripId }: { callId: string; se
           {m.body}
         </Note>
       ))}
-      <Button kind="soft" title={open ? '대화 새로고침' : '기사님과 메시지'} busy={task.busy} onPress={load} />
+      {person ? null : <Button kind="soft" title={open ? '대화 새로고침' : '기사님과 메시지'} busy={task.busy} onPress={load} />}
       {open && <>
         <Failure>{task.error}</Failure>
         <Field label="기사님께 보낼 메시지" value={draft} editable={!task.busy} onChangeText={edit} placeholder="연락처는 적지 마세요" />

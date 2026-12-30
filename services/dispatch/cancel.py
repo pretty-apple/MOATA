@@ -19,7 +19,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
-from dispatch import cancel_rules, group_rematch, presence
+from dispatch import cancel_rules, group_rematch, presence, reregistration
 from dispatch import repository as repo
 from dispatch.schemas import CancelIn
 from fares.estimates import FareRule, has_cancel_fee
@@ -293,7 +293,9 @@ async def _leave_proposal(conn: AsyncConnection, proposal_id: str, canceled: rep
     """기사에게 넘기기 전의 동승 제안은 매칭이, 나머지는 배차가 닫는다. 상대 호출은 다시 찾는다."""
     p, now = await repo.load_current(conn, proposal_id)
     if p and repo.is_ours(p):
+        held = [i for i, c in p["calls"].items() if c["active_proposal_id"] == proposal_id]
         is_closed = await repo.close_proposal(conn, p, proposals.CALL_CANCELED, now, canceled=canceled)
+        await reregistration.record_release(conn, proposal_id, held)
     else:
         is_closed = await proposals.cancel_pending(conn, proposal_id, canceled)
     if not is_closed or (await repo.row(conn, "select status from calls where call_id = %s", canceled.call_id))["status"] != "CANCELED":

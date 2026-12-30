@@ -1,4 +1,4 @@
-import { ApiError, Button, Failure, Note, useStream, useTask } from '@moata/shared';
+import { ApiError, Button, color, Failure, Note, useStream, useTask } from '@moata/shared';
 import { type AudioStream, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, useAudioStream } from 'expo-audio';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Speech from 'expo-speech';
@@ -457,5 +457,5 @@ export function VoiceRequest() {
 }
 
 const styles = StyleSheet.create({
-  card: { padding: 12, gap: 8, backgroundColor: '#ffffff', borderTopWidth: 1, borderTopColor: '#dbe3ee' },
+  card: { padding: 12, gap: 8, backgroundColor: color.white, borderTopWidth: 1, borderTopColor: color.line },
 });

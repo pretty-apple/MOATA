@@ -2,7 +2,7 @@ import { ApiError, type Api } from '@moata/shared/src/api.ts';
 import { koreaTime } from '@moata/shared/src/format.ts';
 
 import type { LatLng, Pin } from './map-props.ts';
-import { boardedCount, ridingTitle, stopTime, type Ride, type Stop } from './ride.ts';
+import { arrivalOf, boardedCount, ridingTitle, stopTime, type Ride, type Stop } from './ride.ts';
 
 type RouteStop = { sequence: number; owner: 'ME' | 'PARTY' | 'OTHER'; name: string | null; lat: number | null; lng: number | null; arrive_at: string | null };
 export type Route = {
@@ -159,9 +159,10 @@ export function routeTitle({ route, isDenied }: Pick<RouteState, 'route' | 'isDe
 }
 
 export function stopLines({ route, isStale, isDenied }: Omit<RouteState, 'isFailed' | 'fit'>, stops: Stop[], now: number) {
-  if (!route) return (isDenied ? [] : stops).map((stop, i) => ({ key: stop.sequence, mark: `${i + 1}`, title: stop.name, sub: stopTime(stop.eta, now) }));
+  if (!route) return (isDenied ? [] : stops).map((stop, i) => ({ key: stop.sequence, mark: `${i + 1}`, title: stop.name, sub: stopTime(stop.eta, now), time: arrivalOf(stop.eta, now), isMine: false }));
   return route.stops.map(({ sequence, owner, name, arrive_at }, i) => ({
     key: sequence, mark: `${i + 1}`, title: owner === 'OTHER' ? '다른 일행 하차' : (name ?? '하차지'), sub: `${OWNER[owner]}${stopTime(isStale ? null : arrive_at, now)}`,
+    time: arrivalOf(isStale ? null : arrive_at, now), isMine: owner === 'ME',
   }));
 }
 

@@ -1,11 +1,11 @@
-import { Button, color, Failure, Field, Text } from '@moata/shared';
+import { Button, color, Failure, Field, Note, Pair, Rows, size, Text, type IconName } from '@moata/shared';
 import { useEffect, useReducer, useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { useGps } from '../navigation/gps';
 import type { Position } from '../navigation/guide';
-import { clock, Details, Heading } from '../navigation/parts';
+import { clock, Heading } from '../navigation/parts';
 import { MeterField, Select } from './inputs';
 import { changeOf, interruptProblem, isFresh, latest, REASONS, type Reason } from './interrupt';
 import { currentStop, headcount, isAlighted, isBoarded, names, people, type Trip } from './rules';
@@ -49,7 +49,7 @@ export function InterruptScreen({ trip, active, position, busy, error, onClose, 
       <SafeAreaProvider>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.fill}>
           <Page
-            title="운행 중단" tool={require('../../../assets/navigation/headset.png')} toolLabel="고객센터" onLeave={close} error={sent && !change ? error : ''}
+            title="운행 중단" onLeave={close} error={sent && !change ? error : ''}
             footer={(
               <View style={styles.footer}>
                 {!change && problem ? (
@@ -58,32 +58,27 @@ export function InterruptScreen({ trip, active, position, busy, error, onClose, 
                     {gps.problem && !isFresh(here, Date.now()) ? <Button small kind="soft" title="다시 시도" onPress={gps.retry} /> : null}
                   </View>
                 ) : null}
-                <View style={styles.actions}>
-                  <View style={styles.third}><Button kind="soft" title="돌아가기" disabled={busy} onPress={close} /></View>
-                  <View style={styles.fill}>
-                    {change
-                      ? <Button kind="danger" title="바뀐 내용 확인" busy={busy} onPress={() => setSeen(trip)} />
-                      : <Button kind="danger" title="중단 확인" busy={busy} disabled={!!problem} onPress={send} />}
-                  </View>
-                </View>
+                <Pair left={<Button kind="outline" title="돌아가기" disabled={busy} onPress={close} />}>
+                  {change
+                    ? <Button kind="danger" title="바뀐 내용 확인" busy={busy} onPress={() => setSeen(trip)} />
+                    : <Button kind="danger" title="중단 확인" busy={busy} disabled={!!problem} onPress={send} />}
+                </Pair>
               </View>
             )}>
             <Heading title="어떤 문제가 생겼나요?" subtitle={`${currentStop(trip)?.name ?? ''} 방향 이동 중`} />
             {change ? <Failure>{`${change} 아래 내용을 다시 확인해 주세요.`}</Failure> : null}
-            <Details
+            <Rows
               items={[
-                ...left.map((p, i): [string, string] => [i ? `하차 완료 ${i + 1}` : '하차 완료', `${p.display_name} · ${p.alighted_at ? clock(Date.parse(p.alighted_at)) : '-'}`]),
-                ['탑승 중', names(riding)],
+                ...left.map((p, i): [string, string, IconName] => [i ? `하차 완료 ${i + 1}` : '하차 완료', `${p.display_name} · ${p.alighted_at ? clock(Date.parse(p.alighted_at)) : '-'}`, 'checked']),
+                ['탑승 중', names(riding), 'people'],
               ]}
             />
             <Select label="중단 사유" items={REASONS} value={reason} disabled={busy} onChange={setReason} />
             <Field label="상세 내용 (선택)" value={detail} onChangeText={setDetail} maxLength={500} multiline editable={!busy} />
             <MeterField text={meter} onChange={setMeter} last={last} disabled={busy} />
-            <View style={styles.warning}>
-              <Text style={styles.warningTitle}>남은 {headcount(trip, riding)}명의 운행을 중단해요.</Text>
-              {left.length ? <Text style={styles.warningText}>먼저 하차한 {names(left)} 님의 기록은 유지돼요.</Text> : null}
-              <Text style={styles.warningText}>운행 준비로 바뀌어 새 배차가 오지 않아요.</Text>
-            </View>
+            <Note tone="bad" title={`남은 ${headcount(trip, riding)}명의 운행을 중단해요.`}>
+              {`${left.length ? `먼저 하차한 ${names(left)} 님의 기록은 유지돼요.\n` : ''}운행 준비로 바뀌어 새 배차가 오지 않아요.`}
+            </Note>
           </Page>
         </KeyboardAvoidingView>
       </SafeAreaProvider>
@@ -93,12 +88,7 @@ export function InterruptScreen({ trip, active, position, busy, error, onClose, 
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  third: { flex: 0.48 },
   footer: { gap: 10 },
   problem: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  hint: { flex: 1, fontSize: 14, fontWeight: '600', color: '#526680' },
-  actions: { flexDirection: 'row', gap: 12 },
-  warning: { gap: 6, padding: 15, borderRadius: 12, backgroundColor: '#fdeef0' },
-  warningTitle: { fontSize: 15, fontWeight: '700', color: color.bad },
-  warningText: { fontSize: 14, fontWeight: '500', color: '#526680' },
+  hint: { flex: 1, fontSize: size.text, fontWeight: '600', color: color.sub },
 });

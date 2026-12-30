@@ -83,8 +83,8 @@ type HeroProps = { title: string; sub?: string; value: string; unit: string; lab
 
 export function Hero({ title, sub, value, unit, label = `${title} ${value}${unit}` }: HeroProps) {
   return (
-    <View style={styles.heading}>
-      <View style={[styles.fill, { gap: 6 }]}>
+    <View style={styles.hero}>
+      <View style={styles.heroText}>
         <Text accessibilityRole="header" style={styles.heroTitle}>{title}</Text>
         {sub ? <Text style={styles.heroSub}>{sub}</Text> : null}
       </View>
@@ -93,8 +93,8 @@ export function Hero({ title, sub, value, unit, label = `${title} ${value}${unit
   );
 }
 
-export function Pair({ left, children }: { left: ReactNode; children: ReactNode }) {
-  return <View style={styles.pair}><View style={styles.pairLeft}>{left}</View><View style={styles.fill}>{children}</View></View>;
+export function Pair({ left, even, children }: { left: ReactNode; even?: boolean; children: ReactNode }) {
+  return <View style={styles.pair}><View style={even ? styles.fill : styles.pairLeft}>{left}</View><View style={styles.fill}>{children}</View></View>;
 }
 
 export function Person({ mark, title, sub, isMe, right }: { mark?: string; title: string; sub?: string; isMe?: boolean; right?: ReactNode }) {
@@ -164,9 +164,11 @@ const styles = StyleSheet.create({
   linkRight: { flexShrink: 1, fontSize: size.item, fontWeight: '700', textAlign: 'right', color: color.primaryText },
   done: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   doneText: { fontSize: size.text, fontWeight: '700', color: color.primaryText },
+  hero: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12 },
+  heroText: { flexGrow: 1, flexShrink: 1, flexBasis: 130, gap: 6 },
   heroTitle: { fontSize: size.title, fontWeight: '800', letterSpacing: -0.4, color: color.ink },
   heroSub: { fontSize: size.text, lineHeight: 20, color: color.sub },
-  heroValue: { fontSize: size.giant, lineHeight: 82, fontWeight: '800', letterSpacing: -2, color: color.primary },
+  heroValue: { marginLeft: 'auto', fontSize: size.giant, lineHeight: 82, fontWeight: '800', letterSpacing: -2, color: color.primary },
   heroUnit: { fontSize: size.large, letterSpacing: 0 },
   pair: { flexDirection: 'row', gap: 10 },
   pairLeft: { flex: 0.5, minWidth: 108 },

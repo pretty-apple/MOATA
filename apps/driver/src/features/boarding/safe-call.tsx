@@ -1,4 +1,4 @@
-import { Button, Failure, Note, useIdempotencyKey, useTask } from '@moata/shared';
+import { Failure, LinkRow, Note, useIdempotencyKey, useTask } from '@moata/shared';
 import { useState } from 'react';
 import { Linking } from 'react-native';
 
@@ -21,8 +21,8 @@ export function SafeCall({ callId, tripId }: { callId: string; tripId: string })
 
   return (
     <>
-      <Button kind="soft" title="안심번호로 전화하기" busy={busy} onPress={call} />
-      {number ? <Note title={`안심번호 ${number}`}>전화 앱이 열리지 않으면 이 번호로 걸어 주세요. 승객의 실제 번호는 보이지 않아요.</Note> : null}
+      <LinkRow icon="call" title="안심번호로 전화하기" sub="승객의 실제 번호는 보이지 않아요." disabled={busy} onPress={call} />
+      {number ? <Note title={`안심번호 ${number}`}>전화 앱이 열리지 않으면 이 번호로 걸어 주세요.</Note> : null}
       <Failure>{error}</Failure>
     </>
   );

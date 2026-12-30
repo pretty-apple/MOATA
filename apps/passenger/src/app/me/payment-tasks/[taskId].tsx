@@ -1,4 +1,4 @@
-import { Button, Failure, Note, Rows, Screen, useTask } from '@moata/shared';
+import { Button, Failure, Note, Rows, Screen, useTask, color } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
@@ -58,13 +58,13 @@ function TaskResult({ taskId }: { taskId: string }) {
                 </>
             ) : null}
             {!task && busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {task && now ? (
                 <>
                     <Note title={describeState(task)}>{now.body}</Note>
                     {isWaiting && !error ? (
-                        <ActivityIndicator accessibilityLabel="처리 중" />
+                        <ActivityIndicator color={color.primary} accessibilityLabel="처리 중" />
                     ) : null}
                     <Rows
                         items={[

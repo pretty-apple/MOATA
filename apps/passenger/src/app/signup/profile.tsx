@@ -1,7 +1,6 @@
-import { Button, Check, Failure, Field, Screen, Theme, color, useTask, birthInput, isoDate, isOldEnough } from '@moata/shared';
+import { Button, Check, Choices, Failure, Field, Screen, color, size, useTask, birthInput, isoDate, isOldEnough, Text } from '@moata/shared';
 import { Redirect, useRouter } from 'expo-router';
-import { useContext } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { useCreateAccount, useSignup } from '../../features/auth/signup';
 
@@ -12,9 +11,10 @@ const TERMS = [
   ['MARKETING', '마케팅 정보 수신 동의 (선택)'],
 ] as const;
 
+const GENDERS = [['FEMALE', '여성'], ['MALE', '남성']] as const;
+
 export default function Profile() {
   const router = useRouter();
-  const theme = useContext(Theme);
   const { draft, update } = useSignup();
   const create = useCreateAccount();
   const { busy, error, run } = useTask();
@@ -32,30 +32,19 @@ export default function Profile() {
         kakaoTicket ? (
           <>
             <Button title="가입하기" busy={busy} disabled={!ready} onPress={() => run(() => create({ kakao_ticket: kakaoTicket }))} />
-            <Button kind="soft" title="이미 모아타 계정이 있어요" disabled={busy} onPress={() => router.push('/link')} />
+            <Button kind="outline" title="이미 모아타 계정이 있어요" disabled={busy} onPress={() => router.push('/link')} />
           </>
         ) : (
           <Button title="휴대폰 인증하기" disabled={!ready} onPress={() => router.push('/signup/phone')} />
         )
       }>
-      <Field label="이름" value={name} onChangeText={(text) => update({ name: text })} maxLength={50} autoComplete="name" />
+      <Field label="이름" icon="user" value={name} onChangeText={(text) => update({ name: text })} maxLength={50} autoComplete="name" />
       <View>
         <Text style={styles.label}>성별</Text>
-        <View role="radiogroup" aria-label="성별" style={styles.choices}>
-          {([['FEMALE', '여성'], ['MALE', '남성']] as const).map(([value, label]) => {
-            const on = gender === value;
-            return (
-              <Pressable
-                key={value} role="radio" aria-checked={on} onPress={() => update({ gender: value })}
-                style={[styles.choice, on ? { borderColor: theme.primary, backgroundColor: theme.tint } : null]}>
-                <Text style={{ fontSize: 15, fontWeight: '700', color: on ? theme.primary : color.sub }}>{label}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        <Choices label="성별" items={GENDERS} value={gender} onChange={(value) => update({ gender: value })} />
       </View>
       <Field
-        label="생년월일" value={birth} onChangeText={(text) => update({ birth: birthInput(text) })} keyboardType="number-pad" placeholder="2001. 03. 15"
+        label="생년월일" icon="calendar" value={birth} onChangeText={(text) => update({ birth: birthInput(text) })} keyboardType="number-pad" placeholder="2001. 03. 15"
         hint={birthHint}
       />
       <View style={styles.terms}>
@@ -69,8 +58,6 @@ export default function Profile() {
 }
 
 const styles = StyleSheet.create({
-  label: { marginBottom: 8, fontSize: 14, fontWeight: '600', color: color.ink },
-  choices: { flexDirection: 'row', gap: 10 },
-  choice: { flex: 1, minHeight: 46, borderWidth: 1, borderColor: color.line, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  label: { marginBottom: 7, fontSize: size.text, fontWeight: '700', color: color.ink },
   terms: { borderTopWidth: 1, borderTopColor: color.line, paddingTop: 10 },
 });

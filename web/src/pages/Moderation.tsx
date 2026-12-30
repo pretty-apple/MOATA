@@ -3,7 +3,7 @@ import { ApiError, getToken, request, type Operator } from '../api/client.ts'
 import { pagePath, type Page } from '../api/customers.ts'
 import { useFetch } from '../api/useFetch.ts'
 import { useSearch } from '../api/useSearch.ts'
-import { Facts, Failed, Filter, List, Period, Table } from '../components.tsx'
+import { Badge, Facts, Failed, Filter, Icon, List, Period, Table } from '../components.tsx'
 import { label, time } from '../labels.ts'
 
 type Evidence = { type?: string; id?: string; summary?: string }
@@ -217,7 +217,7 @@ function Outcome({ place, draft, readError = '' }: { place: string; draft: Draft
           <p>처리됐는지 확인하지 못했습니다. 다시 보내도 두 번 처리되지 않습니다.</p>
           <p>보낸 내용: {summaryOf(sent)}</p>
           <p>최신 상태가 그대로여도 늦게 처리될 수 있습니다. 다시 보내 답을 받아야 끝납니다.</p>
-          <div className="tabs">
+          <div className="row">
             <button type="button" disabled={busy} onClick={() => void deliver(place, sent)}>같은 내용으로 다시 보내기</button>
             <button type="button" className="soft" disabled={busy} onClick={() => reload(place)}>최신 상태 확인</button>
           </div>
@@ -233,7 +233,7 @@ function Submissions({ except }: { except?: string }) {
   if (owner !== getToken()) return null
   return [...drafts].filter(([place, { sent, error, notice }]) => place !== except && (sent || error || notice)).map(([place, draft]) => (
     <section key={place} className="card narrow">
-      <h2>{place}</h2>
+      <h2><Icon name="history" />{place}</h2>
       {draft.busy && <p role="status">보낸 결과를 기다리고 있습니다.</p>}
       <Outcome place={place} draft={draft} />
       {!draft.sent && <button type="button" className="soft" onClick={() => dismiss(place)}>닫기</button>}
@@ -247,9 +247,11 @@ function Radios({ title, codes, value, disabled, onChange }: { title: string; co
   return (
     <fieldset disabled={disabled}>
       <legend>{title}</legend>
-      {codes.map((code) => (
-        <label key={code} className="check"><input type="radio" name={title} checked={value === code} onChange={() => onChange(code)} />{nameOf(CHOICES, code)}</label>
-      ))}
+      <div className="segment">
+        {codes.map((code) => (
+          <label key={code} className="check"><input type="radio" name={title} checked={value === code} onChange={() => onChange(code)} />{nameOf(CHOICES, code)}</label>
+        ))}
+      </div>
     </fieldset>
   )
 }
@@ -284,7 +286,7 @@ function WordsForm({ title, field, button, warning, sending, onSend }: {
   }
   return (
     <form className="card narrow decision" onSubmit={send}>
-      <h2>{title}</h2>
+      <h2><Icon name="receipt" />{title}</h2>
       <Words title={field} value={words} disabled={sending.isLocked} onChange={setWords} />
       <p className="sub">{warning}</p>
       <button disabled={sending.isLocked || !words.trim()}>{sending.busy ? '저장하고 있어요' : button}</button>
@@ -316,19 +318,21 @@ function useDetail<T>() {
 }
 
 /** below는 카드 아래에 따로 놓는 처리 결과와 입력 폼이다. */
-function Detail({ title, onBack, children, below }: { title: string; onBack: () => void; children: ReactNode; below?: ReactNode }) {
+function Detail({ icon, title, onBack, children, below }: { icon: string; title: string; onBack: () => void; children: ReactNode; below?: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     heading.current?.focus()
   }, [])
   return (
     <>
-      <button className="link" onClick={onBack}>목록으로</button>
-      <section className="card narrow">
-        <h2 ref={heading} tabIndex={-1}>{title}</h2>
-        {children}
-      </section>
-      {below}
+      <button className="link back" onClick={onBack}><Icon name="next" />목록으로</button>
+      <div className="columns">
+        <section className="card narrow">
+          <h2 ref={heading} tabIndex={-1}><Icon name={icon} />{title}</h2>
+          {children}
+        </section>
+        <div>{below}</div>
+      </div>
     </>
   )
 }
@@ -344,22 +348,24 @@ function Signals({ canWrite }: Access) {
       {/* 상세를 보는 동안 목록을 가리기만 해서, 돌아왔을 때 조건과 쪽이 그대로다. 처리한 것이 있으면 목록을 다시 읽는다 */}
       <div hidden={!!chosen}>
         <Submissions />
+        <Filter onSearch={onSearch}>
+          <Select name="status" title="상태" names={SIGNALS} first="NEW" />
+          <Select name="target_type" title="대상" names={TARGETS} />
+          <label>대상 ID<input name="target_id" maxLength={50} autoComplete="off" /></label>
+          <Period />
+        </Filter>
         <section className="card" ref={list} tabIndex={-1}>
-          <Filter onSearch={onSearch}>
-            <Select name="status" title="상태" names={SIGNALS} first="NEW" />
-            <Select name="target_type" title="대상" names={TARGETS} />
-            <label>대상 ID<input name="target_id" maxLength={50} autoComplete="off" /></label>
-            <Period />
-          </Filter>
           <List<Signal>
             key={`${turn}-${changes}`}
             path="/signals"
+            title="이상 징후 목록"
+            icon="warn"
             query={query}
             columns={{
               '징후 ID': (s) => <button key={s.signal_id} className="link" onClick={(e) => openDetail(s, e.currentTarget)}>{s.signal_id}</button>,
               대상: targetOf,
               사유: (s) => s.reason || '-',
-              상태: (s) => nameOf(SIGNALS, s.status),
+              상태: (s) => <Badge code={s.status} text={nameOf(SIGNALS, s.status)} />,
               발생: (s) => time(s.raised_at),
             }}
           />
@@ -381,6 +387,7 @@ function SignalDetail({ first, canWrite, onBack }: { first: Signal; canWrite: bo
   ))
   return (
     <Detail
+      icon="warn"
       title="징후 상세"
       onBack={onBack}
       below={(
@@ -392,16 +399,17 @@ function SignalDetail({ first, canWrite, onBack }: { first: Signal; canWrite: bo
         </>
       )}
     >
+      <div className="quote"><span>검토 사유</span><strong>{item.reason || '-'}</strong></div>
       <Facts items={{
         '징후 ID': item.signal_id,
         대상: targetOf(item),
-        사유: item.reason || null,
         상태: <span role="status">{nameOf(SIGNALS, item.status)}</span>,
         발생: time(item.raised_at),
       }} />
       <h2>근거</h2>
       <Table<Evidence>
         name="근거"
+        icon="receipt"
         items={item.evidence}
         columns={{
           종류: (e) => label(e.type ?? null),
@@ -432,14 +440,14 @@ function DecisionForm({ signal, sending }: { signal: Signal; sending: Sending })
   }
   return (
     <form className="card narrow decision" onSubmit={send}>
-      <h2>판단</h2>
+      <h2><Icon name="shield" />판단</h2>
       <Radios title="결정" codes={['DISMISSED', 'WARNING', 'SUSPENSION']} value={decision} disabled={sending.isLocked} onChange={setDecision} />
       <Words title="검토 근거 (운영자만 봅니다)" value={evidence} disabled={sending.isLocked} onChange={setEvidence} />
       {isAction && <Words title="회원에게 보여 줄 안내 사유" value={reason} disabled={sending.isLocked} onChange={setReason} />}
       {isAction && <p className="sub">안내 사유에는 신고한 사람을 알 수 있는 내용을 적지 마세요.</p>}
       {decision === 'SUSPENSION' && <EndsAt value={until} disabled={sending.isLocked} onChange={setUntil} />}
       {isDriverSuspension({ target_type: signal.target_type, action: decision }) && <DriverNote />}
-      <button disabled={sending.isLocked || !isReady}>{sending.busy ? '저장하고 있어요' : '판단 저장'}</button>
+      <button className={decision === 'SUSPENSION' ? 'danger' : undefined} disabled={sending.isLocked || !isReady}>{sending.busy ? '저장하고 있어요' : '판단 저장'}</button>
     </form>
   )
 }
@@ -479,23 +487,25 @@ function Sanctions({ given, canWrite }: Access & { given: URLSearchParams }) {
     <>
       <div hidden={!!chosen}>
         <Submissions except={canWrite ? DIRECT : undefined} />
+        <Filter onSearch={onSearch}>
+          <Select name="action" title="조치" names={ACTIONS} />
+          <Select name="status" title="상태" names={{ ...SANCTIONS, ACTIVE: '적용 중·등록됨' }} />
+          <Select name="target_type" title="대상" names={TARGETS} first={target.type} />
+          <label>대상 ID<input name="target_id" maxLength={50} autoComplete="off" defaultValue={target.id} /></label>
+          <Period />
+        </Filter>
         <section className="card" ref={list} tabIndex={-1}>
-          <Filter onSearch={onSearch}>
-            <Select name="action" title="조치" names={ACTIONS} />
-            <Select name="status" title="상태" names={{ ...SANCTIONS, ACTIVE: '적용 중·등록됨' }} />
-            <Select name="target_type" title="대상" names={TARGETS} first={target.type} />
-            <label>대상 ID<input name="target_id" maxLength={50} autoComplete="off" defaultValue={target.id} /></label>
-            <Period />
-          </Filter>
           <List<Sanction>
             key={`${turn}-${changes}`}
             path="/sanctions"
+            title="제재 이력"
+            icon="shield"
             query={query}
             columns={{
               '제재 ID': (s) => <button key={s.sanction_id} className="link" onClick={(e) => openDetail(s, e.currentTarget)}>{s.sanction_id}</button>,
               대상: targetOf,
               조치: actionOf,
-              상태: statusOf,
+              상태: (s) => <Badge code={s.status} text={statusOf(s)} />,
               사유: (s) => s.reason ?? '-',
               시작: (s) => time(s.starts_at),
               종료: (s) => time(s.ends_at),
@@ -518,20 +528,22 @@ function SanctionDetail({ first, canWrite, onBack }: { first: Sanction; canWrite
   const ofThis = new URLSearchParams({ sanction_id: item.sanction_id }).toString()
   return (
     <Detail
+      icon="shield"
       title="제재 상세"
       onBack={onBack}
       below={(
         <>
           <Outcome {...sending} />
           <section className="card">
-            <h2>이의 신청</h2>
             <List<Appeal>
               key={sending.reads}
               path="/appeals"
+              title="이의 신청"
+              icon="receipt"
               query={ofThis}
               columns={{
                 접수: (a) => time(a.received_at),
-                상태: (a) => nameOf(APPEALS, a.status),
+                상태: (a) => <Badge code={a.status} text={nameOf(APPEALS, a.status)} />,
                 내용: (a) => a.grounds,
                 결정: (a) => time(a.decided_at),
               }}
@@ -590,7 +602,7 @@ function DirectForm({ sending }: { sending: Sending }) {
   }
   return (
     <form className="card narrow decision" onSubmit={send}>
-      <h2>{DIRECT}</h2>
+      <h2><Icon name="shield" />{DIRECT}</h2>
       <label>징후 ID<input maxLength={50} required value={signalId} disabled={sending.isLocked} onChange={(e) => setSignalId(e.target.value)} /></label>
       <Radios title="대상" codes={['CUSTOMER', 'DRIVER']} value={targetType} disabled={sending.isLocked} onChange={setTargetType} />
       <label>대상 ID<input maxLength={50} required value={targetId} disabled={sending.isLocked} onChange={(e) => setTargetId(e.target.value)} /></label>
@@ -598,7 +610,7 @@ function DirectForm({ sending }: { sending: Sending }) {
       <Words title="조치 사유 (운영자만 봅니다)" value={reason} disabled={sending.isLocked} onChange={setReason} />
       {action === 'SUSPENSION' && <EndsAt value={until} disabled={sending.isLocked} onChange={setUntil} />}
       {isDriverSuspension({ target_type: targetType, action }) && <DriverNote />}
-      <button disabled={sending.isLocked || !isReady}>{sending.busy ? '저장하고 있어요' : '제재 등록'}</button>
+      <button className={action === 'SUSPENSION' ? 'danger' : undefined} disabled={sending.isLocked || !isReady}>{sending.busy ? '저장하고 있어요' : '제재 등록'}</button>
     </form>
   )
 }
@@ -634,22 +646,24 @@ function Appeals({ given, operator, canWrite }: Access & { given: URLSearchParam
     <>
       <div hidden={!!chosen}>
         <Submissions />
+        <Filter onSearch={onSearch}>
+          <Select name="status" title="상태" names={APPEALS} first={status} />
+          <label>제재 ID<input name="sanction_id" maxLength={50} autoComplete="off" defaultValue={sanctionId} /></label>
+          <Period />
+        </Filter>
         <section className="card" ref={list} tabIndex={-1}>
-          <Filter onSearch={onSearch}>
-            <Select name="status" title="상태" names={APPEALS} first={status} />
-            <label>제재 ID<input name="sanction_id" maxLength={50} autoComplete="off" defaultValue={sanctionId} /></label>
-            <Period />
-          </Filter>
           <List<Appeal>
             key={`${turn}-${changes}`}
             path="/appeals"
+            title="이의 신청 목록"
+            icon="receipt"
             query={query}
             columns={{
               '이의 ID': (a) => <button key={a.appeal_id} className="link" onClick={(e) => openDetail(a, e.currentTarget)}>{a.appeal_id}</button>,
               '제재 ID': (a) => a.sanction_id,
               '고객 ID': (a) => a.customer_id ?? '-',
               내용: (a) => a.grounds,
-              상태: (a) => nameOf(APPEALS, a.status),
+              상태: (a) => <Badge code={a.status} text={nameOf(APPEALS, a.status)} />,
               접수: (a) => time(a.received_at),
               결정: (a) => time(a.decided_at),
             }}
@@ -667,6 +681,7 @@ function AppealDetail({ first, operator, canWrite, onBack }: Access & { first: A
   const [original, setOriginal] = useState<Sanction | null>(null)
   return (
     <Detail
+      icon="receipt"
       title="이의 신청 상세"
       onBack={onBack}
       below={(
@@ -681,10 +696,10 @@ function AppealDetail({ first, operator, canWrite, onBack }: Access & { first: A
         </>
       )}
     >
+      <div className="quote"><span>신청 내용</span><strong>{item.grounds}</strong></div>
       <Facts items={{
         '이의 ID': item.appeal_id,
         '고객 ID': item.customer_id,
-        내용: item.grounds,
         상태: <span role="status">{nameOf(APPEALS, item.status)}</span>,
         접수: time(item.received_at),
         '검토자 ID': item.reviewer_id,
@@ -706,7 +721,7 @@ function ReviewForm({ appeal, sending }: { appeal: Appeal; sending: Sending }) {
   }
   return (
     <form className="card narrow decision" onSubmit={send}>
-      <h2>재심</h2>
+      <h2><Icon name="shield" />재심</h2>
       <Radios title="결정" codes={['UPHELD', 'OVERTURNED']} value={decision} disabled={sending.isLocked} onChange={setDecision} />
       <Words title="재심 근거" value={reason} disabled={sending.isLocked} onChange={setReason} />
       {decision === 'OVERTURNED' && <p className="warn">저장하면 원조치를 바로 철회합니다.</p>}

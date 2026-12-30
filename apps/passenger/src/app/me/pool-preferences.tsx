@@ -1,4 +1,4 @@
-import { Button, Failure, Note, Screen } from '@moata/shared';
+import { Button, Failure, Note, Screen, color } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { ActivityIndicator } from 'react-native';
 
@@ -36,7 +36,7 @@ function PoolPreferences() {
           <LimitRows saved={seen.value} />
         </>
       ) : busy ? (
-        <ActivityIndicator accessibilityLabel={TEXT.loading} />
+        <ActivityIndicator color={color.primary} accessibilityLabel={TEXT.loading} />
       ) : null}
       <Failure>{error}</Failure>
     </Screen>

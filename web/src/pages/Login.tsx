@@ -1,4 +1,6 @@
 import { useState, type FormEvent } from 'react'
+import Brand from '../Brand.tsx'
+import { Icon } from '../components.tsx'
 import { ApiError, logIn, type Operator } from '../api/client.ts'
 
 export default function Login({ notice, onLogin }: { notice: string; onLogin: (operator: Operator) => void }) {
@@ -22,18 +24,18 @@ export default function Login({ notice, onLogin }: { notice: string; onLogin: (o
   return (
     <main className="login">
       <form className="card" onSubmit={submit}>
-        <p className="brand">모아타</p>
+        <Brand />
         <h1>운영자 로그인</h1>
         <label>
           사내 계정
-          <input name="account" autoComplete="username" maxLength={50} required autoFocus />
+          <span className="field"><Icon name="people" /><input name="account" autoComplete="username" maxLength={50} required autoFocus /></span>
         </label>
         <label>
           비밀번호
-          <input name="password" type="password" autoComplete="current-password" maxLength={64} required />
+          <span className="field"><Icon name="lock" /><input name="password" type="password" autoComplete="current-password" maxLength={64} required /></span>
         </label>
         {error && <p role="alert" className="error">{error}</p>}
-        <button disabled={busy}>{busy ? '확인하고 있어요' : '운영 콘솔 로그인'}</button>
+        <button disabled={busy}>{busy ? '확인하고 있어요' : <><Icon name="shield" />운영 콘솔 로그인</>}</button>
       </form>
     </main>
   )

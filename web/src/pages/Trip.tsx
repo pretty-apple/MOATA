@@ -1,7 +1,7 @@
 import type { Operator } from '../api/client.ts'
 import { poolOf, type Pool } from '../api/trip-display.ts'
 import { useFetch } from '../api/useFetch.ts'
-import { Facts, Failed } from '../components.tsx'
+import { Badge, Facts, Failed, Icon, Timeline } from '../components.tsx'
 import { label, time } from '../labels.ts'
 import TripParties from './TripParties.tsx'
 
@@ -38,11 +38,13 @@ export default function Trip({ id, operator }: { id: string; operator: Operator 
   const canReadDriver = operator.permissions.includes('DRIVER_READ')
   return (
     <>
-      {canReadDriver && <a href={`#drivers/${data.driver_id}`}>이 운행의 기사 보기</a>}
-      <h1>운행 {data.trip_no}</h1>
-      <section className="card narrow">
+      <div className="head">
+        <h1>운행 {data.trip_no}</h1>
+        {canReadDriver && <a href={`#drivers/${data.driver_id}`}>이 운행의 기사 보기</a>}
+      </div>
+      <section className="card strip">
         <Facts items={{
-          상태: label(data.status),
+          상태: <Badge code={data.status} />,
           일행: `${data.party_count}팀`,
           '탑승 인원': `${data.passenger_count}명`,
           배정: time(data.assigned_at),
@@ -52,22 +54,23 @@ export default function Trip({ id, operator }: { id: string; operator: Operator 
         }} />
         {data.party_count >= 2 && <PoolLink tripId={data.trip_id} />}
       </section>
-      <section className="card narrow">
-        <h2>차량 대조</h2>
-        <p className={same ? 'ok' : 'error'}>{same ? '승객에게 안내한 차량과 등록된 차량이 같습니다.' : '승객에게 안내한 차량과 등록된 차량이 다릅니다.'}</p>
-        <Facts items={{
-          '승객에게 안내한 차량': data.shown_plate_number,
-          '운행 때 등록된 차량': data.plate_number,
-          ...(canReadDriver && { '지금 등록된 차량': <CurrentPlate driverId={data.driver_id} /> }),
-        }} />
-      </section>
-      <section className="card narrow">
-        <h2>정차 순서</h2>
-        {data.stops.length === 0 ? <p className="sub">저장된 정차 기록이 없습니다.</p> : (
-          <ol>{data.stops.map((s) => <li key={s.sequence}>{label(s.kind)} · {s.name} <span className="sub">{s.arrived_at ? `${time(s.arrived_at)} 도착` : '도착 전'}</span></li>)}</ol>
-        )}
-      </section>
       <TripParties tripId={data.trip_id} status={data.status} operator={operator} />
+      <div className="columns">
+        <section className="card">
+          <h2><Icon name="taxi" />차량 대조</h2>
+          <Timeline items={[
+            { at: '승객에게 안내한 차량', title: data.shown_plate_number, look: same ? 'primary' : 'bad' },
+            { at: '운행 때 등록된 차량', title: data.plate_number },
+            ...(canReadDriver ? [{ at: '지금 등록된 차량', title: <CurrentPlate driverId={data.driver_id} />, look: 'plain' as const }] : []),
+          ]} />
+          <p className={same ? 'ok' : 'error'}>{same ? '승객에게 안내한 차량과 등록된 차량이 같습니다.' : '승객에게 안내한 차량과 등록된 차량이 다릅니다.'}</p>
+        </section>
+        <section className="card">
+          <h2><Icon name="route" />정차 순서</h2>
+          {data.stops.length === 0 ? <p className="sub">저장된 정차 기록이 없습니다.</p>
+            : <Timeline items={data.stops.map((s) => ({ at: s.arrived_at ? `${time(s.arrived_at)} 도착` : '도착 전', title: s.name, sub: label(s.kind), look: s.arrived_at ? 'primary' : 'plain' }))} />}
+        </section>
+      </div>
     </>
   )
 }

@@ -8,10 +8,11 @@ import {
     Screen,
     useIdempotencyKey,
     useTask,
+    Text,
 } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { api } from '../../../features/auth/api';
 import { won } from '../../../features/pay/fare';

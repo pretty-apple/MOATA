@@ -6,9 +6,10 @@ import {
     Field,
     Theme,
     useTask,
+    Text,
 } from '@moata/shared';
 import { useContext, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { createReview } from './api';
 import { buildReview, listTags, RATINGS } from './review';
@@ -45,7 +46,7 @@ export function ReviewForm({ tripId, onDone }: Props) {
                         <Text
                             style={[
                                 styles.star,
-                                one <= rating ? { color: theme.primary } : null,
+                                one <= rating ? { color: theme.text } : null,
                             ]}
                         >
                             ★

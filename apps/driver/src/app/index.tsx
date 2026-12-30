@@ -1,16 +1,16 @@
-import { Button, Failure, Screen, useTask } from '@moata/shared';
+import { Button, color, Failure, LinkRow, Pair, Screen } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { ActivityIndicator } from 'react-native';
 
 import { useApplication } from '../features/application/api';
 import { ApplicationForm } from '../features/application/form';
-import { ApplicationStatus, statusTitle } from '../features/application/status';
-import { api, useSession } from '../features/auth/api';
+import { ApplicationAction, ApplicationStatus, statusTitle } from '../features/application/status';
+import { useSession } from '../features/auth/api';
+import { useLogOut } from '../features/auth/log-out';
 import { Login } from '../features/auth/login';
-import { HandsFree } from '../features/boarding/hands-free';
-import { VoiceChoice } from '../features/boarding/voice-choice';
+import { MainBar } from '../features/entry/main-bar';
 import { OfferCard } from '../features/offer/card';
-import { DutyCard } from '../features/shift/card';
+import { DutyAction, DutyCard, STATUS } from '../features/shift/card';
 import { useDuty } from '../features/shift/provider';
 
 export default function Home() {
@@ -21,45 +21,54 @@ export default function Home() {
 function Account() {
   const router = useRouter();
   const { state, error, load } = useApplication();
-  const { me } = useDuty().state;
-  const leaving = useTask();
-  const logOut = () =>
-    leaving.run(async () => {
-      await api.request('DELETE', '/driver/auth/sessions/current');
-      await api.setTokens(null);
-    });
-  const isRegistered = !!state?.vehicle;
-  const account = (
-    <>
-      <Failure>{leaving.error}</Failure>
-      {__DEV__ ? <Button title="길 안내 시연 (개발용)" onPress={() => router.push('/trip/demo')} /> : null}
-      {isRegistered ? (
-        <>
-          <Button kind="soft" title="승차장 현황" onPress={() => router.push('/congestion')} />
-          <Button kind="soft" title="운행 내역" onPress={() => router.push('/history')} />
-        </>
-      ) : null}
-      <Button kind="soft" title="고객센터" onPress={() => router.push('/support')} />
-      <Button kind="soft" title="로그아웃" busy={leaving.busy} onPress={logOut} />
-      <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/withdraw')} />
-    </>
-  );
+  const { me, current } = useDuty().state;
+  const leaving = useLogOut();
+  const isDriver = !!(state?.vehicle || me?.vehicle || me?.shift);
+  const application = state?.application;
   const failure = error ? (
     <>
       <Failure>{error}</Failure>
-      <Button kind="soft" title="다시 시도" onPress={load} />
+      <Button kind="outline" title="다시 시도" onPress={load} />
     </>
   ) : null;
-  if (state && !state.application && !me?.shift) return <ApplicationForm {...state} onSent={load} extra={<>{failure}{account}</>} />;
+  const support = (kind: 'outline' | 'plain') => <Button kind={kind} title="고객센터" onPress={() => router.push('/support')} />;
+  const logOut = (kind: 'outline' | 'plain') => <Button kind={kind} title="로그아웃" busy={leaving.busy} onPress={leaving.logOut} />;
+  const withdraw = <Button kind="plain" title="회원 탈퇴" onPress={() => router.push('/withdraw')} />;
+  if (state && !application && !me?.shift)
+    return <ApplicationForm {...state} onSent={load} extra={<>{failure}<Failure>{leaving.error}</Failure>{logOut('outline')}{support('plain')}{withdraw}</>} />;
+
+  if (isDriver) {
+    const changing = application && !(state.vehicle && application.status === 'APPROVED');
+    return (
+      <Screen
+        label="기사 계정" title={me ? `${me.name} 기사` : '기사님, 반가워요'} badge={current ? STATUS[current.duty_status] : undefined}
+        footer={<DutyAction />} bar={<MainBar active="운행" />}>
+        {failure}
+        <OfferCard />
+        <DutyCard />
+        <LinkRow icon="pin" title="승차장 현황" sub="진입로별 혼잡도를 볼 수 있어요" onPress={() => router.push('/congestion')} />
+        {changing ? <><ApplicationStatus {...state} /><ApplicationAction status={application.status} onRefresh={load} /></> : null}
+      </Screen>
+    );
+  }
+
+  const isWaiting = application?.status === 'SUBMITTED';
   return (
     <Screen
-      label={state?.vehicle ? '기사 계정' : '등록 심사'} title={state?.application ? statusTitle(state) : '심사 상태'}
-      footer={account}>
+      label="등록 심사" title={application ? statusTitle(state!) : '심사 상태'}
+      footer={
+        <>
+          <Failure>{leaving.error}</Failure>
+          {application ? (
+            <Pair left={isWaiting ? logOut('outline') : support('outline')}><ApplicationAction status={application.status} onRefresh={load} /></Pair>
+          ) : logOut('outline')}
+          {application && !isWaiting ? logOut('plain') : support('plain')}
+          {withdraw}
+        </>
+      }>
       {failure}
-      {state?.vehicle || me?.vehicle || me?.shift ? <DutyCard /> : null}
       <OfferCard />
-      {state?.vehicle ? <><HandsFree /><VoiceChoice /></> : null}
-      {state?.application ? <ApplicationStatus {...state} onRefresh={load} /> : error ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
+      {application ? <ApplicationStatus {...state!} /> : error ? null : <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />}
     </Screen>
   );
 }

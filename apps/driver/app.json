@@ -45,6 +45,44 @@
           "isAndroidForegroundServiceEnabled": true,
           "isIosBackgroundLocationEnabled": true
         }
+      ],
+      [
+        "expo-font",
+        {
+          "ios": {
+            "fonts": [
+              "../packages/shared/assets/fonts/SUIT-Medium.otf",
+              "../packages/shared/assets/fonts/SUIT-SemiBold.otf",
+              "../packages/shared/assets/fonts/SUIT-Bold.otf",
+              "../packages/shared/assets/fonts/SUIT-ExtraBold.otf"
+            ]
+          },
+          "android": {
+            "fonts": [
+              {
+                "fontFamily": "SUIT",
+                "fontDefinitions": [
+                  {
+                    "path": "../packages/shared/assets/fonts/SUIT-Medium.otf",
+                    "weight": 500
+                  },
+                  {
+                    "path": "../packages/shared/assets/fonts/SUIT-SemiBold.otf",
+                    "weight": 600
+                  },
+                  {
+                    "path": "../packages/shared/assets/fonts/SUIT-Bold.otf",
+                    "weight": 700
+                  },
+                  {
+                    "path": "../packages/shared/assets/fonts/SUIT-ExtraBold.otf",
+                    "weight": 800
+                  }
+                ]
+              }
+            ]
+          }
+        }
       ]
     ],
     "scheme": "moata-driver",

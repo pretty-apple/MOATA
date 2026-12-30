@@ -1,11 +1,10 @@
-import { Button, color, Failure, Note, Screen, useTask } from '@moata/shared';
+import { Button, color, Failure, Note, Screen, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
     ActivityIndicator,
     Pressable,
     StyleSheet,
-    Text,
     View,
 } from 'react-native';
 
@@ -80,7 +79,7 @@ export default function SupportScreen() {
                     />
                 </>
             ) : busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : last.hasMore ? (
                 <Button
                     kind="soft"

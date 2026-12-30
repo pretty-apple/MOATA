@@ -1,4 +1,4 @@
-import { Button, Failure, Note, Rows, Screen, useTask } from '@moata/shared';
+import { Button, color, Failure, Note, Rows, Screen, useTask } from '@moata/shared';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
@@ -31,7 +31,7 @@ export default function SupportCase() {
           {found.replies.length ? null : <Note title="답변을 준비하고 있어요." />}
         </>
       ) : (
-        <ActivityIndicator accessibilityLabel="불러오는 중" />
+        <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
       )}
     </Screen>
   );

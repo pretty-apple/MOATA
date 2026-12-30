@@ -1,4 +1,4 @@
-import { Button, Failure, Note, Screen, useIdempotencyKey } from '@moata/shared';
+import { Button, color, Failure, Note, Screen, useIdempotencyKey } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
@@ -28,7 +28,7 @@ function Unready({ error, onLoad, onLeave }: { error: string; onLoad: () => void
           <Failure>{error}</Failure>
           <Button kind="soft" title="다시 시도" onPress={onLoad} />
         </>
-      ) : <ActivityIndicator accessibilityLabel="운행 정보를 불러오는 중" />}
+      ) : <ActivityIndicator color={color.primary} accessibilityLabel="운행 정보를 불러오는 중" />}
     </Screen>
   );
 }

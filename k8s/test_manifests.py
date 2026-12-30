@@ -116,6 +116,7 @@ def test_worker_dispatch(objs):
     assert api_env["DISPATCH_ENABLED"] == "1"
     assert env["DISPATCH_ROUTE_COST_VERSION"] == api_env["DISPATCH_ROUTE_COST_VERSION"] != ""
     assert env["NAV_GRAPH_FILE"] == api_env["NAV_GRAPH_FILE"]
+    assert env["NAV_TRAFFIC"] == api_env["NAV_TRAFFIC"] == "1"  # 한쪽만 켜면 비용 버전은 같은데 계산이 어긋난다
     assert env["DISPATCH_ETA_BASE_URL"] == "http://api:8000" and env["DISPATCH_SOLO_VENUE_ID"]
 
 
@@ -138,7 +139,8 @@ def test_secret_env(objs):
         c = pods(objs)[name]["containers"][0]
         refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", []) if "valueFrom" in e}
         assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}) | (
-            {"worker-predict": {"SEOUL_API_KEY": "nmm-app"}, "worker-outbox": {"FCM_SERVICE_ACCOUNT": "nmm-app"}}.get(name, {})), name  # 이 워커에는 필요한 키 하나만 준다
+            {"worker-predict": {"SEOUL_API_KEY": "nmm-app"}, "worker-outbox": {"FCM_SERVICE_ACCOUNT": "nmm-app"},
+             "worker-dispatch": {"ITS_API_KEY": "nmm-app"}}.get(name, {})), name  # 이 워커에는 필요한 키 하나만 준다
         assert c["envFrom"] == env_from, name
 
 
@@ -154,19 +156,20 @@ def test_api_map(objs):
     assert app["volumeMounts"] == [{"name": "map", "mountPath": "/map", "readOnly": True}]
     env = {e["name"]: e.get("value") for e in app["env"]}
     assert env["NAV_GRAPH_FILE"] == "/map/roads.graph"
-    assert not {"NAV_TRAFFIC", "NAV_DEMO"} & set(env)
+    assert env["NAV_TRAFFIC"] == "1"
+    assert "NAV_DEMO" not in env
 
 
-@pytest.mark.parametrize("problem", [None, "download", "sha256"])
+@pytest.mark.parametrize("problem", [None, "roads.graph", "traffic_links.csv", "traffic_links.json", "sha256"])
 def test_map_download_stops_api_on_failure(objs, monkeypatch, tmp_path, problem):
     data = b"roads"
     calls = []
 
     def download_file(bucket, key, path):
         calls.append((bucket, key, path))
-        if problem == "download":
+        if key.endswith(f"/{problem}"):
             raise RuntimeError("no map")
-        (tmp_path / "roads.graph").write_bytes(data)
+        (tmp_path / Path(path).name).write_bytes(data)
 
     s3 = SimpleNamespace(download_file=download_file)
     monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=lambda *_, **__: s3))
@@ -187,7 +190,10 @@ def test_map_download_stops_api_on_failure(objs, monkeypatch, tmp_path, problem)
         assert error.value.args[0]
     else:
         exec(init["command"][2], {})
-    assert calls == [("bucket", env["MAP_KEY"], "/map/roads.graph")]
+    names = ["roads.graph", "traffic_links.csv", "traffic_links.json"]
+    tried = names[:names.index(problem) + 1] if problem in names else names
+    folder = env["MAP_KEY"].removesuffix("/roads.graph")
+    assert calls == [("bucket", f"{folder}/{name}", f"/map/{name}") for name in tried]
 
 
 def test_migrate_job():

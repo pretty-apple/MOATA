@@ -1,4 +1,4 @@
-import { Button, Failure, Note, useLive, useStream } from '@moata/shared';
+import { Button, Failure, Note, useLive, useStream, color } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
@@ -113,7 +113,7 @@ function Riding({ callId, session }: { callId: string; session: number }) {
     return (
       <Page title="탑승 확인" onBack={goHome}>
         {view.stage === 'CHECKING' ? <Note title="확인하고 있어요">운행 상태가 확인되면 바로 보여 드릴게요.</Note> : null}
-        {failure ?? <ActivityIndicator accessibilityLabel="운행 상태를 확인하는 중" />}
+        {failure ?? <ActivityIndicator color={color.primary} accessibilityLabel="운행 상태를 확인하는 중" />}
       </Page>
     );
   if (panel === 'report' && canReport(view) && !reported)

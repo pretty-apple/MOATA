@@ -1,4 +1,4 @@
-import { ApiError, Button, Failure, Field, koreaTime, Note, Rows, Screen, Theme, Text } from '@moata/shared';
+import { ApiError, Button, Failure, Field, koreaTime, Note, Rows, Screen, Theme, Text, color } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react';
@@ -139,7 +139,7 @@ function Restrictions({ session }: { session: number }) {
       ) : null}
       <Failure>{error}</Failure>
       {isReceived ? <Note title="이의 신청을 접수했어요">담당자가 확인한 뒤 결과를 알림으로 알려 드려요.</Note> : null}
-      {!items && loading.busy ? <ActivityIndicator accessibilityLabel="불러오는 중" /> : null}
+      {!items && loading.busy ? <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" /> : null}
       {items?.length === 0 ? <Note title="적용 중인 이용 제한이 없어요" /> : null}
       {items?.map((item) => (
         // 접수가 확정되면 key가 달라져 입력을 비운다. 다음 신청은 새로 적어 새 키로 보낸다
@@ -206,7 +206,7 @@ function RestrictionCard({ item, sent, busy, onAppeal }: CardProps) {
               minHeight: 50, paddingHorizontal: 16, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
               backgroundColor: theme.primary, opacity: disabled ? 0.45 : pressed ? 0.8 : 1,
             })}>
-            {busy ? <ActivityIndicator color="#ffffff" /> : <Text style={{ fontSize: 15, fontWeight: '700', color: '#ffffff' }}>{title}</Text>}
+            {busy ? <ActivityIndicator color={color.white} /> : <Text style={{ fontSize: 15, fontWeight: '700', color: color.white }}>{title}</Text>}
           </Pressable>
         </>
       )}

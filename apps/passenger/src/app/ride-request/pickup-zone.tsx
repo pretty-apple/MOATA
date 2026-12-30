@@ -1,7 +1,7 @@
-import { Button, color, Failure, Note, Screen, Theme, useTask, Text } from '@moata/shared';
+import { Button, Choices, color, Failure, Note, Screen, size, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useContext, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { listPickupZones, listZoneEstimates, messageOf } from '../../features/ride-request/api';
 import { koreanTime } from '../../features/ride-request/format';
@@ -23,7 +23,6 @@ export default function PickupZoneScreen() {
 
 function PickupZones({ route, isSolo }: { route: RideRoute; isSolo: boolean }) {
   const router = useRouter();
-  const theme = useContext(Theme);
   const [board, setBoard] = useState<Board | null>(null);
   const [chosenId, setChosenId] = useState<string | null>(null);
   const [time, setTime] = useState<ZoneTime>('now');
@@ -49,7 +48,7 @@ function PickupZones({ route, isSolo }: { route: RideRoute; isSolo: boolean }) {
 
   return (
     <Screen
-      title="승차장 선택" subtitle={`${route.origin.name}에서 ${route.destination.name}까지`} onBack={() => (router.canGoBack() ? router.back() : router.replace(PATHS.route))}
+      title="승차장 선택" badge={board?.measuredAt ? `${koreanTime(board.measuredAt)} 기준` : undefined} subtitle={`${route.origin.name}에서 ${route.destination.name}까지`} onBack={() => (router.canGoBack() ? router.back() : router.replace(PATHS.route))}
       footer={
         canChoose ? (
           <Button
@@ -60,17 +59,7 @@ function PickupZones({ route, isSolo }: { route: RideRoute; isSolo: boolean }) {
           <Button title="승차장을 정하지 않고 계속" onPress={() => go(null)} />
         )
       }>
-      <View style={styles.tabs} role="tablist">
-        {TIMES.map(([value, name]) => (
-          <Pressable key={value} onPress={() => setTime(value)} role="tab" aria-selected={time === value} style={[styles.tab, time === value ? styles.tabOn : null]}>
-            <Text style={[styles.tabText, time === value ? { color: theme.text } : null]}>{name}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <View style={styles.status}>
-        <Text style={styles.measured}>{board?.measuredAt ? `${koreanTime(board.measuredAt)} 기준` : ''}</Text>
-        <Button small kind="plain" title="새로 고침" busy={busy} onPress={load} />
-      </View>
+      <Choices pill label="시점" items={TIMES} value={time} onChange={setTime} />
       <Failure>{error}</Failure>
       {estimateFailure ? <Note title="걷는 시간과 추천을 볼 수 없어요">{estimateFailure}</Note> : null}
       {board?.zones.length === 0 ? <Note title="지금 볼 수 있는 승차장이 없어요." /> : null}
@@ -84,17 +73,13 @@ function PickupZones({ route, isSolo }: { route: RideRoute; isSolo: boolean }) {
         ))}
       </View>
       {time === 'now' || !canChoose ? null : <Text style={styles.measured}>예측이라 실제와 다를 수 있어요. 승차 칸이 확보되지는 않아요.</Text>}
-      {busy && !board ? <ActivityIndicator accessibilityLabel="승차장을 불러오는 중" /> : null}
+      <Button small kind="plain" title="새로 고침" busy={busy} onPress={load} />
+      {busy && !board ? <ActivityIndicator color={color.primary} accessibilityLabel="승차장을 불러오는 중" /> : null}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  tabs: { flexDirection: 'row', padding: 4, borderRadius: 12, backgroundColor: '#f1f4f9' },
-  tab: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 9 },
-  tabOn: { backgroundColor: '#ffffff' },
-  tabText: { fontSize: 14, fontWeight: '700', color: color.sub },
-  status: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  measured: { fontSize: 13, color: color.sub },
-  zones: { gap: 12 },
+  measured: { fontSize: size.note, lineHeight: 19, color: color.sub },
+  zones: { marginHorizontal: -8, gap: 4 },
 });

@@ -1,6 +1,7 @@
 export const color = {
   primary: '#6E56CF',
   primaryText: '#6550B9',
+  primarySoft: '#BAA7FF',
   tint: '#EEE9FD',
   tintStrong: '#F1ECFF',
   ink: '#15121E',

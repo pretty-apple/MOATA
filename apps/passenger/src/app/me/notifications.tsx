@@ -70,7 +70,7 @@ export default function Notifications() {
           <Button kind="soft" title="다시 불러오기" onPress={() => load(last.page + 1)} />
         </>
       ) : loading.busy ? (
-        <ActivityIndicator accessibilityLabel="불러오는 중" />
+        <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
       ) : last.hasMore ? (
         <Button kind="soft" title="더 보기" onPress={() => load(last.page + 1)} />
       ) : null}

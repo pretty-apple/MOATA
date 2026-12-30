@@ -130,7 +130,7 @@ export default function Benefits() {
                     />
                 </>
             ) : loading.busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
         </Screen>
     );
@@ -150,7 +150,7 @@ const styles = StyleSheet.create({
         borderColor: color.line,
         borderRadius: 12,
     },
-    off: { backgroundColor: '#f6f8fc' },
+    off: { backgroundColor: color.canvas },
     line: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
     name: { fontSize: 15, fontWeight: '700', color: color.ink },
     sub: { fontSize: 13, color: color.sub },

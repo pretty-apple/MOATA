@@ -6,6 +6,7 @@ import {
     Screen,
     useIdempotencyKey,
     useTask,
+    color,
 } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
@@ -110,7 +111,7 @@ function CallNow({ id }: { id: string }) {
                 </>
             ) : null}
             {!old && loading.busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {old && !isReady ? (
                 <Note title="지금은 이 예약에서 바로 부를 수 없어요">

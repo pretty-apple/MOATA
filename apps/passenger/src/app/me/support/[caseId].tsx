@@ -1,4 +1,4 @@
-import { Button, Failure, Note, Rows, Screen, useTask } from '@moata/shared';
+import { Button, Failure, Note, Rows, Screen, useTask, color } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
@@ -41,7 +41,7 @@ function CaseView({ caseId }: { caseId: string }) {
                 </>
             ) : null}
             {!found && busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {found ? (
                 <>

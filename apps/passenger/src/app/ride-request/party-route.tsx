@@ -1,4 +1,4 @@
-import { Button, Note, Screen } from '@moata/shared';
+import { Button, Note, Screen, color } from '@moata/shared';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator } from 'react-native';
@@ -54,7 +54,7 @@ function Routes({ session, plan, conditions, groupId }: { session: number; plan:
             <Button title="다시 불러오기" onPress={retry} />
           </>
         ) : null}
-        {live.busy && !check ? <ActivityIndicator accessibilityLabel="일행을 확인하는 중" /> : null}
+        {live.busy && !check ? <ActivityIndicator color={color.primary} accessibilityLabel="일행을 확인하는 중" /> : null}
       </Screen>
     );
   }

@@ -1,10 +1,11 @@
-import { ApiError, Button, Check, color, Failure, Note, Rows, Screen, useTask, Text } from '@moata/shared';
+import { Amount, ApiError, Button, Check, color, Failure, Heading, Note, Rows, Screen, size, Text, useTask } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, StyleSheet } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { api, useSession } from '../../features/auth/api';
+import { MainBar } from '../../features/entry/main-bar';
 import { createPartyApi, timeText } from '../../features/party/api';
 import { LoadFailure } from '../../features/pool/controls';
 import { useLive } from '../../features/pool/session';
@@ -145,7 +146,7 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
   const waiting = delay ? minuteRange(delay.wait_min_seconds, delay.wait_max_seconds) : option?.wait_seconds == null ? '확인 중' : `${minutes(option.wait_seconds)}분`;
   return (
     <Screen
-      title={delay?.is_delayed ? '평소보다 오래 걸려요' : '신청 내용을 확인해 주세요'} subtitle={(delay?.is_delayed && delay.reason) || undefined} onBack={goBack}
+      title={delay?.is_delayed ? '평소보다 오래 걸려요' : '신청 내용을 확인해 주세요'} subtitle={(delay?.is_delayed && delay.reason) || undefined} onBack={goBack} bar={<MainBar active="택시 호출" />}
       footer={
         <>
           <Failure>{failure}</Failure>
@@ -177,15 +178,19 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
           )}
         </>
       }>
+      <Amount label="예상 대기" value={waiting.replace(/분$/, '')} unit={waiting.endsWith('분') ? '분' : ''} />
+      <Rows
+        items={[
+          ['희망 승차장', pickupZone ? pickupZone.pickupZoneName : '정하지 않음', 'pin'],
+          ...(walkSeconds === null ? [] : [['도보', `${minutes(walkSeconds)}분`, 'walk'] as [string, string, 'walk']]),
+        ]}
+      />
       <Rows
         items={[
           ['출발지', origin.name],
           ['목적지', destination.name],
-          ['희망 승차장', pickupZone ? pickupZone.pickupZoneName : '정하지 않음'],
           ['출발 가능 시각', pending ? timeText(pending.body.ready_at) : conditions.readyInMinutes ? `신청하고 ${conditions.readyInMinutes}분 뒤` : '지금'],
           ['탑승 조건', `중형 · 우리 일행 ${conditions.headcount}명만 · 성별 상관없음`],
-          ['예상 대기', waiting],
-          ...(walkSeconds === null ? [] : [['도보', `${minutes(walkSeconds)}분`] as [string, string]]),
           ['예상 요금', option?.min_fare_estimate_krw == null ? won(null) : `${won(option.min_fare_estimate_krw)}~`],
         ]}
       />
@@ -200,13 +205,15 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
       <LoadFailure failure={live.failure} busy={live.busy} onRetry={live.load} />
       {check?.kind === 'READY' && cards && sent?.kind !== 'UNKNOWN' ? (
         <>
-          <Text accessibilityRole="header" style={styles.heading}>결제할 카드</Text>
-          {cards.map((one) => (
-            <Check
-              key={one.method_id} label={`${one.card_company} ${one.last_four}`} checked={one === card} disabled={isSending || !live.isReady}
-              onChange={() => setMethodId(one.method_id)}
-            />
-          ))}
+          <Heading title="결제할 카드" />
+          <View>
+            {cards.map((one) => (
+              <Check
+                key={one.method_id} label={`${one.card_company} ${one.last_four}`} checked={one === card} disabled={isSending || !live.isReady}
+                onChange={() => setMethodId(one.method_id)}
+              />
+            ))}
+          </View>
           {cards.length === 0 ? (
             <>
               <Note title="등록한 카드가 없어요.">카드를 등록해야 신청할 수 있어요.</Note>
@@ -215,13 +222,12 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
           ) : null}
         </>
       ) : live.busy && !check && !pending ? (
-        <ActivityIndicator accessibilityLabel="일행과 카드를 확인하는 중" />
+        <ActivityIndicator color={color.primary} accessibilityLabel="일행과 카드를 확인하는 중" />
       ) : null}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  heading: { fontSize: 17, fontWeight: '700', color: color.ink },
-  sub: { fontSize: 13, lineHeight: 19, color: color.sub },
+  sub: { fontSize: size.note, lineHeight: 19, color: color.sub },
 });

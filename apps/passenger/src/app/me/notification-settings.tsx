@@ -1,4 +1,4 @@
-import { Button, Check, Failure, Note, Screen, useTask } from '@moata/shared';
+import { Button, Check, Failure, Note, Screen, useTask, color } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
@@ -50,7 +50,7 @@ export default function NotificationSettings() {
           <Note title="알림을 꺼도 알림 목록에서는 볼 수 있어요.">위치 이용에 동의하지 않아도 출발지를 직접 골라 택시를 부를 수 있어요.</Note>
         </>
       ) : loading.busy ? (
-        <ActivityIndicator accessibilityLabel="불러오는 중" />
+        <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
       ) : null}
     </Screen>
   );

@@ -4,8 +4,8 @@ import { StyleSheet, View } from 'react-native';
 import { ApiError, type Api } from './api';
 import { digits, phoneInput } from './format';
 import { useTask } from './hooks';
-import { color } from './theme';
-import { Button, Failure, Field, Note, Text, TextInput, Theme } from './ui';
+import { color, size } from './theme';
+import { Button, Failure, Field, InField, Note, Text, TextInput, Theme } from './ui';
 
 type Sent = { id: string; phone: string; expiresAt: number; resendAt: number };
 
@@ -66,7 +66,7 @@ export function PhoneFields({ form, busy, blocked }: { form: ReturnType<typeof u
   return (
     <>
       <Field
-        label="휴대폰 번호" value={form.phone} onChangeText={form.changePhone} editable={!sending.busy && !sent} keyboardType="phone-pad" autoComplete="tel" placeholder="010 1234 5678"
+        label="휴대폰 번호" icon="phone" value={form.phone} onChangeText={form.changePhone} editable={!sending.busy && !sent} keyboardType="phone-pad" autoComplete="tel" placeholder="010 1234 5678"
         right={sent ? <Button small kind="soft" title="번호 바꾸기" disabled={busy || sending.busy} onPress={form.reset} /> : <Button small kind="soft" title="문자 받기" busy={sending.busy} disabled={blocked || digits(form.phone).length !== 11} onPress={form.send} />}
       />
       <Failure>{sending.error}</Failure>
@@ -91,7 +91,7 @@ export function PhoneFields({ form, busy, blocked }: { form: ReturnType<typeof u
           </View>
           <View style={[styles.between, styles.resend]}>
             <Text style={styles.sub}>문자가 오지 않았나요?</Text>
-            <Button small kind="soft" title={wait ? `${wait}초 뒤 다시 받기` : '다시 받기'} busy={sending.busy} disabled={busy || wait > 0} onPress={form.send} />
+            <InField.Provider value><Button small kind="soft" title={wait ? `${wait}초 뒤 다시 받기` : '다시 받기'} busy={sending.busy} disabled={busy || wait > 0} onPress={form.send} /></InField.Provider>
           </View>
         </View>
       ) : null}
@@ -102,12 +102,12 @@ export function PhoneFields({ form, busy, blocked }: { form: ReturnType<typeof u
 
 const styles = StyleSheet.create({
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  label: { fontSize: 14, fontWeight: '600', color: color.ink },
-  left: { fontSize: 13, fontWeight: '700' },
+  label: { fontSize: size.text, fontWeight: '700', color: color.ink },
+  left: { fontSize: size.text, fontWeight: '800' },
   boxes: { marginTop: 10, flexDirection: 'row', gap: 8 },
-  box: { flex: 1, height: 56, borderWidth: 1, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  digit: { fontSize: 20, fontWeight: '700', color: color.ink },
+  box: { flex: 1, height: 54, borderWidth: 1, borderRadius: 12, backgroundColor: color.field, alignItems: 'center', justifyContent: 'center' },
+  digit: { fontSize: size.title, fontWeight: '800', color: color.ink },
   code: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, opacity: 0.02, fontSize: 16 },
-  resend: { marginTop: 12 },
-  sub: { fontSize: 13, color: color.sub },
+  resend: { marginTop: 12, gap: 12 },
+  sub: { flex: 1, fontSize: size.text, color: color.sub },
 });

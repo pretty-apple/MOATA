@@ -123,7 +123,7 @@ export default function ReservationsScreen() {
                     />
                 </>
             ) : busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : last.hasMore ? (
                 <Button
                     kind="soft"

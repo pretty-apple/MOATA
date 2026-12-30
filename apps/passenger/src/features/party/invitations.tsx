@@ -1,10 +1,11 @@
-import { birthInput, Button, Check, digits, Failure, Field, Note, phoneInput, Rows, Screen, useTask, Text } from '@moata/shared';
+import { birthInput, Button, Check, digits, Failure, Field, Heading, Icon, Note, Person, phoneInput, Rows, Screen, useTask, Text, Badge, Choices, color, size } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { api as account, useSession } from '../auth/api';
+import { MainBar } from '../entry/main-bar';
 import type { RideRoute } from '../ride-request/handoff';
 import { PlaceSearch } from '../ride-request/place-search';
 import {
@@ -83,7 +84,7 @@ function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: 
   const { mine, current, roster, callId, canEdit, isLoading, isSending } = state;
   if (callId) {
     return (
-      <Screen title="진행 중인 호출이 있어요" onBack={onBack}>
+      <Screen title="진행 중인 호출이 있어요" onBack={onBack} bar={<MainBar active="택시 호출" />}>
         <Failure>{state.error}</Failure>
         <Note title="일행은 호출이 끝난 뒤에 새로 만들 수 있어요">지금 상태는 호출 화면에서 확인해 주세요.</Note>
         <Button title="호출 보기" onPress={() => {
@@ -96,10 +97,10 @@ function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: 
   }
   if (mine) {
     return (
-      <Screen title="내 일행" subtitle="수락한 사람만 인원에 들어가요." onBack={onBack}>
+      <Screen title="내 일행" subtitle="수락한 사람만 인원에 들어가요." onBack={onBack} bar={<MainBar active="택시 호출" />}>
         {state.notice ? <Note title={state.notice} /> : null}
         <Failure>{state.error}</Failure>
-        {current ? <Rows items={[['출발지', current.originName ?? '제공되지 않음'], ['출발 시각', timeText(current.readyAt)]]} /> : null}
+        {current ? <Rows items={[['출발지', current.originName ?? '제공되지 않음', 'pin'], ['출발 시각', timeText(current.readyAt), 'clock']]} /> : null}
         {roster ? (
           <>
             <Members roster={roster} isSending={isSending} canEdit={canEdit} onRemove={(participantId) => void session.remove(participantId)} />
@@ -108,25 +109,25 @@ function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: 
             ) : null}
           </>
         ) : isLoading ? (
-          <ActivityIndicator accessibilityLabel="불러오는 중" />
+          <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
         ) : null}
         <Button kind="plain" title="새로고침" busy={isLoading} onPress={() => void session.load()} />
-        <Button kind="soft" title="받은 초대에 답하기" disabled={isSending} onPress={onAnswer} />
+        <Button kind="outline" title="받은 초대에 답하기" disabled={isSending} onPress={onAnswer} />
       </Screen>
     );
   }
   // 서버가 일행이 없다고 답하기 전에는 만들기 화면을 보여 주지 않는다. 읽지 못한 것과 없는 것은 다르다
   if (!state.isChecked) {
     return (
-      <Screen title="일행" onBack={onBack}>
+      <Screen title="일행" onBack={onBack} bar={<MainBar active="택시 호출" />}>
         {state.notice ? <Note title={state.notice} /> : null}
         <Failure>{state.error}</Failure>
         {state.error && !isLoading ? (
           <Button title="내 일행 다시 찾기" onPress={() => void session.load()} />
         ) : (
-          <ActivityIndicator accessibilityLabel="내 일행을 찾는 중" />
+          <ActivityIndicator color={color.primary} accessibilityLabel="내 일행을 찾는 중" />
         )}
-        <Button kind="soft" title="받은 초대에 답하기" disabled={isSending} onPress={onAnswer} />
+        <Button kind="outline" title="받은 초대에 답하기" disabled={isSending} onPress={onAnswer} />
       </Screen>
     );
   }
@@ -137,7 +138,7 @@ function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: 
   };
   return (
     <Screen
-      title="일행" subtitle="함께 탈 일행을 만들거나 받은 초대에 답해 주세요." onBack={onBack}
+      title="일행" subtitle="함께 탈 일행을 만들거나 받은 초대에 답해 주세요." onBack={onBack} bar={<MainBar active="택시 호출" />}
       footer={
         <>
           <Failure>{state.error}</Failure>
@@ -150,21 +151,19 @@ function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: 
             </>
           ) : null}
           <Button kind={unsure ? 'soft' : 'primary'} title="일행 만들기" busy={isSending} disabled={!origin || !dropoff || !ready.readyAt} onPress={create} />
-          <Button kind="soft" title="받은 초대에 답하기" disabled={isSending} onPress={onAnswer} />
+          <Button kind="outline" title="받은 초대에 답하기" disabled={isSending} onPress={onAnswer} />
         </>
       }>
       {state.notice ? <Note title={state.notice} /> : null}
       <Field
-        label="출발 날짜 (한국 시각)" value={day} onChangeText={(text) => setDay(birthInput(text))} keyboardType="number-pad" maxLength={12}
+        label="출발 날짜 (한국 시각)" icon="calendar" value={day} onChangeText={(text) => setDay(birthInput(text))} keyboardType="number-pad" maxLength={12}
         placeholder="2026. 12. 31" editable={!isSending}
       />
       <Field
-        label="출발 시각 (24시간)" value={time} onChangeText={(text) => setTime(timeInput(text))} keyboardType="number-pad" maxLength={5}
+        label="출발 시각 (24시간)" icon="clock" value={time} onChangeText={(text) => setTime(timeInput(text))} keyboardType="number-pad" maxLength={5}
         placeholder="18:30" editable={!isSending} hint={ready.hint} ok={!!ready.readyAt}
       />
-      {MODES.map(([value, label]) => (
-        <Check key={value} label={label} checked={mode === value} disabled={isSending} onChange={() => setMode(value)} />
-      ))}
+      <Choices label="이용 방식" items={MODES} value={mode} disabled={isSending} onChange={setMode} />
       <PlacePick label="출발지" place={origin} canUseHere disabled={isSending} onChange={setOrigin} />
       <PlacePick label="내 하차지" place={dropoff} disabled={isSending} onChange={setDropoff} />
     </Screen>
@@ -186,7 +185,7 @@ function Invite({ current, made, isSending, canEdit, onInvite }: {
   return (
     <>
       <Field
-        label="초대할 휴대폰 번호" value={phone} onChangeText={(text) => setPhone(phoneInput(text))} keyboardType="number-pad" maxLength={13}
+        label="초대할 휴대폰 번호" icon="phone" value={phone} onChangeText={(text) => setPhone(phoneInput(text))} keyboardType="number-pad" maxLength={13}
         placeholder="010 1234 5678" editable={!isSending} hint={phone && !isMobile(phone) ? '010으로 시작하는 번호 11자리를 입력해 주세요.' : ''}
       />
       <Button title="초대 만들기" busy={isSending} disabled={!canEdit || !isMobile(phone)} onPress={() => onInvite(digits(phone))} />
@@ -212,7 +211,22 @@ function Members({ roster, isSending, canEdit, onRemove }: {
   const { members, isRepresentative, canManage } = roster;
   const me = members.find((one) => one.isMe);
   const isLast = members.length === 1;
-  const nameOf = (one: RosterMember) => `${one.name ?? '일행'}${one.isRepresentative ? ' · 대표' : ''}${one.isMe ? ' (나)' : ''}`;
+  const joined = members.filter((one) => one.status === 'ACCEPTED');
+  const invited = members.filter((one) => one.status !== 'ACCEPTED');
+  const row = (one: RosterMember) => {
+    const isAccepted = one.status === 'ACCEPTED';
+    return (
+      <Person
+        key={one.participantId} mark={one.name?.slice(0, 1)} isMe={one.isMe} title={`${members.indexOf(one) + 1}. ${one.name ?? '일행'}${one.isMe ? ' · 나' : ''}`}
+        sub={isAccepted && !one.name ? '지금 이용할 수 없는 계정' : one.isMe && one.dropoffName ? `내 하차지 · ${one.dropoffName}` : one.dropoffName ?? undefined}
+        right={
+          one.isRepresentative ? <Badge text="대표" /> : isAccepted && !one.name ? null : isAccepted ? (
+            <View style={styles.joined}><Icon name="checked" size={18} /><Text style={styles.joinedText}>{STATUS_TEXT.ACCEPTED}</Text></View>
+          ) : <Badge text={STATUS_TEXT[one.status]} tone="plain" />
+        }
+      />
+    );
+  };
   const remove = (participantId: string) => {
     setAsking(null);
     onRemove(participantId);
@@ -220,19 +234,20 @@ function Members({ roster, isSending, canEdit, onRemove }: {
   const ask = (participantId: string, title: string, sure: string) =>
     asking === participantId ? (
       <>
-        <Button title={sure} busy={isSending} disabled={!canEdit} onPress={() => remove(participantId)} />
+        <Button kind="danger" title={sure} busy={isSending} disabled={!canEdit} onPress={() => remove(participantId)} />
         <Button kind="plain" title="그만두기" disabled={isSending} onPress={() => setAsking(null)} />
       </>
     ) : (
-      <Button kind="soft" title={title} busy={isSending} disabled={!canEdit} onPress={() => setAsking(participantId)} />
+      <Button small kind="outline" title={title} busy={isSending} disabled={!canEdit} onPress={() => setAsking(participantId)} />
     );
 
   return (
     <>
-      <Rows items={[['함께 타는 인원', roster.confirmedCount === null ? '제공되지 않음' : `${roster.confirmedCount}명`], ['내 하차지', me?.dropoffName ?? '제공되지 않음']]} />
-      {members.map((one, i) => (
-        <Rows key={one.participantId} items={[[`${i + 1}. ${nameOf(one)}`, one.status === 'ACCEPTED' && !one.name ? '지금 이용할 수 없는 계정' : STATUS_TEXT[one.status]]]} />
-      ))}
+      <Heading title={`함께 타는 인원 ${roster.confirmedCount === null ? '제공되지 않음' : `${roster.confirmedCount}명`}`} />
+      {joined.map(row)}
+      {me && !me.dropoffName ? <Rows items={[['내 하차지', '제공되지 않음']]} /> : null}
+      {invited.length ? <Heading title="초대 내역" /> : null}
+      {invited.map(row)}
       {canManage
         ? members.map((one, i) =>
             one.isMe ? null : (
@@ -353,7 +368,7 @@ function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: strin
               <Button title="같은 응답 다시 보내기" onPress={() => void session.respond(target, unsure)} />
             </>
           ) : null}
-          {isSending && !detail ? <ActivityIndicator accessibilityLabel="보내는 중" /> : null}
+          {isSending && !detail ? <ActivityIndicator color={color.primary} accessibilityLabel="보내는 중" /> : null}
           {detail && !state.isClosed ? (
             <>
               <Button
@@ -381,7 +396,7 @@ function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: strin
             ]}
           />
           <PlacePick label="내 하차지" place={dropoff} disabled={isSending} onChange={setDropoff} />
-          {checking.busy ? <ActivityIndicator accessibilityLabel="확인하는 중" /> : null}
+          {checking.busy ? <ActivityIndicator color={color.primary} accessibilityLabel="확인하는 중" /> : null}
           {checking.error ? (
             <>
               <Failure>{checking.error}</Failure>
@@ -413,3 +428,8 @@ function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: strin
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  joined: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  joinedText: { fontSize: size.text, fontWeight: '700', color: color.primaryText },
+});

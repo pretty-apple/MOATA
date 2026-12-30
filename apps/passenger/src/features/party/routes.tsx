@@ -1,4 +1,4 @@
-import { Button, Check, Failure, Note, Rows, Screen, color, Text } from '@moata/shared';
+import { Button, Choices, Failure, InField, Note, Rows, Screen, Stops, color, koreaTime, size, Text } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
@@ -15,11 +15,11 @@ type StopEditor = ReturnType<ReturnType<typeof createPlanSession>['stopEditor']>
 type Draft = { order: string[]; isCurrent: () => boolean };
 
 const LIMIT_MINUTES = [3, 6, 10]; // 서버가 받는 우회 한도
+const LIMIT_ITEMS = LIMIT_MINUTES.map((one) => [one, `최대 ${one}분`] as const);
 const NOT_GIVEN = '제공되지 않음';
 const minutes = (seconds: number | null | undefined) =>
   seconds === null || seconds === undefined ? NOT_GIVEN : seconds ? `약 ${Math.ceil(seconds / 60)}분` : '없음';
-const clock = (time: string | null | undefined) =>
-  time ? new Date(time).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' }) : NOT_GIVEN;
+const clock = (time: string | null | undefined) => (time ? koreaTime(time) : NOT_GIVEN);
 
 // 계정, 일행, 경로, 내 참여자 ID가 바뀌면 화면을 새로 만들어 앞의 내용이 남지 않게 한다
 export function RoutesScreen(props: Props) {
@@ -47,15 +47,17 @@ function Routes({ api, groupId, ride, routePlanId: initialId, myParticipantId, i
   return (
     <Screen title="일행 경로" subtitle="내리는 순서와 내 이동 시간을 확인하세요." onBack={onBack}>
       <Failure>{state.error}</Failure>
-      {state.canReload || routePlanId ? (
-        <Button kind="soft" title="다시 불러오기" busy={state.isLoading} disabled={state.isSending} onPress={() => void session.load(routePlanId)} />
-      ) : null}
       {plan ? (
         <PlanDetail plan={plan} editor={session.stopEditor(state, viewer)} isSending={state.isSending} />
       ) : null}
-      {plan ? (
-        <Button kind="soft" title="이 경로 상세 다시 확인" busy={state.isLoading} disabled={state.isSending} onPress={() => void session.detail()} />
-      ) : null}
+      <View style={styles.reload}>
+        {state.canReload || routePlanId ? (
+          <Button small kind="plain" title="다시 불러오기" busy={state.isLoading} disabled={state.isSending} onPress={() => void session.load(routePlanId)} />
+        ) : null}
+        {plan ? (
+          <Button small kind="plain" title="이 경로 상세 다시 확인" busy={state.isLoading} disabled={state.isSending} onPress={() => void session.detail()} />
+        ) : null}
+      </View>
       {confirmation && !confirmation.mine && isBeforeRequest !== false ? (
         <Button title="이 경로로 갈게요" busy={state.isSending} disabled={state.isLoading} onPress={() => void session.confirm()} />
       ) : null}
@@ -69,13 +71,11 @@ function Routes({ api, groupId, ride, routePlanId: initialId, myParticipantId, i
         <Note title="일행 모두 경로를 확인했어요">대표인지 아직 확인할 수 없어 이 화면에서는 신청으로 넘어갈 수 없어요.</Note>
       ) : null}
       {ride && isEveryoneConfirmed && isRepresentative === false ? <Note title="일행 모두 경로를 확인했어요">이제 대표가 신청할 수 있어요.</Note> : null}
-      {!plan && state.isLoading ? <ActivityIndicator accessibilityLabel="불러오는 중" /> : null}
+      {!plan && state.isLoading ? <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" /> : null}
       {isRepresentative !== false && isBeforeRequest !== false && state.canCreate ? (
         <>
           <Note title="아직 만든 경로가 없어요">대표만 경로를 만들 수 있어요. 많이 돌아가도 괜찮은 시간을 골라 주세요.</Note>
-          {LIMIT_MINUTES.map((one) => (
-            <Check key={one} label={`최대 ${one}분 더 걸려도 괜찮아요`} checked={limit === one} disabled={state.isSending} onChange={() => setLimit(one)} />
-          ))}
+          <Choices label="더 걸려도 괜찮은 시간" items={LIMIT_ITEMS} value={limit ?? 0} disabled={state.isSending} onChange={setLimit} />
           <Button
             title="경로 만들기" busy={state.isSending} disabled={limit === undefined}
             onPress={() => { if (limit !== undefined) void session.create(limit); }}
@@ -96,6 +96,7 @@ function PlanDetail({ plan, editor, isSending }: DetailProps) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const canMove = !!editor && plan.hasAllParticipants;
   const mine = plan.stops.find((stop) => stop.isMine);
+  const fare = plan.myFareEstimateKrw === null ? NOT_GIVEN : `${plan.myFareEstimateKrw.toLocaleString('ko-KR')}원`;
   const saved = plan.stops.map((stop) => stop.ref);
   // draft가 있으면 순서를 고치는 중이다. 고치는 사이 경로가 바뀌었거나 더는 고칠 수 없으면 고치던 순서를 버리고 닫는다
   const isEditing = canMove && draft?.isCurrent();
@@ -110,39 +111,36 @@ function PlanDetail({ plan, editor, isSending }: DetailProps) {
 
   return (
     <>
-      <Rows
-        items={[
-          ['내 도착', clock(mine?.arriveAt)],
-          ['일행끼리 탈 때 예상 금액', plan.myFareEstimateKrw === null ? NOT_GIVEN : `${plan.myFareEstimateKrw.toLocaleString('ko-KR')}원`],
-          ['경로 확인', plan.confirmation ? `${plan.confirmation.confirmed}/${plan.confirmation.total}명 · ${plan.confirmation.mine ? '내 확인 완료' : '내 확인 필요'}` : NOT_GIVEN],
-          ['바로 갈 때', NOT_GIVEN], // 초안 응답에 없는 값이다
-          ['더 걸리는 시간', minutes(mine?.detourSeconds)],
-          ['전체 이동', minutes(plan.durationSeconds)],
-          ['순서', plan.isRecommended === null ? NOT_GIVEN : plan.isRecommended ? '추천 순서' : '직접 바꾼 순서'],
-        ]}
-      />
+      <View>
+        <Text style={styles.sub}>전체 이동 · 일행끼리 탈 때 예상 금액</Text>
+        <Text style={styles.total}>{`${minutes(plan.durationSeconds)} · ${fare}`}</Text>
+      </View>
       {editor && !plan.hasAllParticipants ? (
         <Note title="지금은 순서를 바꿀 수 없어요">누가 내리는지 확인되지 않은 하차지가 있어요.</Note>
       ) : null}
-      {stops.map((stop, i) => (
-        <View key={stop.ref} style={styles.stop}>
-          <View style={styles.stopText}>
-            <Text style={styles.name}>
-              {`${i + 1}. ${stop.isMine ? `${stop.name ?? '내 하차지'} (나)` : '일행 하차지'}${stop.participantIds.length > 1 ? ` · ${stop.participantIds.length}명` : ''}`}
-            </Text>
-            <Text style={styles.sub}>
-              {isChanged ? `지금은 ${stop.sequence}번째 · 적용하면 시간을 다시 계산해요` : `도착 ${clock(stop.arriveAt)}`}
-            </Text>
-          </View>
-          {isEditing ? (
-            <>
-              <Button small kind="soft" title="위로" disabled={isSending || i === 0} onPress={() => move(i, -1)} />
-              <Button small kind="soft" title="아래로" disabled={isSending || i === stops.length - 1} onPress={() => move(i, 1)} />
-            </>
-          ) : null}
-        </View>
-      ))}
-      {canMove && !isEditing ? <Button kind="soft" title="하차 순서 변경" disabled={isSending} onPress={() => edit(saved)} /> : null}
+      <Stops
+        items={stops.map((stop, i) => ({
+          key: stop.ref, isMine: stop.isMine, time: isChanged ? `${i + 1}` : stop.arriveAt ? clock(stop.arriveAt) : '-',
+          title: `${i + 1}. ${stop.isMine ? `${stop.name ?? '내 하차지'} (나)` : '일행 하차지'}${stop.participantIds.length > 1 ? ` · ${stop.participantIds.length}명` : ''}`,
+          sub: isChanged ? `지금은 ${stop.sequence}번째 · 적용하면 시간을 다시 계산해요` : stop.arriveAt ? '도착' : `도착 ${NOT_GIVEN}`,
+          right: isEditing ? (
+            <InField.Provider value>
+              <Button small kind="outline" title="위로" disabled={isSending || i === 0} onPress={() => move(i, -1)} />
+              <Button small kind="outline" title="아래로" disabled={isSending || i === stops.length - 1} onPress={() => move(i, 1)} />
+            </InField.Provider>
+          ) : null,
+        }))}
+      />
+      <Rows
+        items={[
+          ...(mine && !isChanged ? [] : [['내 도착', clock(mine?.arriveAt)] as [string, string]]),
+          ['경로 확인', plan.confirmation ? `${plan.confirmation.confirmed}/${plan.confirmation.total}명 · ${plan.confirmation.mine ? '내 확인 완료' : '내 확인 필요'}` : NOT_GIVEN],
+          ['바로 갈 때', NOT_GIVEN], // 초안 응답에 없는 값이다
+          ['더 걸리는 시간', minutes(mine?.detourSeconds)],
+          ['순서', plan.isRecommended === null ? NOT_GIVEN : plan.isRecommended ? '추천 순서' : '직접 바꾼 순서'],
+        ]}
+      />
+      {canMove && !isEditing ? <Button kind="outline" title="하차 순서 변경" disabled={isSending} onPress={() => edit(saved)} /> : null}
       {isEditing ? (
         <>
           <Button title="이 순서로 적용" busy={isSending} disabled={!isChanged} onPress={() => void editor?.edit(order)} />
@@ -156,8 +154,7 @@ function PlanDetail({ plan, editor, isSending }: DetailProps) {
 }
 
 const styles = StyleSheet.create({
-  stop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  stopText: { flex: 1, minWidth: 0 },
-  name: { fontSize: 15, fontWeight: '700', color: color.ink },
-  sub: { marginTop: 4, fontSize: 13, color: color.sub },
+  total: { marginTop: 4, fontSize: size.title, fontWeight: '800', letterSpacing: -0.4, color: color.primaryText },
+  reload: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center' },
+  sub: { fontSize: size.note, color: color.sub },
 });

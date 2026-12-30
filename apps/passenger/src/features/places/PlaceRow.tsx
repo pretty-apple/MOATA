@@ -1,5 +1,5 @@
-import { color, Text } from '@moata/shared';
-import { Pressable, StyleSheet } from 'react-native';
+import { color, Icon, size, Text } from '@moata/shared';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 type Props = {
     title: string;
@@ -17,8 +17,11 @@ export function PlaceRow({ title, address, onPress, hint }: Props) {
             accessibilityHint={hint}
             style={styles.place}
         >
-            <Text style={styles.name}>{title}</Text>
-            {address ? <Text style={styles.address}>{address}</Text> : null}
+            <Icon name="pin" />
+            <View style={styles.text}>
+                <Text style={styles.name}>{title}</Text>
+                {address ? <Text style={styles.address}>{address}</Text> : null}
+            </View>
         </Pressable>
     );
 }
@@ -26,13 +29,14 @@ export function PlaceRow({ title, address, onPress, hint }: Props) {
 const styles = StyleSheet.create({
     place: {
         minHeight: 56,
-        padding: 14,
-        gap: 4,
-        justifyContent: 'center',
-        borderWidth: 1,
-        borderColor: color.line,
-        borderRadius: 12,
+        paddingVertical: 10,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        borderBottomWidth: 1,
+        borderBottomColor: color.line,
     },
-    name: { fontSize: 15, fontWeight: '700', color: color.ink },
-    address: { fontSize: 13, color: color.sub },
+    text: { flex: 1, minWidth: 0, gap: 3 },
+    name: { fontSize: size.item, fontWeight: '700', color: color.ink },
+    address: { fontSize: size.note, color: color.sub },
 });

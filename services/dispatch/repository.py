@@ -393,6 +393,10 @@ async def find_change(conn: AsyncConnection, p: dict, now: datetime, cost_versio
         if call["wait_limit_at"] is None or not call["limits"] or (call["requested_at"], call["limits"]["wait_limit"]) != (
                 datetime.fromisoformat(was["requested_at"]), was["wait_limit"]):
             return "MISSING_LIMIT"  # 최초 대기 한도를 설명할 수 없다. 앞당겨진 wait_limit_at은 마감을 줄여 따로 지킨다
+        # 예약(#347)은 확보할 때의 승차 시각·차종·배차 세대를 함께 남긴다. 하나라도 달라졌으면 옛 조건으로 요청하거나 확정하지 않는다
+        if "scheduled_at" in was and (call["scheduled_at"], call["limits"]["taxi_type"], call["dispatch_generation"]) != (
+                datetime.fromisoformat(was["scheduled_at"]), was["taxi_type"], was["dispatch_generation"]):
+            return "CALL_CHANGED"
         if now >= deadline_of(call):
             return "WAIT_EXPIRED"
         if dropoffs_of(call) != was["dropoffs"]:

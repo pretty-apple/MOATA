@@ -2,7 +2,7 @@
 
 즉시 단독·일행 전용은 배차 워커(pipeline.start_solo)가 저장된 호출을 찾아 등록하므로 여기서 등록하지 않는다. 공급자를 가진 곳이 워커뿐이고,
 두 곳에서 등록하면 작업이 겹친다.
-워커의 공급자(worker_dispatch.solo_sources)가 연결되기 전에는 배차되지 않는다.
+워커에 행사장(DISPATCH_SOLO_VENUE_ID)이 없으면 배차되지 않는다.
 """
 import logging
 

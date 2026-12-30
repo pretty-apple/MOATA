@@ -405,3 +405,39 @@ test('전체 보기 카메라에 경로와 정류장이 모두 들어온다', ()
   near(camera.longitude * 1e5, at(1500, 0).lng * 1e5);
   assert.ok(Number.isFinite(overviewCamera([at(0, 0)], 390).zoom));
 });
+
+test('먼저 할 말은 하던 말을 끊고, 새 경로나 다른 안내에 끊기지 않으며, 한 번만 말한다', () => {
+  const { log, ends, say } = speaker();
+  say('옛 안내', 0);
+  say('바뀜', 100, true, true);
+  say(null, 200);
+  say('좌회전', 300);
+  say('다시 찾기', 400, true);
+  assert.deepEqual(log, ['멈춤', '옛 안내', '멈춤', '바뀜']);
+  ends[1]();
+  assert.deepEqual(log.slice(4), ['멈춤', '다시 찾기']);
+  ends[2]();
+  say(null, 500);
+  assert.deepEqual(log.slice(6), ['멈춤']);
+});
+
+test('먼저 할 말이 또 오면 바로 바꿔 말하고, 화면을 벗어나면 그 말도 멈춘다', () => {
+  const { log, ends, say } = speaker();
+  say('바뀜 1', 0, true, true);
+  say('좌회전', 100);
+  say('바뀜 2', 200, true, true);
+  assert.deepEqual(log, ['멈춤', '바뀜 1', '멈춤', '바뀜 2']);
+  say('우회전', 300);
+  say(null, 400, true);
+  ends[1]();
+  assert.deepEqual(log.slice(4), ['멈춤']);
+});
+
+test('먼저 할 말을 하는 동안 안내가 사라지면 기다리던 회전 안내는 하지 않는다', () => {
+  const { log, ends, say } = speaker();
+  say('바뀜', 0, true, true);
+  say('좌회전', 100);
+  say(null, 200);
+  ends[0]();
+  assert.deepEqual(log, ['멈춤', '바뀜']);
+});

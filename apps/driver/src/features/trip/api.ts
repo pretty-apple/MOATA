@@ -20,6 +20,8 @@ export const arrive = ({ trip_id, state_version, pickup }: Trip, { lat, lng, acc
 
 export const start = ({ trip_id, state_version }: Trip) => api.request('POST', `/driver/trips/${trip_id}/start`, { body: { state_version } });
 
+export const passVia = ({ trip_id }: Trip) => api.request('POST', `/driver/trips/${trip_id}/via-pass`);
+
 type KeyOf = (value: unknown) => string;
 
 export function alight({ trip_id }: Trip, { sequence }: Stop, { callId, members }: Party, meter: number, keyOf: KeyOf) {

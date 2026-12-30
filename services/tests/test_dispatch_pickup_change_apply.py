@@ -1,5 +1,6 @@
 import asyncio
 import os
+import uuid
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -10,7 +11,9 @@ from test_dispatch_pickup_change import answer, changes, close_zone, drive, held
 from test_dispatch_pipeline import connect, w  # noqa: F401
 from test_dispatch_store import dsn  # noqa: F401
 
-from boarding import shares
+from boarding import contacts, riders, shares, voice
+from boarding.schemas import CheckInIn, ContactIn
+from core.http import ApiError
 from dispatch import repository as repo
 from trips import service as trips
 from trips.schemas import ArrivalIn
@@ -56,6 +59,54 @@ def test_the_old_pin_and_checkin_cannot_be_used(ride):
     assert ride.w.count("trip_parties", "pin_checked_at is not null") == 0
     assert ride.w.sql("select distinct status from trip_passengers") == [("WAITING",)]
     assert ride.w.count("check_ins", "invalidated_at is null") == 0
+
+
+def check_in(ride, person, proposal):
+    return asyncio.run(riders.check_in(ride.w.member(person), "C-1042", CheckInIn(proposal_id=proposal)))
+
+
+def test_passengers_check_in_again_at_the_new_pickup(ride, monkeypatch):
+    monkeypatch.setattr(riders, "db", SimpleNamespace(connection=ride.connect))
+    old = ride.w.one("select final_proposal_id from trips")
+    first = check_in(ride, "P1", old)
+    assert first["arrived_count"] == 1
+    proposal = confirmed(ride)
+    now = asyncio.run(riders.read_check_ins(ride.w.member("P1"), "C-1042"))
+    assert (now["check_in_id"], now["proposal_id"], now["arrived_count"]) == (None, proposal, 0)
+    with pytest.raises(ApiError) as refused:
+        check_in(ride, "P1", old)
+    assert refused.value.error == "PICKUP_CHANGED"
+    again = check_in(ride, "P1", proposal)
+    assert again["check_in_id"] != first["check_in_id"] and (again["proposal_id"], again["arrived_count"]) == (proposal, 1)
+    assert ride.w.sql("select proposal_id from check_ins where invalidated_at is null") == [(proposal,)]
+    assert ride.w.one("select status from trip_passengers where participant_id = 'P1'") == "CHECKED_IN"
+
+
+def contact(ride, person, call_id):
+    body = ContactIn(purpose="FIND_VEHICLE", message="어디에 계세요?", is_approved=True)
+    return asyncio.run(contacts.request_contact(ride.w.member(person), call_id, body, uuid.uuid4(), "hash"))["request_id"]
+
+
+def test_contact_opened_for_the_old_pickup_is_closed(ride, monkeypatch):
+    monkeypatch.setattr(contacts, "db", SimpleNamespace(connection=ride.connect))
+    monkeypatch.setattr(voice, "FAKE", True)
+    open_one, done = contact(ride, "P1", "C-1042"), contact(ride, "P3", "C-1043")
+    ride.w.sql("update contact_attempts set status = 'COMPLETED', ended_at = clock_timestamp() where request_id = %s", done)
+
+    def questions():
+        return [q["request_id"] for q in asyncio.run(contacts.read_questions("D-V1", "C-1042"))["items"]]
+    assert questions() == [open_one]
+    proposal = confirmed(ride)
+    assert questions() == []
+    assert dict(ride.w.sql("select request_id, status from contact_attempts where ended_at is not null")) == {open_one: "CANCELED", done: "COMPLETED"}
+    assert ride.w.sql("select status, count(*) from meet_sessions where ended_at is not null group by 1") == [("CLOSED", 2)]
+    with pytest.raises(ApiError) as refused:
+        asyncio.run(contacts.read_speech("D-V1", open_one, "driver"))
+    assert refused.value.error == "CONTACT_ALREADY_ENDED"
+    # 새 승차장에서는 새 제안으로 다시 물을 수 있다
+    fresh = contact(ride, "P1", "C-1042")
+    assert questions() == [fresh]
+    assert ride.w.sql("select proposal_id from meet_sessions where ended_at is null") == [(proposal,)]
 
 
 def test_the_passenger_and_driver_see_the_new_pickup(ride):

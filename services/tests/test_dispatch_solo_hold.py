@@ -2,6 +2,7 @@
 import asyncio
 import os
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from test_dispatch_solo_candidate import NOW, Conn, ready, request_for, t
@@ -20,7 +21,7 @@ needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres �
 @pytest.fixture
 def locked(monkeypatch):
     """잠금 안의 조회를 대신한다. 견적을 받는 동안 흐른 시각은 state["now"]로 바꾼다."""
-    state = {"now": NOW, "saved": None, "error": None, "quoted": 0, "outcome": "APPLIED"}
+    state = {"now": NOW, "saved": None, "error": None, "quoted": 0, "outcome": "APPLIED", "party": {}, "call": {}, "asked": []}
 
     async def row(conn, query, *args):
         if "dispatch_context" in query:
@@ -29,7 +30,14 @@ def locked(monkeypatch):
             return None
         if "dispatch_generation from calls" in query:
             return {"dispatch_job_id": "J-S1", "dispatch_generation": 1}
-        return {"request_body": request_for(ready())}
+        body = request_for(ready())
+        party = body["party_snapshots"][0]
+        party |= state["party"]
+        if "call_conditions" in query:
+            current = {"status": "REQUESTED", "payment_type": "CARD", "has_via": False,
+                       **{k: party[k] for k in ("mode", "taxi_type", "headcount")}}
+            return current | state["call"]
+        return {"request_body": body}
 
     async def clock(conn):
         return state["now"]
@@ -66,8 +74,68 @@ class Passed(Exception):
     """재검사를 지나 확보의 다음 단계에 닿았다."""
 
 
-def hold(build=None, supply=None):
-    return asyncio.run(quoting.hold_single(Conn(), "J-S1", build or builder(ready()), None, supply or {}))
+def hold(build=None, supply=None, make_quote=None):
+    async def unasked(conn, basis):
+        return None
+    return asyncio.run(quoting.hold_single(Conn(), "J-S1", build or builder(ready()), make_quote or unasked, supply or {}))
+
+
+@pytest.mark.parametrize("taxi", ["MEDIUM", "DELUXE"])
+def test_the_quote_basis_carries_the_vehicle_of_the_call(monkeypatch, taxi):
+    monkeypatch.setattr(service.rules, "fare_parties", lambda calls: [])
+    job = {"job_id": "J-S1", "request_body": {"route_cost_version": "MAP-2"}}
+    assert service._quote_basis(job, {}, {CALL: {"limits": {"taxi_type": taxi}}})["taxi_type"] == taxi
+
+
+@pytest.mark.parametrize("party, call, reason", [
+    ({"mode": "PARTY_ONLY"}, {}, "UNSUPPORTED_VEHICLE"),
+    ({"taxi_type": "LARGE"}, {"taxi_type": "LARGE"}, "UNSUPPORTED_VEHICLE"),
+    ({"headcount": 5}, {"headcount": 5}, "UNSUPPORTED_VEHICLE"),
+    ({}, {"payment_type": "CASH"}, "UNSUPPORTED_CALL"),
+    ({}, {"has_via": True}, "UNSUPPORTED_CALL"),
+    ({}, {"taxi_type": "MEDIUM"}, "CALL_CHANGED"),
+    ({}, {"headcount": 2}, "CALL_CHANGED"),
+    ({}, {"status": "CANCELED"}, "CALL_CHANGED"),
+], ids=["일행 전용", "대형", "5인", "현금", "경유", "차종 변경", "인원 변경", "취소"])
+def test_a_deluxe_call_outside_the_scope_is_not_quoted(locked, party, call, reason):
+    locked["party"], locked["call"] = {"taxi_type": "DELUXE"} | party, call
+    assert hold()["error"] == reason and locked["quoted"] == 0
+
+
+@pytest.mark.parametrize("taxi, call", [
+    ("MEDIUM", {"taxi_type": "DELUXE"}),
+    ("MEDIUM", {"mode": "PARTY_ONLY"}),
+    ("DELUXE", {"mode": "PARTY_ONLY"}),
+    ("MEDIUM", {"headcount": 2}),
+], ids=["중형이 모범으로", "중형이 일행으로", "모범이 일행으로", "중형 인원 변경"])
+def test_a_solo_call_that_differs_from_its_job_asks_no_fare(locked, taxi, call):
+    locked["party"], locked["call"] = {"taxi_type": taxi}, call
+    built = []
+
+    async def build(conn, job_id):
+        built.append(job_id)
+
+    async def make_quote(conn, basis):
+        locked["asked"].append(basis)
+    assert hold(build, make_quote=make_quote)["error"] == "CALL_CHANGED"
+    assert (built, locked["asked"], locked["quoted"]) == ([], [], 0)
+
+
+@pytest.mark.parametrize("call", [{"payment_type": "CASH"}, {"has_via": True}], ids=["현금", "경유"])
+def test_medium_keeps_cash_and_via(locked, call):
+    locked["call"] = call
+    with pytest.raises(Passed):
+        hold()
+
+
+def test_a_deluxe_call_without_its_row_is_not_quoted(locked, monkeypatch):
+    known = repo.row
+
+    async def row(conn, query, *args):
+        return None if "call_conditions" in query else await known(conn, query, *args)
+    monkeypatch.setattr(repo, "row", row)
+    locked["party"] = {"taxi_type": "DELUXE"}
+    assert hold()["error"] == "CALL_CHANGED" and locked["quoted"] == 0
 
 
 def test_a_basis_that_still_holds_goes_on_to_the_hold(locked):
@@ -232,9 +300,10 @@ def test_cost_expiry_at_the_save_holds_nothing(w):  # noqa: F811
     assert done["error"] == "HOLD_EXPIRED" and counts(w) == (0,) * 6
 
 
-def registered_solo(w):
+def registered_solo(w, taxi="MEDIUM"):
     """P07이 저장한 즉시 단독 한 건을 #275로 등록한다. (#274에 넘길 입력, make_quote)."""
-    add_solo(w)
+    add_solo(w, taxi=taxi)
+    w.sql("update calls set payment_type = 'CARD' where call_id = %s", CALL)
     sources = Sources(w, walk=120)
     sources.walk_change = lambda rows: [r if r["pickup_point_id"] == "POINT-01" else r | {"status": "NO_ROUTE", "walk_seconds": None}
                                         for r in rows]  # 기사가 기다리는 B구역만 남긴다
@@ -276,3 +345,59 @@ def test_a_call_changed_after_registration_is_not_held(w):  # noqa: F811
     done = hold_registered(w, found, make_quote)  # 선택기는 세대만 읽어 버전 변경은 견적 요청이 거절한다
     assert (done["outcome"], done["error"]) == ("REJECTED", "CALL_CHANGED")
     assert (w.count("proposals"), w.count("reservations"), w.count("dispatch_quotes")) == (0, 0, 0)
+
+
+@needs_db
+@pytest.mark.parametrize("taxi, car, error", [
+    ("DELUXE", "DELUXE", None), ("DELUXE", "MEDIUM", "RESELECT_RESOURCE"), ("MEDIUM", "DELUXE", "RESELECT_RESOURCE"),
+], ids=["모범에 모범", "모범에 중형", "중형에 모범"])
+def test_a_solo_call_is_held_only_when_a_car_of_its_type_is_there(w, taxi, car, error):  # noqa: F811
+    for table in ("vehicles", "registrations"):
+        w.sql(f"update {table} set taxi_type = %s", car)
+    found, make_quote = registered_solo(w, taxi)
+    done = hold_registered(w, found, make_quote)
+    assert (done["outcome"], done["error"]) == ("REJECTED" if error else "APPLIED", error)
+    held = 0 if error else 1
+    assert (w.count("proposals"), w.count("reservations"), w.count("dispatch_member_holds")) == (held,) * 3
+    assert w.one("select basis->>'taxi_type' from dispatch_quotes") == taxi
+
+
+def cars(w, **kinds):
+    """B구역에서 기다리는 차. V1은 이미 있다."""
+    for vehicle, taxi in kinds.items():
+        if vehicle != "V1":
+            w.driver(vehicle, zone="B", phase="WAITING", arrived="13:00:00")
+        w.sql("update vehicles set taxi_type = %s where vehicle_id = %s", taxi, vehicle)
+        w.sql("update registrations set taxi_type = %s where vehicle_id = %s", taxi, vehicle)
+
+
+@needs_db
+def test_a_deluxe_call_is_asked_and_confirmed_only_with_a_deluxe_car(w):  # noqa: F811
+    cars(w, V1="MEDIUM", V2="DELUXE")
+    pid = hold_registered(w, *registered_solo(w, "DELUXE"))["data"]["proposal_id"]
+    asked = run(w, lambda c: service.open_attempt(c, pid, 1, 0, w.supply()))
+    assert (asked["outcome"], asked["error"]) == ("APPLIED", None)
+    assert w.sql("select vehicle_id from driver_requests") == [("V2",)]
+    reply = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED", "decline_reason": None}
+    done = run(w, lambda c: service.reply_driver(c, "D-V2", pid, reply, uuid4(), "h", w.supply()))
+    assert done["data"]["proposal_status"] == "CONFIRMED" and w.sql("select shift_id from trips") == [("S-V2",)]
+
+
+@needs_db
+def test_a_deluxe_hold_without_a_deluxe_car_left_asks_nobody(w):  # noqa: F811
+    cars(w, V1="MEDIUM", V2="DELUXE")
+    pid = hold_registered(w, *registered_solo(w, "DELUXE"))["data"]["proposal_id"]
+    w.sql("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = 'S-V2'", w.at("13:04:02"))
+    done = run(w, lambda c: service.open_attempt(c, pid, 1, 0, w.supply()))
+    assert done["outcome"] == "REJECTED" and w.count("driver_requests") == 0
+    assert w.sql("select status, close_reason from proposals") == [("CLOSED", "NO_DRIVER")]
+    assert w.count("reservations", "status = 'HELD'") == w.count("dispatch_member_holds") == 0
+
+
+@needs_db
+def test_a_waypoint_added_after_registration_holds_nothing(w):  # noqa: F811
+    found, make_quote = registered_solo(w)
+    w.sql("update calls set via = origin where call_id = %s", CALL)
+    with pytest.raises(InvalidInput) as e:
+        hold_registered(w, found, make_quote)
+    assert e.value.reason == "ROUTE_CHANGED" and w.count("proposals") == 0

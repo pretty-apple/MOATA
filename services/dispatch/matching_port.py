@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from psycopg import AsyncConnection
 
 from dispatch import repository as repo
-from dispatch import rules, search, service
+from dispatch import group_rematch, rules, search, service
 from dispatch.basis import canonical
 from matching import proposals
 from matching.engine import (
@@ -156,7 +156,7 @@ async def _propose(conn: AsyncConnection, selected: Selected) -> dict:
     calls, now = await repo.load_calls(conn, [c["call_id"] for c in candidate["calls"]]), await repo.clock(conn)
     if error := rules.check_quote(candidate, rules.fare_parties(calls), quote, now):
         return service.rejected(error)
-    if not calls.keys() <= set((await search.waiting_groups(conn, selected.job_id))["open"]):  # 고른 뒤 다른 작업이 맡았거나, 조를 유지할 호출이 됐다
+    if not group_rematch.can_propose(await search.waiting_groups(conn, selected.job_id), calls, selected.job_id):  # 고른 뒤 다른 작업이 맡았거나, 조를 유지할 호출이 됐다
         return service.rejected("STALE_CANDIDATE", {"detail": "지금은 새로 조합할 수 없는 호출이다"})
     place = await repo.row(conn, "select coalesce((select e.name from entrances e where e.zone_id = z.zone_id order by entrance_id limit 1), z.name) as entrance"
                                  " from zones z where zone_id = %s", candidate["zone_id"])

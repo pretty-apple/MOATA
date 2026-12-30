@@ -6,7 +6,7 @@ import { api } from '../auth/api';
 import { useForeground } from '../navigation/voice';
 import { readTrip } from './api';
 import { createFirstLoad } from './first-load';
-import { isBoarding, isDone, newer, nextParty, screenOf, type Saving, type Trip } from './rules';
+import { isBoarding, isDone, newer, nextParty, screenOf, waitsForVia, type Saving, type Trip } from './rules';
 
 const POLL_MS = 15_000;
 const DOUBLE_TAP_MS = 1000;
@@ -40,7 +40,7 @@ export function useTrip(tripId: string) {
 
   useStream('driver', api, (event) => first.onEvent(event, active, trip));
 
-  const polls = active && trip !== null && isBoarding(trip);
+  const polls = active && trip !== null && (isBoarding(trip) || waitsForVia(trip));
   useEffect(() => {
     if (!polls) return;
     const timer = setInterval(refresh, POLL_MS);

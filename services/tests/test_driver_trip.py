@@ -4,7 +4,7 @@ from itertools import count
 import pytest
 from psycopg.types.json import Jsonb
 from test_boarding import add, make_shift
-from test_trips import VERSION, arrive, make_trip, snapshot
+from test_trips import VERSION, arrive, make_solo, make_trip, snapshot
 
 from core.http import utc_z
 
@@ -83,6 +83,14 @@ def test_left_party_and_absent_riders_keep_original_sequence(api):
     assert [s["sequence"] for s in data["stops"]] == [1, 4]
     assert gone.id not in str(data) and remaining.people[0].participant not in str(data)
     assert data["stops"][1]["passengers"][0]["participant_id"] == remaining.people[1].participant
+
+
+def test_solo_call_shows_the_requested_headcount(api):
+    trip = make_trip(api, [2])
+    make_solo(api, trip.calls[0].id, 3)
+    data = detail(api, trip)
+    assert (data["party_count"], data["passenger_count"]) == (1, 3)
+    assert [len(s["passengers"]) for s in data["stops"]] == [1, 1]
 
 
 @pytest.mark.parametrize("reason", ["ALL_PARTIES_CANCELED", "ALL_NO_SHOW"])

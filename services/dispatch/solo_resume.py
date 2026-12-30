@@ -1,4 +1,4 @@
-"""즉시 단독 호출을 어디서부터 이어 갈지 판정하고, 다시 시작한 뒤 후보를 고를 입력을 읽는다 (#278). 실행은 pipeline.start_solo가 맡는다.
+"""즉시 단독·일행 전용 호출을 어디서부터 이어 갈지 판정하고, 다시 시작한 뒤 후보를 고를 입력을 읽는다 (#278). 실행은 pipeline.start_solo가 맡는다.
 
 판정은 잠금 없이 읽은 것이다. 등록·확보·기사 요청을 실행하는 쪽이 잠금 안에서 소유와 세대를 다시 확인해야 한다.
 """
@@ -24,7 +24,7 @@ TRIP = """
      where y.call_id = %s and y.left_at is null and t.status in ('ASSIGNED', 'IN_PROGRESS')"""
 PENDING = """
     select call_no, call_id from calls
-     where mode = 'SOLO' and scheduled_at is null and status in ('REQUESTED', 'PROVISIONAL') and call_no > %s
+     where mode in ('SOLO', 'PARTY_ONLY') and scheduled_at is null and status in ('REQUESTED', 'PROVISIONAL') and call_no > %s
      order by call_no limit %s"""
 
 LOAD_INPUT = "select basis from dispatch_jobs where job_id = %s"
@@ -58,8 +58,8 @@ def _deadline(job: dict | None, call: dict) -> datetime | None:
 def decide(found: dict, now: datetime) -> Step:
     """found = {call, job, proposal, attempt, trip_id}. 근거가 모자라거나 서로 어긋나면 BLOCKED다."""
     call = found["call"]
-    if call["mode"] != "SOLO" or call["scheduled_at"] is not None:
-        return Step("SKIP", "NOT_IMMEDIATE_SOLO")
+    if call["mode"] not in ("SOLO", "PARTY_ONLY") or call["scheduled_at"] is not None:
+        return Step("SKIP", "NOT_IMMEDIATE_ALONE")
     status = call["status"]
     if status in ENDED:
         return Step("ENDED", status)
@@ -86,7 +86,7 @@ def _held(found: dict, now: datetime) -> Step:
     pid = found["call"]["active_proposal_id"]
     if not proposal or proposal["proposal_id"] != pid:
         return Step("BLOCKED", "PROPOSAL_MISSING")
-    if proposal["status"] != "DRIVER_PENDING":  # 단독은 대표 동의를 받지 않는다
+    if proposal["status"] != "DRIVER_PENDING":  # 단독·일행 전용은 대표 동의를 받지 않는다
         return Step("BLOCKED", "PROPOSAL_STATE")
     if now >= proposal["expires_at"]:
         return Step("EXPIRE", "HOLD_EXPIRED", proposal_id=pid)
@@ -125,13 +125,13 @@ async def read(conn: AsyncConnection, call_id: str) -> Step:
 
 
 async def pending(conn: AsyncConnection, after: int, limit: int) -> list[tuple[int, str]]:
-    """아직 배정 전인 즉시 단독 호출을 접수 순서로 limit개. 다음에는 마지막 call_no를 after로 준다."""
+    """아직 배정 전인 즉시 단독·일행 전용 호출을 접수 순서로 limit개. 다음에는 마지막 call_no를 after로 준다."""
     async with conn.transaction():
         return [(r["call_no"], r["call_id"]) for r in await repo.rows(conn, PENDING, after, limit)]
 
 
 async def load_input(conn: AsyncConnection, job_id: str) -> dict | None:
-    """service.register_job이 남긴, solo_candidate.builder에 넘길 입력. 남긴 적이 없거나 모양이 다르면 None이며 지금 값으로 만들지 않는다."""
+    """service.register_job이 남긴, solo_candidate나 party_flow의 builder에 넘길 입력. 남긴 적이 없거나 모양이 다르면 None이며 지금 값으로 만들지 않는다."""
     job = await repo.row(conn, LOAD_INPUT, job_id)
     basis = job and job["basis"]
     if not isinstance(basis, dict) or len(basis) != 1:

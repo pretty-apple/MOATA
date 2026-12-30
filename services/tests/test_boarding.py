@@ -290,7 +290,8 @@ def test_pickup_guide(api, ride):
         "sign_text": "동문 파란 안내판", "walk_seconds": None, "walk_polyline": None,
         "vehicle": {"plate_number": x.driver.plate, "model": "쏘나타", "taxi_type": "MEDIUM", "color": "파란색"},
         "driver": {"name": "김도현", "photo_url": None}, "vehicle_location": None, "is_path_blocked": False}
-    assert 80 <= api("GET", f"{path}?lat=37.5164&lng=127.0731", x.people[0].token)["walk_seconds"] <= 110
+    near = api("GET", f"{path}?lat=37.5164&lng=127.0731", x.people[0].token)
+    assert near["walk_polyline"] and near["walk_seconds"] > 110  # 직선으로는 93초지만 길을 따라 돌아간다
     for bad in ("lat=37.5", "lng=127", "lat=91&lng=0", "lat=nan&lng=0"):
         api("GET", f"{path}?{bad}", x.people[0].token, 400, "INVALID_REQUEST")
     api("GET", path, ride().people[0].token, 403, "NOT_CALL_MEMBER")

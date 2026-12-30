@@ -5,7 +5,7 @@ import {
   actionsFor, createGuard, createLinkKeys, endNotice, findTripId, handoverOf, isPaired, koreaNow, linkNotice, partnerOf, readTripItems, selectionOf,
   type Guard, type Link, type LostItem, type Notice, type Selection, type Sent,
 } from '../api/lost-items.ts'
-import { Choice, Facts, Failed, Filter, List } from '../components.tsx'
+import { Back, Badge, Choice, Facts, Failed, Filter, Icon, List } from '../components.tsx'
 import { label, lostItem, time } from '../labels.ts'
 
 const SIDES = [
@@ -39,17 +39,17 @@ export function LostItems({ operator }: { operator: Operator }) {
     <>
       <h1>분실물</h1>
       <p className="sub">분실 신고와 습득 신고를 찾고, 같은 운행의 신고를 대조해 연결합니다.</p>
-      <section className="card">
-        <Filter onSearch={find}>
-          <label>운행<input name="trip" maxLength={50} placeholder="T-2391, 운행 ID" /></label>
-          <label>물품<input name="keyword" maxLength={100} placeholder="이름, 특징, L-074, F-027" /></label>
-          <Choice name="kind" title="종류" codes={['LOST', 'FOUND']} />
-          <label>상태<select name="status"><option value="">전체</option>{['UNMATCHED', 'MATCHED', 'HANDED_OVER'].map((code) => <option key={code} value={code}>{lostItem(code)}</option>)}</select></label>
-        </Filter>
-        {search.missing && <p role="status">운행을 찾지 못했습니다.</p>}
-        {search.error && <Failed message={search.error} retry={() => find(search.trip!)} />}
-        {search.trip && !search.error && <p aria-busy="true">운행을 찾고 있어요</p>}
-        {search.query !== undefined && (
+      <Filter onSearch={find}>
+        <label>운행<input name="trip" maxLength={50} placeholder="T-2391, 운행 ID" /></label>
+        <label>물품<input name="keyword" maxLength={100} placeholder="이름, 특징, L-074, F-027" /></label>
+        <Choice name="kind" title="종류" codes={['LOST', 'FOUND']} />
+        <label>상태<select name="status"><option value="">전체</option>{['UNMATCHED', 'MATCHED', 'HANDED_OVER'].map((code) => <option key={code} value={code}>{lostItem(code)}</option>)}</select></label>
+      </Filter>
+      {search.missing && <p role="status">운행을 찾지 못했습니다.</p>}
+      {search.error && <Failed message={search.error} retry={() => find(search.trip!)} />}
+      {search.trip && !search.error && <p aria-busy="true">운행을 찾고 있어요</p>}
+      {search.query !== undefined && (
+        <section className="card">
           <List<LostItem>
             key={search.turn}
             path="/lost-items"
@@ -63,13 +63,13 @@ export function LostItems({ operator }: { operator: Operator }) {
               특징: (i) => i.features || '-',
               위치: (i) => i.location || '-',
               '잃어버리거나 발견한 시각': (i) => time(i.occurred_at),
-              상태: (i) => lostItem(i.status),
+              상태: (i) => <Badge code={i.status} text={lostItem(i.status)} />,
               운행: (i) => (i.trip_id === null ? '-' : canReadTrip ? <a href={`#trips/${i.trip_id}`}>{i.trip_id}</a> : i.trip_id),
               대조: (i) => (i.trip_id ? <a href={`#lost-items/${i.trip_id}`} aria-label={`${i.case_no} 대조하기`}>대조하기</a> : '운행 정보 없음'),
             }}
           />
-        )}
-      </section>
+        </section>
+      )}
     </>
   )
 }
@@ -83,7 +83,7 @@ export function LostItemMatch({ tripId }: { tripId: string }) {
   }, [guard])
   return (
     <>
-      <a href="#lost-items">분실물 목록으로</a>
+      <Back to="#lost-items">분실물 목록으로</Back>
       <h1>분실물 대조 <small>{tripId}</small></h1>
       {error ? <Failed message={error} retry={() => void guard.enter()} /> : !operator ? <p aria-busy="true">로그인과 권한을 확인하고 있어요</p>
         : <Match tripId={tripId} guard={guard} operator={operator} />}
@@ -216,7 +216,7 @@ function Match({ tripId, guard, operator }: { tripId: string; guard: Guard; oper
           )}
           {lost && found && lonely.length === 0 && !apart && lost.status === 'HANDED_OVER' && (
             <section className="card">
-              <h2>인계 완료</h2>
+              <h2><Icon name="check" />인계 완료</h2>
               <p>돌려준 물품이라 조회만 할 수 있습니다. 인계 방법은 문의의 처리 이력에서 확인하세요.</p>
               <p><CaseLink item={lost} text={`${lost.case_no} 처리 이력`} /> · <CaseLink item={found} text={`${found.case_no} 처리 이력`} /></p>
             </section>
@@ -232,7 +232,7 @@ function Side({ kind, title, at, items, chosen, disabled, onPick }: {
 }) {
   return (
     <section className="card">
-      <h2>{title}</h2>
+      <h2><Icon name="lost" />{title}{chosen && <Badge code={chosen.status} text={lostItem(chosen.status)} />}</h2>
       {items.length === 0 ? <p>이 운행에 접수된 {title}가 없습니다.</p> : (
         <fieldset disabled={disabled}>
           <legend>대조할 신고를 하나 고르세요.</legend>
@@ -244,9 +244,10 @@ function Side({ kind, title, at, items, chosen, disabled, onPick }: {
           ))}
         </fieldset>
       )}
+      {chosen && <div className="quote"><span>{chosen.case_no} · {chosen.item_name || '-'}</span><strong>{chosen.features || '-'}</strong></div>}
       {chosen && (
         <Facts items={{
-          물품: chosen.item_name || null, 특징: chosen.features || null, 위치: chosen.location || null, [at]: time(chosen.occurred_at), 상태: lostItem(chosen.status),
+          위치: chosen.location || null, [at]: time(chosen.occurred_at),
           '접수한 사람과 시각': <CaseLink item={chosen} text={`${chosen.case_no} 문의에서 보기`} />,
         }} />
       )}
@@ -262,7 +263,7 @@ function ReasonForm({ title, hint, button, disabled, onSend }: { title: string; 
   }
   return (
     <form className="card decision" onSubmit={submit}>
-      <h2>{title}</h2>
+      <h2><Icon name="swap" />{title}</h2>
       <p className="sub">{hint}</p>
       <label>사유<textarea rows={2} maxLength={500} required disabled={disabled} value={reason} onChange={(e) => setReason(e.target.value)} /></label>
       <button disabled={disabled || !reason.trim()}>{button}</button>
@@ -285,14 +286,14 @@ function HandoverForm({ lost, found, disabled, onSend }: { lost: LostItem; found
 
   return (
     <form className="card decision" onSubmit={submit}>
-      <h2>인계 완료</h2>
+      <h2><Icon name="receipt" />인계 완료</h2>
       {isReviewing ? (
         <>
           <Facts items={{
             물품: `${lost.case_no} ${lost.item_name} / ${found.case_no} ${found.item_name}`, '본인 확인': '확인함', '인계 방법과 장소': form.method.trim(), '인계 시각': time(`${form.at}+09:00`),
           }} />
           <p className="warn">인계 완료로 기록하면 되돌릴 수 없습니다.</p>
-          <button disabled={disabled}>인계 완료로 기록</button>
+          <button className="danger" disabled={disabled}>인계 완료로 기록</button>
           <button type="button" className="soft" disabled={disabled} onClick={() => setIsReviewing(false)}>고치기</button>
         </>
       ) : (

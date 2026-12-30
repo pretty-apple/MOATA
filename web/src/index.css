@@ -27,11 +27,12 @@
 }
 *, ::before, ::after { box-sizing: border-box; }
 body { margin: 0; }
-h1 { margin: 0; font-size: 28px; font-weight: 800; line-height: 40px; }
+h1 { margin: 0; font-size: 28px; font-weight: 800; line-height: 40px; overflow-wrap: anywhere; }
 h1 small { color: var(--sub); font-size: 16px; font-weight: 600; }
 h2 { display: flex; align-items: center; gap: 9px; margin: 0 0 14px; font-size: 18px; font-weight: 800; line-height: 28px; }
 h2 > .icon { width: 32px; height: 32px; border-radius: 10px; background: var(--tint-strong); color: var(--primary); }
 h2 > .badge { margin-left: auto; }
+.card > h2:not(:first-child) { margin-top: 22px; font-size: 16px; }
 h3 { margin: 24px 0 10px; font-size: 16px; font-weight: 700; }
 p { line-height: 1.5; }
 a { color: var(--primary-text); font-weight: 700; text-underline-offset: 3px; }
@@ -127,15 +128,19 @@ nav hr { height: 1px; margin: 12px; border: 0; background: var(--line); }
 .console .card { margin-top: 18px; }
 .console .narrow { max-width: 583px; }
 .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.head > div { min-width: 0; }
 .head p, h1 + .sub { margin: 3px 0 0; }
 .back { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 4px; font-size: 14px; }
+button.back { display: inline-flex; margin-bottom: 0; text-decoration: none; }
 .back .icon { width: 14px; height: 14px; transform: rotate(180deg); }
 .filter { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 18px; }
 .card .filter { margin: 0 0 14px; }
 .filter label { flex: 0 1 190px; }
 .filter label:has([name='keyword'], [name='trip'], [name='call_id'], [name='payment_id']) { flex-basis: 260px; }
 .filter label.check { flex: none; min-height: 44px; }
-.console main > div > .filter :is(input, select) { background-color: #fff; }
+.filter :is(input, select) { background-color: #fff; }
+.card .filter :is(input, select) { background-color: var(--field); }
+.filter + p { margin-bottom: 0; }
 .filter button { min-height: 44px; border-radius: 12px; font-size: 15px; }
 
 .title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; margin-bottom: 14px; }
@@ -168,13 +173,15 @@ dl div { display: flex; justify-content: space-between; gap: 16px; padding: 6px 
 dt { flex: none; max-width: 60%; color: var(--sub); font-size: 14px; word-break: keep-all; }
 dd { margin: 0; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
 .quote { margin: 0; padding: 16px 18px; border-radius: 16px; background: var(--tint-strong); }
+.quote + dl, fieldset + .quote { margin-top: 12px; }
 .quote span { display: block; margin-bottom: 4px; color: var(--primary-text); font-size: 14px; }
 .quote strong { font-size: 18px; font-weight: 700; overflow-wrap: anywhere; }
 .quote pre { font-size: 16px; font-weight: 700; line-height: 1.5; }
 .quote.bad { background: var(--bad-tint); }
 .quote.bad span { color: var(--bad); }
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 0 18px; align-items: start; }
-.columns > .narrow { max-width: none; }
+.console .columns .narrow { max-width: none; }
+.columns > div:empty { display: none; }
 
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 12px; padding: 0; background: none; }
 .stats > div { display: block; margin-top: 18px; padding: 14px 18px; border-radius: 22px; background: #fff; box-shadow: var(--shadow); }
@@ -190,6 +197,9 @@ dd { margin: 0; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
 .amounts { margin-bottom: 14px; padding: 18px 20px; border-radius: 16px; background: var(--tint-strong); }
 .amounts div { border-color: var(--border); }
 .amounts dd { font-size: 22px; line-height: 30px; }
+.limit { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 18px 4px; font-weight: 700; }
+.limit strong { color: var(--primary-text); font-size: 28px; font-weight: 800; }
+.replies { margin: 0; padding: 0; list-style: none; }
 .sum { margin: 14px 0; padding: 16px 18px; border-radius: 16px; background: var(--canvas); }
 .sum span { display: block; color: var(--sub); font-size: 14px; }
 .sum strong { display: block; margin-top: 6px; font-size: 18px; font-weight: 800; }
@@ -270,3 +280,7 @@ details pre { margin-top: 10px; padding: 14px; border-radius: 13px; background: 
   .timeline li::before { left: 7px; }
   .timeline li::after { left: 0; }
 }
+
+.field { position: relative; display: block; margin-top: 6px; }
+.field .icon { position: absolute; top: calc(50% - 9px); left: 14px; color: var(--faint); }
+.field input { margin-top: 0; padding-left: 42px; }

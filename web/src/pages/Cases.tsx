@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, use
 import { flushSync } from 'react-dom'
 import { acceptReply, accessOf, actionsFor, casePath, createGate, createLatest, isReplyShown, isStale, messageOf, nextLoaded, nextLoading, nextSearch, readCase, readCases, readReply, updateReply, type CaseEvent, type CaseItem, type CasePage, type CaseScreen, type Gate, type LoadedCase, type Receive, type Reply, type ReplyCardData, type ReplyStatus, type Sender } from '../api/cases.ts'
 import { ApiError, type Operator } from '../api/client.ts'
-import { Facts, Failed, Filter, Period, Table } from '../components.tsx'
+import { Back, Badge, Facts, Failed, Filter, Icon, Pages, Period, Table, Timeline, Title } from '../components.tsx'
 import { label, time } from '../labels.ts'
 
 type Field = { name: string; title: string; max: number; rows?: number }
@@ -18,6 +18,7 @@ const EVENTS: Record<string, string> = {
 }
 const LINKS: Record<string, string> = { CALL: '호출', TRIP_PARTY: '운행 일행', ORDER: '주문', TRIP: '운행', DRIVER: '기사', RIDE: '탑승', SHARE: '분담금' }
 const BOXES = [['OPEN', '미처리'], ['MINE', '내 문의'], ['UNASSIGNED', '담당 없음'], ['RESOLVED', '해결'], ['ALL', '전체']]
+const ACTION_ICONS: Record<string, string> = { '내가 맡기': 'headset', '담당자 지정': 'people', 인수: 'people', 답변: 'share', 완료: 'check', 이관: 'swap', 재개: 'refresh' }
 const PRIORITIES = ['NORMAL', 'HIGH', 'URGENT']
 const REASON: Field = { name: 'reason', title: '사유', max: 500, rows: 2 }
 const NOTE: Field = { name: 'note', title: '메모', max: 2000, rows: 4 }
@@ -111,22 +112,17 @@ function useCases(gate: Gate, query: string) {
 function PagedList({ query, columns, gate }: { query: string; columns: Columns; gate: Gate }) {
   const [page, setPage] = useState(1)
   const { data: fresh, error, retry, last: previous } = useCases(gate, `${query}&page=${page}`)
-  if (error) return <Failed message={error} retry={retry} />
-  const data = fresh ?? previous
-  if (!data) return <p aria-busy="true">불러오고 있어요</p>
-  const last = Math.max(1, Math.ceil(data.total_count / data.size))
+  const data = error ? undefined : fresh ?? previous
   return (
-    <div aria-busy={!fresh}>
-      <p className="sub" role="status">모두 {data.total_count.toLocaleString('ko-KR')}건</p>
-      {data.items.length > 0 && <Table name="목록" items={data.items} columns={columns} />}
-      {(last > 1 || page > 1) && (
-        <div className="pages">
-          <button className="soft" disabled={page === 1} onClick={() => setPage(page - 1)}>이전</button>
-          <span>{page} / {last}</span>
-          <button className="soft" disabled={page >= last} onClick={() => setPage(page + 1)}>다음</button>
-        </div>
+    <section className="card" aria-busy={!fresh && !error}>
+      <Title icon="chat" title="처리할 문의">{data && <p role="status">모두 {data.total_count.toLocaleString('ko-KR')}건</p>}</Title>
+      {error ? <Failed message={error} retry={retry} /> : !data ? <p aria-busy="true">불러오고 있어요</p> : (
+        <>
+          <Table name="목록" icon="chat" items={data.items} columns={columns} />
+          <Pages page={page} last={Math.ceil(data.total_count / data.size)} onMove={setPage} />
+        </>
       )}
-    </div>
+    </section>
   )
 }
 
@@ -142,8 +138,8 @@ function CaseList({ operator, sender, gate, receive, draining, round }: {
   const [made, setMade] = useState<CaseItem | null>(null)
   const columns: Columns = {
     접수번호: (c) => <a href={`#cases/${c.case_id}`}>{c.case_no}</a>,
-    중요도: (c) => label(c.priority),
-    상태: (c) => label(c.status),
+    중요도: (c) => <Badge code={c.priority} />,
+    상태: (c) => <Badge code={c.status} />,
     종류: (c) => label(c.kind),
     분류: (c) => CATEGORIES[c.category] ?? c.category,
     내용: (c) => c.summary,
@@ -153,8 +149,15 @@ function CaseList({ operator, sender, gate, receive, draining, round }: {
   }
   return (
     <>
-      <h1>문의</h1>
-      <p className="sub">접수된 문의를 찾고 담당자를 정해 처리합니다.</p>
+      <div className="head">
+        <div>
+          <h1>문의</h1>
+          <p className="sub">접수된 문의를 찾고 담당자를 정해 처리합니다.</p>
+        </div>
+        {canReceive && receive !== 'blocked' && (
+          <button className="soft" aria-expanded={receiving} onClick={() => setReceiving(!receiving)}><Icon name="headset" />{receiving ? '대리 접수 닫기' : '대리 접수'}</button>
+        )}
+      </div>
       {canReceive && receive === 'recover' && !busy && (
         <p role="alert" className="warn">
           이전 대리 접수가 저장됐는지 아직 몰라요. 목록에 없어도 나중에 저장될 수 있어요. 그때와 똑같은 내용으로 다시 접수하면 중복 없이 결과를 확인하고, 그 전에는 다른 문의를 접수할 수 없어요.
@@ -162,9 +165,6 @@ function CaseList({ operator, sender, gate, receive, draining, round }: {
       )}
       {canReceive && receive === 'blocked' && (
         <p role="alert" className="error">이전 대리 접수의 기록을 확인할 수 없어 중복을 막기 위해 이 탭에서는 접수할 수 없어요.</p>
-      )}
-      {canReceive && receive !== 'blocked' && (
-        <button className="soft" aria-expanded={receiving} onClick={() => setReceiving(!receiving)}>{receiving ? '대리 접수 닫기' : '대리 접수'}</button>
       )}
       {made && <p role="status" className="ok">접수했습니다. <a href={`#cases/${made.case_id}`}>{made.case_no}</a></p>}
       {canReceive && receive !== 'blocked' && receiving && (
@@ -180,18 +180,16 @@ function CaseList({ operator, sender, gate, receive, draining, round }: {
           if (alive.current) refresh()
         }} />
       )}
-      <section className="card">
-        <Filter onSearch={search}>
-          <label>문의함<select name="box" defaultValue="OPEN">{BOXES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</select></label>
-          <label>검색어<input name="keyword" maxLength={50} placeholder="접수번호, 회원·기사 번호, ID" /></label>
-          <label>종류<select name="kind"><option value="">전체</option>{options(['INQUIRY', 'REPORT', 'LOST', 'FOUND'])}</select></label>
-          <label>분류<select name="category"><option value="">전체</option>{categoryOptions(Object.keys(CATEGORIES))}</select></label>
-          <label>중요도<select name="priority"><option value="">전체</option>{options(PRIORITIES)}</select></label>
-          <label>담당자 ID<input name="assignee_id" maxLength={50} /></label>
-          <Period />
-        </Filter>
-        <PagedList key={`${turn}/${round}`} query={query} columns={columns} gate={gate} />
-      </section>
+      <Filter onSearch={search}>
+        <label>문의함<select name="box" defaultValue="OPEN">{BOXES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</select></label>
+        <label>검색어<input name="keyword" maxLength={50} placeholder="접수번호, 회원·기사 번호, ID" /></label>
+        <label>종류<select name="kind"><option value="">전체</option>{options(['INQUIRY', 'REPORT', 'LOST', 'FOUND'])}</select></label>
+        <label>분류<select name="category"><option value="">전체</option>{categoryOptions(Object.keys(CATEGORIES))}</select></label>
+        <label>중요도<select name="priority"><option value="">전체</option>{options(PRIORITIES)}</select></label>
+        <label>담당자 ID<input name="assignee_id" maxLength={50} /></label>
+        <Period />
+      </Filter>
+      <PagedList key={`${turn}/${round}`} query={query} columns={columns} gate={gate} />
     </>
   )
 }
@@ -223,7 +221,7 @@ function ReceiveForm({ sender, gate, busy, recover, onStart, onDone, onDenied }:
 
   return (
     <form className="card narrow decision" onSubmit={(event) => void submit(event)}>
-      <h2>대리 접수</h2>
+      <h2><Icon name="headset" />대리 접수</h2>
       <fieldset disabled={busy}>
         <label>접수자<select name="reporter_type">{options(['CUSTOMER', 'DRIVER'])}</select></label>
         <label>접수자 ID<input name="reporter_id" maxLength={50} required autoComplete="off" /></label>
@@ -309,16 +307,18 @@ function CaseView({ id, operator, sender, gate, draining }: { id: string; operat
 
   return (
     <>
-      <a href="#cases">문의 목록으로</a>
+      <Back to="#cases">문의 목록으로</Back>
       <h1>문의 {data && <small>{data.detail.case_no}</small>}</h1>
       {notice && <p role="status" className="ok">{notice}</p>}
       {failure && <p role="alert" className="error">{failure}</p>}
       {error ? <Failed message={error} retry={reload} /> : !data ? <p aria-busy="true">불러오고 있어요</p> : (
-        <div aria-busy={loading}>
-          <Summary data={data} operator={operator} />
-          {replies.map((reply) => <ReplyCard key={reply.reply_id} reply={reply} loading={loading} gate={gate} onRead={showReply} />)}
-          <Actions data={data} operator={operator} disabled={busy || loading} send={send} sendReply={sendReply} />
-          <History data={data} operator={operator} disabled={busy || loading} send={send} />
+        <div className="columns" aria-busy={loading}>
+          <div>
+            <Summary data={data} operator={operator} />
+            {replies.map((reply) => <ReplyCard key={reply.reply_id} reply={reply} loading={loading} gate={gate} onRead={showReply} />)}
+            <History data={data} operator={operator} disabled={busy || loading} send={send} />
+          </div>
+          <div><Actions data={data} operator={operator} disabled={busy || loading} send={send} sendReply={sendReply} /></div>
         </div>
       )}
     </>
@@ -329,10 +329,11 @@ function Summary({ data: { detail }, operator }: { data: LoadedCase; operator: O
   return (
     <>
       <section className="card narrow">
-        <h2>{label(detail.kind)} · {label(detail.status)}</h2>
+        <h2><Icon name="chat" />{label(detail.kind)} <Badge code={detail.status} /></h2>
+        <div className="quote"><span>문의 내용</span><pre>{detail.original}</pre></div>
         <Facts items={{
           분류: CATEGORIES[detail.category] ?? detail.category,
-          중요도: label(detail.priority),
+          중요도: <Badge code={detail.priority} />,
           접수자: `${label(detail.reporter_type)} · ${detail.reporter_id}`,
           '접수 시각': time(detail.created_at),
           담당자: detail.assignee_id === operator.operator_id ? '나' : (detail.assignee_id ?? '없음'),
@@ -340,19 +341,15 @@ function Summary({ data: { detail }, operator }: { data: LoadedCase; operator: O
           ...Object.fromEntries(detail.links.map((link) => [`연결된 ${LINKS[link.type] ?? link.type} (${link.link_id.slice(-6)})`, link.target_id])),
         }} />
       </section>
-      <section className="card narrow">
-        <h2>문의 내용</h2>
-        <pre>{detail.original}</pre>
-      </section>
       {detail.replies.length > 0 && (
         <section className="card narrow">
-          <h2>보낸 답변</h2>
-          <ul>{detail.replies.map((reply) => <li key={reply.reply_id}><pre>{reply.body}</pre><span className="sub">답변 번호 {reply.reply_id} · {REPLIES.SENT} · {time(reply.sent_at)}</span></li>)}</ul>
+          <h2><Icon name="share" />보낸 답변</h2>
+          <ul className="replies">{detail.replies.map((reply) => <li key={reply.reply_id}><pre>{reply.body}</pre><span className="sub">답변 번호 {reply.reply_id} · {REPLIES.SENT} · {time(reply.sent_at)}</span></li>)}</ul>
         </section>
       )}
       {detail.resolution && (
         <section className="card narrow">
-          <h2>{detail.status === 'RESOLVED' ? '처리 결과' : '이전 처리 결과'}</h2>
+          <h2><Icon name="check" />{detail.status === 'RESOLVED' ? '처리 결과' : '이전 처리 결과'}</h2>
           <Facts items={{ 근거: detail.resolution.evidence, 결과: detail.resolution.result, '완료 시각': time(detail.resolution.resolved_at) }} />
         </section>
       )}
@@ -385,9 +382,9 @@ function ReplyCard({ reply, loading, gate, onRead }: { reply: ReplyCardData; loa
 
   return (
     <section className="card narrow">
-      <h2>접수한 답변</h2>
+      <h2><Icon name="share" />접수한 답변</h2>
       <p className="sub">답변 번호 {reply.reply_id}</p>
-      {reply.body !== undefined && <pre>{reply.body}</pre>}
+      {reply.body !== undefined && <div className="quote"><pre>{reply.body}</pre></div>}
       <div role="status"><Facts items={{ 상태: REPLIES[reply.status], '보낸 시각': time(reply.sent_at) }} /></div>
       {error && <p role="alert" className="error">{error}</p>}
       {reply.status !== 'SENT' && <button className="soft" disabled={reading || loading} onClick={refresh}>{reading ? '확인하고 있어요' : '상태 새로고침'}</button>}
@@ -478,8 +475,8 @@ function LinkForm({ version, disabled, send }: { version: number; disabled: bool
   }
 
   return (
-    <form className="card narrow" onSubmit={submit}>
-      <h2>관련 기록 연결</h2>
+    <form className="card narrow decision" onSubmit={submit}>
+      <h2><Icon name="receipt" />관련 기록 연결</h2>
       <LinkField field="call_id" title="호출" disabled={disabled} />
       <LinkField field="trip_id" title="운행" disabled={disabled} />
       <label>연결 변경 사유<input name="reason" maxLength={500} required disabled={disabled} /></label>
@@ -503,25 +500,20 @@ function History({ data: { detail, events }, operator, disabled, send }: { data:
 
   return (
     <section className="card">
-      <h2>처리 이력</h2>
+      <h2><Icon name="history" />처리 이력</h2>
       {events.length === 0 ? <p className="sub">아직 처리 이력이 없어요.</p> : (
-        <div className="scroll" tabIndex={0} role="region" aria-label="처리 이력">
-          <table>
-            <thead><tr>{['번호', '시각', '종류', '운영자', '내용', '정정'].map((name) => <th key={name} scope="col">{name}</th>)}</tr></thead>
-            <tbody>
-              {events.map((event, i) => (
-                <tr key={event.entry_id}>
-                  <td>{i + 1}</td>
-                  <td>{time(event.occurred_at)}</td>
-                  <td>{EVENTS[event.type] ?? event.type}{event.previous_entry_id && ` (${numberOf(event.previous_entry_id)}번)`}</td>
-                  <td>{event.operator_id === operator.operator_id ? '나' : event.operator_id}</td>
-                  <td><pre>{event.note ?? '-'}</pre></td>
-                  <td>{canCorrect && event.type === 'NOTE' ? <button className="link" disabled={disabled} onClick={() => setChosen(event.entry_id)}>정정</button> : '-'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Timeline items={events.map((event, i) => ({
+          at: time(event.occurred_at),
+          title: `${i + 1}번 ${EVENTS[event.type] ?? event.type}${event.previous_entry_id ? ` (${numberOf(event.previous_entry_id)}번)` : ''}`,
+          sub: (
+            <>
+              <pre>{event.note ?? '-'}</pre>
+              운영자 {event.operator_id === operator.operator_id ? '나' : event.operator_id}
+              {canCorrect && event.type === 'NOTE' && <> · <button className="link" disabled={disabled} onClick={() => setChosen(event.entry_id)}>정정</button></>}
+            </>
+          ),
+          look: event.type === 'NOTE' ? 'plain' : 'primary',
+        }))} />
       )}
       {target && (
         <ActionForm key={target.entry_id} title={`${numberOf(target.entry_id)}번 메모 정정`} hint="원래 메모는 지워지지 않고 함께 남아요."
@@ -550,7 +542,7 @@ function ActionForm({ title, hint, fields, button, disabled, onSend, onCancel }:
 
   return (
     <form className="card narrow decision" onSubmit={(event) => void submit(event)}>
-      <h2>{title}</h2>
+      <h2><Icon name={ACTION_ICONS[title] ?? 'chat'} />{title}</h2>
       {hint && <p className="sub">{hint}</p>}
       <fieldset disabled={disabled}>
         {fields.map(({ name, title: text, max, rows }) => (

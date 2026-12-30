@@ -215,7 +215,7 @@ def _spaces(snap: dict, until: datetime) -> list[dict]:
 def _windows(snap: dict, space: dict, walk_seconds: int) -> dict[str, list[tuple]]:
     """{칸: 승차를 시작할 수 있는 [시작, 끝)}. 정차가 빈 구간 안에서 끝나야 한다."""
     now, zone = snap["now"], space["zone"]
-    earliest = planning._ceil(max(snap["call"]["ready_at"], now + timedelta(seconds=walk_seconds)))
+    earliest = planning._ceil(max(snap["call"]["ready_at"], now + timedelta(seconds=walk_seconds) + rules.HOLD))
     after_lead = (now + timedelta(seconds=zone["cutoff_lead_seconds"])).replace(microsecond=0) + SECOND
     found = {}
     for bay in space["bays"]:

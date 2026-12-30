@@ -1,6 +1,6 @@
 import { Button, color, Failure, Note, Screen, useIdempotencyKey } from '@moata/shared';
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import { useDuty } from '../shift/provider';
@@ -18,8 +18,11 @@ export function LiveTrip({ tripId, onLeave }: { tripId: string; onLeave: () => v
   const live = useTrip(tripId);
   const assigned = useDuty().state.current?.trip as { trip_id: string; proposal_id?: string } | null | undefined;
   const proposalId = assigned?.trip_id === tripId ? assigned.proposal_id : undefined;
+  const last = useRef(proposalId);
   useEffect(() => {
-    if (live.trip && proposalId) void live.load();
+    if (!proposalId || proposalId === last.current) return;
+    if (last.current) live.reread();
+    last.current = proposalId;
   }, [proposalId]);
   if (live.trip) return <Steps key={pickupKey(live.trip)} {...live} trip={live.trip} onLeave={onLeave} />;
   return <Unready error={live.loadError} onLoad={live.load} onLeave={onLeave} />;

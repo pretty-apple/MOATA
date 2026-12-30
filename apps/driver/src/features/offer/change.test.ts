@@ -195,3 +195,37 @@ test('앞 변경안의 실패를 새 변경안에 보여 주지 않는다', asyn
   await store.reply('ACCEPTED', CHANGE);
   assert.deepEqual([store.get().shown?.proposal_id, store.get().notice], ['PC-2', '']);
 });
+
+test('마감 정각에는 답을 보내지 않고, 응답을 잃은 뒤 마감되면 다시 보내지 않는다', async () => {
+  const late = await setup();
+  late.server.now = Date.parse(CHANGE.respond_by);
+  await late.store.reply('ACCEPTED', CHANGE);
+  assert.equal(late.server.sent.length, 0);
+
+  const { server, store } = await setup();
+  server.onPost = async () => {
+    server.now = Date.parse(CHANGE.respond_by);
+    throw lost();
+  };
+  await store.reply('ACCEPTED', CHANGE);
+  assert.deepEqual([server.sent.length, store.get().reply], [1, null]);
+});
+
+test('앞 변경안의 답이 끝나지 않아도 새 변경안에 바로 답할 수 있다', async () => {
+  const { server, store, duty, next } = await setup();
+  const ends: ((value: unknown) => void)[] = [];
+  server.onPost = () => new Promise((done) => ends.push(done));
+  const first = store.reply('ACCEPTED', CHANGE);
+  const second = { ...CHANGE, proposal_id: 'PC-2' };
+  next({ pickup_change: second });
+  await duty.load();
+  assert.equal(store.get().reply, null);
+  const answer = store.reply('DECLINED', second);
+  assert.equal(server.sent.length, 2);
+  ends[0]({});
+  await first;
+  assert.deepEqual([store.get().reply?.decision, store.get().shown?.decision], ['DECLINED', null]);
+  ends[1]({});
+  await answer;
+  assert.deepEqual([store.get().end, store.get().reply], ['DECLINED', null]);
+});

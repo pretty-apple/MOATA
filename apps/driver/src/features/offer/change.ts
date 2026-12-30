@@ -67,7 +67,7 @@ export function createChange({ duty, request, now, newKey, wait }: Links) {
       if (latest !== end) set({ end: latest });
     } else if (!isSame(shown, change)) {
       tripId = trip!.trip_id;
-      set({ shown: change, end: null, notice: '' });
+      set({ shown: change, end: null, reply: null, notice: '' });
     } else if (!end && change !== seen) set({ shown: { ...change, decision: change.decision ?? shown!.decision } });
     seen = change;
   }
@@ -95,7 +95,7 @@ export function createChange({ duty, request, now, newKey, wait }: Links) {
             await duty.sync();
             return canSend();
           },
-          onUnsure: () => set({ reply: { decision, isUnsure: true } }),
+          onUnsure: () => isSame(state.shown, asked) && set({ reply: { decision, isUnsure: true } }),
           wait,
         });
         if (sent && isSame(state.shown, asked)) set(decision === 'DECLINED' ? { end: 'DECLINED' } : { shown: { ...state.shown!, decision } });
@@ -104,7 +104,7 @@ export function createChange({ duty, request, now, newKey, wait }: Links) {
         await duty.load();
         if (isSame(state.shown, asked) && !(e instanceof ApiError && e.code === 'NOT_RESENT')) set({ notice: messageOf(e) });
       } finally {
-        set({ reply: null });
+        if (isSame(state.shown, asked)) set({ reply: null });
       }
     },
   };

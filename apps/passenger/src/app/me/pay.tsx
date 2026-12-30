@@ -4,9 +4,11 @@ import {
     color,
     Failure,
     Field,
+    Heading,
     Note,
     Rows,
     Screen,
+    size,
     useTask,
     Text,
 } from '@moata/shared';
@@ -14,6 +16,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
+import { MainBar } from '../../features/entry/main-bar';
 import {
     type Card,
     type CardEdit,
@@ -130,6 +133,7 @@ export default function Pay() {
             onBack={() =>
                 router.canGoBack() ? router.back() : router.replace('/me')
             }
+            bar={<MainBar active="마이" />}
         >
             {settings?.provider === 'FAKE' ? (
                 <Note title="연습용 결제예요">
@@ -150,13 +154,11 @@ export default function Pay() {
                 </>
             ) : null}
             {loading.busy && !settings ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {settings ? (
                 <>
-                    <Text accessibilityRole="header" style={styles.heading}>
-                        결제할 카드
-                    </Text>
+                    <Heading title="결제할 카드" />
                     {cards.map((card) => (
                         <View key={card.method_id} style={styles.trip}>
                             <View style={styles.card}>
@@ -291,9 +293,7 @@ export default function Pay() {
                             }
                         />
                     )}
-                    <Text accessibilityRole="header" style={styles.heading}>
-                        내 요금
-                    </Text>
+                    <Heading title="내 요금" />
                     {fares.map(
                         ({
                             call_id,
@@ -368,12 +368,6 @@ export default function Pay() {
 }
 
 const styles = StyleSheet.create({
-    heading: {
-        marginTop: 8,
-        fontSize: 17,
-        fontWeight: '700',
-        color: color.ink,
-    },
     card: {
         flexDirection: 'row',
         justifyContent: 'space-between',
@@ -381,7 +375,7 @@ const styles = StyleSheet.create({
     },
     name: { flex: 1 },
     trip: { gap: 8 },
-    done: { fontSize: 15, fontWeight: '700', color: color.ink },
-    empty: { fontSize: 15, color: color.ink },
-    note: { fontSize: 13, color: color.sub },
+    done: { fontSize: size.item, fontWeight: '700', color: color.ink },
+    empty: { fontSize: size.item, color: color.sub },
+    note: { fontSize: size.note, color: color.sub },
 });

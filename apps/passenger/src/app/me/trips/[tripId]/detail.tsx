@@ -1,8 +1,9 @@
-import { Button, color, Failure, Note, Rows, Screen, useTask, Text } from '@moata/shared';
+import { Button, color, Failure, Heading, LinkRow, Note, Rows, Screen, useTask } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet } from 'react-native';
+import { ActivityIndicator } from 'react-native';
 
+import { MainBar } from '../../../../features/entry/main-bar';
 import { getTripReceipt } from '../../../../features/pay/api';
 import { getTrip, type TripDetail } from '../../../../features/trip/api';
 import {
@@ -46,6 +47,7 @@ function Detail({ tripId }: { tripId: string }) {
             onBack={() =>
                 router.canGoBack() ? router.back() : router.replace('/me/trips')
             }
+            bar={<MainBar active="이용 내역" />}
         >
             {error ? (
                 <>
@@ -54,19 +56,17 @@ function Detail({ tripId }: { tripId: string }) {
                 </>
             ) : null}
             {!trip && busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {trip ? (
                 <>
                     <Rows items={buildRideRows(trip)} />
-                    <Text accessibilityRole="header" style={styles.heading}>
-                        요금
-                    </Text>
+                    <Heading title="요금" />
                     {trip.share_id ? (
                         <>
                             <Rows items={buildFareRows(trip)} />
-                            <Button
-                                kind="soft"
+                            <LinkRow
+                                icon="wallet"
                                 title="요금 계산과 결제 보기"
                                 onPress={() =>
                                     router.push({
@@ -80,9 +80,7 @@ function Detail({ tripId }: { tripId: string }) {
                         <Note title="아직 정해진 요금이 없어요" />
                     )}
                     {state === 'NONE' ? null : (
-                        <Text accessibilityRole="header" style={styles.heading}>
-                            기사와 차량 평가
-                        </Text>
+                        <Heading title="기사와 차량 평가" />
                     )}
                     {trip.review ? (
                         <Note title={drawStars(trip.review.rating)}>
@@ -95,12 +93,10 @@ function Detail({ tripId }: { tripId: string }) {
                     {state === 'OPEN' ? (
                         <ReviewForm tripId={tripId} onDone={refresh} />
                     ) : null}
-                    <Text accessibilityRole="header" style={styles.heading}>
-                        도움이 필요하세요?
-                    </Text>
+                    <Heading title="도움이 필요하세요?" />
                     {trip.boarded_at ? (
-                        <Button
-                            kind="soft"
+                        <LinkRow
+                            icon="help"
                             title="물건을 두고 내렸어요"
                             onPress={() =>
                                 router.push({
@@ -110,8 +106,8 @@ function Detail({ tripId }: { tripId: string }) {
                             }
                         />
                     ) : null}
-                    <Button
-                        kind="soft"
+                    <LinkRow
+                        icon="warn"
                         title="이 운행 문의·신고하기"
                         onPress={() =>
                             router.push({
@@ -125,7 +121,3 @@ function Detail({ tripId }: { tripId: string }) {
         </Screen>
     );
 }
-
-const styles = StyleSheet.create({
-    heading: { fontSize: 17, fontWeight: '700', color: color.ink },
-});

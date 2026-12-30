@@ -1,4 +1,4 @@
-import { BackButton, Logo, Screen, color, Text } from '@moata/shared';
+import { BackButton, Icon, Logo, Plate, Screen, color, size, Text } from '@moata/shared';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, type ComponentProps, type ReactNode } from 'react';
 import { BackHandler, Pressable, ScrollView, StyleSheet, View } from 'react-native';
@@ -47,42 +47,13 @@ export function MapPage({ title, subtitle, map, onBack, children }: { title: str
 }
 
 export function VehicleCard({ vehicle }: { vehicle: Vehicle }) {
-  return (
-    <View style={styles.vehicle}>
-      <Text style={styles.plate}>{vehicle.plate_number}</Text>
-      <Text style={styles.sub}>{[[vehicle.color, vehicle.model].filter(Boolean).join(' '), TAXI[vehicle.taxi_type ?? '']].filter(Boolean).join(' · ')}</Text>
-    </View>
-  );
-}
-
-export function Line({ mark, title, sub, right }: { mark: string; title: string; sub: string; right?: ReactNode }) {
-  return (
-    <View style={styles.line}>
-      <View style={styles.mark}><Text style={styles.markText}>{mark}</Text></View>
-      <View style={styles.fill}>
-        <Text style={styles.name}>{title}</Text>
-        {sub ? <Text style={styles.sub}>{sub}</Text> : null}
-      </View>
-      {right}
-    </View>
-  );
-}
-
-export function LinkRow({ title, sub, onPress }: { title: string; sub: string; onPress: () => void }) {
-  return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={title} style={({ pressed }) => [styles.link, pressed ? { opacity: 0.6 } : null]}>
-      <View style={styles.fill}>
-        <Text style={styles.name}>{title}</Text>
-        <Text style={styles.sub}>{sub}</Text>
-      </View>
-      <Text style={styles.arrow}>›</Text>
-    </Pressable>
-  );
+  return <Plate number={vehicle.plate_number} about={[[vehicle.color, vehicle.model].filter(Boolean).join(' '), TAXI[vehicle.taxi_type ?? '']].filter(Boolean).join(' · ')} />;
 }
 
 export function DangerLink({ title, onPress }: { title: string; onPress: () => void }) {
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={title} style={styles.danger}>
+      <Icon name="siren" tint={color.bad} />
       <Text style={styles.dangerText}>{title}</Text>
     </Pressable>
   );
@@ -93,18 +64,8 @@ const styles = StyleSheet.create({
   bar: { minHeight: 48, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
   sheet: { flex: 1, marginTop: -SHEET_OVERLAP, borderTopLeftRadius: SHEET_OVERLAP, borderTopRightRadius: SHEET_OVERLAP, backgroundColor: color.white },
   body: { padding: 20, gap: 20, width: '100%', maxWidth: 480, alignSelf: 'center' },
-  title: { fontSize: 22, fontWeight: '800', color: color.ink },
-  subtitle: { marginTop: 6, fontSize: 14, lineHeight: 20, color: color.sub },
-  fill: { flex: 1, minWidth: 0 },
-  vehicle: { padding: 16, borderRadius: 12, backgroundColor: color.field },
-  plate: { fontSize: 22, fontWeight: '800', color: color.ink },
-  sub: { marginTop: 4, fontSize: 13, color: color.sub },
-  line: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  mark: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: color.tint },
-  markText: { fontSize: 15, fontWeight: '800', color: color.primaryText },
-  name: { fontSize: 15, fontWeight: '700', color: color.ink },
-  link: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  arrow: { fontSize: 24, color: color.sub },
-  danger: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  dangerText: { fontSize: 14, fontWeight: '700', color: color.bad },
+  title: { fontSize: size.title, fontWeight: '800', letterSpacing: -0.4, color: color.ink },
+  subtitle: { marginTop: 6, fontSize: size.text, lineHeight: 20, color: color.sub },
+  danger: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  dangerText: { fontSize: size.item, fontWeight: '700', color: color.bad },
 });

@@ -1,5 +1,5 @@
 import { addNaverMapAuthFailureListener, NaverMapMarkerOverlay, NaverMapPathOverlay, NaverMapView, type NaverMapViewRef } from '@mj-studio/react-native-naver-map';
-import { color, Text } from '@moata/shared';
+import { color, size, Text } from '@moata/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 
@@ -46,7 +46,7 @@ export function RideMap({ line, pins, car, fit }: MapProps) {
           ref={map} style={styles.map} onInitialized={() => setReady(true)}
           isUseTextureViewAndroid isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} isShowCompass={false}
           isRotateGesturesEnabled={false} isTiltGesturesEnabled={false} mapPadding={PADDING}>
-          {coords.length > 1 ? <NaverMapPathOverlay coords={coords} width={7} color="#205ff5" outlineWidth={1} outlineColor="#ffffff" /> : null}
+          {coords.length > 1 ? <NaverMapPathOverlay coords={coords} width={7} color={color.primary} outlineWidth={1} outlineColor={color.white} /> : null}
           {pins.map((pin) => {
             const key = `${pin.order}/${pin.name}/${pin.isMine}`;
             return (
@@ -72,17 +72,17 @@ export function RideMap({ line, pins, car, fit }: MapProps) {
 }
 
 const styles = StyleSheet.create({
-  box: { height: MAP_HEIGHT, backgroundColor: '#eef2f7' },
+  box: { height: MAP_HEIGHT, backgroundColor: color.canvas },
   map: { flex: 1 },
   failure: { padding: 24, justifyContent: 'center' },
   failureText: { fontSize: 14, lineHeight: 20, textAlign: 'center', color: color.sub },
   pin: { width: 150, height: 48, alignItems: 'center' },
-  bubble: { height: 30, maxWidth: 150, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: '#d5dfea', backgroundColor: '#ffffff', justifyContent: 'center' },
-  mine: { borderColor: '#205ff5', backgroundColor: '#205ff5' },
-  name: { fontSize: 13, fontWeight: '700', color: color.ink },
-  mineText: { color: '#ffffff' },
-  dot: { marginTop: 4, width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: '#ffffff', backgroundColor: '#205ff5' },
-  all: { position: 'absolute', top: 12, right: 12, minHeight: 36, paddingHorizontal: 12, borderRadius: 18, borderWidth: 1, borderColor: '#d5dfea', backgroundColor: '#ffffff', justifyContent: 'center' },
-  allText: { fontSize: 13, fontWeight: '700', color: color.ink },
-  credit: { position: 'absolute', right: 8, bottom: 24, overflow: 'hidden', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: '#ffffffe6', fontSize: 10, color: '#526680' },
+  bubble: { height: 30, maxWidth: 150, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: color.border, backgroundColor: color.white, justifyContent: 'center' },
+  mine: { borderColor: color.primary, backgroundColor: color.primary },
+  name: { fontSize: size.note, fontWeight: '700', color: color.ink },
+  mineText: { color: color.white },
+  dot: { marginTop: 4, width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: color.white, backgroundColor: color.primary },
+  all: { position: 'absolute', top: 12, right: 12, minHeight: 36, paddingHorizontal: 12, borderRadius: 18, borderWidth: 1, borderColor: color.border, backgroundColor: color.white, justifyContent: 'center' },
+  allText: { fontSize: size.note, fontWeight: '700', color: color.ink },
+  credit: { position: 'absolute', right: 8, bottom: 24, overflow: 'hidden', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: color.white, fontSize: 10, color: color.sub },
 });

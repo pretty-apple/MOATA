@@ -1,4 +1,4 @@
-import { Button, color, Failure, Note, Screen, useTask, Text } from '@moata/shared';
+import { Button, Choices, color, Failure, Note, Screen, size, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
@@ -77,18 +77,14 @@ export default function Trips() {
             }
             bar={<MainBar active="이용 내역" />}
         >
-            <View style={styles.filters}>
-                {FILTERS.map(([code, name]) => (
-                    <Button
-                        key={code}
-                        small
-                        kind={filter === code ? 'primary' : 'soft'}
-                        title={name}
-                        disabled={busy}
-                        onPress={() => choose(code)}
-                    />
-                ))}
-            </View>
+            <Choices
+                pill
+                label="이용 내역 종류"
+                items={FILTERS}
+                value={filter}
+                disabled={busy}
+                onChange={choose}
+            />
             {trips?.length === 0 ? <Note title="이용 내역이 없어요." /> : null}
             {trips?.map((trip) => {
                 const isUnpaid = trip.share_status === 'UNPAID';
@@ -105,7 +101,7 @@ export default function Trips() {
                                   ? '누르면 영수증을 볼 수 있어요'
                                   : '누르면 이용 상세를 볼 수 있어요'
                         }
-                        style={[styles.trip, isUnpaid ? styles.unpaid : null]}
+                        style={styles.trip}
                         onPress={() =>
                             trip_id &&
                             router.push({
@@ -159,7 +155,7 @@ export default function Trips() {
                     />
                 </>
             ) : busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : last.hasMore ? (
                 <Button
                     kind="soft"
@@ -172,17 +168,14 @@ export default function Trips() {
 }
 
 const styles = StyleSheet.create({
-    filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     trip: {
-        padding: 16,
+        paddingBottom: 18,
         gap: 6,
-        borderWidth: 1,
-        borderColor: color.line,
-        borderRadius: 12,
+        borderBottomWidth: 1,
+        borderBottomColor: color.line,
     },
-    unpaid: { borderColor: color.bad },
     line: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
-    name: { fontSize: 15, fontWeight: '600', color: color.ink },
-    amount: { fontSize: 15, fontWeight: '700', color: color.ink },
-    sub: { fontSize: 13, color: color.sub },
+    name: { fontSize: size.body, fontWeight: '700', color: color.ink },
+    amount: { flexShrink: 0, fontSize: size.body, fontWeight: '800', color: color.ink },
+    sub: { flexShrink: 1, fontSize: size.note, color: color.sub },
 });

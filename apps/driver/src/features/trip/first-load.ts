@@ -35,12 +35,17 @@ export function createFirstLoad({ tripId, read, show, fail, refresh, need }: Lin
     show(next);
   }
 
+  function resume() {
+    if (loaded) refresh();
+    else if (running) again = true;
+    else void load();
+  }
+
   return {
     load,
-    resume() {
-      if (loaded) refresh();
-      else if (running) again = true;
-      else void load();
+    resume,
+    reread(version: number) {
+      if (need(version)) resume();
     },
     onEvent(event: Event, active: boolean, trip: Trip | null) {
       const { type, scope, state_version, data } = event;

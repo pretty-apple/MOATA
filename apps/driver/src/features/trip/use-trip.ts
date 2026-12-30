@@ -63,7 +63,7 @@ export function useTrip(tripId: string) {
 
   const shown = useMemo(() => (trip && isOutdated(trip, needed) ? { ...trip, outdated: true } : trip), [trip, needed]);
   return {
-    trip: shown, active, load: first.load, reread: first.resume, save, loadError, busy: saving.busy,
+    trip: shown, active, load: first.load, reread: first.reread, save, loadError, busy: saving.busy,
     error: failedStep === stepOf(trip) ? saving.error : '',
   };
 }

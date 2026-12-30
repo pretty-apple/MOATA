@@ -16,12 +16,13 @@ const ENDED: Partial<Record<Trip['status'], string>> = { COMPLETED: '운행을 �
 
 export function LiveTrip({ tripId, onLeave }: { tripId: string; onLeave: () => void }) {
   const live = useTrip(tripId);
-  const assigned = useDuty().state.current?.trip as { trip_id: string; proposal_id?: string } | null | undefined;
+  const { current } = useDuty().state;
+  const assigned = current?.trip as { trip_id: string; proposal_id?: string } | null | undefined;
   const proposalId = assigned?.trip_id === tripId ? assigned.proposal_id : undefined;
   const last = useRef(proposalId);
   useEffect(() => {
     if (!proposalId || proposalId === last.current) return;
-    if (last.current) live.reread();
+    if (last.current) live.reread(current?.state_version ?? 0);
     last.current = proposalId;
   }, [proposalId]);
   if (live.trip) return <Steps key={pickupKey(live.trip)} {...live} trip={live.trip} onLeave={onLeave} />;

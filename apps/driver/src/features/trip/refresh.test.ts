@@ -33,7 +33,7 @@ async function setup(t: TestContext) {
   await go(true);
   await reads[0].done(at(5));
   return {
-    reads, world, go, refresh,
+    reads, world, go, refresh, first,
     send: async (event: Parameters<typeof first.onEvent>[0]) => { first.onEvent(event, world.active, world.trip); await settle(); },
     pass: async (ms: number) => { t.mock.timers.tick(ms); await settle(); },
     outdated: () => isOutdated(world.trip!, world.needed),
@@ -177,5 +177,18 @@ test('승차장이 바뀌었다는 이벤트를 받으면 새 승차장을 읽�
   await app.go(true);
   assert.equal(app.outdated(), true);
   await app.reads[1].done(at(6));
+  assert.equal(app.outdated(), false);
+});
+
+test('배정 조회로 승차장이 바뀐 것을 알면 새로 읽을 때까지 안내를 멈춘다', async (t) => {
+  const app = await setup(t);
+  app.first.reread(5);
+  assert.deepEqual([app.reads.length, app.outdated()], [1, false]);
+  app.first.reread(6);
+  await app.pass(0);
+  await app.reads[1].lose();
+  assert.equal(app.outdated(), true);
+  await app.pass(5000);
+  await app.reads[2].done(at(6));
   assert.equal(app.outdated(), false);
 });

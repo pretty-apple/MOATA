@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { CallDetail, Current } from '../call-recovery/recovery.ts';
-import { afterRematch, createRematchChoice, rematchBody, type Offer } from './rematch-return.ts';
+import { afterRematch, createRematchChoice, createRematchChoices, isRefused, isUnsaved, rematchBody, type Offer } from './rematch-return.ts';
 
 const NOW = Date.parse('2026-12-29T07:00:00Z');
 const SHOWN = { callId: 'C1', tripId: 'T1', version: 4 };
@@ -13,8 +13,11 @@ const offer = (over: Partial<Offer> = {}): Offer => ({
 
 test('서버가 준 재탐색만, 보던 호출·운행·버전과 기한 안에서 만든다', () => {
   assert.deepEqual(rematchBody(offer(), SHOWN, NOW), { decision: 'REMATCH', state_version: 4 });
-  assert.deepEqual(rematchBody(offer({ decide_by: null }), SHOWN, null), { decision: 'REMATCH', state_version: 4 });
+  assert.deepEqual(rematchBody(offer({ party_fare_cap_krw: 0 }), SHOWN, NOW), { decision: 'REMATCH', state_version: 4 });
   for (const [data, now] of [
+    [offer({ decide_by: null }), NOW], [offer({ decide_by: null }), null], [offer({ decide_by: undefined }), NOW],
+    [offer({ party_fare_cap_krw: null }), NOW], [offer({ party_fare_cap_krw: undefined }), NOW], [offer({ party_fare_cap_krw: -1 }), NOW],
+    [offer({ party_fare_cap_krw: 1.5 }), NOW], [offer({ party_fare_cap_krw: 2 ** 53 }), NOW],
     [offer({ options: ['FREE_CANCEL'] }), NOW], [offer({ options: [] }), NOW], [offer({ options: undefined }), NOW],
     [offer({ call_id: 'C2' }), NOW], [offer({ trip_id: 'T0' }), NOW], [offer({ state_version: 3 }), NOW],
     [offer(), NOW + 300_000], [offer(), null], [offer({ decide_by: 'x' }), NOW],
@@ -162,6 +165,81 @@ test('명령을 만들지 못해도 확인한 더 높은 버전은 기억하고,
   choice.unknown(at(4)!);
   for (const over of [{ state_version: 9 }, { call_id: 'C9' }, { trip_id: 'T9' }] as Partial<Offer>[]) assert.equal(at(5, over), null);
   assert.equal(at(4)!.key, 'key-1');
+});
+
+test('같은 로그인이면 결과를 모르는 선택을 이어 가고, 로그인이 바뀌면 앞 계정의 선택을 버린다', () => {
+  let keys = 0;
+  const choiceOf = createRematchChoices(() => `key-${++keys}`);
+  const first = choiceOf(1).pick(offer(), SHOWN, NOW)!;
+  choiceOf(1).unknown(first);
+  assert.deepEqual(choiceOf(1).pick(offer(), SHOWN, NOW), first);
+  assert.equal(choiceOf(2).pick(offer(), SHOWN, NOW)!.key, 'key-2');
+  assert.equal(choiceOf(1).pick(offer(), SHOWN, NOW)!.key, 'key-3');
+});
+
+test('저장되지 않았다고 답한 거절만 구별하고 통신 실패·시간 초과·서버 오류는 결과를 모른다', () => {
+  assert.deepEqual([400, 401, 403, 409, 429].filter(isUnsaved), [400, 401, 403, 409, 429]);
+  assert.deepEqual([0, 200, 408, 500, 502, 504].filter(isUnsaved), []);
+});
+
+test('접수됐거나 결과를 모르는 동안, 그리고 미결을 다시 보내는 중에 이전 운행을 붙잡고 바뀔 때만 알린다', () => {
+  const choice = createRematchChoice(() => 'key');
+  let told = 0;
+  const stop = choice.subscribe(() => told++);
+  const pick = () => choice.pick(offer(), SHOWN, NOW)!;
+  const held = () => choice.heldOf('C1')?.command.tripId ?? null;
+  const first = pick();
+  assert.deepEqual([held(), choice.isRetry(first), told], [null, false, 0]); // 첫 전송 중에는 아직 숨길 근거가 없다
+  choice.unknown(first);
+  assert.deepEqual([held(), told], ['T1', 1]);
+  const again = pick();
+  assert.deepEqual([held(), choice.isRetry(again), told], ['T1', true, 1]);
+  choice.unknown(again);
+  assert.deepEqual([held(), told], ['T1', 1]);
+  const refused = pick();
+  choice.rejected(refused);
+  assert.deepEqual([held(), told], [null, 2]);
+  assert.equal(choice.done(pick(), OK), true);
+  assert.deepEqual([held(), choice.heldOf('C1')?.status, choice.heldOf('C2'), told], ['T1', 'DONE', null, 3]);
+  stop();
+});
+
+test('미결은 새로 읽은 선택지가 더는 저장될 수 없다고 할 때만 풀고, 접수된 선택은 풀지 않는다', () => {
+  const setup = () => {
+    const choice = createRematchChoice(() => 'key');
+    const command = choice.pick(offer(), SHOWN, NOW)!;
+    return { choice, command };
+  };
+  for (const [over, isSettled] of [
+    [{}, false], [{ state_version: 3, options: [] }, false], [{ trip_id: 'T2', state_version: 9 }, false], [{ call_id: 'C2', state_version: 9 }, false],
+    [{ state_version: undefined }, false], [{ options: undefined }, false],
+    [{ options: ['DEPART_WITH_REMAINING', 'FREE_CANCEL'], decide_by: null }, true], [{ options: [] }, true], [{ state_version: 5 }, true],
+  ] as [Partial<Offer>, boolean][]) {
+    const { choice, command } = setup();
+    choice.unknown(command);
+    assert.equal(choice.settle(offer(over)), isSettled, JSON.stringify(over));
+    assert.equal(choice.heldOf('C1') === null, isSettled, JSON.stringify(over));
+  }
+  const { choice, command } = setup();
+  assert.equal(choice.settle(offer({ state_version: 5 })), false); // 아직 가는 중이다
+  choice.done(command, OK);
+  assert.equal(choice.settle(offer({ state_version: 5 })), false);
+  choice.overruled('C1', 'T1');
+  assert.equal(choice.heldOf('C1')?.status, 'DONE');
+  const departed = setup();
+  departed.choice.unknown(departed.command);
+  departed.choice.overruled('C1', 'T2');
+  assert.equal(departed.choice.heldOf('C1')?.status, 'UNKNOWN');
+  departed.choice.overruled('C1', 'T1');
+  assert.equal(departed.choice.heldOf('C1'), null);
+});
+
+test('미결을 다시 보낸 뒤에는 서버의 409만 저장되지 않았다는 답으로 본다', () => {
+  const at = (status: number, code = 'X') => ({ status, code });
+  for (const e of [at(400), at(401), at(403), at(409), at(409, 'NOT_RESENT'), at(429)]) assert.equal(isRefused(e, false), true, JSON.stringify(e));
+  for (const e of [at(400), at(401), at(403), at(408), at(409, 'NOT_RESENT'), at(429), at(500), at(0)]) assert.equal(isRefused(e, true), false, JSON.stringify(e));
+  assert.equal(isRefused(at(409, 'STATE_VERSION_CONFLICT'), true), true);
+  for (const e of [at(0), at(408), at(500)]) assert.equal(isRefused(e, false), false, JSON.stringify(e));
 });
 
 test('서버 응답은 호출·선택·호출 상태로 확인하고 운행 ID와 상태 버전은 요구하지 않는다', () => {

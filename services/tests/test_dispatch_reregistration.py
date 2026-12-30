@@ -1,21 +1,24 @@
 """#291 끝난 제안의 대상 호출을 다음 세대에 한 번만 등록한다. 판정은 DB 없이, 저장과 등록은 실제 Postgres로 본다."""
 import asyncio
 import os
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import psycopg
 import pytest
-from test_dispatch_proposal import close, reply, to_proposed
+from test_dispatch_proposal import close, reply, to_agreed, to_proposed
 from test_dispatch_rematch import left_alone, linked, rematch_now  # noqa: F401
 from test_dispatch_research_eligibility import A, B, EXCLUDED, GROUPS, NOW as ENDED_AT, calls, closed
+from test_dispatch_requests import to_requested
 from test_dispatch_store import dsn, run, w  # noqa: F401
 
 from dispatch import cancel, registration, rematch_handoff, reregistration
 from dispatch import repository as repo
 from dispatch.matching_port import DispatchPort
 from dispatch.reregistration import Plan, Step, judge, pending, plan, record_release, register, reread
+from dispatch.schemas import CancelIn
 from matching import proposals
 
 NOW = datetime(2026, 12, 29, 7, 0, tzinfo=timezone.utc)
@@ -281,6 +284,45 @@ def test_closing_the_proposal_saves_the_released_generations(a_side, end, reason
     assert a_side.sql("select status, close_reason from proposals") == [("CLOSED", reason)]
     assert recorded(a_side) == a_side.sql("select call_id, dispatch_generation::text from calls order by call_id")
     assert run(a_side, pending) == [a_side.pid()]
+
+
+def leave(w, monkeypatch, who="P2", call="C-1042"):  # noqa: F811
+    monkeypatch.setattr(cancel, "db", proposals.db)
+    asked = CancelIn(reason="CHANGE_OF_PLAN", confirmed_fee_krw=0)
+    asyncio.run(cancel.cancel_call(w.member(who), call, asked, uuid.uuid4(), "hash"))
+
+
+@needs_db
+@pytest.mark.parametrize("step", [to_proposed, to_agreed, to_requested], ids=["제안", "인계 전", "기사 요청 뒤"])
+def test_a_cancellation_saves_only_the_partner(a_side, monkeypatch, step):
+    step(a_side)
+    leave(a_side, monkeypatch)
+    assert recorded(a_side) == a_side.sql("select call_id, dispatch_generation::text from calls where call_id = 'C-1043'")
+    assert run(a_side, pending) == [a_side.pid()]
+    got = reread_plan(a_side, {c: int(g) for c, g in recorded(a_side)})
+    assert (got.blocked, {i: s.action for i, s in got.steps.items()}, got.skipped) == (None, {"C-1043": "REGISTER"}, {})
+
+
+@needs_db
+def test_a_partner_that_cancels_later_is_not_looked_for(a_side, monkeypatch):
+    to_requested(a_side)
+    leave(a_side, monkeypatch)
+    leave(a_side, monkeypatch, "P3", "C-1043")
+    assert run(a_side, pending) == []
+    assert reread_plan(a_side).blocked == "CANCELLER_UNKNOWN"
+
+
+@needs_db
+def test_a_cancellation_that_fails_to_save_the_generation_is_undone(a_side, monkeypatch):
+    async def broken(*args):
+        raise RuntimeError
+    to_requested(a_side)
+    before = owners(a_side)
+    with monkeypatch.context() as patch:
+        patch.setattr(reregistration, "record_release", broken)
+        with pytest.raises(RuntimeError):
+            leave(a_side, patch)
+    assert a_side.sql("select status from proposals") == [("DRIVER_PENDING",)] and owners(a_side) == before
 
 
 @needs_db

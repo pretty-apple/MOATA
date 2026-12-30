@@ -145,16 +145,21 @@ kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   #
 
 ## 길찾기 지도 올리기
 
-`api` 파드는 켜지기 전에 서류 버킷의 `maps/`에서 지도를 받고 SHA-256을 확인한다. 받지 못하거나 값이 다르면 계속 다시 시도하고, 그 파드는 켜지지 않는다. 배포 중이면 기존 파드가 계속 요청을 받는다. 5분 넘게 받지 못한 파드가 있으면 알람 메일(`NmmMapDownload`)이 온다. 지도 만들기는 [`README.md`](../README.md)에 있다.
+`api`와 `worker-dispatch` 파드는 켜지기 전에 서류 버킷의 `maps/` 아래 한 폴더에서 지도(`roads.graph`)와 교통 짝짓기 파일(`traffic_links.csv`, `traffic_links.json`)을 받고 지도의 SHA-256을 확인한다. 하나라도 받지 못하거나 값이 다르면 계속 다시 시도하고, 그 파드는 켜지지 않는다. 배포 중이면 `api`는 기존 파드가 계속 요청을 받지만, `worker-dispatch`는 기존 파드를 먼저 끄므로 배차가 멈춘다. **배포하기 전에 세 파일을 먼저 올린다.** 5분 넘게 받지 못한 파드가 있으면 알람 메일(`NmmMapDownload`)이 온다. 지도 만들기는 [`README.md`](../README.md)에 있다.
 
 ```powershell
 $DOCS = terraform -chdir=infra/base output -raw documents_bucket
-aws s3 cp osrm/roads.graph "s3://$DOCS/maps/2026-12-28/roads.graph"
+foreach ($name in "roads.graph", "traffic_links.csv", "traffic_links.json") { aws s3 cp "osrm/$name" "s3://$DOCS/maps/2026-12-30/$name" }
+aws s3 ls "s3://$DOCS/maps/2026-12-30/"   # 세 파일이 모두 보여야 한다
 (Get-FileHash osrm/roads.graph -Algorithm SHA256).Hash.ToLower()
 ```
 
+짝짓기 파일은 올리는 `roads.graph`로 만든 것이어야 한다. 다른 지도로 만든 파일이면 파드는 켜지지만 교통 없이 고정 속도로 길을 찾는다.
+
 지도를 바꿀 때는 덮어쓰지 말고 새 날짜 폴더에 먼저 올린 뒤(같은 날이면 `2026-12-28-2`), `k8s/api.yaml`과 `k8s/workers.yaml`(`worker-dispatch`)의 `MAP_KEY`, `MAP_SHA256`을 같은 값으로 바꾸고 `DISPATCH_ROUTE_COST_VERSION`도 두 곳 모두 새 값으로 맞춰 배포한다. 되돌릴 때는 모두 이전 값으로 바꾼다. 쓰고 있는 폴더를 지우거나 덮어쓰면 새 `api` 파드가 켜지지 않는다.
 지도 형식을 바꾼 코드로 배포할 때도 새 지도를 먼저 올린다. 배포가 실패하면 `kubectl -n nmm get pods -l app=api`에서 `Init`이 붙은 파드를 찾아 `kubectl -n nmm logs <파드 이름> -c map`을 보고, 성공해도 `kubectl -n nmm logs -l app=api -c app --prefix --tail=-1`에 `도로 파일을 읽지 못함`이 없는지 본다.
+
+실시간 교통은 `k8s/api.yaml`과 `k8s/workers.yaml`(`worker-dispatch`)의 `NAV_TRAFFIC`으로 켜고 끈다. **두 곳을 항상 함께 바꾼다.** 한쪽만 켜면 두 서버의 계산이 어긋나는데 `DISPATCH_ROUTE_COST_VERSION`은 같아서 검사에 걸리지 않는다. 켜려면 둘 다 `'1'`로 두고, 끄려면 둘 다 `'0'`으로 바꾸고 `k8s/test_manifests.py`의 기대값도 맞춰 배포한다. 키는 `nmm/app`의 `ITS_API_KEY` 칸이다. 켠 뒤에는 `api`와 `worker-dispatch` 로그에 `고정 속도로 길을 찾음`이 없는지 본다. 파드마다 ITS를 하루 288번쯤 부르므로 `api`가 늘면 호출도 함께 는다.
 
 ## 부하 테스트
 

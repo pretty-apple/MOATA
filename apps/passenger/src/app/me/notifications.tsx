@@ -4,10 +4,11 @@ import { useContext, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../../features/auth/api';
+import { pathOf, type Target } from '../../features/entry/entry';
 
 const PATH = '/customer/me/notifications';
 const CATEGORY = { INVITATION: '초대', DISPATCH: '배차', TRIP: '운행', PAYMENT: '결제', CASE: '문의', BENEFIT: '혜택' };
-type Notice = { notification_id: string; category: keyof typeof CATEGORY; title: string; target: { type: string; id: string } | null; occurred_at: string; read_at: string | null };
+type Notice = { notification_id: string; category: keyof typeof CATEGORY; title: string; target: Target | null; occurred_at: string; read_at: string | null };
 type Page = { items: Notice[]; page: number; size: number; total_count: number };
 
 export default function Notifications() {
@@ -29,12 +30,10 @@ export default function Notifications() {
     });
   useEffect(() => void load(1), []);
 
-  const pickupOf = ({ category, target }: Notice) => (category === 'DISPATCH' && target?.type === 'CALL' ? target.id : null);
-
   const open = (notice: Notice) => {
     if (!notice.read_at) void read(notice);
-    const callId = pickupOf(notice);
-    if (callId) router.push({ pathname: '/calls/[callId]/pickup', params: { callId } });
+    const path = pathOf(notice.target);
+    if (path) router.push(path);
   };
 
   const read = async (notice: Notice) => {
@@ -55,8 +54,8 @@ export default function Notifications() {
       {notices?.length === 0 ? <Note title="아직 받은 알림이 없어요." /> : null}
       {notices?.map((notice) => (
         <Pressable
-          key={notice.notification_id} onPress={() => open(notice)} disabled={!!notice.read_at && !pickupOf(notice)} accessibilityRole="button"
-          accessibilityHint={pickupOf(notice) ? '누르면 승차 안내가 열려요' : notice.read_at ? undefined : '누르면 읽음으로 바뀌어요'}
+          key={notice.notification_id} onPress={() => open(notice)} disabled={!!notice.read_at && !pathOf(notice.target)} accessibilityRole="button"
+          accessibilityHint={pathOf(notice.target) ? '누르면 관련 화면이 열려요' : notice.read_at ? undefined : '누르면 읽음으로 바뀌어요'}
           style={[styles.notice, notice.read_at ? null : { backgroundColor: theme.tint }]}>
           <View style={styles.top}>
             <Text style={[styles.category, { color: theme.primary }]}>{CATEGORY[notice.category]}{notice.read_at ? '' : ' · 안 읽음'}</Text>

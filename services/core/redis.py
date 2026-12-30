@@ -9,6 +9,7 @@ POOL = "pool:geo"          # 대기 풀 (GEO). member = 요청 id
 EVENTS = "events"          # Pub/Sub 채널. realtime 서버가 앱으로 넘긴다
 # /api/v1 이벤트 채널. 옛 /ws는 EVENTS를 로그인 없이 모두에게 보내므로 섞지 않는다
 STREAM_EVENTS = "events:v1"
+LOCATIONS = "driver:locations"
 REVOKED = "sessions:revoked"
 def req_key(rid): return f"req:{rid}"        # 요청 내용 (hash)
 def hold_key(rid): return f"hold:{rid}"      # 임시 확보 (SET NX EX)

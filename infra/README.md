@@ -15,7 +15,7 @@ Terraform은 **인프라 담당이 노트북에서** 돌린다. 앱 배포는 CI
 ## 코드만 확인 (AWS 없이)
 
 ```powershell
-foreach ($l in "base","env","platform") { terraform -chdir=infra/$l init -backend=false; terraform -chdir=infra/$l test }
+foreach ($l in "base","env","platform") { terraform "-chdir=infra/$l" init -backend=false; terraform "-chdir=infra/$l" test }
 python -m pytest -q k8s loadtest
 ```
 
@@ -66,7 +66,7 @@ terraform -chdir=infra/base apply
 쿠버네티스 버전은 **한 달 내내 표준 지원인 최신 버전**으로 고른다. 연장 지원으로 넘어가면 클러스터 요금이 시간당 $0.10 → $0.60이다.
 
 ```powershell
-aws eks describe-cluster-versions --region ap-northeast-2 --query "clusterVersions[?status=='STANDARD_SUPPORT'].[clusterVersion,endOfStandardSupportDate]" --output table
+aws eks describe-cluster-versions --region ap-northeast-2 --query "clusterVersions[?versionStatus=='STANDARD_SUPPORT'].[clusterVersion,endOfStandardSupportDate]" --output table
 Copy-Item infra/env/terraform.tfvars.example infra/env/terraform.tfvars   # state_bucket, alert_email, kubernetes_version, admin_principal_arn
 terraform -chdir=infra/env init -backend-config="bucket=$B" -backend-config="key=env/terraform.tfstate" -backend-config="region=ap-northeast-2" -backend-config="use_lockfile=true"
 terraform -chdir=infra/env plan
@@ -90,7 +90,7 @@ kubectl get pods -A                     # 모두 Running
 kubectl get nodepools,ec2nodeclasses    # app, loadgen
 ```
 
-외부 API 키는 Terraform에 넣지 않는다. Secrets Manager 콘솔에서 `nmm/app`에 로컬 `.env`와 같은 이름(`KAKAO_REST_API_KEY`, `TMAP_APP_KEY` 등)으로 칸을 추가하고 값을 넣는다(`jwt_secret`은 그대로 둔다). 칸 이름은 대문자로 바뀌어 서버에 들어가므로, 대소문자만 다른 같은 이름을 두 개 만들지 않는다. 1시간 안에 Secret `nmm-app`에 들어오면 `kubectl -n nmm rollout restart deployment/api deployment/realtime`. 비밀이 아닌 `OSRM_HOST`는 `infra/platform/terraform.tfvars`의 `osrm_host`(기본값은 공개 데모 서버). 카카오 앱 ID는 `infra/platform/terraform.tfvars`의 `kakao_app_id`.
+외부 API 키는 Terraform에 넣지 않는다. Secrets Manager 콘솔에서 `nmm/app`에 로컬 `.env`와 같은 이름(`KAKAO_REST_API_KEY`, `TMAP_APP_KEY` 등)으로 칸을 추가하고 값을 넣는다(`jwt_secret`은 그대로 둔다). 칸 이름은 대문자로 바뀌어 서버에 들어가므로, 대소문자만 다른 같은 이름을 두 개 만들지 않는다. 1시간 안에 Secret `nmm-app`에 들어오면 `kubectl -n nmm rollout restart deployment/api deployment/realtime`. 휴대폰 푸시 키 `fcm_service_account`(Firebase 서비스 계정 JSON 전체)를 넣었으면 `deployment/worker-outbox`를 다시 시작한다. 비밀이 아닌 `OSRM_HOST`는 `infra/platform/terraform.tfvars`의 `osrm_host`(기본값은 공개 데모 서버). 카카오 앱 ID는 `infra/platform/terraform.tfvars`의 `kakao_app_id`. AI 음성 모델은 `infra/platform/voice.tf`에서 정하고, 권한과 `VOICE_MODEL_ID`가 같이 바뀐다. 음성 코드를 `main`에 합치기 **전에** platform을 apply한다. 배포가 먼저 끝났으면 apply한 뒤 `kubectl -n nmm rollout restart deployment/api`를 해야 한다(그 전까지 AI 전화 요청은 모두 실패로 끝난다).
 
 처음 apply에서 "no matches for kind ..."(CRD가 아직 등록 안 됨)로 실패하면 **한 번 더 apply** 한다. Helm이 CRD를 설치한 뒤 API 서버가 알아보기까지 몇 초 걸릴 때가 있다.
 
@@ -107,8 +107,8 @@ kubectl -n nmm delete job migrate --ignore-not-found
 (kubectl kustomize k8s/migrate) -replace "image: nmm-services$", "image: $IMG" | kubectl apply -f -
 kubectl -n nmm wait --for=condition=complete job/migrate --timeout=5m
 kubectl apply -k k8s/
-foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox") { kubectl -n nmm set image deployment/$d app=$IMG }
-foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
+foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox","worker-payments","worker-dispatch") { kubectl -n nmm set image deployment/$d "*=$IMG" }
+foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox","worker-payments","worker-dispatch") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
 ```
 
 - Windows에서 `docker login`이 `The stub received bad data`로 실패하면 토큰이 Windows 자격 증명 저장소에 안 들어가는 것이다. 빈 `DOCKER_CONFIG` 폴더의 `config.json`에 `auths`를 직접 적어 push하고, 끝나면 그 파일을 지운다
@@ -121,11 +121,11 @@ foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox")
 ```powershell
 curl.exe https://api.<도메인>/api/health          # {"ok":true}
 $env:API_URL="https://api.<도메인>/api"; $env:WS_URL="wss://api.<도메인>/ws"; python services/tools/simulator.py   # 한 바퀴 통과
-kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}"   # base64, Grafana 관리자 비밀번호 (팀원은 못 읽으니 인프라 담당이 전한다)
+kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath="{.data.admin-password}"   # base64, Grafana 관리자 비밀번호 (설정을 바꿀 때 인프라 담당만 쓴다. 보기는 로그인 없이 된다)
 kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   # http://localhost:3000 → "nmm 부하 테스트"
 ```
 
-### 8. 팀원 접근 (보기·로그·Grafana·부하 테스트)
+### 8. 팀원 접근 (보기·로그·Grafana)
 
 팀원은 자기 IAM 사용자(MFA)로 `nmm-team` 역할을 맡는다. 팀원의 `~/.aws/config`:
 
@@ -140,7 +140,21 @@ region = ap-northeast-2
 ```powershell
 aws eks update-kubeconfig --name nmm --region ap-northeast-2 --profile nmm
 kubectl -n nmm get pods; kubectl -n nmm logs deploy/api --tail 50
+kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   # http://localhost:3000, 로그인 없이 보기만
 ```
+
+## 길찾기 지도 올리기
+
+`api` 파드는 켜지기 전에 서류 버킷의 `maps/`에서 지도를 받고 SHA-256을 확인한다. 받지 못하거나 값이 다르면 계속 다시 시도하고, 그 파드는 켜지지 않는다. 배포 중이면 기존 파드가 계속 요청을 받는다. 5분 넘게 받지 못한 파드가 있으면 알람 메일(`NmmMapDownload`)이 온다. 지도 만들기는 [`README.md`](../README.md)에 있다.
+
+```powershell
+$DOCS = terraform -chdir=infra/base output -raw documents_bucket
+aws s3 cp osrm/roads.graph "s3://$DOCS/maps/2026-12-28/roads.graph"
+(Get-FileHash osrm/roads.graph -Algorithm SHA256).Hash.ToLower()
+```
+
+지도를 바꿀 때는 덮어쓰지 말고 새 날짜 폴더에 먼저 올린 뒤(같은 날이면 `2026-12-28-2`), `k8s/api.yaml`과 `k8s/workers.yaml`(`worker-dispatch`)의 `MAP_KEY`, `MAP_SHA256`을 같은 값으로 바꾸고 `DISPATCH_ROUTE_COST_VERSION`도 두 곳 모두 새 값으로 맞춰 배포한다. 되돌릴 때는 모두 이전 값으로 바꾼다. 쓰고 있는 폴더를 지우거나 덮어쓰면 새 `api` 파드가 켜지지 않는다.
+지도 형식을 바꾼 코드로 배포할 때도 새 지도를 먼저 올린다. 배포가 실패하면 `kubectl -n nmm get pods -l app=api`에서 `Init`이 붙은 파드를 찾아 `kubectl -n nmm logs <파드 이름> -c map`을 보고, 성공해도 `kubectl -n nmm logs -l app=api -c app --prefix --tail=-1`에 `도로 파일을 읽지 못함`이 없는지 본다.
 
 ## 부하 테스트
 

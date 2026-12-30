@@ -19,7 +19,8 @@ from drivers import files  # noqa: E402
 
 PASSWORD = "moata-demo-1234"
 OPERATOR = "demo-admin"
-POINT = "SRID=4326;POINT(127.0731 37.5154)"
+POINT = "SRID=4326;POINT(127.07485 37.51547)"  # 도보 지도의 길 위. 길에서 멀면 걷는 시간이 부풀려진다
+DROPOFF = "SRID=4326;POINT(127.0490 37.5045)"
 KINDS = ("DRIVER_LICENSE", "DRIVER_PHOTO", "TAXI_LICENSE", "VEHICLE_REGISTRATION")
 
 
@@ -89,10 +90,12 @@ def create(conn: psycopg.Connection) -> dict:
             trip = add("trips", shift_id=shift, final_proposal_id=proposal, status=status, plate_shown=car["plate_number"], assigned_at=at,
                        boarding_deadline_at=at, **({} if active else {"started_at": at, "ended_at": at + timedelta(minutes=30)}))
             stop = add("trip_stops", trip_id=trip, sequence=1, kind="PICKUP", name="동문", location=POINT, arrived_at=at)
+            end_at = at + timedelta(minutes=30)
+            dropoff = add("trip_stops", trip_id=trip, sequence=2, kind="DROPOFF", name="선릉역", location=DROPOFF, eta=end_at, arrived_at=None if active else end_at)
             pin_ref = uuid.uuid4().hex
             joined = add("trip_parties", trip_id=trip, accepted_proposal_id=proposal, call_id=call, pin_ref=pin_ref, current_rep_id=participants[0])
             for participant in participants:
-                add("trip_passengers", trip_party_id=joined, participant_id=participant, pickup_stop_id=stop, status=rider)
+                add("trip_passengers", trip_party_id=joined, participant_id=participant, pickup_stop_id=stop, dropoff_stop_id=dropoff, status=rider)
             return {"proposal": proposal, "call_id": call, "trip_id": trip, "joined": joined, "participant_ids": participants, "pin": boarding_pin(pin_ref)}
 
         yesterday = now - timedelta(days=1)
@@ -114,6 +117,7 @@ def create(conn: psycopg.Connection) -> dict:
         share = add("order_shares", order_id=order, ride_id=passenger(past["joined"]), amount=7500, effective_amount=7500, basis="{}")
         payment = add("payments", order_id=order, share_id=share, attempt_no=1, amount=7500, method="CARD", status="APPROVED", approved_at=yesterday,
                       payment_type="INITIAL", idempotency_key=uuid.uuid4().hex)
+        add("transactions", payment_id=payment, kind="APPROVAL", amount=7500, status="SUCCEEDED", occurred_at=yesterday, provider_ref=uuid.uuid4().hex)
         add("payment_tasks", payment_id=payment, kind="REFUND", amount=7500, requested_by_type="CUSTOMER", reason="가짜 환불 요청", request_key=uuid.uuid4().hex)
         case = add("cases", member_id=members[0], kind="REPORT", category="DRIVING", original="가짜 신고예요. 급하게 출발했어요.")
         add("case_links", case_id=case, driver_id=driver, trip_id=past["trip_id"], relation="SUBJECT")

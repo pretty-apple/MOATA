@@ -32,9 +32,9 @@ def _redirect_uri() -> str:
     return os.getenv("KAKAO_REDIRECT_URI") or "http://localhost:8000/api/v1/customer/auth/kakao/callback"
 
 
-async def start() -> dict:
+async def start(app: str) -> dict:
     key, state = _key(), secrets.token_urlsafe(24)
-    await r.set(f"kakao:state:{state}", 1, ex=STATE_SECONDS)
+    await r.set(f"kakao:{app}:state:{state}", 1, ex=STATE_SECONDS)
     query = urlencode({"client_id": key, "redirect_uri": _redirect_uri(), "response_type": "code", "state": state})
     return {"authorize_url": f"https://kauth.kakao.com/oauth/authorize?{query}", "state": state, "redirect_uri": _redirect_uri()}
 
@@ -48,8 +48,8 @@ def _birth_date(account: dict) -> date | None:
         return None
 
 
-async def read_user(code: str | None, state: str, error: str | None) -> tuple[str, dict]:
-    if not await r.getdel(f"kakao:state:{state}"):
+async def read_user(app: str, code: str | None, state: str, error: str | None) -> tuple[str, dict]:
+    if not await r.getdel(f"kakao:{app}:state:{state}"):
         raise ApiError(401, "INVALID_OAUTH_STATE", "로그인을 다시 시작해 주세요.")
     if error or not code:
         raise ApiError(400, "KAKAO_LOGIN_CANCELED", "카카오 로그인을 취소했습니다.")
@@ -70,14 +70,14 @@ async def read_user(code: str | None, state: str, error: str | None) -> tuple[st
                       "birth_date": _birth_date(account), "phone": phone if re.fullmatch(r"010[0-9]{8}", phone) else None}
 
 
-async def new_ticket(kakao_id: str, phone: str | None) -> str:
+async def new_ticket(app: str, kakao_id: str, phone: str | None) -> str:
     ticket = f"kt_{secrets.token_urlsafe(24)}"
-    await r.set(f"kakao:ticket:{ticket}", f"{kakao_id}:{phone or ''}", ex=TICKET_SECONDS)
+    await r.set(f"kakao:{app}:ticket:{ticket}", f"{kakao_id}:{phone or ''}", ex=TICKET_SECONDS)
     return ticket
 
 
-async def read_ticket(ticket: str) -> tuple[str, str | None]:
-    if saved := await r.get(f"kakao:ticket:{ticket}"):
+async def read_ticket(app: str, ticket: str) -> tuple[str, str | None]:
+    if saved := await r.get(f"kakao:{app}:ticket:{ticket}"):
         kakao_id, _, phone = saved.partition(":")
         return kakao_id, phone or None
     raise ApiError(400, "INVALID_REQUEST", "카카오 로그인을 다시 해 주세요.")

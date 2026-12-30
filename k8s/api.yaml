@@ -4,6 +4,9 @@ kind: Deployment
 metadata:
   name: api
 spec:
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: api
@@ -15,6 +18,45 @@ spec:
       serviceAccountName: api # S3 서류 버킷 권한 (platform 층이 만든다)
       nodeSelector:
         nmm/pool: app
+      volumes:
+      - name: map
+        emptyDir: {}
+      initContainers:
+      - name: map
+        image: nmm-services
+        command:
+        - python
+        - -c
+        - |
+          import hashlib
+          import os
+          import sys
+          import boto3
+          from botocore.config import Config
+          boto3.client("s3", region_name="ap-northeast-2", config=Config(
+              connect_timeout=5, read_timeout=10, retries={"total_max_attempts": 3},
+          )).download_file(os.environ["DOCUMENTS_BUCKET"], os.environ["MAP_KEY"], "/map/roads.graph")
+          with open("/map/roads.graph", "rb") as file:
+              found = hashlib.file_digest(file, "sha256").hexdigest()
+          if found != os.environ["MAP_SHA256"]:
+              sys.exit(f"지도 파일의 SHA-256이 다름: {found}")
+        envFrom:
+        - configMapRef:
+            name: nmm-config
+        env:
+        - name: MAP_KEY
+          value: maps/2026-12-28/roads.graph
+        - name: MAP_SHA256
+          value: 210e8fdffc272379a7241771d0b02b9a6f46dcad3c0c5afd0909b2a87f14df77
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
+        volumeMounts:
+        - name: map
+          mountPath: /map
       containers:
       - name: app
         image: nmm-services
@@ -44,6 +86,16 @@ spec:
             secretKeyRef:
               name: nmm-db
               key: DB_PASSWORD
+        - name: NAV_GRAPH_FILE
+          value: /map/roads.graph
+        - name: DISPATCH_ENABLED
+          value: '1'
+        - name: DISPATCH_ROUTE_COST_VERSION
+          value: roads-2026-12-28
+        volumeMounts:
+        - name: map
+          mountPath: /map
+          readOnly: true
         resources:
           requests:
             cpu: 250m
@@ -63,8 +115,8 @@ spec:
             exec:
               command:
               - sleep
-              - '10'
-      terminationGracePeriodSeconds: 30
+              - '30'
+      terminationGracePeriodSeconds: 60
       topologySpreadConstraints:
       - maxSkew: 1
         topologyKey: topology.kubernetes.io/zone

@@ -1,0 +1,415 @@
+import { birthInput, Button, Check, digits, Failure, Field, Note, phoneInput, Rows, Screen, useTask } from '@moata/shared';
+import { randomUUID } from 'expo-crypto';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Text } from 'react-native';
+
+import { api as account, useSession } from '../auth/api';
+import type { RideRoute } from '../ride-request/handoff';
+import { PlaceSearch } from '../ride-request/place-search';
+import {
+  EMPTY_DETAIL, EMPTY_PARTY, EMPTY_RESPONSE, NOT_READY, acceptBlockers, acceptBody, checkReady, createDetailSession, createMemories, createPartySession,
+  createResponseSession, isMobile, readEligibility, timeInput, timeText, unsureAnswer,
+  type Current, type Dropoff, type Eligibility, type Mode, type PartyApi, type PartyMemory, type PhoneInvitation, type Readiness, type Roster, type RosterMember,
+} from './api';
+
+// 화면을 닫았다가 다시 열어도 같은 로그인 동안은 남는다. 로그아웃, 탈퇴, 만료로 로그인이 바뀌면 이 화면이 열려 있지 않아도 모든 계정의 기억을 바로 비운다
+export const partyMemory = createMemories(account.getSession);
+account.subscribe(() => void partyMemory(account.getSession()));
+
+type Props = { api: PartyApi; memory: PartyMemory; onBack: () => void };
+
+const STATUS_TEXT = { PENDING: '응답 기다리는 중', ACCEPTED: '수락함', DECLINED: '거절함', EXPIRED: '초대 만료됨' };
+const MODES: [Mode, string][] = [['PARTY_ONLY', '우리 일행끼리만 타기 (최대 3명)'], ['EXTERNAL_POOL', '다른 일행과 함께 타기 (우리 일행 최대 2명)']];
+const modeText = (mode: Mode) => (mode === 'EXTERNAL_POOL' ? '다른 일행과 함께 타기' : '우리 일행끼리만 타기');
+
+// start는 신청하다가 일행을 만들러 왔을 때 새 일행에 먼저 채워 둘 위치다
+type HomeProps = Props & { start?: RideRoute | null };
+
+export function PartyScreen(props: HomeProps) {
+  const [isAnswering, setAnswering] = useState(false);
+  return isAnswering ? <Answer {...props} onBack={() => setAnswering(false)} /> : <Home {...props} onAnswer={() => setAnswering(true)} />;
+}
+
+// 링크나 알림처럼 초대 번호를 이미 아는 곳에서 여는 화면. 번호나 로그인이 바뀌면 앞 초대의 상태를 남기지 않는다
+export function InvitationScreen({ invitationId, ...props }: Props & { invitationId: string }) {
+  const { session } = useSession();
+  return <Answer key={JSON.stringify([session, invitationId])} {...props} given={invitationId} />;
+}
+
+// 기존 이름과 props로 부르는 곳을 위한 화면. readiness는 받기만 하고 쓰지 않는다. 자격은 항상 서버에서 다시 읽는다
+export function InvitationResponseScreen({ api, accountId, invitationId, onBack }: {
+  api: PartyApi; accountId: string; invitationId?: string; readiness?: Readiness; onBack: () => void;
+}) {
+  const { session } = useSession();
+  return (
+    <Answer
+      key={JSON.stringify([session, accountId, invitationId ?? null])}
+      api={api} memory={partyMemory(session, accountId)} given={invitationId} onBack={onBack} isAlone
+    />
+  );
+}
+
+function PlacePick({ label, place, canUseHere, disabled, onChange }: {
+  label: string; place: Dropoff | null; canUseHere?: boolean; disabled: boolean; onChange: (place: Dropoff | null) => void;
+}) {
+  return place ? (
+    <>
+      <Rows items={[[label, place.name], ['주소', place.address]]} />
+      <Button kind="soft" title={`${label} 바꾸기`} disabled={disabled} onPress={() => onChange(null)} />
+    </>
+  ) : (
+    <PlaceSearch label={label} canUseHere={canUseHere} onChoose={onChange} />
+  );
+}
+
+function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: () => void }) {
+  const [state, setState] = useState({ ...EMPTY_PARTY, mine: memory.mine });
+  const [session] = useState(() => createPartySession(api, memory, randomUUID, setState));
+  const [mode, setMode] = useState<Mode>('PARTY_ONLY');
+  const [origin, setOrigin] = useState<Dropoff | null>(start?.origin ?? null);
+  const [dropoff, setDropoff] = useState<Dropoff | null>(start?.destination ?? null);
+  const [day, setDay] = useState('');
+  const [time, setTime] = useState('');
+  const router = useRouter();
+  useFocusEffect(
+    useCallback(() => {
+      const leave = session.enter();
+      void session.load();
+      return leave;
+    }, [session]),
+  );
+
+  const { mine, current, roster, callId, canEdit, isLoading, isSending } = state;
+  if (callId) {
+    return (
+      <Screen title="진행 중인 호출이 있어요" onBack={onBack}>
+        <Failure>{state.error}</Failure>
+        <Note title="일행은 호출이 끝난 뒤에 새로 만들 수 있어요">지금 상태는 호출 화면에서 확인해 주세요.</Note>
+        <Button title="호출 보기" onPress={() => {
+          const activeCallId = session.callToOpen();
+          if (activeCallId) router.push({ pathname: '/calls/[callId]', params: { callId: activeCallId } });
+        }} />
+        <Button kind="plain" title="새로고침" busy={isLoading} onPress={() => void session.load()} />
+      </Screen>
+    );
+  }
+  if (mine) {
+    return (
+      <Screen title="내 일행" subtitle="수락한 사람만 인원에 들어가요." onBack={onBack}>
+        {state.notice ? <Note title={state.notice} /> : null}
+        <Failure>{state.error}</Failure>
+        {current ? <Rows items={[['출발지', current.originName ?? '제공되지 않음'], ['출발 시각', timeText(current.readyAt)]]} /> : null}
+        {roster ? (
+          <>
+            <Members roster={roster} isSending={isSending} canEdit={canEdit} onRemove={(participantId) => void session.remove(participantId)} />
+            {current && roster.canManage ? (
+              <Invite current={current} made={state.invitation} isSending={isSending} canEdit={canEdit} onInvite={(phone) => void session.invite(phone)} />
+            ) : null}
+          </>
+        ) : isLoading ? (
+          <ActivityIndicator accessibilityLabel="불러오는 중" />
+        ) : null}
+        <Button kind="plain" title="새로고침" busy={isLoading} onPress={() => void session.load()} />
+        <Button kind="soft" title="받은 초대에 답하기" disabled={isSending} onPress={onAnswer} />
+      </Screen>
+    );
+  }
+  // 서버가 일행이 없다고 답하기 전에는 만들기 화면을 보여 주지 않는다. 읽지 못한 것과 없는 것은 다르다
+  if (!state.isChecked) {
+    return (
+      <Screen title="일행" onBack={onBack}>
+        {state.notice ? <Note title={state.notice} /> : null}
+        <Failure>{state.error}</Failure>
+        {state.error && !isLoading ? (
+          <Button title="내 일행 다시 찾기" onPress={() => void session.load()} />
+        ) : (
+          <ActivityIndicator accessibilityLabel="내 일행을 찾는 중" />
+        )}
+        <Button kind="soft" title="받은 초대에 답하기" disabled={isSending} onPress={onAnswer} />
+      </Screen>
+    );
+  }
+  const ready = checkReady(day, time, account.clock.now() ?? Date.now());
+  const unsure = isSending ? null : memory.creating;
+  const create = () => {
+    if (origin && dropoff && ready.readyAt) void session.create({ mode, origin, dropoff, ready_at: ready.readyAt });
+  };
+  return (
+    <Screen
+      title="일행" subtitle="함께 탈 일행을 만들거나 받은 초대에 답해 주세요." onBack={onBack}
+      footer={
+        <>
+          <Failure>{state.error}</Failure>
+          {unsure ? (
+            <>
+              <Note title="보낸 만들기의 결과를 확인하지 못했어요">
+                {`${unsure.origin.name}에서 ${timeText(unsure.ready_at ?? null)}에 출발하는 일행이 이미 만들어졌을 수 있어요. 같은 내용을 다시 보내면 결과를 확인할 수 있어요.`}
+              </Note>
+              <Button title="같은 내용 다시 보내기" onPress={() => void session.create(unsure)} />
+            </>
+          ) : null}
+          <Button kind={unsure ? 'soft' : 'primary'} title="일행 만들기" busy={isSending} disabled={!origin || !dropoff || !ready.readyAt} onPress={create} />
+          <Button kind="soft" title="받은 초대에 답하기" disabled={isSending} onPress={onAnswer} />
+        </>
+      }>
+      {state.notice ? <Note title={state.notice} /> : null}
+      <Field
+        label="출발 날짜 (한국 시각)" value={day} onChangeText={(text) => setDay(birthInput(text))} keyboardType="number-pad" maxLength={12}
+        placeholder="2026. 12. 31" editable={!isSending}
+      />
+      <Field
+        label="출발 시각 (24시간)" value={time} onChangeText={(text) => setTime(timeInput(text))} keyboardType="number-pad" maxLength={5}
+        placeholder="18:30" editable={!isSending} hint={ready.hint} ok={!!ready.readyAt}
+      />
+      {MODES.map(([value, label]) => (
+        <Check key={value} label={label} checked={mode === value} disabled={isSending} onChange={() => setMode(value)} />
+      ))}
+      <PlacePick label="출발지" place={origin} canUseHere disabled={isSending} onChange={setOrigin} />
+      <PlacePick label="내 하차지" place={dropoff} disabled={isSending} onChange={setDropoff} />
+    </Screen>
+  );
+}
+
+// 번호로 초대를 만들고 초대 번호를 보여 준다. 보내는 것은 대표가 직접 한다
+function Invite({ current, made, isSending, canEdit, onInvite }: {
+  current: Current; made: PhoneInvitation | null; isSending: boolean; canEdit: boolean; onInvite: (phone: string) => void;
+}) {
+  const [phone, setPhone] = useState('');
+  if (!current.readyAt) {
+    return (
+      <Note title="출발 시각이 없어 초대할 수 없어요">
+        예전에 만든 일행이라 출발 시각이 없어요. 다른 일행과 기다리는 초대를 정리하고 일행을 끝낸 뒤, 출발 시각을 정해 다시 만들어 주세요.
+      </Note>
+    );
+  }
+  return (
+    <>
+      <Field
+        label="초대할 휴대폰 번호" value={phone} onChangeText={(text) => setPhone(phoneInput(text))} keyboardType="number-pad" maxLength={13}
+        placeholder="010 1234 5678" editable={!isSending} hint={phone && !isMobile(phone) ? '010으로 시작하는 번호 11자리를 입력해 주세요.' : ''}
+      />
+      <Button title="초대 만들기" busy={isSending} disabled={!canEdit || !isMobile(phone)} onPress={() => onInvite(digits(phone))} />
+      {made ? (
+        <>
+          <Rows items={[['초대한 번호', phoneInput(made.phone)], ['응답 기한', timeText(made.expiresAt)]]} />
+          <Text selectable accessibilityLabel={`초대 번호 ${made.invitationId}`}>{made.invitationId}</Text>
+          <Note title="위 초대 번호를 직접 전해 주세요">
+            모아타가 문자를 보내지 않아요. 받은 사람은 초대한 휴대폰 번호로 인증한 계정에서 내 정보, 일행·초대, 받은 초대에 답하기를 차례로 열어 초대 번호를 입력하면 돼요.
+          </Note>
+        </>
+      ) : (
+        <Note title="같은 번호를 다시 초대하면 앞 초대는 취소돼요">초대는 1시간 동안 열려 있어요.</Note>
+      )}
+    </>
+  );
+}
+
+function Members({ roster, isSending, canEdit, onRemove }: {
+  roster: Roster; isSending: boolean; canEdit: boolean; onRemove: (participantId: string) => void;
+}) {
+  const [asking, setAsking] = useState<string | null>(null); // 한 번 더 확인할 사람
+  const { members, isRepresentative, canManage } = roster;
+  const me = members.find((one) => one.isMe);
+  const isLast = members.length === 1;
+  const nameOf = (one: RosterMember) => `${one.name ?? '일행'}${one.isRepresentative ? ' · 대표' : ''}${one.isMe ? ' (나)' : ''}`;
+  const remove = (participantId: string) => {
+    setAsking(null);
+    onRemove(participantId);
+  };
+  const ask = (participantId: string, title: string, sure: string) =>
+    asking === participantId ? (
+      <>
+        <Button title={sure} busy={isSending} disabled={!canEdit} onPress={() => remove(participantId)} />
+        <Button kind="plain" title="그만두기" disabled={isSending} onPress={() => setAsking(null)} />
+      </>
+    ) : (
+      <Button kind="soft" title={title} busy={isSending} disabled={!canEdit} onPress={() => setAsking(participantId)} />
+    );
+
+  return (
+    <>
+      <Rows items={[['함께 타는 인원', roster.confirmedCount === null ? '제공되지 않음' : `${roster.confirmedCount}명`], ['내 하차지', me?.dropoffName ?? '제공되지 않음']]} />
+      {members.map((one, i) => (
+        <Rows key={one.participantId} items={[[`${i + 1}. ${nameOf(one)}`, one.status === 'ACCEPTED' && !one.name ? '지금 이용할 수 없는 계정' : STATUS_TEXT[one.status]]]} />
+      ))}
+      {canManage
+        ? members.map((one, i) =>
+            one.isMe ? null : (
+              <Fragment key={one.participantId}>
+                {ask(
+                  one.participantId,
+                  `${i + 1}번 ${one.status === 'ACCEPTED' ? '일행에서 빼기' : '초대 취소하기'}`,
+                  one.status === 'ACCEPTED' ? '정말 뺄게요' : '정말 취소할게요',
+                )}
+              </Fragment>
+            ),
+          )
+        : null}
+      {me && (!isRepresentative || (canManage && isLast)) ? (
+        ask(me.participantId, isRepresentative ? '일행 끝내기' : '일행에서 나가기', isRepresentative ? '정말 끝낼게요' : '정말 나갈게요')
+      ) : canManage ? (
+        <Note title="아직 일행을 끝낼 수 없어요">다른 일행과 기다리는 초대를 모두 정리한 뒤 끝낼 수 있어요.</Note>
+      ) : null}
+    </>
+  );
+}
+
+// isAlone이면 onBack이 내 일행 화면으로 가지 않는다
+function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: string; isAlone?: boolean }) {
+  const [state, setState] = useState(EMPTY_RESPONSE);
+  const [session] = useState(() => createResponseSession(api, randomUUID, setState, memory));
+  const [found, setFound] = useState(EMPTY_DETAIL);
+  const [reading] = useState(() => createDetailSession(api, setFound, memory.isLive));
+  const [eligibility, setEligibility] = useState<Eligibility | null>(null);
+  const checking = useTask();
+  // 결과를 모르는 응답이 있으면 그 초대부터 보여 준다. 다시 보내지는 않는다
+  const [invitationId, setInvitationId] = useState(() => given ?? [...memory.unsure.values()][0]?.invitationId ?? '');
+  const opened = useRef(given ?? ''); // 내용을 확인한 초대. 화면에 돌아오면 다시 읽는다
+  const [dropoff, setDropoff] = useState<Dropoff | null>(null);
+  const [methodId, setMethodId] = useState<string | null>(null);
+  const [agreed, setAgreed] = useState({ pool: false, mixed: false });
+
+  // 앞에서 확인한 값을 그대로 믿지 않는다. 다시 확인하는 동안과 실패한 뒤에는 수락할 수 없다
+  const check = () =>
+    checking.run(async () => {
+      setEligibility(null);
+      const next = await readEligibility(api, memory);
+      if (memory.isLive()) setEligibility(next);
+    });
+  useFocusEffect(
+    useCallback(() => {
+      const leave = session.enter();
+      void check();
+      if (opened.current) void reading.load(opened.current);
+      return () => {
+        leave();
+        reading.clear(); // 떠난 사이 닫혔을 수 있는 내용과 늦게 온 답을 남기지 않는다
+      };
+    }, [session, reading]),
+  );
+  // 고른 카드만 쓸 수 없게 됐다. 초대는 그대로이므로 카드 목록을 다시 읽어 고르게 한다
+  useEffect(() => {
+    if (!state.isCardLost) return;
+    setMethodId(null);
+    void check();
+  }, [state.isCardLost]);
+
+  const target = invitationId.trim();
+  const { detail } = found;
+  const unsure = target ? unsureAnswer(memory, target) : null;
+  const open = () => {
+    opened.current = target;
+    void reading.load(target);
+  };
+  const changeTarget = (text: string) => {
+    setInvitationId(text);
+    opened.current = '';
+    reading.clear();
+    // 다른 초대에 고른 하차지와 동의를 그대로 쓰지 않는다
+    setDropoff(null);
+    setAgreed({ pool: false, mixed: false });
+    session.enter();
+  };
+
+  if (state.result) {
+    const isAccepted = state.result === 'ACCEPTED';
+    return (
+      <Screen
+        title="초대 응답" onBack={onBack}
+        footer={<Button title={isAccepted && memory.mine && !given && !isAlone ? '내 일행 보기' : '확인'} onPress={onBack} />}>
+        <Note title={isAccepted ? '초대를 수락했어요' : '초대를 거절했어요'}>
+          {isAccepted ? '일행이 바뀌어 대표가 경로를 다시 만들어야 해요.' : '일행에 들어가지 않았어요.'}
+        </Note>
+      </Screen>
+    );
+  }
+
+  const isPool = detail?.mode === 'EXTERNAL_POOL';
+  const card = eligibility?.cards.find((one) => one.methodId === methodId);
+  const readiness: Readiness = !detail || !eligibility ? NOT_READY : {
+    isPhoneVerified: eligibility.isPhoneVerified,
+    // 서비스·개인정보 약관은 조회할 수 없어 여기서 확인했다고 하지 않는다. 서버가 수락할 때 셋을 모두 본다
+    hasRequiredConsents: eligibility.isLocationAgreed,
+    isPaymentReady: !!card, methodId: card?.methodId ?? null, dropoff,
+    needsPoolConsent: isPool,
+    needsMixedConsent: false, // 외부 동승은 같은 성별끼리만 탄다
+  };
+  const blockers = acceptBlockers(readiness, agreed);
+  const { isSending } = state;
+
+  return (
+    <Screen
+      title="초대 응답" subtitle="받은 초대 번호를 입력하고 내용을 확인해 주세요." onBack={onBack}
+      footer={
+        <>
+          <Failure>{state.error}</Failure>
+          {state.isCardLost ? <Note title="초대는 그대로예요">다른 카드를 골라 다시 수락하거나 거절할 수 있어요.</Note> : null}
+          {unsure && !isSending ? (
+            <>
+              <Note title="보낸 응답의 결과를 확인하지 못했어요">
+                {`${unsure.decision === 'ACCEPTED' ? '수락' : '거절'}이 이미 저장됐을 수 있어요. 초대가 닫혔다고 나와도 같은 응답을 다시 보내면 결과를 확인할 수 있어요.`}
+              </Note>
+              <Button title="같은 응답 다시 보내기" onPress={() => void session.respond(target, unsure)} />
+            </>
+          ) : null}
+          {isSending && !detail ? <ActivityIndicator accessibilityLabel="보내는 중" /> : null}
+          {detail && !state.isClosed ? (
+            <>
+              <Button
+                title="수락하기" busy={isSending} disabled={blockers.length > 0}
+                onPress={() => void session.respond(detail.invitationId, acceptBody(readiness, agreed))}
+              />
+              <Button kind="soft" title="거절하기" busy={isSending} onPress={() => void session.respond(detail.invitationId, { decision: 'DECLINED' })} />
+            </>
+          ) : null}
+        </>
+      }>
+      <Field label="초대 번호" value={invitationId} onChangeText={changeTarget} maxLength={200} editable={!isSending} />
+      <Failure>{found.error}</Failure>
+      {detail ? null : <Button kind="soft" title="초대 확인하기" busy={found.isLoading} disabled={!target} onPress={open} />}
+      {detail ? (
+        <>
+          <Rows
+            items={[
+              ['초대한 사람', detail.inviterName ?? '제공되지 않음'],
+              ['이용 방식', modeText(detail.mode)],
+              ['출발지', detail.originName],
+              ['출발 주소', detail.originAddress ?? '제공되지 않음'],
+              ['출발 시각', timeText(detail.readyAt)],
+              ['응답 기한', timeText(detail.expiresAt)],
+            ]}
+          />
+          <PlacePick label="내 하차지" place={dropoff} disabled={isSending} onChange={setDropoff} />
+          {checking.busy ? <ActivityIndicator accessibilityLabel="확인하는 중" /> : null}
+          {checking.error ? (
+            <>
+              <Failure>{checking.error}</Failure>
+              <Button kind="soft" title="다시 확인하기" onPress={() => void check()} />
+            </>
+          ) : null}
+          {eligibility ? (
+            <>
+              <Rows
+                items={[
+                  ['휴대폰 인증', eligibility.isPhoneVerified ? '확인됨' : '인증 필요'],
+                  ...(isPool ? [['본인 확인', eligibility.isIdentityVerified ? '확인됨' : '확인 필요'] as [string, string]] : []),
+                  ['위치 이용 동의', eligibility.isLocationAgreed ? '확인됨' : '동의 필요'],
+                  ['서비스·개인정보 약관', '수락할 때 확인해요'],
+                ]}
+              />
+              {eligibility.cards.length === 0 ? <Note title="등록한 카드가 없어요">내 정보에서 카드를 등록한 뒤 다시 열어 주세요.</Note> : null}
+              {eligibility.cards.map((one) => (
+                <Check key={one.methodId} label={`${one.label}로 결제`} checked={one.methodId === methodId} disabled={isSending} onChange={() => setMethodId(one.methodId)} />
+              ))}
+            </>
+          ) : null}
+          {isPool ? (
+            <Check label="다른 일행과 함께 타는 데 동의해요" checked={agreed.pool} disabled={isSending} onChange={(pool) => setAgreed({ ...agreed, pool })} />
+          ) : null}
+          {blockers.length ? <Note title="아직 수락할 수 없어요">{`확인할 것: ${blockers.join(', ')}. 거절은 지금도 할 수 있어요.`}</Note> : null}
+        </>
+      ) : null}
+    </Screen>
+  );
+}

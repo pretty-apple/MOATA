@@ -21,6 +21,10 @@ class NoShowIn(BaseModel):
     is_contact_attempted: bool
 
 
+class NonBoardingIn(BaseModel):
+    description: text(2000, 0) | None = None
+
+
 class MessageIn(BaseModel):
     body: text(500)
 
@@ -36,6 +40,24 @@ class ContactIn(BaseModel):
     message: text(300, 0)
     is_approved: bool
     confirmed_location: ConfirmedLocation | None = None
+
+
+class AnswerIn(BaseModel):
+    turn: Annotated[int, Field(ge=1, le=2)]
+    choice: Literal["WAIT", "CANNOT_WAIT", "AT_PICKUP", "ON_THE_WAY"] | None = None
+    sample_rate: Annotated[int, Field(ge=8000, le=32000)] | None = None
+
+
+class LiveStart(BaseModel):
+    access_token: str
+    turn: Annotated[int, Field(ge=1, le=2)]
+    sample_rate: Annotated[int, Field(ge=8000, le=32000)]
+    is_auto: bool = False
+
+
+class LiveIn(BaseModel):
+    type: Literal["start"]
+    data: LiveStart
 
 
 class LocationIn(BaseModel):
@@ -57,3 +79,7 @@ class GuideQuery(BaseModel):
         if (self.lat is None) != (self.lng is None):
             raise ValueError("위도와 경도는 함께 보내야 한다")
         return self
+
+
+class CheckInIn(GuideQuery):
+    proposal_id: text(50)

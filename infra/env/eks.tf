@@ -137,7 +137,7 @@ resource "aws_eks_access_entry" "this" {
   for_each          = local.access
   cluster_name      = aws_eks_cluster.main.name
   principal_arn     = each.value.principal
-  kubernetes_groups = each.value.groups # nmm-team: 부하 테스트·포트 포워드 Role이 묶인다 (platform 층)
+  kubernetes_groups = each.value.groups # nmm-team: 포트 포워드 Role이 묶인다 (platform 층)
 }
 
 resource "aws_eks_access_policy_association" "this" {

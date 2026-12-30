@@ -37,6 +37,8 @@ def test_passenger_and_driver_can_try_boarding(api, demo):
     guide = api("GET", f"/customer/calls/{demo['call_id']}/pickup-guide", demo["passenger_token"])
     assert guide["vehicle"]["plate_number"] and guide["sign_text"]
     assert api.client.get(guide["driver"]["photo_url"]).content.startswith(b"\x89PNG")
+    near = api("GET", f"/customer/calls/{demo['call_id']}/pickup-guide?lat=37.51647&lng=127.07485", demo["passenger_token"])  # 북쪽 약 111m
+    assert near["walk_polyline"] and 80 < near["walk_seconds"] < 180
     path = f"/driver/calls/{demo['call_id']}"
     api("POST", f"{path}/messages", demo["driver_token"], 201, json={"body": "동문 앞에 있어요."}, headers=key())
     done = api("POST", f"{path}/boarding", demo["driver_token"],
@@ -46,9 +48,23 @@ def test_passenger_and_driver_can_try_boarding(api, demo):
         json={"trip_id": demo["trip_id"], "participant_ids": demo["participant_ids"][1:], "is_contact_attempted": True})
 
 
+def test_driver_can_finish_the_trip(api, demo):
+    token, trip = demo["driver_token"], f"/driver/trips/{demo['trip_id']}"
+    api("POST", f"/driver/calls/{demo['call_id']}/boarding", token,
+        json={"trip_id": demo["trip_id"], "pin": demo["pin"], "participant_ids": demo["participant_ids"]})
+    version = api.sql("select state_version from shifts join trips using (shift_id) where trip_id = %s", demo["trip_id"])[0][0]
+    started = api("POST", f"{trip}/start", token, json={"state_version": version})
+    left = api("POST", f"/driver/calls/{demo['call_id']}/alighting", token, headers=key(), json={
+        "trip_id": demo["trip_id"], "stop_sequence": started["next_stop"]["sequence"], "participant_ids": demo["participant_ids"], "meter_total_krw": 15000})
+    done = api("POST", f"{trip}/completion", token, headers=key(), json={"state_version": left["state_version"], "meter_total_krw": 15000})
+    assert (done["status"], done["parties"][0]["passenger_count"]) == ("COMPLETED", 2)
+
+
 def test_operator_has_something_to_see(api, demo):
     token = demo["admin_token"]
-    waiting = api("GET", "/admin/applications", token, params={"status": "SUBMITTED", "size": 100})["items"]
+    [(submitted_at,)] = api.sql("select submitted_at from applications where application_id = %s", demo["application_id"])
+    # 목록은 오래된 신청부터라, 다른 테스트의 대기 신청이 쌓여 있어도 첫 쪽에 오게 접수 시각부터 묻는다
+    waiting = api("GET", "/admin/applications", token, params={"status": "SUBMITTED", "from": submitted_at.isoformat(), "size": 100})["items"]
     assert demo["application_id"] in [a["application_id"] for a in waiting]
     seen = api("GET", f"/admin/applications/{demo['application_id']}", token)
     assert len(seen["documents"]) == 4
@@ -73,14 +89,17 @@ def test_can_run_again(api, demo):
     assert tool.create(api.conn)["login_id"] != demo["login_id"]
 
 
-def test_fake_call_ends_by_itself(api, demo, monkeypatch):
-    from boarding import contacts
-    monkeypatch.setattr(contacts, "FAKE_CALL", True)
+def test_fake_question_ends_when_driver_answers(api, demo, monkeypatch):
+    from boarding import voice
+    monkeypatch.setattr(voice, "FAKE", True)
     path = f"/customer/calls/{demo['call_id']}/contact-requests"
     sent = api("POST", path, demo["passenger_token"], 202, json=ASK, headers=key())
     assert (sent["status"], sent["result"]) == ("CONNECTING", None)
     api("POST", path, demo["passenger_token"], 409, "CONTACT_IN_PROGRESS", json=ASK, headers=key())
-    api.sql("update contact_attempts set approved_at = approved_at - interval '10 seconds' where request_id = %s", sent["request_id"])
-    done = api("GET", f"/customer/contact-requests/{sent['request_id']}", demo["passenger_token"])
-    assert (done["status"], done["result"]["is_wait_accepted"]) == ("COMPLETED", True) and "가짜" in done["result"]["summary"]
+    answers = f"/driver/contact-requests/{sent['request_id']}/answers"
+    for turn, seconds, status in ((1, 0.5, "IN_CALL"), (2, 2, "COMPLETED")):
+        api("POST", answers, demo["driver_token"], data={"turn": turn, "sample_rate": 16000}, files={"audio": ("a.pcm", bytes(int(32000 * seconds)))})
+        seen = api("GET", f"/customer/contact-requests/{sent['request_id']}", demo["passenger_token"])
+        assert seen["status"] == status
+    assert "가짜" in seen["result"]["summary"]
     api("POST", path, demo["passenger_token"], 202, json=ASK, headers=key())

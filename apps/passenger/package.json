@@ -12,8 +12,12 @@
     "test": "node --test"
   },
   "dependencies": {
+    "@mj-studio/react-native-naver-map": "^2.11.1",
     "@moata/shared": "*",
+    "@portone/browser-sdk": "^0.2.3",
+    "@portone/react-native-sdk": "^0.8.2",
     "expo": "~58.1.5",
+    "expo-build-properties": "~58.0.12",
     "expo-constants": "~58.0.16",
     "expo-crypto": "~58.0.9",
     "expo-dev-client": "~58.0.23",

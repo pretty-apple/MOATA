@@ -33,12 +33,26 @@ class DriverQuery(Page):
     duty_status: Literal["OFFLINE", "ONLINE", "ASSIGNED", "ON_TRIP"] | None = None
 
 
+class TripQuery(PeriodQuery):
+    keyword: text(50, 0) | None = None
+    status: Literal["ASSIGNED", "IN_PROGRESS", "COMPLETED", "CANCELED", "INTERRUPTED"] | None = None
+
+
+class PoolQuery(PeriodQuery):
+    keyword: text(50, 0) | None = None
+    status: Literal["PROPOSED", "MATCHED", "COMPLETED", "CLOSED"] | None = None
+
+
 class RegistrationQuery(Page):
     at: AwareDatetime | None = None
 
 
 class ZoneQuery(BaseModel):
     event_venue_id: text(50) | None = None
+
+
+class AccuracyQuery(BaseModel):
+    hours: Annotated[int, Field(ge=1, le=168)] = 24
 
 
 class PaymentTaskQuery(Page):

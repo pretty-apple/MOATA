@@ -93,7 +93,7 @@ resource "helm_release" "monitoring" {
         route = {
           receiver = "null"
           group_by = ["alertname"]
-          routes   = [{ matchers = ["alertname = \"NmmExtraNodes\""], receiver = "sns" }]
+          routes   = [{ matchers = ["alertname =~ \"NmmExtraNodes|NmmMapDownload\""], receiver = "sns" }]
         }
         receivers = [
           { name = "null" },
@@ -111,6 +111,12 @@ resource "helm_release" "monitoring" {
             for         = "2h"
             labels      = { severity = "warning" }
             annotations = { summary = "부하 발생기 노드가 2시간 넘게 남아 있어요. 끝난 TestRun을 지웠는지 보세요 (kubectl -n loadtest get testrun)." }
+            }, {
+            alert       = "NmmMapDownload"
+            expr        = "kube_pod_init_container_status_ready{namespace=\"nmm\",container=\"map\"} == 0"
+            for         = "5m"
+            labels      = { severity = "warning" }
+            annotations = { summary = "새 api 파드가 지도 파일을 5분 넘게 받지 못해 켜지지 않아요. kubectl -n nmm logs {{ $labels.pod }} -c map 으로 까닭을 보세요." }
           }]
         }]
       }
@@ -119,6 +125,7 @@ resource "helm_release" "monitoring" {
       tolerations    = local.system_tolerations
       nodeSelector   = local.system_node_selector
       serviceAccount = { name = "grafana" }
+      "grafana.ini"  = { "auth.anonymous" = { enabled = true, org_role = "Viewer" } }
       # 관리자 비밀번호는 차트가 무작위로 만든다: kubectl -n monitoring get secret kube-prometheus-stack-grafana
       additionalDataSources = [{
         name     = "CloudWatch"

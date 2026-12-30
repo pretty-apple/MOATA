@@ -1,13 +1,16 @@
 """k8s/를 kustomize로 펼쳐서 CI/CD 계약(docs/cicd-handoff.md)과 설계 §5.6을 지키는지 본다.
 실행: python -I -m pytest -q k8s  (kubectl 필요)"""
+import hashlib
 import re
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
-DEPLOYS = {"api", "realtime", "worker-predict", "worker-match", "worker-outbox"}
+DEPLOYS = {"api", "realtime", "worker-predict", "worker-match", "worker-outbox", "worker-payments", "worker-dispatch"}
 
 
 @pytest.fixture(scope="module")
@@ -69,6 +72,16 @@ def test_realtime(objs):
     assert spec["containers"][0]["readinessProbe"]["httpGet"]["path"] == "/ws-health"
 
 
+def test_api_finishes_voice_answers_before_stopping(objs):
+    alb = (Path(__file__).parents[1] / "infra/env/alb.tf").read_text(encoding="utf-8")
+    drain = int(re.search(r'"nmm-tg-api".*?deregistration_delay\s*=\s*(\d+)', alb, re.S)[1])
+    contacts = (Path(__file__).parents[1] / "services/boarding/contacts.py").read_text(encoding="utf-8")
+    ai = int(re.search(r"AI_SECONDS, LATE_SECONDS = \d+, (\d+)", contacts)[1])
+    spec = pods(objs)["api"]
+    wait = int(spec["containers"][0]["lifecycle"]["preStop"]["exec"]["command"][1])
+    assert wait >= drain and spec["terminationGracePeriodSeconds"] >= wait + ai
+
+
 def test_worker_match(objs):
     d = by_kind(objs, "Deployment")["worker-match"]
     assert d["spec"]["strategy"]["type"] == "Recreate"
@@ -82,9 +95,28 @@ def test_worker_outbox(objs):
     assert (d["spec"]["strategy"]["type"], d["spec"]["replicas"]) == ("Recreate", 1)  # 두 대가 나눠 보내면 순서가 섞인다
 
 
+def test_worker_payments(objs):
+    d = by_kind(objs, "Deployment")["worker-payments"]
+    assert (d["spec"]["strategy"]["type"], d["spec"]["replicas"]) == ("Recreate", 1)  # 같은 환불을 두 대가 보내지 않는다
+    # api와 같은 결제사 설정을 읽는다
+    assert {"secretRef": {"name": "nmm-app"}} in d["spec"]["template"]["spec"]["containers"][0]["envFrom"]
+
+
 def test_api_service_account(objs):
-    # S3 권한은 ServiceAccount api에만 있다 (platform 층). 다른 파드는 기본 계정
-    assert {n: p.get("serviceAccountName") for n, p in pods(objs).items() if p.get("serviceAccountName")} == {"api": "api"}
+    # S3 권한은 ServiceAccount api에만 있다 (platform 층). 지도를 받는 워커도 이 계정을 쓰고 다른 파드는 기본 계정
+    assert {n: p.get("serviceAccountName") for n, p in pods(objs).items() if p.get("serviceAccountName")} == {"api": "api", "worker-dispatch": "api"}
+
+
+def test_worker_dispatch(objs):
+    d = by_kind(objs, "Deployment")["worker-dispatch"]
+    assert (d["spec"]["strategy"]["type"], d["spec"]["replicas"]) == ("Recreate", 1)
+    api, worker = pods(objs)["api"], pods(objs)["worker-dispatch"]
+    assert (worker["initContainers"], worker["volumes"]) == (api["initContainers"], api["volumes"])
+    api_env, env = ({e["name"]: e.get("value") for e in p["containers"][0]["env"]} for p in (api, worker))
+    assert api_env["DISPATCH_ENABLED"] == "1"
+    assert env["DISPATCH_ROUTE_COST_VERSION"] == api_env["DISPATCH_ROUTE_COST_VERSION"] != ""
+    assert env["NAV_GRAPH_FILE"] == api_env["NAV_GRAPH_FILE"]
+    assert env["DISPATCH_ETA_BASE_URL"] == "http://api:8000" and env["DISPATCH_SOLO_VENUE_ID"]
 
 
 def test_services(objs):
@@ -102,11 +134,60 @@ def test_secret_env(objs):
     # nmm-db: DB 계정, nmm-app: JWT 서명 키·카카오 REST 키·Expo 토큰 (둘 다 platform 층 ExternalSecret)
     app = [{"configMapRef": {"name": "nmm-config"}}, {"secretRef": {"name": "nmm-app"}}]
     for name, uses_db, env_from in [("api", True, app), ("realtime", True, app),
-                                     ("worker-match", False, app[:1]), ("worker-predict", False, app[:1]), ("worker-outbox", True, app[:1])]:
+                                     ("worker-match", False, app[:1]), ("worker-predict", True, app[:1]), ("worker-outbox", True, app[:1]), ("worker-dispatch", True, app[:1])]:
         c = pods(objs)[name]["containers"][0]
-        refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", [])}
-        assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}), name
+        refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", []) if "valueFrom" in e}
+        assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}) | (
+            {"worker-predict": {"SEOUL_API_KEY": "nmm-app"}, "worker-outbox": {"FCM_SERVICE_ACCOUNT": "nmm-app"}}.get(name, {})), name  # 이 워커에는 필요한 키 하나만 준다
         assert c["envFrom"] == env_from, name
+
+
+def test_api_map(objs):
+    [api] = [o for o in objs if o["kind"] == "Deployment" and o["metadata"]["name"] == "api"]
+    assert api["spec"]["strategy"] == {"rollingUpdate": {"maxUnavailable": 0}}
+    spec = pods(objs)["api"]
+    [init], app = spec["initContainers"], spec["containers"][0]
+    assert init["image"] == app["image"]
+    assert init["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]
+    assert spec["volumes"] == [{"name": "map", "emptyDir": {}}]
+    assert init["volumeMounts"] == [{"name": "map", "mountPath": "/map"}]
+    assert app["volumeMounts"] == [{"name": "map", "mountPath": "/map", "readOnly": True}]
+    env = {e["name"]: e.get("value") for e in app["env"]}
+    assert env["NAV_GRAPH_FILE"] == "/map/roads.graph"
+    assert not {"NAV_TRAFFIC", "NAV_DEMO"} & set(env)
+
+
+@pytest.mark.parametrize("problem", [None, "download", "sha256"])
+def test_map_download_stops_api_on_failure(objs, monkeypatch, tmp_path, problem):
+    data = b"roads"
+    calls = []
+
+    def download_file(bucket, key, path):
+        calls.append((bucket, key, path))
+        if problem == "download":
+            raise RuntimeError("no map")
+        (tmp_path / "roads.graph").write_bytes(data)
+
+    s3 = SimpleNamespace(download_file=download_file)
+    monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=lambda *_, **__: s3))
+    monkeypatch.setitem(sys.modules, "botocore", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "botocore.config", SimpleNamespace(Config=dict))
+    [init] = pods(objs)["api"]["initContainers"]
+    env = {e["name"]: e["value"] for e in init["env"]}
+    assert re.fullmatch(r"maps/\d{4}-\d{2}-\d{2}(-\d+)?/roads\.graph", env["MAP_KEY"])
+    assert re.fullmatch(r"[0-9a-f]{64}", env["MAP_SHA256"])
+    monkeypatch.setenv("DOCUMENTS_BUCKET", "bucket")
+    monkeypatch.setenv("MAP_KEY", env["MAP_KEY"])
+    monkeypatch.setenv("MAP_SHA256", hashlib.sha256(b"other" if problem == "sha256" else data).hexdigest())
+    monkeypatch.setattr("builtins.open", lambda path, mode: (tmp_path / Path(path).name).open(mode))
+    assert init["command"][:2] == ["python", "-c"]
+    if problem:
+        with pytest.raises((RuntimeError, SystemExit)) as error:
+            exec(init["command"][2], {})
+        assert error.value.args[0]
+    else:
+        exec(init["command"][2], {})
+    assert calls == [("bucket", env["MAP_KEY"], "/map/roads.graph")]
 
 
 def test_migrate_job():
@@ -117,7 +198,8 @@ def test_migrate_job():
     c = spec["containers"][0]
     assert (c["name"], c["image"], c["command"]) == ("app", "nmm-services", ["alembic", "upgrade", "head"])
     assert spec["restartPolicy"] == "Never" and spec["nodeSelector"] == {"nmm/pool": "app"}
-    assert {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c["env"]} == {"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"}
+    assert {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c["env"] if "valueFrom" in e} == {"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"}
+    assert {"name": "PGOPTIONS", "value": "-c lock_timeout=5s"} in c["env"]
     assert c["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]
 
 

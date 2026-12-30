@@ -1,12 +1,7 @@
-# 팀원(쿠버네티스 그룹 nmm-team)이 하는 것: nmm 보기(env 층 접근 정책) + 부하 테스트 실행 + Grafana 포트 포워드
+# 팀원(쿠버네티스 그룹 nmm-team)이 하는 것: nmm 보기(env 층 접근 정책) + Grafana 포트 포워드
 
 locals {
   team_rules = {
-    loadtest = [
-      { apiGroups = ["k6.io"], resources = ["testruns"], verbs = ["create", "delete", "get", "list", "watch"] },
-      { apiGroups = [""], resources = ["configmaps"], verbs = ["create", "delete", "get", "list", "update", "patch"] }, # k6 스크립트
-      { apiGroups = [""], resources = ["pods", "pods/log"], verbs = ["get", "list", "watch"] },
-    ]
     monitoring = [
       { apiGroups = [""], resources = ["pods", "services"], verbs = ["get", "list"] },
       { apiGroups = [""], resources = ["pods/portforward"], verbs = ["create"] },

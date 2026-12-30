@@ -52,13 +52,14 @@ simulator ─POST /api/groups/{id}/confirm─▶ api ─▶ Postgres confirmed_g
 |---|---|---|
 | API 서버 (FastAPI) | `services/api.py`, `rides/` | 신청·확정만 |
 | 실시간 서버 (WebSocket) | `services/realtime.py` | `/ws`는 모두에게 보냄, 앱별 stream은 토큰 확인까지만 |
-| 이벤트 발행 워커 (Outbox) | `services/worker_outbox.py` | DB `outbox` 표 → Redis `events:v1` |
-| 혼잡 예측 워커 | `services/worker_predict.py`, `prediction/` | 현재 대기 인원을 그대로 씀 (모델 자리만) |
+| 이벤트 발행 워커 (Outbox) | `services/worker_outbox.py` | DB `outbox` 표 → Redis `events:v1`. `notices`의 `PUSH` 알림 → FCM(`notifications/sender.py`, 키가 있을 때만) |
+| 혼잡 예측 워커 | `services/worker_predict.py`, `prediction/live.py` | 1분마다 DB의 호출로 5분·10분 뒤를 예측해 저장. 5분마다 서울시 도시데이터를 받는다 ([설명](docs/forecast.md#실시간-예측-db)) |
+| 정산·결제 워커 | `services/worker_payments.py`, `fares/`, `payments/` | 로컬은 가짜 결제사, 키를 넣으면 포트원. [docs/payments.md](docs/payments.md) |
 | 동승 매칭 워커 | `services/worker_match.py`, `matching/` | 방향 8분할 + 3~4명 자르기 (OR-Tools 자리) |
 | 배정·확정 관리 | `rides/`의 confirm | 별도 서버 없이 api 안에 |
 | ElastiCache Redis | `redis` | 같은 키 구조 |
 | RDS PostgreSQL + PostGIS | `postgres` + `services/migrations/` (Alembic) | 임시 조 확정 `confirmed_groups`, 공통 표 `outbox`·`idempotency_keys`, ERD와 API 명세 기준 표 76개(`0003`~`0006`). 구조 변경은 `alembic revision -m "..."` |
-| OSRM | `osrm` (profile) | 지도 데이터 준비 후 |
+| 길찾기 | `services/navigation/` | 자체 엔진. 기사 앱 연결은 시연용 주소까지만. OSRM은 비교용 `osrm` (profile) |
 | 가상 기사·승객 시뮬레이터 | `services/tools/simulator.py` | 승객만 |
 | 모델 재학습 (15분) | 없음 | 2단계 이후 |
 | 승객·기사 앱 (React Native) | `apps/` | 가입·로그인, 승객 내 정보. 실행은 [apps/README.md](apps/README.md) |
@@ -97,6 +98,61 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
 
 지도 데이터: © OpenStreetMap contributors
 
+이어서 `api`가 바로 읽는 지도 파일 `osrm/roads.graph`(약 54MiB)로 바꾼다. `api`는 켜질 때 이 파일만 읽는다(1초 이내, 지도 메모리 약 66MiB).
+
+```bash
+docker compose run --rm --build --no-deps -v "$PWD/osrm:/out" api python -m tools.pack_graph /map/roads.osm /out/roads.graph
+```
+
+`roads.osm`을 새로 받았거나 `services/navigation/graph.py`, `roads.py`를 고쳤으면 다시 바꾸고 `api`를 다시 켠다.
+
+```bash
+NAV_DEMO=1 docker compose up -d --build --force-recreate api                    # 기사 앱의 길 안내 시연까지 켜기
+docker compose run --rm --build api pytest -q tests/test_nav_engine.py tests/test_navigation.py tests/test_nav_check.py tests/test_roads.py
+docker compose run --rm -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_check 200   # OSRM과 비교. 아래 "OSRM"을 먼저 켠다
+```
+
+- `NAV_DEMO=1`일 때만 시연용 주소 `/api/v1/driver/nav-demo/trip`, `/route`, `/traffic`이 열린다. 기사 로그인이 필요하고, 배포 환경에서는 켜지 않는다.
+- `PUT /api/v1/driver/nav-demo/traffic`에 `{"road_name": "올림픽로", "kmh": 5}`를 보내면 그 기사의 시연 경로에서만 그 도로가 막힌다. 도로 이름은 지도와 똑같이 적는다. 한 번에 한 도로이고, 다시 보내면 바뀐다. `DELETE`로 끄거나 30분 뒤 저절로 꺼진다. 다른 기사와 배차 도착 시간은 바뀌지 않는다.
+- 길찾기는 OSRM 없이 동작한다. OSRM은 결과를 비교할 때만 쓴다. 비교가 끝나면 `docker compose --profile osrm stop osrm`으로 끈다.
+- 기사 앱에서 보는 방법은 [apps/README.md](apps/README.md)의 "길 안내 시연"에 있다.
+
+### 도보 지도
+
+`navigation/walking.py`의 `find_walk_route(here, pickup)`가 승객 위치에서 승차 지점까지 걷는 경로와 시간을 계산한다. 지도는 저장소에 든 `services/navigation/walk_jamsil.json.gz`(약 330KB)이고 처음 쓸 때 한 번 읽는다. 범위는 잠실·올림픽공원 주변인 위도 37.49~37.54, 경도 127.04~127.15다.
+
+`roads.osm`을 새로 받았거나 `services/tools/pack_walk.py`를 고쳤으면 저장소 루트에서 다시 만들어 커밋한다. 같은 `roads.osm`이면 같은 파일이 나온다.
+
+```bash
+docker compose run --rm --build --no-deps -v "$PWD/services/navigation:/app/navigation" api python -m tools.pack_walk /map/roads.osm
+```
+
+- 신호 대기 시간은 들어 있지 않다.
+- 범위 밖은 계산하지 않고 `None`을 준다. 두 곳이 10m 이내일 때만 범위와 상관없이 답한다.
+- 계단을 피하는 경로는 없다. 계단은 절반 속도로 계산할 뿐이다.
+- 출처: © OpenStreetMap contributors. `walk_jamsil.json.gz`는 OpenStreetMap 데이터로 만들었고 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)을 따른다.
+
+### 실시간 교통 짝짓기 (선택)
+
+ITS 교통 정보의 도로 번호(`linkId`)를 우리 도로와 잇는 `osrm/traffic_links.csv`, `osrm/traffic_links.json`을 만든다. ITS 국가교통정보센터(its.go.kr)에서 표준노드링크를 받아 `osrm/nodelink/`에 푼다. 아래 폴더 이름은 받은 날짜에 맞춘다. 원본은 읽기만 하고, 결과는 커밋되지 않는다.
+
+```bash
+docker run --rm -v "$PWD/osrm/nodelink/[2026-12-17]NODELINKDATA:/in:ro" -v "$PWD/osrm/nodelink:/out" \
+  ghcr.io/osgeo/gdal:alpine-small-latest ogr2ogr -f GeoJSONSeq -oo ENCODING=CP949 -t_srs EPSG:4326 \
+  -lco COORDINATE_PRECISION=7 -spat 126.755 37.415 127.195 37.705 -spat_srs EPSG:4326 \
+  -select LINK_ID,F_NODE,T_NODE,ROAD_RANK,ROAD_NAME /out/seoul_links.geojsonl /in/MOCT_LINK.shp
+docker compose run --rm --build --no-deps -v "$PWD/osrm:/out" api python -m tools.match_traffic /map/roads.osm \
+  /map/nodelink/seoul_links.geojsonl "/map/nodelink/[2026-12-17]NODELINKDATA" 2026-12-17 /out/traffic_links
+```
+
+`roads.osm`을 새로 받으면 도로 번호가 바뀌므로 두 번째 명령을 다시 실행한다(약 35초). 이 도구는 ITS를 부르지 않는다.
+
+`.env`에 `ITS_API_KEY`를 넣고 `NAV_TRAFFIC=1`로 켜면 `api`가 5분마다 ITS에서 속도를 받는다(서버 한 대당 하루 288번, 다시 켤 때마다 1번 더). 기본은 꺼짐이다. 꺼져 있거나 키·짝짓기 파일이 없으면 ITS를 부르지 않고 고정 속도로 길을 찾는다.
+
+```bash
+NAV_TRAFFIC=1 docker compose up -d --build --force-recreate api
+```
+
 ## OSRM (선택)
 
 1. Geofabrik에서 `south-korea-latest.osm.pbf`를 받는다.
@@ -110,5 +166,5 @@ docker run --rm -v "$PWD/osrm:/data" debian:stable-slim sh -c "apt-get update -q
 - 예측: 공공데이터(공연·날씨·택시 수요)로 학습한 모델을 S3에서 읽기
 - 기사 쪽: 기사 위치 GEO, 배차 수락 흐름
 - 계정·로그인 API는 있다(`services/accounts/`). 화면은 `apps/`와 `web/`에 있다. 로컬에서 인증번호는 `docker compose logs api`에 찍히고, 운영자 계정은 `docker compose exec api python tools/create_operator.py OP-14 이하늘 ADMIN`으로 만든다
-- Redis Streams, Expo 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스의 나머지 화면: 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
+- Redis Streams, iOS 푸시, 카카오 장소 검색, 길찾기 `/api/route`, 백오피스의 나머지 화면: 스택만 정했고 개발은 아직. 비밀값 자리는 `nmm/app`에 있다 ([infra/README.md](infra/README.md))
 - 2단계: AWS 바닥층(EKS) — 코드는 `infra/`·`k8s/`·`loadtest/`, 실행 순서는 [infra/README.md](infra/README.md)

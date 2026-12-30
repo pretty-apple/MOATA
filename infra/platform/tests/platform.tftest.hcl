@@ -32,6 +32,7 @@ override_data {
       db_host          = "nmm-db.abc.ap-northeast-2.rds.amazonaws.com"
       redis_url        = "rediss://nmm-redis.abc.cache.amazonaws.com:6379/0"
       documents_bucket = "nmm-documents-test"
+      api_url          = "https://api.example.com"
     }
   }
 }
@@ -152,6 +153,10 @@ run "objects" {
     error_message = "ConfigMap nmm-config: env 출력의 DB·Redis 주소"
   }
   assert {
+    condition     = yamldecode(kubectl_manifest.config.yaml_body).data.SHARE_PAGE_URL == "https://api.example.com/admin/share.html"
+    error_message = "보호자 공유 페이지는 api 주소의 /admin/share.html"
+  }
+  assert {
     condition = (
       yamldecode(kubectl_manifest.tgb["api"].yaml_body).spec.targetGroupARN == "arn:aws:elasticloadbalancing:ap-northeast-2:111111111111:targetgroup/nmm-tg-api/1" &&
       yamldecode(kubectl_manifest.tgb["api"].yaml_body).spec.serviceRef.name == "api" && yamldecode(kubectl_manifest.tgb["api"].yaml_body).spec.serviceRef.port == 8000 &&
@@ -174,6 +179,23 @@ run "objects" {
       yamldecode(kubectl_manifest.app_secret.yaml_body).spec.dataFrom[0].rewrite[0].transform.template == "{{ .value | upper }}"
     )
     error_message = "ExternalSecret: nmm/app의 모든 칸 → Secret nmm-app의 대문자 이름 (jwt_secret → JWT_SECRET)"
+  }
+}
+
+run "voice" {
+  command = apply
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.api_voice.policy).Statement[0].Action == "transcribe:StartStreamTranscription" &&
+      jsondecode(aws_iam_role_policy.api_voice.policy).Statement[1].Action == "polly:SynthesizeSpeech" &&
+      jsondecode(aws_iam_role_policy.api_voice.policy).Statement[2].Action == "bedrock:InvokeModel" &&
+      length(jsondecode(aws_iam_role_policy.api_voice.policy).Statement) == 3 &&
+      length(jsondecode(aws_iam_role_policy.api_voice.policy).Statement[2].Resource) == 7 &&
+      alltrue([for arn in jsondecode(aws_iam_role_policy.api_voice.policy).Statement[2].Resource : endswith(arn, "amazon.nova-lite-v1:0")]) &&
+      yamldecode(kubectl_manifest.config.yaml_body).data.VOICE_MODEL_ID == "apac.amazon.nova-lite-v1:0"
+    )
+    error_message = "api는 음성과 글을 서로 바꾸는 일과 Nova Lite 한 모델만 부른다"
   }
 }
 
@@ -216,8 +238,8 @@ run "rbac" {
   command = apply
 
   assert {
-    condition     = anytrue([for r in yamldecode(kubectl_manifest.team_role["loadtest"].yaml_body).rules : contains(r.apiGroups, "k6.io") && contains(r.resources, "testruns") && toset(r.verbs) == toset(["create", "delete", "get", "list", "watch"])])
-    error_message = "팀은 loadtest에서 k6 TestRun을 만들고 지운다"
+    condition     = keys(kubectl_manifest.team_role) == ["monitoring"] && keys(kubectl_manifest.team_binding) == ["monitoring"]
+    error_message = "팀은 loadtest 권한이 없다"
   }
   assert {
     condition     = anytrue([for r in yamldecode(kubectl_manifest.team_role["monitoring"].yaml_body).rules : contains(r.resources, "pods/portforward") && contains(r.verbs, "create")])
@@ -262,8 +284,30 @@ run "observability" {
     error_message = "부하 발생기 노드가 2시간 넘게 남으면 알림 (앱 노드는 평소에도 있으므로 제외)"
   }
   assert {
+    condition = anytrue([for r in yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules :
+      r.alert == "NmmMapDownload" && r.for == "5m" &&
+      r.expr == "kube_pod_init_container_status_ready{namespace=\"nmm\",container=\"map\"} == 0"
+    ])
+    error_message = "api 파드가 지도 파일을 5분 넘게 받지 못하면 알림"
+  }
+  assert {
+    condition = yamldecode(helm_release.monitoring.values[0]).alertmanager.config.route.routes[0].matchers == [
+      "alertname =~ \"${join("|", [for r in yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules : r.alert])}\""
+    ]
+    error_message = "nmm 규칙만 모두 메일로 간다"
+  }
+  assert {
     condition     = strcontains(join("", helm_release.monitoring.values), "CriticalAddonsOnly")
     error_message = "관측 도구도 시스템 노드에"
+  }
+  assert {
+    condition = (
+      yamldecode(helm_release.monitoring.values[0]).grafana["grafana.ini"]["auth.anonymous"].enabled == true &&
+      yamldecode(helm_release.monitoring.values[0]).grafana["grafana.ini"]["auth.anonymous"].org_role == "Viewer" &&
+      !can(yamldecode(helm_release.monitoring.values[0]).grafana.ingress) &&
+      !can(yamldecode(helm_release.monitoring.values[0]).grafana.service)
+    )
+    error_message = "Grafana는 로그인 없이 보기만 되고, 클러스터 밖으로 열지 않는다"
   }
   assert {
     condition     = yamldecode(kubectl_manifest.dashboard.yaml_body).metadata.labels.grafana_dashboard == "1" && yamldecode(kubectl_manifest.dashboard.yaml_body).data["loadtest.json"] == file("dashboards/loadtest.json")

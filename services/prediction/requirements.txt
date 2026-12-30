@@ -1,0 +1,5 @@
+# 예측기 학습·실행에만 쓴다. api 이미지에는 넣지 않는다
+lightgbm==4.6.0
+numpy==2.2.6
+pandas==2.3.3
+scikit-learn==1.7.2

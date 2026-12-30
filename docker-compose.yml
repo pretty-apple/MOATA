@@ -18,6 +18,7 @@ x-app: &app
     SMS_TO_LOG: "1"
     FAKE_AI_CALL: "1"
     FAKE_SAFE_NUMBER: "1"
+    FAKE_PG: ${FAKE_PG:-1}  # 진짜 결제사(포트원)를 쓰려면 .env에 FAKE_PG=0과 PORTONE_ 값을 적는다
     API_URL: http://api:8000/api
     WS_URL: ws://realtime:8001/ws
     LOAD_TOTAL: ${LOAD_TOTAL:-50000}
@@ -36,10 +37,12 @@ services:
 
   api:
     <<: *app
-    command: uvicorn api:app --host 0.0.0.0 --port 8000 --timeout-keep-alive 310
+    command: uvicorn api:app --host 0.0.0.0 --port 8000 --no-access-log --timeout-keep-alive 310
     environment:
       <<: *app-env
-      NAV_GRAPH_FILE: /map/roads.osm
+      NAV_GRAPH_FILE: /map/roads.graph
+      NAV_DEMO: ${NAV_DEMO:-}
+      NAV_TRAFFIC: ${NAV_TRAFFIC:-}
     volumes: ["./osrm:/map:ro", "documents:/tmp/documents"]
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -54,6 +57,8 @@ services:
   worker-predict:
     <<: *app
     command: python worker_predict.py
+    depends_on:
+      migrate: { condition: service_completed_successfully }
 
   worker-match:
     <<: *app
@@ -62,6 +67,13 @@ services:
   worker-outbox:
     <<: *app
     command: python worker_outbox.py
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  worker-payments:
+    <<: *app
+    command: python worker_payments.py
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -99,7 +111,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nmm -d nmm"]
+      # 처음 만들 때 잠깐 뜨는 임시 DB는 소켓으로만 받는다. 주소로 물어야 진짜 준비된 때를 안다
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U nmm -d nmm"]
       interval: 3s
       retries: 20
 

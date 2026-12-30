@@ -11,7 +11,8 @@ export default function MyInfo() {
   const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
   const [logins, setLogins] = useState<Login[]>([]);
-  const [name, setName] = useState('');
+  const [typed, setTyped] = useState<string | null>(null);
+  const name = typed ?? me?.name ?? '';
   const loading = useTask();
   const saving = useTask();
   const leaving = useTask();
@@ -23,12 +24,15 @@ export default function MyInfo() {
         api.request<{ items: Login[] }>('GET', '/customer/accounts/me/login-history'),
       ]);
       setMe(mine);
-      setName(mine.name);
       setLogins(history.items);
     });
   useFocusEffect(useCallback(() => void load(), []));
 
-  const rename = () => saving.run(async () => setMe(await api.request<Me>('PATCH', '/customer/accounts/me', { body: { name: name.trim() } })));
+  const rename = () =>
+    saving.run(async () => {
+      setMe(await api.request<Me>('PATCH', '/customer/accounts/me', { body: { name: name.trim() } }));
+      setTyped(null);
+    });
   const logOut = () =>
     leaving.run(async () => {
       await api.request('DELETE', '/customer/auth/sessions/current');
@@ -54,7 +58,7 @@ export default function MyInfo() {
       {me ? (
         <>
           <Field
-            label="이름" value={name} onChangeText={setName} maxLength={50}
+            label="이름" value={name} onChangeText={setTyped} maxLength={50}
             right={<Button small kind="soft" title="저장" busy={saving.busy} disabled={!name.trim() || name.trim() === me.name} onPress={rename} />}
           />
           <Failure>{saving.error}</Failure>
@@ -68,8 +72,17 @@ export default function MyInfo() {
               ['미결제 금액', `${me.unpaid_amount_krw.toLocaleString('ko-KR')}원`],
             ]}
           />
+          <Button kind="soft" title="이용 내역" onPress={() => router.push('/me/trips')} />
+          <Button kind="soft" title="시간 예약" onPress={() => router.push('/me/reservations')} />
+          <Button kind="soft" title="요금 결제" onPress={() => router.push('/me/pay')} />
+          <Button kind="soft" title="쿠폰·포인트" onPress={() => router.push('/me/benefits')} />
           <Button kind="soft" title={me.phone ? '휴대폰 번호 바꾸기' : '휴대폰 번호 등록하기'} onPress={() => router.push('/me/phone')} />
+          <Button kind="soft" title="즐겨찾는 장소" onPress={() => router.push('/me/places')} />
+          <Button kind="soft" title="기본 동승 조건" onPress={() => router.push('/me/pool-preferences')} />
+          <Button kind="soft" title="일행·초대" onPress={() => router.push('/me/party')} />
           <Button kind="soft" title="알림" onPress={() => router.push('/me/notifications')} />
+          <Button kind="soft" title="문의" onPress={() => router.push('/me/support')} />
+          <Button kind="soft" title="이용 제한" onPress={() => router.push('/me/restrictions')} />
           <Text accessibilityRole="header" style={styles.heading}>최근 로그인</Text>
           <Rows
             items={logins.map((login) => [

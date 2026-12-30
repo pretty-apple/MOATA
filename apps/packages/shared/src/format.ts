@@ -1,7 +1,7 @@
 export const digits = (text: string) => text.replace(/[^0-9]/g, '');
 
 export function phoneInput(text: string): string {
-  const d = digits(text).slice(0, 11);
+  const d = digits(text).replace(/^(820?|00)/, '0').slice(0, 11);
   return [d.slice(0, 3), d.slice(3, 7), d.slice(7)].filter(Boolean).join(' ');
 }
 
@@ -32,3 +32,5 @@ export function passwordHint(password: string, ...personal: string[]): string {
   const weak = COMMON.includes(lowered) || new Set(lowered).size === 1 || personal.some((one) => one && (lowered.includes(one) || digits(lowered).includes(one)));
   return weak ? '쉽게 알아낼 수 있어요. 다른 비밀번호를 써 주세요.' : '';
 }
+
+export const koreaTime = (at: string) => new Date(Date.parse(at) + 9 * 3600_000).toISOString().slice(11, 16);

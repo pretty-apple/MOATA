@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "B → E · 공연 한 건의 동일 시각 구역별 집계",
+  "type": "array",
+  "minItems": 1,
+  "maxItems": 3,
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "contract_version",
+      "show_id",
+      "zone_id",
+      "bucket_at",
+      "scheduled_end_at",
+      "expected_attendance",
+      "new_people",
+      "canceled_people",
+      "expired_people",
+      "boarded_people",
+      "unassigned_people",
+      "provisional_people",
+      "assigned_not_boarded_people",
+      "waiting_people",
+      "available_vehicles",
+      "inbound_vehicles",
+      "occupied_bays",
+      "free_bays",
+      "is_closed"
+    ],
+    "properties": {
+      "contract_version": {
+        "const": "be-forecast.v0.1"
+      },
+      "show_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "zone_id": {
+        "enum": [
+          "A",
+          "B",
+          "C"
+        ]
+      },
+      "bucket_at": {
+        "$ref": "#/$defs/minute"
+      },
+      "scheduled_end_at": {
+        "$ref": "#/$defs/utc"
+      },
+      "expected_attendance": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 0
+      },
+      "new_people": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "canceled_people": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "expired_people": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "boarded_people": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "unassigned_people": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "provisional_people": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "assigned_not_boarded_people": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "waiting_people": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "available_vehicles": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "inbound_vehicles": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "occupied_bays": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "free_bays": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "is_closed": {
+        "type": "boolean"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "contains": {
+        "required": [
+          "zone_id"
+        ],
+        "properties": {
+          "zone_id": {
+            "const": "A"
+          }
+        }
+      },
+      "minContains": 0,
+      "maxContains": 1
+    },
+    {
+      "contains": {
+        "required": [
+          "zone_id"
+        ],
+        "properties": {
+          "zone_id": {
+            "const": "B"
+          }
+        }
+      },
+      "minContains": 0,
+      "maxContains": 1
+    },
+    {
+      "contains": {
+        "required": [
+          "zone_id"
+        ],
+        "properties": {
+          "zone_id": {
+            "const": "C"
+          }
+        }
+      },
+      "minContains": 0,
+      "maxContains": 1
+    }
+  ],
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "minute": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z$"
+    }
+  }
+}

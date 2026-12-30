@@ -14,8 +14,9 @@ services/
 ├─ api.py                 ✅ 실행 파일: 앱 생성, 라우터 연결
 ├─ realtime.py            ✅ 실행 파일: WebSocket 서버
 ├─ worker_match.py        ✅ 실행 파일: 30초마다 매칭 호출
-├─ worker_predict.py      ✅ 실행 파일: 1분마다 예측 호출
-├─ worker_outbox.py       ✅ 실행 파일: 저장된 이벤트를 Redis로 발행
+├─ worker_predict.py      ✅ 실행 파일: 1분마다 DB를 읽어 예측하고 저장
+├─ worker_outbox.py       ✅ 실행 파일: 저장된 이벤트를 Redis로 발행, 알림을 휴대폰 푸시로 전송
+├─ worker_payments.py     ✅ 실행 파일: 끝난 운행 정산, 재확인·환불 처리
 │
 ├─ core/                  공통 코드
 │  ├─ config.py           ✅ 환경 변수, DB 주소
@@ -34,11 +35,15 @@ services/
 │  ├─ router.py           ✅ 신청·확정 주소
 │  ├─ schemas.py          ✅ RideRequest
 │  └─ service.py          ✅ 신청·확정 처리, SQL
+├─ reservations/          ✅ 일반·모범 당일 예약, 변경, 취소. 칸 점유를 적는 reservations 표와 다르다
 ├─ matching/              조 편성
 │  ├─ rules.py            ✅ 편성 규칙
 │  └─ service.py          ✅ 임시 확보, 조 제안
 ├─ prediction/            혼잡 예측
-│  └─ service.py          ✅ predict()
+│  ├─ live.py             ✅ DB의 호출 → 분 자료 → 예측 (워커가 부른다)
+│  ├─ city.py             ✅ 서울시 실시간 도시데이터
+│  ├─ router.py, views.py ✅ 승객·기사가 보는 승차장 현황과 예측
+│  └─ 나머지              ✅ 구역별 5분·10분 예측. docs/forecast.md 참고
 │
 ├─ accounts/              계정과 로그인
 │  ├─ router.py           ✅ 승객·기사·운영자 주소
@@ -49,10 +54,12 @@ services/
 │  ├─ sessions.py         ✅ 세션, 로그인 횟수 제한, 약관
 │  ├─ phone.py            ✅ 문자 인증 (SOLAPI)
 │  └─ kakao.py            ✅ 카카오 로그인
+├─ saved_places/          ✅ 즐겨찾는 장소, 최근 이용 장소
 ├─ dispatch/              🔜 기사 위치, 배차 수락
-├─ fares/                 🔜 요금 분할
-├─ places/                🔜 장소 검색, 길찾기
-├─ notifications/         🔜 Expo 푸시
+├─ fares/                 ✅ 요금 분할과 정산. docs/payments.md 참고
+├─ payments/              ✅ 결제, 재확인, 카드 변경, 이중 결제 신고, 환불, 쿠폰·포인트. calls.py(호출 담당이 부르는 함수), finalized.py(요금 확정 이벤트), pg.py(가짜) / portone.py(진짜)
+├─ places/                ✅ 장소 검색 (카카오 로컬)
+├─ notifications/         ✅ 알림 목록·설정, Android 푸시(FCM)
 ├─ backoffice/            운영자 조회
 │  ├─ router.py           ✅ 기사 검색과 이력, 운행 상세, 작업 이력 주소
 │  ├─ schemas.py          ✅ 조회 조건
@@ -65,7 +72,7 @@ services/
 
 ### 규칙
 
-- **실행 파일 5개는 제자리에 둔다.** `k8s/`와 `docker-compose.yml`이 `api:app`, `worker_match.py` 같은 이름으로 실행한다. 옮기거나 이름을 바꾸면 배포 설정도 같이 바꿔야 한다.
+- **실행 파일 6개는 제자리에 둔다.** `k8s/`와 `docker-compose.yml`이 `api:app`, `worker_match.py` 같은 이름으로 실행한다. 옮기거나 이름을 바꾸면 배포 설정도 같이 바꿔야 한다.
 - 기능 폴더는 `router.py`(주소) → `service.py`(처리) 순서로 부르고, 입력·응답 모델이 있으면 `schemas.py`에 둔다. 필요 없는 파일은 만들지 않는다.
 - 여러 기능이 같이 쓰는 코드만 `core/`에 둔다.
 - **API 주소는 `/api/v1/...`로 하고, `APIRouter(prefix="/api/v1")`에 적는다.** `include_router(..., prefix="/api/v1")`에 적으면 요청 지표의 `path`에서 그 부분이 빠져 대시보드에 다르게 나온다.
@@ -89,12 +96,13 @@ apps/
 │     │  ├─ index.tsx        ✅ 로그인, 🔜 지도, 혼잡도
 │     │  ├─ kakao.tsx, link.tsx  ✅ 카카오 로그인, 기존 계정 연결
 │     │  ├─ signup/          ✅ 가입 3단계와 완료
-│     │  ├─ me/              ✅ 내 정보, 번호 바꾸기, 탈퇴
+│     │  ├─ me/              ✅ 내 정보, 번호 바꾸기, 요금 결제, 탈퇴
 │     │  ├─ request.tsx      🔜 목적지 입력, 동승 신청
 │     │  ├─ group/[id].tsx   🔜 조 제안, 동의, 확정
 │     │  └─ trip/[id].tsx    🔜 탑승, 요금
 │     ├─ features/           기능별 화면 부품과 로직
 │     │  ├─ auth/            ✅
+│     │  ├─ pay/             ✅ 카드 등록 창 (휴대폰 IssueCard.tsx, 브라우저 IssueCard.web.tsx)
 │     │  ├─ ride-request/    🔜
 │     │  ├─ group/           🔜
 │     │  └─ trip/            🔜
@@ -106,7 +114,7 @@ apps/
 │     ├─ app/
 │     │  ├─ _layout.tsx      ✅
 │     │  ├─ index.tsx        ✅ 로그인, 🔜 근무 시작·종료
-│     │  ├─ signup.tsx       ✅
+│     │  ├─ signup.tsx, kakao.tsx  ✅ 회원가입, 카카오 로그인과 계정 연결
 │     │  ├─ offer/[id].tsx   🔜 배차 수락·거절
 │     │  └─ trip/[id].tsx    🔜 승차 구역, 경로, 운행 완료
 │     ├─ features/

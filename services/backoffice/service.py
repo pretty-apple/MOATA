@@ -2,11 +2,11 @@ from datetime import datetime
 
 from psycopg import AsyncConnection
 
-from backoffice.schemas import AuditQuery, DriverQuery, Page, PeriodQuery, RegistrationQuery
+from backoffice.schemas import AuditQuery, DriverQuery, Page, PeriodQuery, RegistrationQuery, TripQuery
 from core.audit import audit
 from core.db import db
 from core.http import ApiError, utc_z
-from core.pages import case_no, driver_no, read_page
+from core.pages import case_no, driver_no, read_page, trip_no
 from drivers.reviews import SUMMARY, summary
 
 AUDIT = "audit_id, operator_id, action, target_type, target_key, result, created_at"
@@ -147,6 +147,19 @@ async def read_trips(driver_id: str, query: PeriodQuery) -> dict:
                            [driver_id, *values], "t.assigned_at desc, t.trip_id", _trip_view)
 
 
+async def search_trips(query: TripQuery) -> dict:
+    where, values = _matching(("t.status = %s", query.status), ("t.assigned_at >= %s", query.start), ("t.assigned_at < %s", query.to))
+    if keyword := (query.keyword or "").replace(" ", ""):
+        where += f""" and (t.trip_no::text = %s or position(%s in replace(r.plate, ' ', '')) > 0
+            or exists (select 1 from drivers d where d.driver_id = s.driver_id and d.driver_no::text = %s)
+            or exists (select 1 from trip_parties y join trip_passengers p using (trip_party_id) join party_members a using (participant_id)
+              join members m using (member_id) where y.trip_id = t.trip_id and {RODE} and %s in (m.member_id, m.member_no::text)))"""
+        values += [trip_no(keyword), keyword, driver_no(keyword), keyword.lstrip("0")]
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute("set transaction isolation level repeatable read, read only")
+        return await read_page(conn, query.page, query.size, TRIP, f"{TRIPS} where true{where}", values, "t.assigned_at desc, t.trip_id", _trip_view)
+
+
 async def read_registrations(driver_id: str, query: RegistrationQuery) -> dict:
     where, values = "", []
     if query.at:
@@ -161,14 +174,37 @@ async def read_registrations(driver_id: str, query: RegistrationQuery) -> dict:
                          "valid_from": utc_z(row[4]), "valid_to": _at(row[5])})
 
 
+def _trip_not_found() -> ApiError:
+    return ApiError(404, "TRIP_NOT_FOUND", "운행을 찾을 수 없습니다.")
+
+
 async def read_trip(operator_id: str, trip_id: str) -> dict:
     async with db.connection() as conn:
         row = await (await conn.execute(
             f"select {TRIP}, t.plate_shown, s.registration_id, t.interruption_reason {TRIPS} where t.trip_id = %s", (trip_id,))).fetchone()
         if not row:
-            raise ApiError(404, "TRIP_NOT_FOUND", "운행을 찾을 수 없습니다.")
+            raise _trip_not_found()
         await audit(conn, operator_id, "TRIP_READ", None, "TRIP", trip_id)
         stops = await (await conn.execute(
             "select sequence, kind, name, arrived_at from trip_stops where trip_id = %s order by sequence", (trip_id,))).fetchall()
     return {**_trip_view(row), "shown_plate_number": row[10], "registration_id": row[11], "interruption_reason": row[12],
             "stops": [{"sequence": s[0], "kind": s[1], "name": s[2], "arrived_at": _at(s[3])} for s in stops]}
+
+
+async def read_trip_parties(operator_id: str, trip_id: str) -> dict:
+    async with db.connection() as conn:
+        if not await (await conn.execute("select 1 from trips where trip_id = %s", (trip_id,))).fetchone():
+            raise _trip_not_found()
+        await audit(conn, operator_id, "TRIP_PARTIES_READ", None, "TRIP", trip_id)
+        rows = await (await conn.execute(
+            f"""select y.trip_party_id, y.call_id, (select member_id from party_members where participant_id = y.current_rep_id),
+                (select order_id from orders where trip_party_id = y.trip_party_id), p.participant_id, p.status, p.boarded_at, p.alighted_at
+                from trip_parties y join trips t using (trip_id) join calls c using (call_id)
+                left join (trip_passengers p join party_members a using (participant_id)) on p.trip_party_id = y.trip_party_id
+                where y.trip_id = %s and {RODE} order by c.call_no, y.trip_party_id, a.invite_seq""", (trip_id,))).fetchall()
+    parties = {}
+    for row in rows:
+        party = parties.setdefault(row[0], {"trip_party_id": row[0], "call_id": row[1], "representative_customer_id": row[2], "order_id": row[3], "passengers": []})
+        if row[4]:
+            party["passengers"].append({"participant_id": row[4], "status": row[5], "boarded_at": _at(row[6]), "alighted_at": _at(row[7])})
+    return {"items": list(parties.values())}

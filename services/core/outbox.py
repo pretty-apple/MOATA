@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 
 from core.http import utc_z
 from core.redis import STREAM_EVENTS
+from notifications.events import make_notices
 
 
 async def add_event(conn: AsyncConnection, type: str, scope: str, scope_id: str, data: dict,
@@ -39,6 +40,7 @@ async def publish_pending(conn: AsyncConnection, r, limit: int = 100) -> int:
                 await conn.execute("update outbox set attempt_count = attempt_count + 1 where outbox_id = %s", (outbox_id,))
                 break
             sent.append(outbox_id)
+        await make_notices(conn, sent)
         await conn.execute(
             "update outbox set published_at = now(), attempt_count = attempt_count + 1 where outbox_id = any(%s)", (sent,))
     if failure:

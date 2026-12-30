@@ -7,27 +7,60 @@ import psycopg
 import pytest
 
 SECRET = "test-secret-test-secret-test-secret"
+os.environ.pop("ITS_API_KEY", None)
+os.environ.pop("NAV_TRAFFIC", None)
+
+
+_templates = {}  # 관리 DB 주소 → 마이그레이션을 마친 템플릿 DB 이름
+
+
+def _admin(base, query, *args):
+    with psycopg.connect(base, autocommit=True) as conn:
+        conn.execute(query, args or None)
+
+
+def _db_url(base, name):
+    return base.rsplit("/", 1)[0] + "/" + name
+
+
+def _template(base):
+    """pytest 프로세스마다 한 번만 마이그레이션한다."""
+    if base not in _templates:
+        from alembic import command
+        from alembic.config import Config
+        name = f"template_{uuid.uuid4().hex[:8]}"
+        _admin(base, f"create database {name}")
+        try:
+            os.environ["DATABASE_URL"] = _db_url(base, name)
+            try:
+                command.upgrade(Config(str(Path(__file__).parents[1] / "alembic.ini")), "head")
+            finally:
+                os.environ["DATABASE_URL"] = base
+            # 접속이 남아 있으면 복사할 수 없다. 마이그레이션 엔진의 풀이 연결 하나를 쥐고 있다
+            _admin(base, "select pg_terminate_backend(pid, 5000) from pg_stat_activity where datname = %s", name)
+        except BaseException:
+            _admin(base, f"drop database {name} with (force)")
+            raise
+        _templates[base] = name
+    return _templates[base]
 
 
 @contextmanager
 def temp_db():
-    from alembic import command
-    from alembic.config import Config
     base = os.environ["DATABASE_URL"]
+    template = _template(base)
     name = f"test_{uuid.uuid4().hex[:8]}"
-    url = base.rsplit("/", 1)[0] + "/" + name
-    with psycopg.connect(base, autocommit=True) as conn:
-        conn.execute(f"create database {name}")
+    _admin(base, f"create database {name} template {template}")
     try:
-        os.environ["DATABASE_URL"] = url
-        try:
-            command.upgrade(Config(str(Path(__file__).parents[1] / "alembic.ini")), "head")
-        finally:
-            os.environ["DATABASE_URL"] = base
-        yield url
+        yield _db_url(base, name)
     finally:
-        with psycopg.connect(base, autocommit=True) as conn:
-            conn.execute(f"drop database {name} with (force)")
+        _admin(base, f"drop database {name} with (force)")
+
+
+def pytest_sessionfinish():
+    while _templates:
+        base, name = _templates.popitem()
+        _admin(base, f"drop database {name} with (force)")
 
 
 @pytest.fixture(scope="module")
@@ -73,8 +106,10 @@ def api():
 
 @pytest.fixture(autouse=True)
 def no_fakes(monkeypatch):
-    from boarding import contacts, shares
-    monkeypatch.setattr(contacts, "FAKE_CALL", False)
+    from boarding import shares, voice
+    from payments import pg
+    monkeypatch.setattr(pg, "FAKE", False)
+    monkeypatch.setattr(voice, "FAKE", False)
     monkeypatch.setattr(shares, "FAKE_SAFE_NUMBER", False)
 
 

@@ -122,17 +122,20 @@ def test_pin_is_four_digits_and_depends_on_secret(monkeypatch):
 def test_boards_one_by_one(api, ride):
     x = ride()
     a, b = x.people
+    api.sql("update calls set state_version = 5 where call_id = %s", x.call.id)
+    api.sql("update shifts set state_version = 8 where shift_id = %s", x.driver.shift)
     data = board(api, x, [a])
-    assert (data["call_id"], data["call_status"], data["is_pin_checked"], data["state_version"]) == (x.call.id, "BOARDED", True, 2)
+    assert (data["call_id"], data["call_status"], data["is_pin_checked"], data["state_version"]) == (x.call.id, "BOARDED", True, 6)
     assert [(p["participant_id"], p["status"]) for p in data["passengers"]] == [(a.participant, "BOARDED"), (b.participant, "WAITING")]
     assert data["passengers"][0]["boarded_at"].endswith("Z") and data["passengers"][1]["boarded_at"] is None
     board(api, x, [a, b], 409, "PASSENGER_ALREADY_PROCESSED")
     data = board(api, x, [b], pin=None)
-    assert [p["status"] for p in data["passengers"]] == ["BOARDED", "BOARDED"] and data["state_version"] == 3
+    assert [p["status"] for p in data["passengers"]] == ["BOARDED", "BOARDED"] and data["state_version"] == 7
     assert api.sql("select before_status, after_status, actor from call_events where call_id = %s", x.call.id) == [("CONFIRMED", "BOARDED", "DRIVER")]
     sent = events(api, x.call.id, x.driver.shift)
-    assert [(e[0], e[1], e[2]) for e in sent] == [("boarding.updated", "CALL", 2), ("boarding.updated", "SHIFT", None),
-                                                  ("boarding.updated", "CALL", 3), ("boarding.updated", "SHIFT", None)]
+    assert [(e[0], e[1], e[2]) for e in sent] == [("boarding.updated", "CALL", 6), ("boarding.updated", "SHIFT", 9),
+                                                  ("boarding.updated", "CALL", 7), ("boarding.updated", "SHIFT", 10)]
+    assert api.sql("select version from calls where call_id = %s", x.call.id) == [(1,)]
     assert sent[0][3]["call_id"] == x.call.id and sent[0][3]["passengers"][0]["status"] == "BOARDED"
 
 
@@ -197,7 +200,9 @@ def test_no_show(api, ride):
     board(api, x, [a])
     data = absent(api, x, [b])
     assert data == {"call_id": x.call.id, "call_status": "BOARDED", "passengers": [{"participant_id": b.participant, "status": "NO_SHOW"}],
-                    "is_representative_change_required": False, "state_version": 3}
+                    "is_representative_change_required": False, "state_version": 2}
+    assert [(e[1], e[2]) for e in events(api, x.call.id, x.driver.shift)] == [("CALL", 1), ("SHIFT", 1), ("CALL", 2), ("SHIFT", 2)]
+    assert api.sql("select version from calls where call_id = %s", x.call.id) == [(1,)]
     absent(api, x, [b], 409, "PASSENGER_ALREADY_PROCESSED")
     board(api, x, [b], 409, "PASSENGER_ALREADY_PROCESSED")
     assert api.sql("select event_type, reason, actor from trip_events where trip_id = %s order by occurred_at", x.trip.id) == [
@@ -223,7 +228,7 @@ def test_same_passenger_at_the_same_time(api, ride):
                                json={"trip_id": x.trip.id, "pin": x.pin, "participant_ids": [x.people[0].participant]}).status_code
     with ThreadPoolExecutor(4) as pool:
         assert sorted(pool.map(go, range(4))) == [200, 409, 409, 409]
-    assert api.sql("select version from calls where call_id = %s", x.call.id) == [(2,)]
+    assert api.sql("select state_version from calls where call_id = %s", x.call.id) == [(1,)]
 
 
 def test_canceled_call_is_not_boarded(api, ride):
@@ -285,7 +290,8 @@ def test_pickup_guide(api, ride):
         "sign_text": "동문 파란 안내판", "walk_seconds": None, "walk_polyline": None,
         "vehicle": {"plate_number": x.driver.plate, "model": "쏘나타", "taxi_type": "MEDIUM", "color": "파란색"},
         "driver": {"name": "김도현", "photo_url": None}, "vehicle_location": None, "is_path_blocked": False}
-    assert 80 <= api("GET", f"{path}?lat=37.5164&lng=127.0731", x.people[0].token)["walk_seconds"] <= 110
+    near = api("GET", f"{path}?lat=37.5164&lng=127.0731", x.people[0].token)
+    assert near["walk_polyline"] and near["walk_seconds"] > 110  # 직선으로는 93초지만 길을 따라 돌아간다
     for bad in ("lat=37.5", "lng=127", "lat=91&lng=0", "lat=nan&lng=0"):
         api("GET", f"{path}?{bad}", x.people[0].token, 400, "INVALID_REQUEST")
     api("GET", path, ride().people[0].token, 403, "NOT_CALL_MEMBER")
@@ -315,7 +321,8 @@ def test_guide_shows_approved_driver_photo(api, ride, tmp_path, monkeypatch):
 ASK = {"purpose": "FIND_VEHICLE", "message": "B구역 동문에 있는데 차량이 안 보여요. 서울 32바 4829 맞나요?", "is_approved": True}
 
 
-def test_contact_request(api, ride):
+def test_contact_request(api, ride, monkeypatch):
+    from boarding import voice
     x = ride()
     a, b = x.people
     path, headers = f"/customer/calls/{x.call.id}/contact-requests", key()
@@ -326,12 +333,10 @@ def test_contact_request(api, ride):
     assert api("POST", path, a.token, 202, json=body, headers=headers) == sent
     assert api("GET", f"/customer/contact-requests/{sent['request_id']}", a.token) == sent
     api("GET", f"/customer/contact-requests/{sent['request_id']}", b.token, 404, "CONTACT_REQUEST_NOT_FOUND")
+    monkeypatch.setattr(voice, "FAKE", True)
     again = api("POST", path, a.token, 202, json=ASK, headers=key())
-    assert again["request_id"] != sent["request_id"]
-    api.sql("update contact_attempts set status = 'IN_CALL' where request_id = %s", again["request_id"])
+    assert again["request_id"] != sent["request_id"] and (again["status"], again["result"]) == ("CONNECTING", None)
     api("POST", path, b.token, 409, "CONTACT_IN_PROGRESS", json=ASK, headers=key())
-    api.sql("update contact_attempts set status = 'COMPLETED', result = '3번 표지판 앞에 있어요.', is_wait_accepted = true where request_id = %s", again["request_id"])
-    assert api("GET", f"/customer/contact-requests/{again['request_id']}", a.token)["result"]["summary"] == "3번 표지판 앞에 있어요."
 
 
 @pytest.mark.parametrize("change", [
@@ -403,7 +408,7 @@ def test_driver_message_and_location_note_hide_contacts(api, ride, body):
     x = ride()
     api("POST", f"/driver/calls/{x.call.id}/messages", x.driver.token, 400, "INVALID_REQUEST", json={"body": body}, headers=key())
     api("POST", f"/customer/calls/{x.call.id}/location-shares", x.people[0].token, 400, "INVALID_REQUEST",
-        json={"location": {"lat": 37.5, "lng": 127.0}, "note": body}, headers=key())
+        json={"lat": 37.5, "lng": 127.0, "note": body})
 
 
 @pytest.mark.parametrize("body", ["3번 출구 앞 12:30 도착", "차량 12가 3456 앞이에요", "2026-12-25 18:30에 봬요"])
@@ -440,3 +445,16 @@ def test_guide_closes_after_whole_party_no_show(api, ride):
     x = ride()
     absent(api, x, x.people)
     api("GET", f"/customer/calls/{x.call.id}/pickup-guide", x.people[0].token, 409, "ASSIGNMENT_NOT_READY")
+
+
+def test_guide_closes_for_the_absent_and_the_alighted(api, ride):
+    x = ride()
+    a, b = x.people
+    path = f"/customer/calls/{x.call.id}/pickup-guide"
+    absent(api, x, [b])
+    api("GET", path, b.token, 409, "ASSIGNMENT_NOT_READY")
+    board(api, x, [a])
+    api("GET", path, b.token, 409, "ASSIGNMENT_NOT_READY")
+    assert api("GET", path, a.token)["driver"]["name"] == "김도현"
+    api.sql("update trip_passengers set status = 'ALIGHTED', alighted_at = now() where ride_id = %s", a.ride)
+    api("GET", path, a.token, 409, "ASSIGNMENT_NOT_READY")

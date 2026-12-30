@@ -1,0 +1,92 @@
+import { ApiError } from '@moata/shared';
+import { useEffect, useReducer, useState } from 'react';
+
+import { useGps } from '../navigation/gps';
+import type { Places, Position } from '../navigation/guide';
+import { createRerouter } from '../navigation/reroute';
+import { useForeground, useVoice } from '../navigation/voice';
+import { readRoute } from './api';
+import { guidanceReducer, guideTo, needsRoute, type Directions } from './guidance';
+import { goalsOf, nextGoal, screenOf, type Trip } from './rules';
+
+const RETRY_MS = 5000;
+
+const placesOf = (trip: Trip): Places => Object.fromEntries(trip.stops.map((stop) => [stop.stop_id, stop.name]));
+
+export function useGuidance(trip: Trip, active: boolean) {
+  const { trip_id } = trip;
+  const goal = nextGoal(trip);
+  const goals = goalsOf(trip);
+  const on = active && goal !== null;
+  const [kept, dispatch] = useReducer(guidanceReducer, null);
+  const state = goal ? guideTo(kept, goal) : kept;
+  const [position, setPosition] = useState<Position | null>(null);
+  const [routeProblem, setRouteProblem] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const viaPassed = trip.via?.is_passed ?? false;
+  const [routedPassed, setRoutedPassed] = useState(viaPassed); // 경유지를 지나면 경로를 새로 받는다
+  const [begun, setBegun] = useState(false);
+  const [, tick] = useReducer((count: number) => count + 1, 0);
+  const screen = screenOf(trip);
+  const guiding = screen === 'DROP' || (begun && screen === 'ARRIVE');
+
+  const gps = useGps(on, (next) => {
+    setPosition(next);
+    dispatch({ type: 'move', position: next, now: Date.now() });
+  });
+  useEffect(() => {
+    if (!on) return;
+    dispatch({ type: 'restart', gps: true });
+    const timer = setInterval(tick, 1000);
+    return () => {
+      clearInterval(timer);
+      setPosition(null);
+    };
+  }, [on]);
+
+  useEffect(() => {
+    if (goal) dispatch({ type: 'goal', goal });
+  }, [goal]);
+
+  const waiting = on && position !== null && (needsRoute(state, goals) || viaPassed !== routedPassed);
+  useEffect(() => {
+    if (!waiting) return;
+    let ended = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    readRoute(trip_id, position!).then((route) => {
+      if (ended) return;
+      const action = { type: 'route' as const, route, goal: goal!, places: placesOf(trip), position: position! };
+      const matches = !needsRoute(guidanceReducer(null, action), goals);
+      if (matches) {
+        setRouteProblem('');
+        setRoutedPassed(viaPassed);
+      } else timer = setTimeout(() => setAttempt((n) => n + 1), RETRY_MS);
+      if (matches || !state) dispatch(action);
+    }).catch((e) => {
+      if (ended) return;
+      if (!(e instanceof ApiError)) console.error(e);
+      setRouteProblem('경로를 찾지 못했어요. 다시 찾고 있어요.');
+      timer = setTimeout(() => setAttempt((n) => n + 1), RETRY_MS);
+    });
+    return () => {
+      ended = true;
+      clearTimeout(timer);
+    };
+  }, [waiting, goals.join(), attempt, viaPassed]);
+
+  const [rerouter] = useState(() => createRerouter<Directions>({ request: ({ position }) => readRoute(trip_id, position!), dispatch }));
+  useEffect(() => {
+    if (state && on) rerouter.update(state);
+    else rerouter.stop();
+  }, [state, on]);
+  useEffect(() => () => rerouter.stop(), []);
+
+  const foreground = useForeground();
+  useVoice(guiding && on && state ? state.say : null, foreground);
+
+  const begin = () => {
+    dispatch({ type: 'begin' });
+    setBegun(true);
+  };
+  return { state, position, gps, guiding, begin, routeProblem: waiting ? routeProblem : '' };
+}

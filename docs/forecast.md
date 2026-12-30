@@ -1,0 +1,186 @@
+# 수요·혼잡 예측 (E 담당)
+
+입출력 명세는 [be-forecast.v0.1](contracts/be-forecast-v0.1.md). 코드는 `services/prediction/`에 있고, 모든 명령은 `services/`에서 실행한다.
+
+## 두 단계
+
+| 단계 | 언제 | 무엇을 | 자료 |
+|---|---|---|---|
+| 시간별 (`hourly`) | 당일 새벽 | 송파구 27개 동의 시간별 출발 인원과 택시 승차 | `예측_학습데이터_2.zip` |
+| 분 단위 (`predict`) | 매분 | A·B·C 구역의 5분·10분 뒤 신규, 미탑승, 진입로 통과시간 | B가 줄 SUMO 자료 |
+
+두 자료는 단위가 달라서(동·1시간 / 구역·1분) 시간별 자료로 분 단위 모델을 학습할 수 없다. 시간별 결과는 연습용 자료의 수요 크기에만 쓴다.
+
+## 준비
+
+```powershell
+uv venv --python 3.12 .venv
+uv pip install -r services/requirements.txt -r services/prediction/requirements.txt
+.venv\Scripts\activate
+cd services
+```
+
+Windows에서는 짧은 경로(예: `C:\work\MOATA`)에 둔다. 경로가 길면 설치한 라이브러리를 읽지 못할 수 있다. 예측 명령에는 `.env`가 필요 없다. `store`만 DB 주소(`DATABASE_URL`)를 쓰고, 없으면 로컬 DB를 쓴다.
+
+## 명령
+
+받은 자료, 모델, 결과는 `prediction/runs/`에 둔다. 커밋되지 않는다.
+
+```powershell
+# 1. 기준선 한 분 예측과 점검
+python -m prediction predict --input tests/forecast_kit/inputs/b_to_e.json --as-of 2026-12-24T13:00:00Z --history tests/forecast_kit/inputs/zone_minutes.csv --passages tests/forecast_kit/inputs/entrance_passages.csv --output prediction/runs/result.json
+python -m prediction check --input tests/forecast_kit/inputs/b_to_e.json --result prediction/runs/result.json
+
+# 2. 시간별 수요 예측 (zip을 prediction/runs/data에 푼 경우)
+python -m prediction hourly --data prediction/runs/data/예측_학습데이터 --tables prediction/runs/data/SUMO_택시표 --rides prediction/runs/data/모델_코드/taxi/songpa_rides_2025.csv --output prediction/runs/hourly.csv
+
+# 3. 연습용 자료로 학습과 비교
+python -m prediction practice --taxi prediction/runs/data/예측_학습데이터/songpa_taxi_predictions.csv --events prediction/runs/data/예측_학습데이터/events.csv --output prediction/runs/practice
+python -m prediction train --data prediction/runs/practice --output prediction/runs/model.json
+python -m prediction evaluate --data prediction/runs/practice --model prediction/runs/model.json --output prediction/runs/report.md
+
+# 4. 모델로 예측: 1번 predict에 --model prediction/runs/model.json 을 더한다. 한 공연을 분마다 재생하려면
+python -m prediction replay --data prediction/runs/practice --show-id PRACTICE-20250701 --run-id R00-0 --model prediction/runs/model.json --output prediction/runs/replay
+
+# 5. forecasts 표에 저장 (운영자 승차장 조회가 읽는다)
+python -m prediction store --result prediction/runs/result.json --zone A=zone_... --zone B=zone_... --zone C=zone_...
+```
+
+SUMO 자료가 오면 3번의 `practice`를 빼고 `--data`만 받은 폴더로 바꾼다. `evaluate`는 기본이 검증(valid)이다. `--split test`는 모델과 규칙을 고정한 뒤 한 번만 쓴다.
+
+## 파일
+
+| 파일 | 하는 일 |
+|---|---|
+| `contract.py`, `targets.py`, `baseline.py` | B가 준 코드 그대로. 형식 검사, 정답 계산, 기준선. 고치지 않는다 |
+| `features.py` | 모델 입력. 학습과 예측이 같은 함수를 쓴다 |
+| `dataset.py` | 학습 폴더 읽기, 공연 묶음 분할, 유효한 정답만 남기기 |
+| `model.py` | 목표별 LightGBM 학습, 저장, 예측 |
+| `evaluate.py` | 기준선과 비교표 |
+| `predictor.py` | 한 분 예측과 보내기 전 점검 |
+| `store.py` | `forecasts` 표에 저장 |
+| `hourly.py` | 시간별 수요와 택시 환산 |
+| `practice.py` | 연습용 가상 자료 |
+| `live.py` | DB의 호출을 분 자료로 바꿔 예측하고 저장. `worker_predict.py`가 1분마다 부른다 |
+
+## 실시간 예측 (DB)
+
+```text
+calls, call_conditions, call_events → 구역별 최근 15분 ─┬→ 예측 → zone_metrics, forecasts → 운영자 승차장 조회
+서울시 실시간 도시데이터 → city_snapshots ──────────────┘
+```
+
+식은 `prediction/live.py`의 `apply_flow()`에 있다.
+
+```text
+신규   = 최근 5분 신청 × 인구 비율(지금 → 그때)
+대기   = 지금 대기 + (신규 - 최근 5분에 타거나 떠난 사람) ÷ 2
+```
+
+인구 비율은 서울시의 1시간 간격 인구 전망에서 구하고 0.5~2배로 막는다. 최근 5분에 줄이 끊겼으면 처리 능력을 몰라 대기는 그대로 둔다.
+2로 나누는 이유: 최근 속도가 끝까지 이어지지는 않는다. 직접 만든 가상 자료(6,281건)에서 10분 뒤 평균 오차가 "지금 그대로" 13.95명, 나누지 않으면 11.58명, 반만 반영하면 10.91명이었다.
+가짜 호출(`fake_calls.py`)에서는 나누지 않은 식이 "지금 그대로"보다 훨씬 나빴다(9건, 18.9명 대 2.3명). 두 자료 모두 지어낸 것이라 **실제 성능은 모른다.** 실제 기록이 쌓이면 채점해서 다시 정한다.
+
+`worker_predict.py`가 1분마다 한 번 돈다. 앞 결과를 기억하지 않고 매번 DB에서 다시 세므로, 꺼졌다 켜져도 결과가 같다.
+
+### 해 보기
+
+```powershell
+docker compose up -d --build
+```
+
+```powershell
+docker compose exec api python tools/fake_calls.py
+```
+
+다른 터미널에서 본다. 1분마다 구역별 예측이 한 번씩 나온다.
+
+```powershell
+docker compose logs -f worker-predict
+```
+
+가짜 호출은 로컬 DB에만 들어가고, 지어낸 숫자라 성능 근거로 쓰지 않는다.
+
+5분 넘게 돌린 뒤 예측이 맞았는지 채점한다. "지금 인원이 그대로"와 견준다.
+
+```powershell
+docker compose exec api python tools/forecast_score.py
+```
+
+### 외부 API
+
+| API | 쓰는 곳 |
+|---|---|
+| 서울시 실시간 도시데이터 ([OA-21285](https://data.seoul.go.kr/dataList/OA-21285/A/1/datasetView.do)) | 인구 전망은 예측에 쓴다. 비, 지하철 승차, 도로 속도는 `city_snapshots`에 모으기만 한다. 얼마나 영향을 주는지 배울 기록이 아직 없다 |
+| 기상청, ITS, 지하철 도착 | 쓰지 않는다. 위 API 하나에 날씨·도로·지하철이 같이 온다 |
+| API-SPORTS | 쓰지 않는다. 경기 일정을 넣을 표가 없다 |
+
+`.env`의 `SEOUL_API_KEY`에 열린데이터광장 일반 인증키를 적는다. `SEOUL_API_KEY=sample`이면 `CITY_AREA=광화문·덕수궁`만 볼 수 있다. 장소는 `CITY_AREA`이고 비우면 `잠실종합운동장`이다. 이 이름은 진짜 키로 확인하지 못했다.
+키가 없거나 받지 못하면 서울시 정보 없이 예측한다. `forecasts.model_ver`가 썼으면 `LIVE-01+CITY`, 안 썼으면 `LIVE-01`이다. 서울시가 https를 주지 않아 키가 암호화되지 않은 채 간다. 이 키를 다른 곳에 쓰지 않는다.
+
+### 조회 API
+
+[노션 API 명세](https://app.notion.com/p/API-65fcdce60fc7832891ba01a86191c3b6)와 화면에 필요해 더한 것이다. 코드는 `prediction/router.py`, `prediction/views.py`, 운영자용은 `prediction/admin_views.py`.
+
+| 누가 | 주소 | 내용 |
+|---|---|---|
+| 승객 P03 | `GET /api/v1/customer/pickup-zones` | 구역별 지금 대기, 혼잡도, 5분·10분 뒤 예측 |
+| 승객 P03, P09-7 | `GET /api/v1/customer/pickup-zones/estimates` | 걷는 시간 + 기다리는 시간이 짧은 순서와 추천 구역 |
+| 기사 D05 | `GET /api/v1/driver/entrances/congestion` | 진입로별 대기 인원과 혼잡도 |
+| 기사 D05 | `GET /api/v1/driver/event-venues` | 진입로가 있는 행사장 목록 |
+| 운영자 O01 | `GET /api/v1/admin/pickup-zones` | 원래 있던 것. 운영자 웹의 `운영 현황` |
+| 운영자 O01 | `GET /api/v1/admin/pickup-zones/trends` | 행사장별 지난 30분의 대기 인원과 5분·10분 뒤 예측. 한 구역이라도 값이 없는 분은 뺀다 |
+| 운영자 O01 | `GET /api/v1/admin/forecasts/accuracy?hours=24` | `model_ver`별 평균 오차. `unchanged_abs_error`는 인원이 그대로라고 볼 때의 오차이고, 모델이 이보다 작아야 쓸 이유가 있다 |
+
+혼잡도는 B와 정한 기준(대기 420초, 720초)을 쓴다. 걷는 시간은 직선 거리로 세고, 예상 요금은 목적지를 받지 않아 `null`이다. 기사 앱 D05와 운영자 웹에 화면이 있고, WebSocket `congestion.updated`는 아직 없어 기사 앱은 1분마다 다시 부른다.
+
+### 호출·배차 코드가 지킬 것
+
+| 할 일 | 안 하면 |
+|---|---|
+| `call_conditions.zone_id`에 승차 구역을 넣는다 | 그 호출은 세지 못한다 |
+| `calls.status`를 바꿀 때 `call_events`에도 한 줄 넣는다 | 이미 탄 사람을 계속 기다리는 것으로 세거나, 탑승을 빠뜨린다 |
+| 호출 방식을 바꾸면 앞 호출의 `call_events`에 `after_status = 'CANCELED'`, `reason = 'MODE_CHANGED'`를, 새 호출의 `parent_call_id`에 바로 앞 호출의 ID를 넣는다 | 취소 한 번과 새 신청 한 번으로 센다 |
+| 방식을 바꿀 때 앞 호출이 끝난 시각과 새 호출의 `requested_at`을 같은 DB 시각으로 넣는다 | 그사이 대기 인원이 빠지거나 두 번 세어진다 |
+
+기다리는 중인 호출에서 어긋나면 워커 로그에 `경고`가 나온다. 끝난 호출의 이력이 빠진 것은 잡지 못한다.
+
+방식 전환은 즉시 호출만 대상이고 참여자와 인원을 그대로 둔다(배차 담당과 합의). 같은 구역이면 신규와 취소로 세지 않고 대기를 이어 센다. 구역이 다르면 앞 구역은 취소, 새 구역은 신규다. `parent_call_id`만 있고 이유가 `MODE_CHANGED`가 아니면(취소나 배차 실패 뒤 재예약) 새 신청으로 센다.
+
+### 세는 방법
+
+- 기다리는 사람: `REQUESTED`, `PROVISIONAL`, `CONFIRMED`. 탄 사람: `BOARDED`. 취소: `CANCELED`, `NO_SHOW`. 만료: `UNMATCHED`
+- 예약은 신청한 때가 아니라 타려는 때(`scheduled_at`)부터 센다
+- 대기줄이 5분 내내 있지 않았으면 처리 능력을 알 수 없다. 이때 예측은 저장하지 않는다(명세대로 0으로 채우지 않는다)
+
+### 아직 없는 것
+
+- 공연 표가 없어 예정 종료 시각과 관객 수를 모른다. 지금 식은 쓰지 않지만 **학습한 모델을 붙이기 전에 필요하다**
+- 진입로 센서가 없어 통과시간은 예측하지 않는다
+- 빈 차는 `dispatch_presence`에 최근 2분 안에 남은 기사만 센다. 지금 식은 쓰지 않는다
+- 신규 인원 예측은 `forecasts`에 칸이 없어 로그에만 나온다
+
+## 정한 것
+
+- 모델은 값을 바로 맞히지 않고 **기준선에서 얼마나 벗어나는지**를 배운다. 검증에서 기준선을 못 이긴 목표는 기준선을 쓴다.
+- 신규 10분 = 5분 예측 + 뒤 5분 예측. 그래서 항상 5분 값 이상이다.
+- 이력이 비어 최근 5분 신규를 모르면 신규 예측은 `null`이다. 도로 센서는 있는데 최근 5분에 나간 차가 없으면 평시 초에서 출발하고, 센서가 없으면 `null`이다.
+- 입력에는 예정 종료 시각만 쓴다. 실제 종료 시각은 쓰지 않는다.
+- 모델 버전 끝 8자리는 모델 내용으로 만든다. 내용이 같으면 `forecast_id`도 같다.
+- 가상 자료로 만든 예측은 로컬 DB에만 저장된다.
+
+## B와 확인할 것
+
+명세에 열이 적혀 있지 않아 아래처럼 가정했다. 다르면 `dataset.py`만 고친다.
+
+- `label_quality.csv`: 목표마다 한 줄, `target`에 `y_` 열 이름, `valid`는 0/1
+- `splits.csv`: `scenario_id`, `run_id`, `show_id` 중 있는 열과 `split`. 없으면 공연을 날짜순으로 60/20/20
+- `input_quality.csv`, `context.csv`: 열을 몰라 아직 읽지 않는다
+- 가상 자료의 `source`는 `SIMULATION`
+
+## 다른 코드와의 관계
+
+- PR #16의 `forecasts` 표에는 미탑승, 대기(분), 여력만 들어간다. 신규와 진입로 통과시간은 칸이 없어 `result.json`에만 있다. 세 값 중 하나라도 `null`이면 그 줄은 저장하지 않는다.
+- `forecasts`에 유니크 제약이 없다. 더하려면 새 마이그레이션이 필요하고, 번호는 `0013`부터다(공유사항의 `0010`부터는 이미 `0012`까지 쓰였다).
+- AWS에서도 DB와 서울시 API를 읽도록 `k8s/workers.yaml`에 DB 비밀값과 `SEOUL_API_KEY`(없어도 됨)를 넣었다. 학습한 모델을 붙이려면 이미지에 `lightgbm`을 더해야 한다. 배포 뒤 로그는 `kubectl -n nmm logs deploy/worker-predict --tail 50`으로 본다. 팀원 계정은 보기 전용이다.
+- 운영자 승차장 조회의 `congestion_level`은 기준이 없어 비어 있다. 명세의 기준(대기 420초, 720초)을 쓸지 팀이 정하면 채울 수 있다.

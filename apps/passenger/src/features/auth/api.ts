@@ -1,13 +1,8 @@
-import { createSession, type Tokens } from '@moata/shared';
+import { createSession } from '@moata/shared';
 
 export const { api, useSession } = createSession('customer');
 
-export type KakaoResult = {
-  result: 'LOGGED_IN' | 'LINK_REQUIRED' | 'SIGNUP_REQUIRED';
-  session: Tokens | null;
-  kakao_ticket: string | null;
-  prefill: { name: string | null; gender: 'FEMALE' | 'MALE' | null; birth_date: string | null; phone: string | null } | null;
-};
+export type KakaoPrefill = { name: string | null; gender: 'FEMALE' | 'MALE' | null; birth_date: string | null; phone: string | null };
 
 export type Me = {
   login_id: string | null;

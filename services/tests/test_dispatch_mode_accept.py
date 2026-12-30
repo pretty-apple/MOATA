@@ -1,5 +1,7 @@
 """제품의 _apply는 아직 503이다. linked가 그 자리에 넣는 것이 공개 API에 연결할 방법이다 (#302)."""
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from functools import partial
 
 import pytest
@@ -78,6 +80,24 @@ def test_too_little_time_to_dispatch_keeps_the_original(api, linked, left, is_co
         convert(api, g, body)
     else:
         refuse(api, g, body, 409, "WAIT_LIMIT_ELAPSED")
+
+
+@pytest.mark.parametrize("left, is_tried", [(timedelta(seconds=90), False), (timedelta(seconds=90, microseconds=1), True)])
+def test_exactly_the_hold_margin_is_too_little(monkeypatch, left, is_tried):
+    now, tried = datetime(2026, 12, 24, 13, tzinfo=timezone.utc), []
+
+    async def clock(conn):
+        return now
+
+    async def switch(conn, call_id, **_):
+        tried.append(call_id)
+        return mode_switch.Switched("SWITCH_FAILED", call_id)
+    monkeypatch.setattr(supply, "source", (None, "MAP-2"))
+    monkeypatch.setattr(repo, "clock", clock)
+    monkeypatch.setattr(mode_switch, "switch", switch)
+    with pytest.raises(ApiError) as refused:
+        asyncio.run(mode_switch.accept(None, {"call_id": "C-1", "wait_limit_at": now + left}, now + left, None, None))
+    assert refused.value.error == ("DISPATCH_UNAVAILABLE" if is_tried else "WAIT_LIMIT_ELAPSED") and tried == ["C-1"] * is_tried
 
 
 @pytest.mark.parametrize("failure, status, error", [

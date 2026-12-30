@@ -154,3 +154,29 @@ def test_sample_values_from_the_forecast_example_not_a_live_integration():
         for i, n in zip("ABC", (9, 8, 8))]}
     for start, sent in (("2026-12-24T12:00:00Z", [0, 0, 0]), (NEXT, [3, 3, 3])):
         assert column(allocate(example, start, zones(), fleet(30), 3), "new_count") == sent
+
+
+@pytest.mark.parametrize("computed_at", [
+    "2026-12-24T12:25:00+00:60", "2026-12-24T12:02:00+00:00", "2026-12-24T12:02:00.000Z", "2026-12-24 12:02:00Z",
+    "2026-13-24T12:02:00Z", "2026-12-24T24:00:00Z"])
+def test_only_the_server_time_notation_is_accepted(computed_at):
+    with pytest.raises(AllocationUnavailable, match="FORECAST_INVALID"):
+        allocate(changed(lambda f: f.update(computed_at=computed_at)), NEXT, zones(2), [], 3)
+
+
+@pytest.mark.parametrize("start", ["2026-12-24T12:10:00.000Z", "2026-12-24T12:11:00Z", "2026-12-24T12:10:30Z"],
+                         ids=["같은 순간의 다른 표기", "10분 단위가 아닌 분", "초가 남음"])
+def test_a_bucket_off_the_ten_minute_grid_holds_the_plan(start):
+    given = changed(lambda f: [z["buckets"].append({"from": start, "taxi_people": 27}) for z in f["zones"]])
+    with pytest.raises(AllocationUnavailable, match="FORECAST_INVALID"):
+        allocate(given, NEXT, zones(2), [], 3)
+
+
+@pytest.mark.parametrize("known, vehicles", [
+    ([Zone("A", 10, None)], []), ([Zone("A", 10, 0)], []), ([Zone("A", 10, "false")], []), ([Zone("", 10, False)], []),
+    ([Zone(None, 10, False)], []), ([Zone("A", 10, False), Zone(1, 10, False)], []), ([Zone("A", 10, False)], [Vehicle(None, None)]),
+    ([Zone("A", 10, False)], [Vehicle("", "A")]), ([Zone("A", 10, False)], [Vehicle(1, None)])],
+    ids=["통제 None", "통제 0", "통제 글", "빈 승차장 ID", "승차장 ID 없음", "승차장 ID 숫자", "차량 ID 없음", "빈 차량 ID", "차량 ID 숫자"])
+def test_an_unclear_zone_or_vehicle_holds_the_plan(known, vehicles):
+    with pytest.raises(AllocationUnavailable, match="INPUT_INVALID"):
+        allocate(forecast(9), NEXT, known, vehicles, 3)

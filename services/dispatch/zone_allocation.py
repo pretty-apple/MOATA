@@ -3,6 +3,7 @@
 대수만 정하고 차량은 고르지 않는다. 근거가 모자라면 0이나 앞 값으로 채우지 않고 보류한다.
 """
 import math
+import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -10,6 +11,7 @@ from fractions import Fraction
 from typing import NamedTuple
 
 BUCKET = timedelta(minutes=10)
+TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", re.ASCII)  # 서버의 표기(core.http.utc_z)
 
 
 class AllocationUnavailable(ValueError):
@@ -31,14 +33,18 @@ def _is_count(value) -> bool:
     return type(value) is int and value >= 0
 
 
+def _is_id(value) -> bool:
+    return isinstance(value, str) and value != ""
+
+
 def _time(value) -> datetime:
-    try:
-        at = datetime.fromisoformat(value)
-    except (TypeError, ValueError) as e:
-        raise AllocationUnavailable("FORECAST_INVALID") from e
-    if at.utcoffset() is None:
+    """같은 순간이 다른 글로 적히면 구간 중복을 놓쳐 한 가지 표기만 받는다."""
+    if not (isinstance(value, str) and TIME.fullmatch(value)):
         raise AllocationUnavailable("FORECAST_INVALID")
-    return at
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as e:
+        raise AllocationUnavailable("FORECAST_INVALID") from e
 
 
 def _per_taxi(value) -> Fraction:
@@ -58,8 +64,8 @@ def _read(forecast: Mapping) -> tuple[datetime, list[tuple[str, list[tuple[str, 
         if not isinstance(zone_id, str):
             raise AllocationUnavailable("FORECAST_INVALID")
         for start, people in buckets:
-            _time(start)
-            if not _is_count(people):
+            at = _time(start)
+            if at.minute % 10 or at.second or not _is_count(people):
                 raise AllocationUnavailable("FORECAST_INVALID")
     return computed_at, found
 
@@ -108,7 +114,8 @@ def allocate(forecast: Mapping, bucket_from: str, zones: list[Zone], vehicles: l
     forecast는 수요 예측 응답(#496)이고 vehicles에는 운행 중처럼 쓸 수 없는 차를 넣지 않는다.
     """
     per_taxi = _per_taxi(people_per_taxi)
-    if not all(_is_count(z.max_count) for z in zones):
+    if not (all(_is_id(z.zone_id) and _is_count(z.max_count) and type(z.is_closed) is bool for z in zones)
+            and all(_is_id(v.vehicle_id) for v in vehicles)):
         raise AllocationUnavailable("INPUT_INVALID")
     zones = sorted(zones, key=lambda z: z.zone_id)
     zone_ids = [z.zone_id for z in zones]

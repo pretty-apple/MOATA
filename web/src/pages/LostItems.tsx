@@ -53,6 +53,8 @@ export function LostItems({ operator }: { operator: Operator }) {
           <List<LostItem>
             key={search.turn}
             path="/lost-items"
+            title="분실물 목록"
+            icon="lost"
             query={search.query}
             columns={{
               접수번호: (i) => <CaseLink item={i} />,

@@ -44,3 +44,14 @@ export const lostItem = (status: string) => LOST_ITEM[status] ?? status
 const KOREA = { timeZone: 'Asia/Seoul' }
 export const time = (at: string | null) => (at ? new Date(at).toLocaleString('ko-KR', KOREA) : '-')
 export const seconds = (at: string) => new Date(at).toLocaleTimeString('ko-KR', KOREA)
+
+export type Tone = 'primary' | 'bad' | 'plain'
+const TONES: Record<Exclude<Tone, 'plain'>, string[]> = {
+  bad: ['CANCELED', 'INTERRUPTED', 'FAILED', 'REJECTED', 'SUSPENDED', 'NO_SHOW', 'DECLINED', 'UNPAID', 'URGENT', 'PERMISSION_DENIED', 'INVALID_CREDENTIALS', 'OPERATOR_INACTIVE', 'TOO_MANY_ATTEMPTS'],
+  primary: [
+    'ACTIVE', 'APPROVED', 'VERIFIED', 'ONLINE', 'ASSIGNED', 'ON_TRIP', 'IN_PROGRESS', 'COMPLETED', 'RESOLVED', 'ACCEPTED',
+    'PROVISIONAL', 'CONFIRMED', 'BOARDED', 'CHECKED_IN', 'PIN_VERIFIED', 'ALIGHTED', 'PROPOSED', 'MATCHED', 'HANDED_OVER',
+    'PROCESSING', 'REVIEWING', 'SUCCEEDED', 'REFUNDED', 'FINALIZED', 'BILLED', 'PAID', 'ISSUED', 'ACTIONED', 'OVERTURNED',
+  ],
+}
+export const tone = (code: string | null | undefined): Tone => (!code ? 'plain' : TONES.bad.includes(code) ? 'bad' : TONES.primary.includes(code) ? 'primary' : 'plain')

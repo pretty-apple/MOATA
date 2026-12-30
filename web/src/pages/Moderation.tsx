@@ -354,6 +354,8 @@ function Signals({ canWrite }: Access) {
           <List<Signal>
             key={`${turn}-${changes}`}
             path="/signals"
+            title="이상 징후 목록"
+            icon="warn"
             query={query}
             columns={{
               '징후 ID': (s) => <button key={s.signal_id} className="link" onClick={(e) => openDetail(s, e.currentTarget)}>{s.signal_id}</button>,
@@ -490,6 +492,8 @@ function Sanctions({ given, canWrite }: Access & { given: URLSearchParams }) {
           <List<Sanction>
             key={`${turn}-${changes}`}
             path="/sanctions"
+            title="제재 이력"
+            icon="shield"
             query={query}
             columns={{
               '제재 ID': (s) => <button key={s.sanction_id} className="link" onClick={(e) => openDetail(s, e.currentTarget)}>{s.sanction_id}</button>,
@@ -524,10 +528,11 @@ function SanctionDetail({ first, canWrite, onBack }: { first: Sanction; canWrite
         <>
           <Outcome {...sending} />
           <section className="card">
-            <h2>이의 신청</h2>
             <List<Appeal>
               key={sending.reads}
               path="/appeals"
+              title="이의 신청"
+              icon="receipt"
               query={ofThis}
               columns={{
                 접수: (a) => time(a.received_at),
@@ -643,6 +648,8 @@ function Appeals({ given, operator, canWrite }: Access & { given: URLSearchParam
           <List<Appeal>
             key={`${turn}-${changes}`}
             path="/appeals"
+            title="이의 신청 목록"
+            icon="receipt"
             query={query}
             columns={{
               '이의 ID': (a) => <button key={a.appeal_id} className="link" onClick={(e) => openDetail(a, e.currentTarget)}>{a.appeal_id}</button>,

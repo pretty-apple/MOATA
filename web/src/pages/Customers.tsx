@@ -5,7 +5,7 @@ import {
   type Call, type Case, type Customer, type CustomerDetail as Detail, type Order, type Page, type Result, type Trip,
 } from '../api/customers.ts'
 import { useSearch } from '../api/useSearch.ts'
-import { Choice, Facts, Failed, Filter, Table } from '../components.tsx'
+import { Back, Badge, Choice, Facts, Failed, Filter, Icon, Pages, Table, Title } from '../components.tsx'
 import { label, time, won } from '../labels.ts'
 
 const RELATIONS: Record<string, string> = { REPORTER: '접수자', SUBJECT: '신고 대상' } // 공통 표시는 '접수한 기사'라 고객에게 맞지 않는다
@@ -42,24 +42,19 @@ function Guarded({ children }: { children: (onDenied: () => void) => ReactNode }
   )
 }
 
-function Rows<T>({ name, path, query, columns, onDenied }: { name: string; path: string; query: string; columns: Columns<T>; onDenied: () => void }) {
+function Rows<T>({ name, icon, path, query, columns, onDenied }: { name: string; icon: string; path: string; query: string; columns: Columns<T>; onDenied: () => void }) {
   const [page, setPage] = useState(1)
   const { result, retry } = useLatest<Page<T>>(pagePath(path, query, page), onDenied)
+  const data = result?.failure ? undefined : result?.data
 
-  if (!result) return <p aria-busy="true">불러오고 있어요</p>
-  if (result.failure) return <Failed message={result.failure.message} retry={retry} />
-  const { items, size, total_count } = result.data
-  const last = Math.max(1, Math.ceil(total_count / size))
   return (
     <>
-      <p className="sub" role="status">모두 {total_count.toLocaleString('ko-KR')}건</p>
-      <Table<T> name={name} items={items} columns={columns} />
-      {(last > 1 || page > 1) && (
-        <div className="pages">
-          <button className="soft" disabled={page === 1} onClick={() => setPage(page - 1)}>이전</button>
-          <span>{page} / {last}</span>
-          <button className="soft" disabled={page >= last} onClick={() => setPage(page + 1)}>다음</button>
-        </div>
+      <Title icon={icon} title={name}>{data && <p role="status">모두 {data.total_count.toLocaleString('ko-KR')}건</p>}</Title>
+      {result?.failure ? <Failed message={result.failure.message} retry={retry} /> : !data ? <p aria-busy="true">불러오고 있어요</p> : (
+        <>
+          <Table<T> name={name} icon={icon} items={data.items} columns={columns} />
+          <Pages page={page} last={Math.ceil(data.total_count / data.size)} onMove={setPage} />
+        </>
       )}
     </>
   )
@@ -70,9 +65,7 @@ export function Customers() {
     <>
       <h1>고객</h1>
       <p className="sub">고객번호, 이름, 휴대폰 끝 네 자리로 고객을 찾습니다. 고객번호를 누르면 상세를 봅니다.</p>
-      <section className="card">
-        <Guarded>{(onDenied) => <Search onDenied={onDenied} />}</Guarded>
-      </section>
+      <Guarded>{(onDenied) => <Search onDenied={onDenied} />}</Guarded>
     </>
   )
 }
@@ -89,20 +82,23 @@ function Search({ onDenied }: { onDenied: () => void }) {
         <label>가입 시작일<input type="date" name="joined_from" max="9999-12-30" /></label>
         <label>가입 종료일<input type="date" name="joined_to" max="9999-12-30" /></label>
       </Filter>
-      <Rows<Customer>
-        key={turn}
-        name="고객 목록"
-        path="/customers"
-        query={query}
-        onDenied={onDenied}
-        columns={{
-          고객번호: (c) => <a href={`#customers/${encodeURIComponent(c.customer_id)}`}>{c.customer_no}</a>,
-          이름: (c) => c.display_name,
-          휴대폰: (c) => c.phone ?? '연락처 없음',
-          계정: (c) => label(c.status),
-          가입: (c) => time(c.joined_at),
-        }}
-      />
+      <section className="card">
+        <Rows<Customer>
+          key={turn}
+          name="고객 목록"
+          icon="people"
+          path="/customers"
+          query={query}
+          onDenied={onDenied}
+          columns={{
+            고객번호: (c) => <a href={`#customers/${encodeURIComponent(c.customer_id)}`}>{c.customer_no}</a>,
+            이름: (c) => c.display_name,
+            휴대폰: (c) => c.phone ?? '연락처 없음',
+            계정: (c) => <Badge code={c.status} />,
+            가입: (c) => time(c.joined_at),
+          }}
+        />
+      </section>
     </>
   )
 }
@@ -114,11 +110,11 @@ const TABS: { name: string; permission: string; filter?: ReactNode; view: (shown
     name: '호출',
     permission: 'TRIP_READ',
     view: ({ path, ...shown }) => (
-      <Rows<Call> {...shown} name="호출 이력" path={`${path}/calls`}
+      <Rows<Call> {...shown} name="호출 이력" icon="route" path={`${path}/calls`}
         columns={{
           '호출 번호': (c) => c.call_no, // 호출 상세 API가 아직 없어 연결하지 않는다
           '접수 시각': (c) => time(c.requested_at),
-          상태: (c) => callStatus(c.status),
+          상태: (c) => <Badge code={c.status} text={callStatus(c.status)} />,
           '이용 방식': (c) => label(c.mode),
           인원: (c) => `${c.headcount}명`,
           '승차 구역': (c) => c.zone_name ?? '-',
@@ -132,10 +128,10 @@ const TABS: { name: string; permission: string; filter?: ReactNode; view: (shown
     name: '운행',
     permission: 'TRIP_READ',
     view: ({ path, ...shown }) => (
-      <Rows<Trip> {...shown} name="운행 이력" path={`${path}/trips`}
+      <Rows<Trip> {...shown} name="운행 이력" icon="taxi" path={`${path}/trips`}
         columns={{
           운행번호: (t) => <a href={`#trips/${encodeURIComponent(t.trip_id)}`}>{t.trip_no}</a>,
-          상태: (t) => label(t.status),
+          상태: (t) => <Badge code={t.status} />,
           차량번호: (t) => t.plate_number,
           '일행 수': (t) => `${t.party_count}팀`,
           '탑승 인원': (t) => `${t.passenger_count}명`,
@@ -149,11 +145,11 @@ const TABS: { name: string; permission: string; filter?: ReactNode; view: (shown
     name: '주문·결제',
     permission: 'PAYMENT_READ',
     view: ({ path, ...shown }) => (
-      <Rows<Order> {...shown} name="주문 이력" path={`${path}/orders`}
+      <Rows<Order> {...shown} name="주문 이력" icon="receipt" path={`${path}/orders`}
         columns={{
           주문: (o) => <a href={`#orders/${encodeURIComponent(o.order_id)}`}>{o.order_id}</a>,
           생성: (o) => time(o.created_at),
-          '주문 상태': (o) => label(o.status),
+          '주문 상태': (o) => <Badge code={o.status} />,
           '일행 청구액': (o) => won(o.final_fare_krw),
           '일행 할인': (o) => won(o.discount_krw),
           '일행이 낸 금액': (o) => won(o.net_paid_krw),
@@ -175,14 +171,14 @@ const TABS: { name: string; permission: string; filter?: ReactNode; view: (shown
       </label>
     ),
     view: ({ path, ...shown }) => (
-      <Rows<Case> {...shown} name="문의 이력" path={`${path}/cases`}
+      <Rows<Case> {...shown} name="문의 이력" icon="chat" path={`${path}/cases`}
         columns={{
           접수번호: (c) => c.case_no,
           종류: (c) => label(c.kind),
           내용: (c) => c.summary,
           '이 고객의 관계': (c) => RELATIONS[c.relation] ?? c.relation,
-          상태: (c) => label(c.status),
-          중요도: (c) => label(c.priority),
+          상태: (c) => <Badge code={c.status} />,
+          중요도: (c) => <Badge code={c.priority} />,
           접수: (c) => time(c.created_at),
         }} />
     ),
@@ -209,7 +205,7 @@ function History({ tab, path, onDenied }: { tab: Tab; path: string; onDenied: ()
 export function CustomerDetail({ id, operator }: { id: string; operator: Operator }) {
   return (
     <>
-      <a href="#customers">고객 목록으로</a>
+      <Back to="#customers">고객 목록으로</Back>
       <Guarded>{(onDenied) => <DetailView key={id} id={id} operator={operator} onDenied={onDenied} />}</Guarded>
     </>
   )
@@ -229,9 +225,9 @@ function DetailView({ id, operator, onDenied }: { id: string; operator: Operator
     <>
       <h1>{data.display_name} <small>{data.customer_no}</small></h1>
       <section className="card narrow">
+        <h2><Icon name="people" />고객 정보 <Badge code={data.status} /></h2>
         <Facts items={{
           휴대폰: data.phone ?? '연락처 없음',
-          계정: label(data.status),
           가입: time(data.joined_at),
           '휴대폰 인증': verified(data.phone_verified),
           '본인 인증': verified(data.identity_verified),
@@ -242,7 +238,7 @@ function DetailView({ id, operator, onDenied }: { id: string; operator: Operator
       </section>
       {tabs.length > 0 && (
         <section className="card">
-          <h2>이력</h2>
+          <h2><Icon name="history" />이력</h2>
           <div className="tabs">
             {tabs.map((t) => <button key={t.name} className="tab" aria-pressed={t === tab} onClick={() => setTab(t)}>{t.name}</button>)}
           </div>

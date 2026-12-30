@@ -26,6 +26,7 @@
   letter-spacing: -0.2px;
 }
 *, ::before, ::after { box-sizing: border-box; }
+html { scroll-padding-top: 80px; }
 body { margin: 0; }
 h1 { margin: 0; font-size: 28px; font-weight: 800; line-height: 40px; overflow-wrap: anywhere; }
 h1 small { color: var(--sub); font-size: 16px; font-weight: 600; }
@@ -174,6 +175,8 @@ dt { flex: none; max-width: 60%; color: var(--sub); font-size: 14px; word-break:
 dd { margin: 0; font-weight: 700; text-align: right; overflow-wrap: anywhere; }
 .quote { margin: 0; padding: 16px 18px; border-radius: 16px; background: var(--tint-strong); }
 .quote + dl, fieldset + .quote { margin-top: 12px; }
+.quote p { margin: 4px 0 0; }
+.venue { margin: 24px 0 -4px; }
 .quote span { display: block; margin-bottom: 4px; color: var(--primary-text); font-size: 14px; }
 .quote strong { font-size: 18px; font-weight: 700; overflow-wrap: anywhere; }
 .quote pre { font-size: 16px; font-weight: 700; line-height: 1.5; }
@@ -269,7 +272,7 @@ details pre { margin-top: 10px; padding: 14px; border-radius: 13px; background: 
 .party-A { --party: var(--primary); --party-ink: #fff; }
 .party-B { --party: var(--primary-soft); --party-ink: var(--ink); }
 .party-C { --party: var(--ink); --party-ink: #fff; }
-.party-D { --party: var(--border); --party-ink: var(--ink); }
+.party-D { --party: var(--sub); --party-ink: #fff; }
 
 @media (max-width: 700px) {
   .console { grid-template: 64px auto 1fr / minmax(0, 1fr); }
@@ -282,5 +285,5 @@ details pre { margin-top: 10px; padding: 14px; border-radius: 13px; background: 
 }
 
 .field { position: relative; display: block; margin-top: 6px; }
-.field .icon { position: absolute; top: calc(50% - 9px); left: 14px; color: var(--faint); }
+.field .icon { position: absolute; top: calc(50% - 9px); left: 14px; color: var(--sub); }
 .field input { margin-top: 0; padding-left: 42px; }

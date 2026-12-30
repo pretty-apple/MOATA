@@ -244,7 +244,7 @@ function Side({ kind, title, at, items, chosen, disabled, onPick }: {
           ))}
         </fieldset>
       )}
-      {chosen && <div className="quote"><span>{chosen.case_no} · {chosen.item_name || '-'}</span><strong>{chosen.features || '-'}</strong></div>}
+      {chosen && <div className="quote"><span>{chosen.case_no} · 물품과 특징</span><strong>{chosen.item_name || '-'}</strong><p>{chosen.features || '-'}</p></div>}
       {chosen && (
         <Facts items={{
           위치: chosen.location || null, [at]: time(chosen.occurred_at),

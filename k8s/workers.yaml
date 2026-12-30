@@ -217,9 +217,12 @@ spec:
           import sys
           import boto3
           from botocore.config import Config
-          boto3.client("s3", region_name="ap-northeast-2", config=Config(
+          s3 = boto3.client("s3", region_name="ap-northeast-2", config=Config(
               connect_timeout=5, read_timeout=10, retries={"total_max_attempts": 3},
-          )).download_file(os.environ["DOCUMENTS_BUCKET"], os.environ["MAP_KEY"], "/map/roads.graph")
+          ))
+          folder = os.path.dirname(os.environ["MAP_KEY"])
+          for name in ("roads.graph", "traffic_links.csv", "traffic_links.json"):
+              s3.download_file(os.environ["DOCUMENTS_BUCKET"], f"{folder}/{name}", f"/map/{name}")
           with open("/map/roads.graph", "rb") as file:
               found = hashlib.file_digest(file, "sha256").hexdigest()
           if found != os.environ["MAP_SHA256"]:
@@ -261,8 +264,16 @@ spec:
             secretKeyRef:
               name: nmm-db
               key: DB_PASSWORD
+        - name: ITS_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: nmm-app
+              key: ITS_API_KEY
+              optional: true
         - name: NAV_GRAPH_FILE
           value: /map/roads.graph
+        - name: NAV_TRAFFIC
+          value: '1'
         - name: DISPATCH_ETA_BASE_URL
           value: http://api:8000
         - name: DISPATCH_ROUTE_COST_VERSION

@@ -129,7 +129,7 @@ function Applied({ orderId }: { orderId: string }) {
     <section className="card">
       <h2><Icon name="receipt" />요금 적용 내역</h2>
       <Facts items={{ 주문: orderId, 상태: <Badge code={data.status} />, '요금 상한': won(data.agreed_cap_krw), '확정 청구액': won(data.final_fare_krw), '서비스가 부담한 금액': won(data.service_support_krw) }} />
-      <p className="sum"><span>개인별 분담금 합계</span><strong>{data.shares.map((s) => won(s.amount_krw)).join(' + ')} = {won(total)}</strong></p>
+      <p className="sum"><span>개인별 분담금</span><strong>{data.shares.map((s) => won(s.amount_krw)).join(' + ')} = {won(total)}</strong></p>
       <p className={isSame ? 'ok' : 'error'}>{isSame ? '분담금 합계가 청구액과 같습니다.' : '분담금 합계가 청구액과 다릅니다.'}</p>
       <a href={`#orders/${orderId}`}>이 주문의 거래 내역 보기</a>
     </section>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiError, request, type Operator } from '../api/client.ts'
 import { useFetch } from '../api/useFetch.ts'
-import { Facts, Failed, Table } from '../components.tsx'
+import { Badge, Facts, Failed, Icon, Table } from '../components.tsx'
 import { label, payment as paymentLabel, time, won } from '../labels.ts'
 import type { OrderDetail, Payment, Transaction } from './Orders.tsx'
 
@@ -23,13 +23,11 @@ export default function Refund({ id, operator }: { id: string | undefined; opera
     <>
       <h1>환불 요청</h1>
       <p className="sub">결제 ID로 원승인과 기존 환불을 조회합니다. 처리 중인 환불도 빼서 중복 환불을 막습니다.</p>
-      <section className="card">
-        <form className="filter" onSubmit={search}>
-          <label>결제 ID<input name="payment_id" maxLength={50} required defaultValue={paymentId} /></label>
-          <button>검색</button>
-        </form>
-        <p className="sub">결제 ID를 모르면 <a href="#orders">주문·결제</a>에서 찾으세요.</p>
-      </section>
+      <form className="filter" onSubmit={search}>
+        <label>결제 ID<input name="payment_id" maxLength={50} required defaultValue={paymentId} /></label>
+        <button><Icon name="search" />검색</button>
+      </form>
+      <p className="sub">결제 ID를 모르면 <a href="#orders">주문·결제</a>에서 찾으세요.</p>
       {paymentId && <Find paymentId={paymentId} operator={operator} />}
     </>
   )
@@ -84,24 +82,23 @@ function Review({ paymentId, orderId, operator }: { paymentId: string; orderId: 
     <>
       <div className="columns">
         <section className="card">
-          <h2>원승인</h2>
+          <h2><Icon name="card" />원승인 <Badge code={paid.status} text={paymentLabel(paid.status)} /></h2>
+          <div className="quote"><span>승인 금액 · {paid.payment_id}</span><strong>{won(paid.amount_krw)}</strong></div>
           <Facts items={{
-            결제: paid.payment_id, 상태: paymentLabel(paid.status),
             주문: <a href={`#orders/${orderId}`}>{orderId}</a>, 회원: paid.customer_id,
-            '승인 금액': won(paid.amount_krw), '끝난 환불': won(done), '처리 중인 환불': won(ongoing),
-            '더 환불할 수 있는 금액': <strong>{won(paid.refundable_amount_krw)}</strong>,
-            '계산한 환불 금액': won(paid.suggested_refund.amount_krw),
+            '끝난 환불': won(done), '처리 중인 환불': won(ongoing), '계산한 환불 금액': won(paid.suggested_refund.amount_krw),
           }} />
-          {paid.status === 'APPROVED' && <p className="sub">{won(paid.amount_krw)} − {won(done)} − {won(ongoing)} = {won(paid.refundable_amount_krw)}</p>}
+          <p className="limit"><span>더 환불할 수 있는 금액</span><strong>{won(paid.refundable_amount_krw)}</strong></p>
+          {paid.status === 'APPROVED' && <p className="note">{won(paid.amount_krw)} − {won(done)} − {won(ongoing)} = {won(paid.refundable_amount_krw)}</p>}
         </section>
         {operator.permissions.includes('PAYMENT_WRITE') ? (
           <RefundForm key={`${paid.refundable_amount_krw}-${paid.suggested_refund.amount_krw}`} paid={paid} orderId={orderId} isWaiting={!!isWaiting} onDone={reload} />
         ) : (
-          <section className="card"><h2>환불 요청</h2><p>환불은 관리자만 할 수 있습니다.</p></section>
+          <section className="card"><h2><Icon name="swap" />환불 요청</h2><p>환불은 관리자만 할 수 있습니다.</p></section>
         )}
       </div>
       <section className="card">
-        <h2>같은 분담금의 승인 대조</h2>
+        <h2><Icon name="receipt" />같은 분담금의 승인 대조</h2>
         <p className={kept > billed ? 'error' : 'ok'}>
           {kept > billed
             ? `승인이 ${approvals.length}건이고, 낼 금액 ${won(billed)}보다 ${won(kept - billed)} 더 받았습니다.`
@@ -110,21 +107,21 @@ function Review({ paymentId, orderId, operator }: { paymentId: string; orderId: 
         {kept > billed && isWaiting && <p className="warn">처리 중인 취소가 있습니다. 끝난 뒤 다시 확인하세요.</p>}
         {reports.length > 0 && <p className="warn">승객이 현장에서도 냈다고 신고했습니다. 결제사 기록에는 보이지 않으니 증빙을 확인하고, 환불할 때 신고의 문의 ID를 적으세요.</p>}
         <Table<Transaction>
-          name="같은 분담금의 거래" items={moves}
+          name="같은 분담금의 거래" icon="card" items={moves}
           columns={{
             시각: (t) => time(t.occurred_at),
             '결제 ID': (t) => (t.payment_id === paymentId ? `${t.payment_id} (이 결제)` : <a href={`#refund/${t.payment_id}`}>{t.payment_id}</a>),
-            종류: (t) => label(t.kind), 금액: (t) => won(t.amount_krw), 상태: (t) => label(t.status), '결제사 번호': (t) => t.provider_ref ?? '-',
+            종류: (t) => label(t.kind), 금액: (t) => won(t.amount_krw), 상태: (t) => <Badge code={t.status} />, '결제사 번호': (t) => t.provider_ref ?? '-',
           }}
         />
         {transactions.data.total_count > transactions.data.items.length && <p className="error">거래가 100건을 넘어 일부만 더했습니다.</p>}
       </section>
       <section className="card">
-        <h2>이 결제의 처리 내역</h2>
+        <h2><Icon name="history" />이 결제의 처리 내역</h2>
         <Table<Task>
-          name="처리 내역" items={tasks.data.items}
+          name="처리 내역" icon="history" items={tasks.data.items}
           columns={{
-            접수: (t) => time(t.queued_at), 종류: (t) => <a href={`#tasks/${t.task_id}`}>{label(t.kind)}</a>, 금액: (t) => won(t.amount_krw), 상태: (t) => label(t.status),
+            접수: (t) => time(t.queued_at), 종류: (t) => <a href={`#tasks/${t.task_id}`}>{label(t.kind)}</a>, 금액: (t) => won(t.amount_krw), 상태: (t) => <Badge code={t.status} />,
             '요청한 쪽': (t) => label(t.requested_by_type), 완료: (t) => time(t.completed_at), '실패 이유': (t) => t.fail_reason ?? '-',
           }}
         />
@@ -144,8 +141,8 @@ function RefundForm({ paid, orderId, isWaiting, onDone }: { paid: Payment; order
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const sent = useRef({ body: '', key: '' })
-  if (limit === 0) return <section className="card"><h2>환불 요청</h2><p>{isWaiting ? '접수한 환불을 처리하고 있습니다.' : '더 환불할 수 있는 금액이 없습니다.'}</p></section>
-  if (isWaiting) return <section className="card"><h2>환불 요청</h2><p className="warn">앞의 작업을 처리하고 있습니다. 끝나면 다시 요청할 수 있습니다.</p></section>
+  if (limit === 0) return <section className="card"><h2><Icon name="swap" />환불 요청</h2><p>{isWaiting ? '접수한 환불을 처리하고 있습니다.' : '더 환불할 수 있는 금액이 없습니다.'}</p></section>
+  if (isWaiting) return <section className="card"><h2><Icon name="swap" />환불 요청</h2><p className="warn">앞의 작업을 처리하고 있습니다. 끝나면 다시 요청할 수 있습니다.</p></section>
 
   const refundKrw = isFull ? limit : Number(amount)
   const isValid = isFull || (Number.isInteger(refundKrw) && refundKrw > 0 && refundKrw < limit)
@@ -176,21 +173,23 @@ function RefundForm({ paid, orderId, isWaiting, onDone }: { paid: Payment; order
 
   return (
     <form className="card decision" onSubmit={(event) => void submit(event)}>
-      <h2>환불 요청</h2>
+      <h2><Icon name="swap" />환불 요청</h2>
       {isReviewing ? (
         <>
           <Facts items={{ '대상 결제': paid.payment_id, '환불할 금액': <strong>{won(refundKrw)}</strong>, '처리 뒤 남는 한도': won(limit - refundKrw), 사유: reason, '문의 ID': caseId || null }} />
           {refundKrw > suggested && <p className="warn">계산한 금액 {won(suggested)}보다 {won(refundKrw - suggested)} 더 환불합니다. 근거를 확인하세요.</p>}
           <p className="warn">접수하면 결제사에 취소를 요청하고 되돌릴 수 없습니다.</p>
-          <button disabled={busy}>{won(refundKrw)} 환불 접수</button>
+          <button className="danger" disabled={busy}>{won(refundKrw)} 환불 접수</button>
           <button type="button" className="soft" disabled={busy} onClick={() => setIsReviewing(false)}>고치기</button>
         </>
       ) : (
         <>
           <fieldset>
             <legend>종류</legend>
-            <label className="check"><input type="radio" name="type" checked={isFull} onChange={() => setIsFull(true)} />전액 환불 ({won(limit)})</label>
-            <label className="check"><input type="radio" name="type" checked={!isFull} disabled={limit < 2} onChange={() => setIsFull(false)} />부분 환불</label>
+            <div className="segment">
+              <label className="check"><input type="radio" name="type" checked={isFull} onChange={() => setIsFull(true)} />전액 환불 ({won(limit)})</label>
+              <label className="check"><input type="radio" name="type" checked={!isFull} disabled={limit < 2} onChange={() => setIsFull(false)} />부분 환불</label>
+            </div>
           </fieldset>
           {!isFull && <label>환불 금액 (최대 {won(limit - 1)})<input type="number" min={1} max={limit - 1} step={1} required value={amount} onChange={(e) => setAmount(e.target.value)} /></label>}
           <label>환불 사유<textarea rows={2} maxLength={500} required value={reason} onChange={(e) => setReason(e.target.value)} /></label>

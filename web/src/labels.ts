@@ -55,3 +55,6 @@ const TONES: Record<Exclude<Tone, 'plain'>, string[]> = {
   ],
 }
 export const tone = (code: string | null | undefined): Tone => (!code ? 'plain' : TONES.bad.includes(code) ? 'bad' : TONES.primary.includes(code) ? 'primary' : 'plain')
+
+const EVENT_BAD = /DECLINED|REJECTED|TIMEOUT|CANCEL|SHIFT_ENDED|NO_DRIVER|DRIVER_BUSY|FAILED|EXPIRED|UNAVAILABLE|BREAKDOWN|INTERRUPTED|NO_SHOW/
+export const eventTone = (kind: string, reason: string | null): Tone => (EVENT_BAD.test(`${kind} ${reason ?? ''}`) ? 'bad' : label(kind) === kind ? 'plain' : 'primary')

@@ -19,6 +19,7 @@ from core.idempotency import once
 from dispatch import expiry, rules
 from dispatch import repository as repo
 from dispatch.basis import JobBasis, canonical
+from dispatch.conversion_rules import original_deadline
 from dispatch.finalize import EvidenceStale, RecheckFailed, finalize_locked
 from dispatch.selection import DROP_RESULT, PREPARE_PROPOSAL, evaluate_selection
 from dispatch.supply import read_supply
@@ -176,7 +177,8 @@ def _as_of(job: dict, calls: dict) -> str | None:
 
 def _quote_basis(job: dict, candidate: dict, calls: dict) -> dict:
     """견적을 물은 조건. 작업·호출 버전·경로·비용 버전·승차 시각·차종·정책·참여자 중 하나라도 다르면 다른 견적이 필요하다."""
-    return {"job_id": job["job_id"], "route_cost_version": job["request_body"]["route_cost_version"], "taxi_type": rules.TAXI_TYPE,
+    taxi = next(iter(calls.values()))["limits"]["taxi_type"]  # 합승은 check_group이 한 차종만 받는다
+    return {"job_id": job["job_id"], "route_cost_version": job["request_body"]["route_cost_version"], "taxi_type": taxi,
             "candidate": candidate, "parties": rules.fare_parties(calls)}
 
 
@@ -398,7 +400,8 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
             return rejected("RESELECT_RESOURCE")
 
         is_pool = proposal_id is not None
-        need = {"proposal_id": proposal_id or "", "zone_id": place["zone_id"], "pickup_at": pickup_at, "seat_count": seats, "is_pool": is_pool}
+        need = {"proposal_id": proposal_id or "", "zone_id": place["zone_id"], "pickup_at": pickup_at, "seat_count": seats, "is_pool": is_pool,
+                "taxi_type": next(iter(calls.values()))["limits"]["taxi_type"]}
         if reply := await _check_cars(conn, need, supply, now):
             return reply
 
@@ -435,6 +438,30 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
         return result("APPLIED", held(p))
 
 
+async def _has_agreed_limit(conn, call) -> bool:
+    """대기 마감이 접수 때 동의한 한도인지. 방식 전환으로 생긴 호출은 원호출의 최초 마감을 물려받으므로 부모를 따라가 대조한다."""
+    limits = call["limits"]
+    if not limits or not limits["wait_limit"]:
+        return False
+    history, seen, child = [], {call["call_id"]}, call
+    while child["parent_call_id"] and child["parent_call_id"] not in seen:  # 끝난 호출은 바뀌지 않아 잠그지 않는다
+        parent = await repo.row(conn, "select call_id, parent_call_id, party_id, status, requested_at, wait_limit_at from calls where call_id = %s",
+                                child["parent_call_id"])
+        parent["limits"] = await repo.row(conn, "select wait_limit, headcount from call_conditions where call_id = %s", parent["call_id"])
+        parent["people"] = await repo.rows(conn, "select member_id from party_members where party_id = %s and invite_status = 'ACCEPTED'", parent["party_id"])
+        parent["ended"] = await repo.row(
+            conn, "select call_id, before_status, after_status, reason, occurred_at from call_events where call_id = %s and after_status = %s"
+            " and before_status is distinct from after_status order by occurred_at desc, event_no desc limit 1", parent["call_id"], parent["status"])
+        history.append(parent)
+        seen.add(parent["call_id"])
+        if not parent["ended"] or parent["ended"]["reason"] != "MODE_CHANGED":
+            break
+        child = parent
+    if history and history[0]["ended"] and history[0]["ended"]["reason"] == "MODE_CHANGED":
+        return original_deadline(call, history) is not None
+    return call["wait_limit_at"] == call["requested_at"] + timedelta(minutes=limits["wait_limit"])
+
+
 async def _check_calls(conn, job, candidate, calls, now) -> str | None:
     """작업 소유권과, A에 보낸 일행이 지금도 그대로인지."""
     refs = {c["call_id"]: c for c in candidate["calls"]}
@@ -447,8 +474,7 @@ async def _check_calls(conn, job, candidate, calls, now) -> str | None:
             return "STALE_JOB"
         if call["version"] != refs[call_id]["version"] or call["policy_id"] != sent[call_id]["policy_id"]:
             return "CALL_CHANGED"
-        limits = call["limits"]
-        if not limits or not limits["wait_limit"] or call["wait_limit_at"] != call["requested_at"] + timedelta(minutes=limits["wait_limit"]):
+        if not await _has_agreed_limit(conn, call):
             return "MISSING_LIMIT"
         if now >= min(call["wait_limit_at"], datetime.fromisoformat(sent[call_id]["wait_limit_at"])):
             return "WAIT_EXPIRED"
@@ -663,11 +689,12 @@ async def _save_attempt(conn: AsyncConnection, p: dict, attempt_no: int, driver:
 
 
 def request_view(p: dict, attempt: dict) -> dict:
-    """D06에 보이는 내용. 하차지는 구역까지만 순서대로 준다."""
+    """D06에 보이는 내용. 하차지와 경유지는 구역까지만 순서대로 준다."""
     people = {x["participant_id"]: x for c in p["calls"].values() for x in c["people"]}
     return {"proposal_id": p["proposal_id"], "version": p["version"], "attempt_no": attempt["attempt_no"], "respond_by": utc_z(attempt["expires_at"]),
             "pickup": repo.pickup_of(p["place"]), "pickup_at": utc_z(p["pickup_at"]), "entrance_name": p["entrance"],
             "passenger_count": p["snapshot"]["seat_count"], "dropoff_areas": [repo.area_of(people[s["alight"][0]]["dropoff_address"]) for s in p["route_plan"]["stops"]],
+            "via_areas": [repo.area_of(c["via_address"]) for c in p["calls"].values() if c.get("via")],
             "estimated_income_krw": p["snapshot"]["quote"]["estimated_income_krw"]}
 
 

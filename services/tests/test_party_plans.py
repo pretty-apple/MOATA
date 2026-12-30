@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from test_call_create import card, ready
+from test_call_create import as_dispatch, card, ready
 from test_customer_groups import READY, add, add_call, key, make_policy, other_conn, person, wait_blocked
 from test_nav_engine import at
 
@@ -84,8 +84,8 @@ def saved(api, g):
             api.sql("select r::text from route_plans r where party_id = %s order by route_plan_id", g.id))
 
 
-def confirmed_group(api):
-    g = make_group(api, NEAR, FAR)
+def confirmed_group(api, *spots):
+    g = make_group(api, *(spots or (NEAR, FAR)))
     g.plan = create(api, g)["route_plan_id"]
     for who in g.people:
         confirm(api, who, g.plan, 1)
@@ -425,6 +425,62 @@ def test_confirmed_route_is_accepted_by_the_call(api):
     edit(api, g, g.plan, 1, g.people[::-1], 409, "ROUTE_NOT_EDITABLE")
     confirm(api, g.people[1], g.plan, 1, 409, "ROUTE_NOT_EDITABLE")
     assert saved(api, g) == before
+
+
+def handoff(api, call_id):
+    """접수가 끝난 호출을 배차처럼 다른 연결에서 읽는다."""
+    from dispatch import party_inputs
+    return as_dispatch(api, lambda conn: party_inputs.read_for_call(conn, call_id))
+
+
+def is_unchanged(api, found):
+    from dispatch import party_inputs
+    return as_dispatch(api, lambda conn: party_inputs.is_unchanged(conn, found))
+
+
+def test_dispatch_reads_the_reordered_route_of_the_call(api):
+    """순서를 뒤집어 다시 확인한 최신 버전으로 접수하면, 추천 순서가 아니라 저장된 순서를 그대로 읽는다."""
+    g = confirmed_group(api)
+    rep, member = g.people
+    assert edit(api, g, g.plan, 1, [member, rep])["route_version"] == 2
+    for who in g.people:
+        confirm(api, who, g.plan, 2)
+    call_id = call(api, g, call_body(api, g))["call_id"]
+    before = saved(api, g)
+    found = handoff(api, call_id)
+    assert {k: v for k, v in found.items() if k != "basis"} == {
+        "outcome": "READY", "reason": None, "call_id": call_id, "party_id": g.id, "route_plan_id": g.plan, "route_version": 2, "rep_id": rep.participant,
+        "stops": [{"sequence": 1, "participant_ids": [member.participant]}, {"sequence": 2, "participant_ids": [rep.participant]}],
+        "dropoff_ids": {member.participant: "STOP-1", rep.participant: "STOP-2"}}
+    assert is_unchanged(api, found) is True and saved(api, g) == before
+
+
+def test_dispatch_keeps_riders_who_share_a_dropoff(api):
+    g = confirmed_group(api, NEAR, FAR, FAR)
+    rep, *others = (p.participant for p in g.people)
+    found = handoff(api, call(api, g, call_body(api, g))["call_id"])
+    assert (found["outcome"], found["rep_id"], [s["sequence"] for s in found["stops"]]) == ("READY", rep, [1, 2])
+    assert [sorted(s["participant_ids"]) for s in found["stops"]] == [[rep], sorted(others)]
+    assert found["dropoff_ids"] == {rep: "STOP-1", **dict.fromkeys(others, "STOP-2")}
+    assert is_unchanged(api, found) is True
+
+
+@pytest.mark.parametrize("change, reason", [
+    ("update calls set route_plan_id = null where party_id = %s", "DATA_MISSING"),
+    ("update parties set route_version = route_version + 1 where party_id = %s", "ROUTE_VERSION_CHANGED"),
+    ("update party_members set confirmed_route_version = null where role = 'MEMBER' and party_id = %s", "NOT_CONFIRMED"),
+    ("update party_members set invite_status = 'CANCELED' where role = 'MEMBER' and party_id = %s", "HEADCOUNT_MISMATCH"),
+    ("update call_conditions set headcount = 3 where call_id = (select call_id from calls where party_id = %s)", "HEADCOUNT_MISMATCH")])
+def test_dispatch_holds_a_call_whose_route_no_longer_fits(api, change, reason):
+    """접수 뒤에는 API로 바꿀 수 없으므로, 어긋난 자료를 직접 만들어 본다."""
+    g = confirmed_group(api)
+    call_id = call(api, g, call_body(api, g))["call_id"]
+    found = handoff(api, call_id)
+    assert found["outcome"] == "READY"
+    api.sql(change, g.id)
+    held = handoff(api, call_id)
+    assert (held["outcome"], held["reason"]) == ("HELD", reason) and "stops" not in held
+    assert is_unchanged(api, found) is False
 
 
 def test_unconfirmed_route_is_refused_by_the_call(api):

@@ -117,14 +117,17 @@ async def trip_view(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict
         " join bays b on b.bay_id = r.bay_id join zones z on z.zone_id = b.zone_id where t.trip_id = %s and s.driver_id = %s",
         trip_id, driver_id)
     riders = await repo.rows(
-        conn, "select y.call_id, c.status as call_status, x.participant_id, x.status, x.pickup_stop_id, x.dropoff_stop_id"
+        conn, "select y.call_id, c.status as call_status, x.participant_id, x.status, x.pickup_stop_id, x.dropoff_stop_id,"
+        " case when c.mode = 'SOLO' then coalesce(k.headcount, 1) else 1 end as seats"  # 단독은 대표 한 명만 저장한다
         " from trip_passengers x join trip_parties y using (trip_party_id) join calls c using (call_id)"
+        " left join call_conditions k using (call_id)"
         " where y.trip_id = %s and y.left_at is null and x.status <> 'NO_SHOW' order by y.call_id, x.participant_id", trip_id)
     stops = await repo.rows(conn, "select stop_id, sequence, kind, name, eta, arrived_at from trip_stops where trip_id = %s order by sequence",
                             trip_id)
     parties = {}
     for r in riders:
-        party = parties.setdefault(r["call_id"], {"call_id": r["call_id"], "call_status": r["call_status"], "passengers": []})
+        party = parties.setdefault(r["call_id"], {"call_id": r["call_id"], "call_status": r["call_status"], "passenger_count": 0, "passengers": []})
+        party["passenger_count"] += r["seats"]
         party["passengers"].append({"participant_id": r["participant_id"], "status": r["status"]})
     shown = []
     for stop in stops:

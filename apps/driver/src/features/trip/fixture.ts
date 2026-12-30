@@ -9,7 +9,7 @@ export function trip(riders: Rider[], more: Partial<Trip> = {}): Trip {
   const places = [...new Set(riders.map(([, , , at]) => at))].sort((a, b) => a - b);
   return {
     trip_id: 't1', status: 'ASSIGNED', state_version: 5, pickup: null, entrance_name: '동문', pickup_at: null,
-    boarding_deadline_at: '2026-12-28T13:18:00Z', started_at: null, meter_total_krw: null,
+    boarding_deadline_at: '2026-12-28T13:18:00Z', started_at: null, meter_total_krw: null, passenger_count: riders.length,
     stops: [stop(1, passengers), ...places.map((at) => stop(at, passengers.filter((_, i) => riders[i][3] === at)))], ...more,
   } as Trip;
 }

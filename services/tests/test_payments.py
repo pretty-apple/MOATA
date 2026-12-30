@@ -1801,6 +1801,27 @@ def test_trip_history(api, ride):
     )
 
 
+def test_driver_history_counts_everyone_on_a_solo_call(api, ride):
+    trip = ride(parties=[{"민지": 1}], fares=(9000,))
+    call = trip.people["민지"].call
+    api.sql("update calls set mode = 'SOLO' where call_id = %s", call)
+    api.sql(
+        "insert into call_conditions (call_id, ready_at, headcount, taxi_type,"
+        " wait_limit) values (%s, now(), 3, 'MEDIUM', 15)",
+        call,
+    )
+    day = api.sql(
+        "select (ended_at at time zone 'Asia/Seoul')::date from trips where trip_id"
+        " = %s",
+        trip.id,
+    )[0][0].isoformat()
+    token = trip.token["기사"]
+    [listed] = api("GET", "/driver/trips", token, params={"date": day})["items"]
+    fares = api("GET", f"/driver/trips/{trip.id}/fares", token)
+    assert listed["passenger_count"] == fares["passenger_count"] == 3
+    assert [p["headcount"] for p in fares["parties"]] == [3]
+
+
 def test_mode_change_is_not_a_canceled_trip(api, ride):
     """방식을 바꾸느라 취소한 호출은 바꾼 호출에 함께 있는 사람에게만 숨긴다."""
     trip = ride(parties=[{"민지": 1, "윤서": 1}, {"지호": 1}], fares=(9000,))

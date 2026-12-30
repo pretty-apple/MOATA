@@ -3,6 +3,7 @@
 import uuid
 
 import pytest
+from test_accounts import new_phone
 from test_drivers import operator  # noqa: F401
 from test_payments import (  # noqa: F401
     fake_pg,
@@ -50,7 +51,7 @@ def add_member(api):
     return api.sql(
         "insert into members (phone, name, gender, birth_date) values (%s, '가',"
         " 'FEMALE', '2001-03-15') returning member_id",
-        f"010{uuid.uuid4().int % 10**8:08}",
+        new_phone(),
     )[0][0]
 
 

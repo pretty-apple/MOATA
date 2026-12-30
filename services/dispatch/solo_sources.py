@@ -1,0 +1,102 @@
+"""배차 워커가 혼자 타기·일행 전용에 쓰는 보행·도로 공급 (#453). 보행은 잠실 도보 지도, 도로는 내비 길찾기로 계산한다.
+
+시연 환경에서 행사장을 지정했을 때만 켠다. 운영 구역과 도보 한도의 기준은 #287에서 정한다.
+비용 버전은 동승과 같은 설정값을 쓴다. 수락은 API 프로세스가 대조하는데, 교통 스냅샷 ID(#288 traffic_source)는 프로세스마다 달라
+그 값을 쓰면 정상 수락이 COST_CHANGED로 닫힌다. 대신 길찾기 답은 교통 갱신 한 주기까지만 믿는다.
+"""
+import asyncio
+import logging
+from collections.abc import Callable
+from datetime import datetime, timedelta
+
+from psycopg import AsyncConnection
+
+from dispatch import repository as repo
+from dispatch import solo_inputs
+from dispatch.pipeline import DEMO_CALL, SoloPerCall, SoloSources
+from dispatch.route_cost_supply import current_traffic, legs_source, route_supply
+from navigation import service as navigation
+from navigation import walking
+from navigation.traffic import UPDATE_SECONDS
+
+log = logging.getLogger("uvicorn.error")
+JOB_SECONDS = 60
+KEPT_WALKS = 2000
+ZONES = """
+    select z.zone_id, d.pickup_point_id, st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng
+      from zones z join dispatch_pickup_policy d using (zone_id) where z.event_venue_id = %s order by z.zone_id"""
+
+
+def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, calculate=navigation.calculate_route,
+                  current=current_traffic) -> SoloPerCall:
+    """venue_id의 승차 구역만 쓴다. 고른 구역이 그 밖이면 보류한다. 고르지 않았으면 걸어서 SEARCH_WALK_SECONDS 안인 구역만 준다."""
+    walked: dict[tuple, dict] = {}  # 지도가 바뀌지 않아 같은 두 곳의 답은 같다
+    noted: set[str] = set()
+
+    async def walk(origin: dict, place: dict) -> dict | None:
+        key = origin["lat"], origin["lng"], place["lat"], place["lng"]
+        if key not in walked:
+            found = await find({"lat": key[0], "lng": key[1]}, {"lat": key[2], "lng": key[3]})
+            if not found:
+                return None  # 계산하지 못한 것은 갈 수 없는 것이 아니다. 남기지 않고 다음에 다시 묻는다
+            if len(walked) >= KEPT_WALKS:
+                walked.clear()
+            walked[key] = {"status": found["status"], "walk_seconds": found["walk_seconds"], "source": "ROUTE"}
+        return walked[key]
+
+    async def walks(origin: dict, places: list[dict]) -> list[dict]:
+        """계산하지 못한 지점은 답에서 뺀다. 수집이 0초로 채우지 않고 보류한다."""
+        found = await asyncio.gather(*(walk(origin, place) for place in places))
+        return [{"pickup_point_id": place["pickup_point_id"], **answer} for place, answer in zip(places, found) if answer]
+
+    async def cost_version() -> str:
+        return version
+
+    async def build(conn: AsyncConnection, call_id: str) -> SoloSources | None:
+        async def clock() -> datetime:
+            async with conn.transaction():
+                return await repo.clock(conn)
+
+        async with conn.transaction():
+            call = await repo.row(conn, DEMO_CALL, call_id)
+            zones = await repo.rows(conn, ZONES, venue_id)
+        if not call or not call["wait_limit_at"]:
+            return None
+        if call["zone_id"]:
+            zones = [z for z in zones if z["zone_id"] == call["zone_id"]]
+        else:
+            # 직선으로도 먼 곳은 묻지 않는다. 지도 밖의 먼 구역 하나가 답이 없어 호출 전체를 보류시키지 않게 한다
+            near = solo_inputs.SEARCH_WALK_SECONDS * walking.WALK_SPEED
+            zones = [z for z in zones if walking.meters((call["lat"], call["lng"]), (z["lat"], z["lng"])) <= near]
+            seconds = {a["pickup_point_id"]: a["walk_seconds"] for a in await walks(call, zones)}
+            # 답이 없는 지점은 남겨 수집이 보류하게 하고, 멀다고 확인한 지점만 뺀다
+            zones = [z for z in zones if (seconds.get(z["pickup_point_id"]) or 0) <= solo_inputs.SEARCH_WALK_SECONDS]
+        if not zones:
+            if call_id not in noted:  # 회차마다 되풀이하지 않는다
+                if len(noted) >= KEPT_WALKS:
+                    noted.clear()
+                noted.add(call_id)
+                log.warning("쓸 수 있는 승차 구역이 없어 배차를 시작하지 않음: %s (%s)", call_id,
+                            "고른 구역이 행사장 밖이거나 승차 정책이 없음" if call["zone_id"] else "걸어서 갈 거리에 구역이 없거나 행사장 ID·승차 정책이 맞지 않음")
+            return None
+        area = {"zone_ids": [z["zone_id"] for z in zones], "until": call["wait_limit_at"]}
+
+        async def within(_: str) -> dict:
+            return area
+
+        async def is_current(asked: str, valid_until: datetime) -> bool:
+            return asked == version and await clock() < valid_until
+        return SoloSources(within, walks, legs_source(_roads(clock, version, call["wait_limit_at"], calculate, current), cost_version, clock),
+                           cost_version, JOB_SECONDS, is_current)
+    return SoloPerCall(build, cost_version)
+
+
+def _roads(clock: Callable, version: str, wait_limit_at: datetime, calculate: Callable, current: Callable) -> Callable:
+    """한 교통 상황으로 모든 방향을 계산하고 버전과 유효기한을 붙인다. 교통이 없으면 내비처럼 평소 속도로 계산한다."""
+    async def supply(queries: list[dict], depart_at: datetime) -> list[dict]:
+        valid_until = min(await clock() + timedelta(seconds=UPDATE_SECONDS), wait_limit_at)
+        snapshot = await current()
+        rows = await route_supply(lambda req: calculate(req, snapshot))(queries, depart_at)
+        issued_at = await clock()
+        return [{**row, "route_cost_version": version, "issued_at": issued_at, "valid_until": valid_until} for row in rows]
+    return supply

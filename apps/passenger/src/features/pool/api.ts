@@ -78,6 +78,22 @@ export type Dispatch = {
 // 조건 변경의 응답에서 쓰는 것만 적는다. 바뀐 것이 없으면 번호가 그대로고, 같은 키로 다시 보내면 처음 번호가 온다
 export type MatchingReceipt = { call_id: string; state_version: number };
 
+export type TargetMode = 'SOLO' | 'PARTY_ONLY';
+export type ConversionEstimate = {
+  target_mode: TargetMode;
+  route_plan_id: string | null; // 혼자 타기에는 일행 경로가 없다
+  route_version: number | null;
+  total_fare_estimate_krw: number;
+  my_fare_estimate_krw: number;
+  calculated_at: string;
+  quote_id: string;
+  expires_at: string;
+};
+export type ConversionBody = { target_mode: TargetMode; route_plan_id?: string; confirmed_fare_estimate_krw: number; quote_id: string };
+// 새 호출의 내용은 다시 조회한다. 여기서는 어느 호출로 이어졌는지만 쓴다
+export type ConversionReceipt = { previous_call_id: string; call_id: string; mode: string; status: string };
+export type ConvertedCall = { call_id: string; mode: string; state_version: number; headcount: number }; // 바꾸기 전 호출 상세에서 쓰는 것
+
 type Client = { request<T>(method: 'GET' | 'PATCH' | 'POST', path: string, options?: { body?: unknown; idempotencyKey?: string }): Promise<T> };
 
 const PREFERENCES = '/customer/me/pool-preferences';
@@ -94,6 +110,11 @@ export const createPoolApi = (client: Client) => ({
   readProposal: (proposalId: string) => client.request<Proposal>('GET', proposalPath(proposalId)),
   readFareEstimates: (proposalId: string) => client.request<FareEstimates>('GET', `${proposalPath(proposalId)}/fare-estimates`),
   readDispatch: (callId: string) => client.request<Dispatch>('GET', callPath(callId, 'dispatch')),
+  readCall: (callId: string) => client.request<ConvertedCall>('GET', `/customer/calls/${encodeURIComponent(callId)}`),
+  estimateConversion: (callId: string, mode: TargetMode) =>
+    client.request<ConversionEstimate>('GET', callPath(callId, `conversion-estimates?target_mode=${mode}`)),
+  convert: (callId: string, body: ConversionBody, idempotencyKey: string) =>
+    client.request<ConversionReceipt>('POST', callPath(callId, 'conversions'), { body, idempotencyKey }),
   respond: (proposalId: string, version: number, decision: Decision, idempotencyKey: string) =>
     client.request<unknown>('POST', `${proposalPath(proposalId)}/responses`, { body: { version, decision }, idempotencyKey }),
 });

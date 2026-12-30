@@ -13,6 +13,7 @@ from threading import Event
 import psycopg
 import pytest
 from conftest import SECRET, Api
+from test_accounts import new_phone
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 
@@ -155,7 +156,7 @@ def test_role_change_is_seen_only_by_auth_me(server):
     """C-D1 재현: 로그인을 유지한 채 관리자가 되면 읽기와 이전 키의 쓰기가 모두 성공해, 화면은 /auth/me로만 바뀐 것을 안다."""
     op, h = operator(server), key()
     reporter, = server.sql("insert into members (phone, name, gender, birth_date) values (%s, '김윤서', 'FEMALE', '2001-03-15') returning member_id",
-                           f"010{uuid.uuid4().int % 10**8:08d}")[0]
+                           new_phone())[0]
     case = started(server, op, reporter_id=reporter)
     note = post(server, op, case, "notes", 201, headers=h, note="확인")
     before = server("GET", "/admin/auth/me", op["token"])

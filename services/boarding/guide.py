@@ -10,16 +10,12 @@ from core.db import db
 from core.http import ApiError, utc_z
 from dispatch import repository as repo
 from drivers import files
+from navigation.walking import find_walk_route
 
 log = logging.getLogger("uvicorn.error")
 
 WALK_METERS_PER_SECOND = 1.2
 LOCATION_DELAY = timedelta(seconds=15)  # 승객 앱이 위치를 늦었다고 보는 기준과 같다
-
-
-async def find_walk_route(here: dict, pickup: dict) -> dict | None:
-    """C의 도보 길찾기 {polyline: [{lat, lng}], walk_seconds}. 연결 전에는 직선 거리를 경로로 그리지 않고 None."""
-    return None
 
 
 async def read_guide(member_id: str, call_id: str, here: GuideQuery) -> dict:
@@ -52,7 +48,7 @@ def _not_ready() -> ApiError:
 async def _walk(here: dict, pickup: dict) -> dict | None:
     try:
         route = await find_walk_route(here, pickup)
-        if route is None:
+        if not route or not route.get("polyline"):  # 계산하지 못했거나 걸어갈 길이 없음
             return None
         line = [{"lat": p["lat"], "lng": p["lng"]} for p in route["polyline"]]
         seconds = route["walk_seconds"]

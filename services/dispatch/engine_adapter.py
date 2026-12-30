@@ -63,18 +63,20 @@ async def load_request(conn: AsyncConnection, proposal_id: str, attempt_no: int)
     if not found:
         return None
     people = await repo.rows(
-        conn, "select c.call_id, m.participant_id, m.dropoff_address from offer_parties o join calls c using (call_id)"
+        conn, "select c.call_id, c.via::text as via, c.via_address, m.participant_id, m.dropoff_address from offer_parties o join calls c using (call_id)"
         " join party_members m on m.party_id = c.party_id where o.proposal_id = %s", proposal_id)
     calls = {}
     for person in people:
-        calls.setdefault(person["call_id"], {"people": []})["people"].append(
+        calls.setdefault(person["call_id"], {"via": person["via"], "via_address": person["via_address"], "people": []})["people"].append(
             {k: person[k] for k in ("participant_id", "dropoff_address")})
     try:
         snapshot = found["snapshot"]
         plan, seats, income = snapshot["route_plan"], snapshot["seat_count"], snapshot["quote"]["estimated_income_krw"]
         stops = [s["alight"] for s in plan["stops"]]
         riders = [i for alight in stops for i in alight]
-        is_whole = all(stops) and len(riders) == len(set(riders)) == seats and set(riders) <= {p["participant_id"] for p in people}
+        is_whole = all(stops) and len(riders) == len(set(riders)) and set(riders) <= {p["participant_id"] for p in people}
+        # 단독 호출은 대표 한 명만 저장하고 좌석은 저장한 인원이라 하차하는 사람 수와 다를 수 있다
+        is_whole = is_whole and (len(riders) == seats or len(people) == 1)
     except (KeyError, TypeError):
         return None
     if not (is_whole and _is_count(seats) and seats and _is_count(income)):

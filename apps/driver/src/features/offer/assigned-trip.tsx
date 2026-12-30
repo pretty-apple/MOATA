@@ -6,7 +6,7 @@ import { CancelTrip } from '../shift/settings';
 import { beforeBoarding } from '../shift/controls';
 import { useDuty } from '../shift/provider';
 import { openTrip } from './entry';
-import { isRiding, type Current, type Trip } from './offer';
+import { countOf, isRiding, type Current, type Trip } from './offer';
 
 export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }) {
   const router = useRouter();
@@ -39,7 +39,7 @@ export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }
             ...(trip.entrance_name ? [['출입구', trip.entrance_name]] : []),
             ['승차 시각', pickupAt ?? '확인 중'],
           ] as [string, string][])),
-          ['인원', `${trip.parties.length}팀 · ${trip.parties.reduce((sum, party) => sum + party.passengers.length, 0)}명`],
+          ['인원', `${trip.parties.length}팀 · ${trip.parties.reduce((sum, party) => sum + countOf(party), 0)}명`],
         ]}
       />
       <Rows items={dropoffs.map((stop, i) => [`${i + 1}. ${stop.name}`, stop.eta ? `${koreaTime(stop.eta)} 예정` : ''])} />
@@ -50,7 +50,7 @@ export function AssignedTrip({ current, trip }: { current: Current; trip: Trip }
       ) : (
         trip.parties.map((party, i) => (
           <Button
-            key={party.call_id} kind="soft" title={`일행 ${i + 1} 승차 확인 (${party.passengers.length}명)`}
+            key={party.call_id} kind="soft" title={`일행 ${i + 1} 승차 확인 (${countOf(party)}명)`}
             onPress={() => router.push({ pathname: '/calls/[callId]', params: { callId: party.call_id, tripId: trip.trip_id, assigned: '1' } })}
           />
         ))

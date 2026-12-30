@@ -244,7 +244,8 @@ def owners(api, *calls):
 
 
 def kinds(api, x):
-    return [kind for kind, in api.sql("select kind from dispatch_events where proposal_id = %s order by created_at, dispatch_event_id", x.id)]
+    """배차가 다시 등록하려고 남기는 CALL_RELEASED는 test_dispatch_reregistration이 본다."""
+    return [kind for kind, in api.sql("select kind from dispatch_events where proposal_id = %s and kind <> 'CALL_RELEASED' order by created_at, dispatch_event_id", x.id)]
 
 
 def state(api, x):

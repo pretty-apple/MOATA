@@ -8,6 +8,8 @@ type Options = { body?: unknown; auth?: boolean; accessToken?: string; idempoten
 const TIMEOUT_MS = 15_000;
 const UPLOAD_TIMEOUT_MS = 90_000;
 const CHANGED = '로그인 상태가 바뀌었어요.';
+// 같은 키로 다시 보내면 처음 성공 응답을 시각까지 그대로 준다. 그 옛 시각에 맞추면 시계가 뒤로 가므로 이 성공만 시각을 쓰지 않는다
+const CONVERSIONS = /^\/customer\/calls\/[^/?]+\/conversions$/;
 
 export class ApiError extends Error {
   status: number;
@@ -44,7 +46,8 @@ export function createApi({ app, baseUrl, store, fetch: send = fetch }: { app: '
       const response = await send(`${baseUrl}/api/v1${path}`, { method, headers, body: body === undefined || file ? body : JSON.stringify(body), signal: abort.signal });
       status = response.status;
       const envelope = await response.json();
-      if (login === mine) clock.sync(envelope.timestamp, sentAt);
+      const isReplayable = method === 'POST' && response.ok && CONVERSIONS.test(path);
+      if (login === mine && !isReplayable) clock.sync(envelope.timestamp, sentAt);
       if (response.ok) return envelope.data;
       throw new ApiError(status, envelope.error ?? 'UNKNOWN', envelope.message ?? '잠시 후 다시 시도해 주세요.');
     } catch (e) {

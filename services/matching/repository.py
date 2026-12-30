@@ -122,8 +122,11 @@ def dispatch_unavailable() -> ApiError:
     return ApiError(503, "DISPATCH_UNAVAILABLE", "지금은 배차를 처리할 수 없습니다. 잠시 후 다시 시도해 주세요.")
 
 
+KEPT_JOB = "JOB-KP-"  # B가 묶어 둔 짝을 그대로 다시 등록한 작업의 머리 (#293)
+
+
 async def open_calls(conn: AsyncConnection, job_id: str | None = None) -> list[str]:
-    """B가 새로 짝지어도 된다고 한 호출. 묶어 둔 짝(kept)은 B만 다시 평가하므로 여기서 쓰지 않는다.
+    """B가 새로 짝지어도 된다고 한 호출. 묶어 둔 짝(kept)은 B만 다시 평가하므로 그 짝의 작업(KEPT_JOB)을 확인할 때만 넣는다.
 
     B는 {open: [호출], kept: [(호출, 호출)]}을 준다. B의 함수가 아직 없으면 대신 고르지 않고 사용할 수 없다고 알린다.
     """
@@ -131,6 +134,8 @@ async def open_calls(conn: AsyncConnection, job_id: str | None = None) -> list[s
     if waiting_groups is None:
         raise dispatch_unavailable()
     groups = await waiting_groups(conn, job_id=job_id)
+    if job_id and job_id.startswith(KEPT_JOB):
+        return list(dict.fromkeys(call_id for pair in groups["kept"] for call_id in pair))
     kept = {call_id for pair in groups["kept"] for call_id in pair}
     return [call_id for call_id in dict.fromkeys(groups["open"]) if call_id not in kept]
 

@@ -1,11 +1,14 @@
+import asyncio
 from itertools import count
 
+import psycopg
 import pytest
 from test_boarding import make_shift
-from test_trips import absent, alight, arrive, board, boarded, complete, make_trip, riding, snapshot, start, utc
+from test_trips import absent, alight, arrive, board, boarded, complete, make_solo, make_trip, riding, snapshot, start, utc
 
 from core.db import db
-from navigation.schemas import RouteOut
+from dispatch import via
+from navigation.schemas import Leg, Maneuver, RouteOut
 
 HERE = {"lat": 37.5088, "lng": 127.0631, "heading_degrees": 90}
 _numbers = count(800000)
@@ -168,3 +171,112 @@ def test_a_new_key_does_not_repeat_what_is_done(api):
     alight(api, x, two.people, 2, 9000, 409, "INVALID_STOP_SEQUENCE")
     complete(api, x, 9000, 409, "STATE_VERSION_CONFLICT")
     assert snapshot(api, x) == before
+
+
+VIA = (37.51, 127.09)
+
+
+def go_via(api, x):
+    make_solo(api, x.calls[0].id, 3)
+    api.sql("update calls set via = st_setsrid(st_makepoint(%s, %s), 4326)::geography, via_name = '잠실역' where call_id = %s", VIA[1], VIA[0], x.calls[0].id)
+
+
+def report(api, x, lat=VIA[0], lng=VIA[1], accuracy=8, at=None):
+    at = at or api.sql("select clock_timestamp()")[0][0]
+
+    async def go():
+        async with await psycopg.AsyncConnection.connect(api.conn.info.dsn, password=api.conn.info.password) as conn:
+            await via.note_passed(conn, x.driver.shift, {"recorded_at": at, "lat": lat, "lng": lng, "accuracy_meters": accuracy})
+    asyncio.run(go())
+    return api.sql("select count(*) from trip_events where trip_id = %s and event_type = 'VIA_PASSED'", x.id)[0][0]
+
+
+def test_route_goes_through_the_waypoint_only_until_it_is_passed(api, asked):
+    x = make_trip(api, [2])
+    go_via(api, x)
+    assert goals(api, x, asked) == [x.stops[1], "via", x.stops[2]]
+    arrive(api, x)
+    assert goals(api, x, asked) == ["via", x.stops[2]]
+    board(api, x, x.calls[0])
+    assert report(api, x) == 0  # 출발하기 전에 지나간 것은 들른 것이 아니다
+    start(api, x)
+    assert report(api, x, lat=VIA[0] + 0.0011) == 0 and report(api, x, accuracy=51) == 0
+    assert goals(api, x, asked) == ["via", x.stops[2]]
+    assert report(api, x, lat=VIA[0] + 0.002) == 0  # 가까이 간 적이 없다
+    assert report(api, x, lat=VIA[0] + 0.0008) == 0 and report(api, x, lat=VIA[0] + 0.0013) == 0
+    assert goals(api, x, asked) == ["via", x.stops[2]]  # 도착 직전에 다시 찾아도 빠지지 않는다
+    assert report(api, x, lat=VIA[0] - 0.002, accuracy=51) == 0
+    assert report(api, x, lat=VIA[0] - 0.002) == 1 and report(api, x) == 1
+    assert goals(api, x, asked) == [x.stops[2]]
+    data = detail(api, x)
+    assert data["via"] == {"name": "잠실역", "lat": VIA[0], "lng": VIA[1], "is_passed": True}
+    assert (len(data["stops"]), data["passenger_count"]) == (2, 3)
+
+
+def test_a_late_sample_from_before_the_approach_does_not_pass_the_waypoint(api):
+    x = riding(api, [2])
+    go_via(api, x)
+    before = api.sql("select clock_timestamp()")[0][0]
+    assert report(api, x) == 0
+    assert report(api, x, lat=VIA[0] + 0.002, at=before) == 0
+    assert report(api, x, lat=VIA[0] + 0.002) == 1
+
+
+def test_driver_can_say_the_waypoint_is_passed(api, asked):
+    x = make_trip(api, [2])
+    path = f"/driver/trips/{x.id}/via-pass"
+    go_via(api, x)
+    arrive(api, x)
+    board(api, x, x.calls[0])
+    api("POST", path, x.driver.token, 409, "INVALID_TRIP_STATUS")
+    start(api, x)
+    api("POST", path, None, 401, "UNAUTHORIZED")
+    api("POST", path, make_shift(api).token, 403, "NOT_ASSIGNED_DRIVER")
+    api("POST", "/driver/trips/trip_x/via-pass", x.driver.token, 404, "TRIP_NOT_FOUND")
+    assert detail(api, x)["via"]["is_passed"] is False and goals(api, x, asked) == ["via", x.stops[2]]
+    done = {"trip_id": x.id, "via": {"name": "잠실역", "lat": VIA[0], "lng": VIA[1], "is_passed": True}}
+    assert api("POST", path, x.driver.token) == api("POST", path, x.driver.token) == done
+    assert report(api, x) == 1 and detail(api, x)["via"] == done["via"] and goals(api, x, asked) == [x.stops[2]]
+
+
+def test_a_trip_without_a_waypoint_has_nothing_to_pass(api):
+    x = riding(api, [2])
+    api("POST", f"/driver/trips/{x.id}/via-pass", x.driver.token, 404, "VIA_NOT_FOUND")
+
+
+def test_other_trips_have_no_waypoint(api, asked):
+    x = make_trip(api, [2], [3])
+    assert detail(api, x)["via"] is None and goals(api, x, asked) == [x.stops[1], x.stops[2], x.stops[3]]
+    go_via(api, x)
+    set_status(api, x, "CANCELED")
+    assert detail(api, x)["via"] is None
+
+
+def test_the_waypoint_is_not_shown_as_a_stop(api, monkeypatch):
+    x = make_trip(api, [2])
+    go_via(api, x)
+
+    async def calculate(body, now=None):
+        names = [p.point_id for p in (body.origin, *body.waypoints, body.destination)]
+        return RouteOut(status="OK", distance_meters=600, duration_seconds=60,
+                        legs=[Leg(from_=a, to=b, distance_meters=n * 100, duration_seconds=n * 10) for n, (a, b) in enumerate(zip(names, names[1:]), 1)],
+                        maneuvers=[Maneuver(type="arrive", name="", lat=37.5, lng=127, along_meters=n, point_id=p) for n, p in enumerate(names[1:])])
+    monkeypatch.setattr("navigation.service.calculate_route", calculate)
+    data = route(api, x)
+    assert data["legs"] == [{"from": "start", "to": x.stops[1], "distance_meters": 100, "duration_seconds": 10},
+                            {"from": x.stops[1], "to": x.stops[2], "distance_meters": 500, "duration_seconds": 50}]
+    assert [m["point_id"] for m in data["maneuvers"]] == [x.stops[1], x.stops[2]] and data["distance_meters"] == 600
+
+
+def test_the_waypoint_is_passed_once_even_when_the_driver_says_so_meanwhile(api, monkeypatch):
+    x = riding(api, [2])
+    go_via(api, x)
+    assert report(api, x) == 0
+    row = via.repo.row
+
+    async def slow(*args):
+        found = await row(*args)
+        api.sql("insert into trip_events (trip_id, event_type, actor) values (%s, 'VIA_PASSED', 'DRIVER')", x.id)
+        return found
+    monkeypatch.setattr(via.repo, "row", slow)
+    assert report(api, x, lat=VIA[0] + 0.002) == 1

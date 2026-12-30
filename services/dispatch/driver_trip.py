@@ -8,6 +8,7 @@ from core.auth import Driver
 from core.db import db
 from core.http import ApiError, ok, utc_z
 from dispatch import repository as repo
+from dispatch import via
 
 router = APIRouter(prefix="/api/v1/driver")
 
@@ -15,9 +16,11 @@ router = APIRouter(prefix="/api/v1/driver")
 async def _riders(conn: AsyncConnection, trip_id: str) -> list[dict]:
     return await repo.rows(
         conn, """select y.call_id, p.participant_id, p.status, p.alighted_at, p.pickup_stop_id, p.dropoff_stop_id,
-                     case when length(m.name) > 1 then left(m.name, 1) || '*' else '*' end as display_name
+                     case when length(m.name) > 1 then left(m.name, 1) || '*' else '*' end as display_name,
+                     -- 단독은 대표 한 명만 저장하므로 신청 인원으로 센다
+                     case when c.mode = 'SOLO' then coalesce(k.headcount, 1) else 1 end as seats
                  from trip_parties y join trip_passengers p using (trip_party_id)
-                 join calls c on c.call_id = y.call_id
+                 join calls c on c.call_id = y.call_id left join call_conditions k on k.call_id = y.call_id
                  join party_members u on u.party_id = c.party_id and u.participant_id = p.participant_id
                  left join members m on m.member_id = u.member_id
                  where y.trip_id = %s and y.left_at is null and p.status <> 'NO_SHOW'
@@ -64,7 +67,7 @@ async def _read(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
         raise ApiError(403, "NOT_ASSIGNED_DRIVER", "본인 운행만 볼 수 있습니다.")
 
     canceled = trip["status"] == "CANCELED"
-    pickup, riders, stops = None, [], []
+    pickup, riders, stops, stopover = None, [], [], None
     if not canceled:
         pickup = await repo.row(
             conn, """select z.zone_id as pickup_zone_id, z.name, b.bay_id, b.bay_no || '번 칸' as bay_name,
@@ -73,6 +76,7 @@ async def _read(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
                      where r.proposal_id = %s""", trip["proposal_id"])
         riders = await _riders(conn, trip_id)
         stops = await _stops(conn, trip, riders)
+        stopover = await via.of_trip(conn, trip_id)
     else:  # 취소된 운행은 이력으로만 보인다. 사유와 시각 말고는 주지 않는다
         trip |= dict.fromkeys(("entrance", "pickup_at", "boarding_deadline_at", "started_at", "estimated_income_krw", "meter_total_krw"))
     return {
@@ -80,7 +84,8 @@ async def _read(conn: AsyncConnection, driver_id: str, trip_id: str) -> dict:
         "pickup": pickup, "entrance_name": trip["entrance"], "pickup_at": trip["pickup_at"] and utc_z(trip["pickup_at"]),
         "boarding_deadline_at": trip["boarding_deadline_at"] and utc_z(trip["boarding_deadline_at"]),
         "started_at": trip["started_at"] and utc_z(trip["started_at"]),
-        "passenger_count": len(riders), "party_count": len({r["call_id"] for r in riders}), "stops": stops,
+        "passenger_count": sum(r["seats"] for r in riders), "party_count": len({r["call_id"] for r in riders}), "stops": stops,
+        "via": stopover and {k: stopover[k] for k in ("name", "lat", "lng", "is_passed")},
         "estimated_income_krw": trip["estimated_income_krw"], "meter_total_krw": trip["meter_total_krw"],
         "cancel_reason": trip["cancel_reason"] if canceled else None,
         "canceled_at": utc_z(trip["ended_at"]) if canceled and trip["ended_at"] else None,

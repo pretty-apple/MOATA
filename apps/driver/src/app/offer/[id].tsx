@@ -52,7 +52,12 @@ export default function Offer() {
           ['예상 수입', typeof request.estimated_income_krw === 'number' ? `${request.estimated_income_krw.toLocaleString('ko-KR')}원` : '확인 중'],
         ]}
       />
-      <Rows items={request.dropoff_areas.map((area, i) => [`하차 ${i + 1}`, area ?? '확인 중'])} />
+      <Rows
+        items={[
+          ...(request.via_areas ?? []).map((area): [string, string] => ['경유지', area ?? '확인 중']),
+          ...request.dropoff_areas.map((area, i): [string, string] => [`하차 ${i + 1}`, area ?? '확인 중']),
+        ]}
+      />
       {notice ? <Note title={notice} /> : null}
       <Failure>{error}</Failure>
       {request.is_pickup_blocked ? (

@@ -67,6 +67,19 @@ def test_nothing_changes_while_dispatch_is_off(api, linked, monkeypatch):
     convert(api, g, body, headers=headers)
 
 
+@pytest.mark.parametrize("left, is_converted", [(85, False), (110, True)])
+def test_too_little_time_to_dispatch_keeps_the_original(api, linked, left, is_converted):
+    g = searching(api, has_benefits=True)
+    own(api, g)
+    api.sql("update calls set requested_at = now() + make_interval(secs => %s) - interval '15 minutes', wait_limit_at = now() + make_interval(secs => %s)"
+            " where call_id = %s", left, left, g.call)
+    body = agree(estimate(api, g))
+    if is_converted:
+        convert(api, g, body)
+    else:
+        refuse(api, g, body, 409, "WAIT_LIMIT_ELAPSED")
+
+
 @pytest.mark.parametrize("failure, status, error", [
     (RuntimeError("저장"), 503, "DISPATCH_UNAVAILABLE"), (ApiError(409, "PAYMENT_METHOD_INVALID", "카드"), 409, "PAYMENT_METHOD_INVALID"),
 ], ids=["모르는 실패", "접수의 거절 사유"])

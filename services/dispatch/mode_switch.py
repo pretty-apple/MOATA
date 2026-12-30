@@ -18,7 +18,7 @@ from psycopg.pq import TransactionStatus
 
 from core.http import ApiError
 from dispatch import repository as repo
-from dispatch import supply
+from dispatch import rules, supply
 
 log = logging.getLogger("uvicorn.error")
 SAME = ("status", "version", "state_version", "route_version", "dispatch_generation", "rep_id", "wait_limit_at")
@@ -79,6 +79,8 @@ async def accept(conn: AsyncConnection, basis: dict, valid_until: datetime, end_
                  open_successor: Callable[[], Awaitable[dict]]) -> dict:
     if supply.source is None:  # 배차가 꺼진 서버에서 원호출을 끝내면 후속을 찾아 줄 곳이 없다
         raise _unavailable()
+    if basis["wait_limit_at"] - await repo.clock(conn) <= rules.HOLD:  # 후보는 확보 여유만큼 뒤의 승차만 고른다. 바꿔도 배차될 수 없다
+        raise ApiError(409, "WAIT_LIMIT_ELAPSED", "남은 대기 시간이 짧아 호출 방식을 바꿀 수 없습니다.")
     opened = {}
 
     async def recheck(_):

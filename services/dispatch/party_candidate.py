@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
 from core.http import utc_z
+from dispatch.rules import HOLD
 from dispatch.solo_candidate import SECOND, InvalidInput, _ceil, _first_window
 
 PARTY_TAXIS = ("MEDIUM", "LARGE")
@@ -67,7 +68,7 @@ def _compose(call, route, pickups, legs, cost_version, now) -> tuple[dict, str] 
             continue
         stop, lead = timedelta(seconds=pickup["stop_seconds"]), timedelta(seconds=pickup["cutoff_lead_seconds"])
         # 확보 마감(승차 - 여유)은 지금보다 뒤여야 한다
-        earliest = max(_ceil(max(call["ready_at"], now + timedelta(seconds=walk))), (now + lead).replace(microsecond=0) + SECOND)
+        earliest = max(_ceil(max(call["ready_at"], now + timedelta(seconds=walk) + HOLD)), (now + lead).replace(microsecond=0) + SECOND)
         for bay in pickup["bays"]:
             window = _first_window(bay, pickup["blocked"], earliest, deadline, stop)
             if not window:

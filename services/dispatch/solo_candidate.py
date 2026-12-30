@@ -108,7 +108,7 @@ def _choose(found: Mapping, request: Mapping, generation: int, now: datetime) ->
         if any(leg["status"] != "OK" for leg in path):
             continue
         # 확보 마감(승차 - 여유)은 지금보다 뒤여야 한다
-        earliest = max(_ceil(max(ready_at, now + timedelta(seconds=walk))), (now + lead).replace(microsecond=0) + SECOND)
+        earliest = max(_ceil(max(ready_at, now + timedelta(seconds=walk) + rules.HOLD)), (now + lead).replace(microsecond=0) + SECOND)
         for bay in pickup["bays"]:
             if window := _first_window(bay, pickup["blocked"], earliest, wait_limit, stop):
                 order = (window[0], walk, *(sum(leg[k] for leg in path) for k in ("duration_seconds", "distance_m")), pickup["zone_id"], point, bay["bay_id"])

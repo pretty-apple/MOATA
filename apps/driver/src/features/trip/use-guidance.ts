@@ -1,4 +1,5 @@
 import { ApiError } from '@moata/shared';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useEffect, useReducer, useState } from 'react';
 
 import { useGps } from '../navigation/gps';
@@ -7,9 +8,12 @@ import { createRerouter } from '../navigation/reroute';
 import { useForeground, useVoice } from '../navigation/voice';
 import { readRoute } from './api';
 import { guidanceReducer, guideTo, needsRoute, type Directions } from './guidance';
+import { createKeepAwake } from './keep-awake';
 import { goalsOf, nextGoal, screenOf, type Trip } from './rules';
 
 const RETRY_MS = 5000;
+const AWAKE_TAG = 'moata-trip-guidance';
+const keepAwake = createKeepAwake(() => activateKeepAwakeAsync(AWAKE_TAG), () => deactivateKeepAwake(AWAKE_TAG));
 
 const placesOf = (trip: Trip): Places => Object.fromEntries(trip.stops.map((stop) => [stop.stop_id, stop.name]));
 
@@ -42,6 +46,12 @@ export function useGuidance(trip: Trip, active: boolean) {
       clearInterval(timer);
       setPosition(null);
     };
+  }, [on]);
+
+  useEffect(() => {
+    if (!on) return;
+    keepAwake(true);
+    return () => keepAwake(false);
   }, [on]);
 
   useEffect(() => {

@@ -25,6 +25,7 @@ npm start             # 평소에는 이것만. 설치된 앱이 여기에 붙�
 - 서버 주소: 브라우저와 iOS 시뮬레이터는 내 컴퓨터의 8000번, Android 에뮬레이터는 `10.0.2.2:8000`. 실제 휴대폰은 `EXPO_PUBLIC_API_URL`에 서버 주소를 적는다.
 - 브라우저에서 카카오 로그인을 하려면 `.env`에 `KAKAO_REDIRECT_URI=http://localhost:8081/kakao`를 적고 서버를 다시 켠다. 이 주소는 카카오 콘솔에도 등록해야 한다. 앱은 이 설정 그대로도 된다.
 - 승객 앱의 승차장 비교 화면은 `apps/passenger/.env.local`의 `EXPO_PUBLIC_EVENT_VENUE_ID`(행사장 ID)를 읽는다. 앱이 행사장 ID를 받아 오는 API가 아직 없어서다. 없으면 이유를 보여 주고, 승차장을 정하지 않고 넘어갈 수 있다.
+- 기사 앱은 길 안내 중에 화면이 저절로 꺼지지 않는다. 개발용 빌드는 어느 화면에서나 꺼지지 않으므로 이 동작은 배포용(release) 빌드로 확인한다.
 - 검사: `apps`에서 `npm run typecheck`, `npm test`.
 
 ## 길 안내 시연 (기사 앱)

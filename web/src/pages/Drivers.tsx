@@ -45,6 +45,8 @@ export function Drivers() {
         <List<Driver>
           key={turn}
           path="/drivers"
+          title="기사 목록"
+          icon="taxi"
           query={query}
           columns={{
             기사번호: (d) => <a href={`#drivers/${d.driver_id}`}>{d.driver_no}</a>,
@@ -72,7 +74,7 @@ const TABS: { name: string; permission?: string; view: (path: string, operator: 
     view: (path) => (
       <Searched filter={<label>이때 등록된 차량<input type="datetime-local" name="at" max="9999-12-30T00:00" /></label>}>
         {(query) => (
-          <List<Registration> path={`${path}/vehicle-registrations`} query={query}
+          <List<Registration> path={`${path}/vehicle-registrations`} title="차량 등록" icon="taxi" query={query}
             columns={{
               차량번호: (r) => r.plate_number,
               차종: (r) => label(r.taxi_type),
@@ -87,7 +89,7 @@ const TABS: { name: string; permission?: string; view: (path: string, operator: 
   {
     name: '심사',
     view: (path, operator) => (
-      <List<Application> path={`${path}/applications`}
+      <List<Application> path={`${path}/applications`} title="심사 신청" icon="receipt"
         columns={{
           '신청 ID': (a) => (operator.permissions.includes('DRIVER_REVIEW') ? <a href={`#applications/${a.application_id}`}>{a.application_id}</a> : a.application_id),
           종류: (a) => label(a.type),
@@ -102,7 +104,7 @@ const TABS: { name: string; permission?: string; view: (path: string, operator: 
     view: (path) => (
       <Searched filter={<Period />}>
         {(query) => (
-          <List<Trip> path={`${path}/trips`} query={query}
+          <List<Trip> path={`${path}/trips`} title="운행 이력" icon="route" query={query}
             columns={{
               운행번호: (t) => <a href={`#trips/${t.trip_id}`}>{t.trip_no}</a>,
               상태: (t) => label(t.status),
@@ -121,7 +123,7 @@ const TABS: { name: string; permission?: string; view: (path: string, operator: 
     view: (path) => (
       <Searched filter={<Period />}>
         {(query) => (
-          <List<Call> path={`${path}/calls`} query={query}
+          <List<Call> path={`${path}/calls`} title="호출 응답" icon="headset" query={query}
             columns={{
               '제안 ID': (c) => c.proposal_id,
               차수: (c) => c.attempt_no,
@@ -140,7 +142,7 @@ const TABS: { name: string; permission?: string; view: (path: string, operator: 
     view: (path) => (
       <Searched filter={<Period />}>
         {(query) => (
-          <List<Case> path={`${path}/cases`} query={query}
+          <List<Case> path={`${path}/cases`} title="신고 이력" icon="warn" query={query}
             columns={{
               접수번호: (c) => c.case_no,
               종류: (c) => label(c.kind),

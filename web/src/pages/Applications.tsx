@@ -2,8 +2,8 @@ import { useRef, useState, type FormEvent } from 'react'
 import { ApiError, request } from '../api/client.ts'
 import { useFetch } from '../api/useFetch.ts'
 import { useSearch } from '../api/useSearch.ts'
-import { Facts, Failed, Filter, List } from '../components.tsx'
-import { label, time } from '../labels.ts'
+import { Back, Badge, Facts, Failed, Filter, Icon, List } from '../components.tsx'
+import { label, time, tone } from '../labels.ts'
 
 type Decision = 'APPROVED' | 'NEEDS_INFO' | 'REJECTED'
 type Vehicle = { plate_number: string; taxi_type: string; capacity: number }
@@ -29,20 +29,22 @@ export function ApplicationList() {
     <>
       <h1>기사·차량 심사</h1>
       <p className="sub">기사 가입과 차량 변경 신청을 확인하고 결정합니다.</p>
+      <Filter onSearch={onSearch}>
+        <label>검색어<input name="keyword" maxLength={50} placeholder="기사번호, 이름, 차량번호" /></label>
+        <label>종류<select name="type"><option value="">전체</option>{options(['SIGNUP', 'VEHICLE_CHANGE'])}</select></label>
+        <label>상태<select name="status" defaultValue="SUBMITTED"><option value="">전체</option>{options(['SUBMITTED', 'NEEDS_INFO', 'APPROVED', 'REJECTED'])}</select></label>
+      </Filter>
       <section className="card">
-        <Filter onSearch={onSearch}>
-          <label>검색어<input name="keyword" maxLength={50} placeholder="기사번호, 이름, 차량번호" /></label>
-          <label>종류<select name="type"><option value="">전체</option>{options(['SIGNUP', 'VEHICLE_CHANGE'])}</select></label>
-          <label>상태<select name="status" defaultValue="SUBMITTED"><option value="">전체</option>{options(['SUBMITTED', 'NEEDS_INFO', 'APPROVED', 'REJECTED'])}</select></label>
-        </Filter>
         <List<Summary>
           key={turn}
           path="/applications"
+          title="기사 등록 신청"
+          icon="receipt"
           query={query}
           columns={{
             '신청 시각': (a) => <a href={`#applications/${a.application_id}`}>{time(a.submitted_at)}</a>,
             종류: (a) => label(a.type),
-            상태: (a) => label(a.status),
+            상태: (a) => <Badge code={a.status} />,
             '기사 ID': (a) => a.driver_id,
             '신청 ID': (a) => a.application_id,
           }}
@@ -56,51 +58,57 @@ export function ApplicationDetail({ id }: { id: string }) {
   const { data, error, retry, reload } = useFetch<Detail>(`/applications/${encodeURIComponent(id)}`)
   return (
     <>
-      <a href="#applications">신청 목록으로</a>
+      <Back to="#applications">신청 목록으로</Back>
       <h1>심사 신청</h1>
       {error ? <Failed message={error} retry={retry} /> : !data ? <p aria-busy="true">불러오고 있어요</p> : (
         <>
-          <section className="card narrow">
-            <h2>{data.driver_name} · <span role="status">{label(data.status)}</span></h2>
-            <Facts items={{
-              종류: label(data.type),
-              '기사 ID': data.driver_id,
-              '신청 시각': time(data.submitted_at),
-              택시운전자격번호: data.taxi_license_no,
-              ...(data.reason && { '보완·반려 사유': data.reason }),
-              '지금 차량': vehicleText(data.current_vehicle),
-              '신청한 차량': vehicleText(data.requested_vehicle),
-            }} />
-          </section>
-          <section className="card narrow">
-            <h2>서류</h2>
-            <ul className="documents">
-              {data.documents.map((document) => (
-                <li key={document.url}>
-                  <a href={document.url} target="_blank" rel="noreferrer">
-                    <img src={document.url} alt="" onError={(event) => { event.currentTarget.hidden = true }} />
-                    {label(document.kind)} 크게 보기
-                  </a>
-                  <span className="sub">{label(document.result)}</span>
-                </li>
-              ))}
-            </ul>
-            <p className="sub">서류 링크는 5분 동안 열려요. <button className="link" onClick={reload}>링크 새로 받기</button></p>
-          </section>
-          {data.status === 'SUBMITTED' && <DecisionForm key={data.version} detail={data} reload={reload} />}
-          {data.previous_applications.length > 0 && (
-            <section className="card narrow">
-              <h2>이전 신청</h2>
-              <dl>
-                {data.previous_applications.map((item) => (
-                  <div key={item.application_id}>
-                    <dt><a href={`#applications/${item.application_id}`}>{time(item.submitted_at)}</a></dt>
-                    <dd>{label(item.status)}{item.reason && ` · ${item.reason}`}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          )}
+          <div className="columns">
+            <div>
+              <section className="card narrow">
+                <h2><Icon name="people" />{data.driver_name} <span role="status" className={`badge ${tone(data.status)}`}>{label(data.status)}</span></h2>
+                <Facts items={{
+                  종류: label(data.type),
+                  '기사 ID': data.driver_id,
+                  '신청 시각': time(data.submitted_at),
+                  택시운전자격번호: data.taxi_license_no,
+                  ...(data.reason && { '보완·반려 사유': data.reason }),
+                  '지금 차량': vehicleText(data.current_vehicle),
+                  '신청한 차량': vehicleText(data.requested_vehicle),
+                }} />
+              </section>
+              <section className="card narrow">
+                <h2><Icon name="receipt" />제출 서류</h2>
+                <ul className="documents">
+                  {data.documents.map((document) => (
+                    <li key={document.url}>
+                      <a href={document.url} target="_blank" rel="noreferrer">
+                        <img src={document.url} alt="" onError={(event) => { event.currentTarget.hidden = true }} />
+                        {label(document.kind)} 크게 보기
+                      </a>
+                      <Badge code={document.result} />
+                    </li>
+                  ))}
+                </ul>
+                <p className="sub">서류 링크는 5분 동안 열려요. <button className="link" onClick={reload}>링크 새로 받기</button></p>
+              </section>
+            </div>
+            <div>
+              {data.status === 'SUBMITTED' && <DecisionForm key={data.version} detail={data} reload={reload} />}
+              {data.previous_applications.length > 0 && (
+                <section className="card narrow">
+                  <h2><Icon name="history" />이전 신청</h2>
+                  <dl>
+                    {data.previous_applications.map((item) => (
+                      <div key={item.application_id}>
+                        <dt><a href={`#applications/${item.application_id}`}>{time(item.submitted_at)}</a></dt>
+                        <dd>{label(item.status)}{item.reason && ` · ${item.reason}`}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+              )}
+            </div>
+          </div>
         </>
       )}
     </>
@@ -138,12 +146,14 @@ function DecisionForm({ detail, reload }: { detail: Detail; reload: () => void }
 
   return (
     <form className="card narrow decision" onSubmit={(event) => void send(event)}>
-      <h2>심사 결정</h2>
+      <h2><Icon name="shield" />심사 결정</h2>
       <fieldset disabled={busy}>
         <legend>결정</legend>
-        {DECISIONS.map(([value, label]) => (
-          <label key={value} className="check"><input type="radio" name="decision" checked={decision === value} onChange={() => setDecision(value)} />{label}</label>
-        ))}
+        <div className="segment">
+          {DECISIONS.map(([value, label]) => (
+            <label key={value} className="check"><input type="radio" name="decision" checked={decision === value} onChange={() => setDecision(value)} />{label}</label>
+          ))}
+        </div>
       </fieldset>
       {approve ? (
         <label className="check"><input type="checkbox" checked={matched} disabled={busy} onChange={(event) => setMatched(event.target.checked)} />서류 이름이 신청한 기사와 같아요</label>
@@ -171,7 +181,7 @@ function DecisionForm({ detail, reload }: { detail: Detail; reload: () => void }
         </fieldset>
       )}
       {error && <p role="alert" className="error">{error} <button type="button" className="link" onClick={reload}>최신 내용 보기</button></p>}
-      <button disabled={busy || (approve ? !matched : !reason.trim())}>{busy ? '저장하고 있어요' : '결정 저장'}</button>
+      <button disabled={busy || (approve ? !matched : !reason.trim())}>{busy ? '저장하고 있어요' : <><Icon name="check" />결정 저장</>}</button>
     </form>
   )
 }

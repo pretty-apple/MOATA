@@ -32,6 +32,8 @@ export function AuditLogs() {
         <List<Log>
           key={turn}
           path="/audit-logs"
+          title="접속 및 업무 이력"
+          icon="history"
           query={query}
           columns={{
             시각: (a) => <a href={`#audit/${a.audit_id}`}>{time(a.created_at)}</a>,

@@ -31,9 +31,9 @@ async def load(conn: AsyncConnection, event_venue_id: str, bucket_from: str, max
     start = datetime.fromisoformat(bucket_from)
     async with conn.transaction():
         await conn.execute("set transaction isolation level repeatable read read only")
+        now = await repo.clock(conn)  # 첫 조회라 스냅샷 시점이다. 읽는 데 걸린 시간 때문에 그때 새것이던 위치를 오래됐다고 보지 않는다
         found = await repo.rows(conn, ZONES, list(repo.CONTROL_ENDED), start + BUCKET, start, event_venue_id)
         drivers = await repo.load_drivers(conn)
-        now = await repo.clock(conn)  # 위치를 읽은 뒤의 시각. 먼저 읽으면 그 사이 들어온 위치를 미래의 것으로 본다
     zones = [Zone(z["zone_id"], max_count, z["is_closed"]) for z in found]
     here = {None, *(z.zone_id for z in zones)}
     # NEARBY는 어느 승차장에도 확인되지 않은 차라 새로 보낼 수 있다

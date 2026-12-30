@@ -110,3 +110,18 @@ def test_changes_committed_while_reading_are_not_mixed_in(w, monkeypatch):  # no
     monkeypatch.setattr(repo, "load_drivers", change_first)
     zones, vehicles = read(w)
     assert (zones, vehicles) == ([Zone("A", 10, False), Zone("B", 10, False)], [Vehicle("V1", "B")])
+
+
+def test_a_location_fresh_at_the_snapshot_is_kept_even_if_reading_is_slow(w, monkeypatch):  # noqa: F811
+    load_drivers, at = repo.load_drivers, [w.at("13:04:02")]
+
+    async def clock(conn):  # 실제 clock_timestamp()는 스냅샷과 상관없이 흐른다. 시험 시계는 표라서 스냅샷에 묶인다
+        return at[0]
+
+    async def pass_the_limit(conn):  # 승차장을 읽은 뒤 30초가 지나고 새 위치가 들어온다
+        at[0] = w.at("13:04:40")
+        w.seen("V1", "13:04:39")
+        return await load_drivers(conn)
+    monkeypatch.setattr(repo, "clock", clock)
+    monkeypatch.setattr(repo, "load_drivers", pass_the_limit)
+    assert read(w)[1] == [Vehicle("V1", "B")]

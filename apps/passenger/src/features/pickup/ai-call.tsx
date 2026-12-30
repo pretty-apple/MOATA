@@ -1,7 +1,7 @@
-import { ApiError, Button, Check, Failure, Field, Note, Rows, color, useIdempotencyKey, useStream, useTask } from '@moata/shared';
+import { ApiError, Button, Check, Failure, Field, Heading, Icon, Note, Rows, Text, color, size, useIdempotencyKey, useStream, useTask } from '@moata/shared';
 import * as Location from 'expo-location';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { api } from '../auth/api';
 import { placeOf } from './place';
@@ -134,13 +134,17 @@ export function AiCall({ callId, ride }: { callId: string; ride: string }) {
   return (
     <>
       <Note title="AI가 기사님께 대신 물어봐요">누르면 내 위치와 함께 바로 전해요. 내 전화번호는 보이지 않아요.</Note>
+      <Heading title="전달할 내용" />
       {(Object.keys(PURPOSES) as Purpose[]).map((name) => (
         <Pressable
           key={name} accessibilityRole="button" accessibilityLabel={PURPOSES[name].join('. ')} disabled={busy || calling}
           accessibilityState={{ disabled: busy || calling }} onPress={() => call(name, PURPOSES[name][1])}
           style={({ pressed }) => [styles.card, { opacity: busy || calling ? 0.45 : pressed ? 0.7 : 1 }]}>
-          <Text style={styles.title}>{PURPOSES[name][0]}</Text>
-          <Text style={styles.words}>{PURPOSES[name][1]}</Text>
+          <View style={styles.text}>
+            <Text style={styles.title}>{PURPOSES[name][0]}</Text>
+            <Text style={styles.words}>{PURPOSES[name][1]}</Text>
+          </View>
+          <Icon name="next" size={18} tint={color.faint} />
         </Pressable>
       ))}
       <Failure>{error}</Failure>
@@ -181,7 +185,8 @@ export function AiCall({ callId, ride }: { callId: string; ride: string }) {
 }
 
 const styles = StyleSheet.create({
-  card: { padding: 16, gap: 6, borderWidth: 1, borderColor: color.line, borderRadius: 14, backgroundColor: '#ffffff' },
-  title: { fontSize: 17, fontWeight: '700', color: color.ink },
-  words: { fontSize: 14, lineHeight: 20, color: color.sub },
+  card: { minHeight: 56, paddingBottom: 14, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: 1, borderBottomColor: color.line },
+  text: { flex: 1, minWidth: 0, gap: 4 },
+  title: { fontSize: size.body, fontWeight: '700', color: color.ink },
+  words: { fontSize: size.text, lineHeight: 20, color: color.sub },
 });

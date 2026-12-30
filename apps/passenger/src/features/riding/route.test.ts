@@ -347,6 +347,20 @@ test('하차지는 1부터 번호를 매기고 다른 일행의 위치는 적지
   assert.deepEqual(lines(null), [['1', '강남역', '22:26 도착 예정']]);
 });
 
+test('하차지의 도착 시각은 믿을 수 있을 때만 따로 준다', () => {
+  const times = (route: Route | null, isStale = false) => stopLines({ route, isStale, isDenied: false }, [{ sequence: 9, name: '강남역', eta: MINE.arrive_at }], NOW).map(({ time }) => time);
+  assert.deepEqual(times(answer()), ['22:10', '22:15', '22:26']);
+  assert.deepEqual(times(answer(), true), ['', '', '']);
+  assert.deepEqual(times(answer({ stops: [{ ...MINE, arrive_at: AT }] })), ['']);
+  assert.deepEqual(times(null), ['22:26']);
+});
+
+test('내 하차지만 내 것으로 표시하고, 경로를 모르면 아무것도 표시하지 않는다', () => {
+  const mine = (route: Route | null) => stopLines({ route, isStale: false, isDenied: false }, [{ sequence: 9, name: '강남역', eta: null }], NOW).map(({ isMine }) => isMine);
+  assert.deepEqual(mine(answer()), [false, false, true]);
+  assert.deepEqual(mine(null), [false]);
+});
+
 test('다른 일행의 하차지는 지도에 찍지 않고 번호는 목록과 같다', () => {
   assert.deepEqual(pinsOf(answer()), [
     { lat: PARTY.lat, lng: PARTY.lng, name: '선릉역', order: 1, isMine: false }, { lat: MINE.lat, lng: MINE.lng, name: '강남역', order: 3, isMine: true },

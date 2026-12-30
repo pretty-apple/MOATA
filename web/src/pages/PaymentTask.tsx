@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useFetch } from '../api/useFetch.ts'
-import { Facts, Failed } from '../components.tsx'
+import { Back, Badge, Facts, Failed, Icon } from '../components.tsx'
 import { label, time, won } from '../labels.ts'
 import type { Task } from './PaymentTasks.tsx'
 
@@ -20,9 +20,10 @@ export default function PaymentTask({ id }: { id: string }) {
   if (!task) return <p aria-busy="true">불러오고 있어요</p>
   return (
     <>
-      <a href="#payments">환불 관리</a>
+      <Back to="#payments">환불 관리</Back>
       <h1>{label(task.kind)} 작업</h1>
-      <section className="card">
+      <section className="card narrow">
+        <h2><Icon name="receipt" />처리 상태 <Badge code={task.status} /></h2>
         <p role="status" className={task.status === 'SUCCEEDED' ? 'ok' : task.status === 'FAILED' ? 'error' : 'warn'}>
           {task.status === 'SUCCEEDED' ? '끝났습니다.'
             : task.status === 'FAILED' ? `실패했습니다. ${task.fail_reason ?? ''}`
@@ -31,7 +32,7 @@ export default function PaymentTask({ id }: { id: string }) {
         </p>
         <Facts items={{
           '작업 ID': task.task_id, '결제 ID': <a href={`#refund/${task.payment_id}`}>{task.payment_id}</a>,
-          금액: won(task.amount_krw), 상태: label(task.status),
+          금액: won(task.amount_krw),
           '요청한 쪽': task.operator_id ? `운영자 ${task.operator_id}` : label(task.requested_by_type),
           접수: time(task.queued_at), 완료: time(task.completed_at),
         }} />

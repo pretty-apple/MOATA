@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import Brand from './Brand.tsx'
 import { ApiError, clearToken, getToken, hasToken, request, type Operator } from './api/client.ts'
-import { Failed } from './components.tsx'
+import { Failed, Icon } from './components.tsx'
 import Account from './pages/Account.tsx'
 import { ApplicationDetail, ApplicationList } from './pages/Applications.tsx'
 import { AuditLog, AuditLogs } from './pages/Audit.tsx'
@@ -25,28 +26,28 @@ import Zones from './pages/Zones.tsx'
 const ROLES = { CUSTOMER_SUPPORT: '고객 지원', DRIVER_REVIEWER: '기사 심사', ADMIN: '관리자' }
 const EXPIRED = '로그인이 끝났습니다. 다시 로그인해 주세요.'
 
-type Menu = { hash: string; name: string; permission?: string; hidden?: boolean; view: (id: string | undefined, operator: Operator) => ReactNode }
+type Menu = { hash: string; name: string; group: number; icon: string; permission?: string; hidden?: boolean; view: (id: string | undefined, operator: Operator) => ReactNode }
 
 const MENUS: Menu[] = [
-  { hash: 'applications', name: '기사·차량 심사', permission: 'DRIVER_REVIEW', view: (id) => (id ? <ApplicationDetail id={id} /> : <ApplicationList />) },
-  { hash: 'drivers', name: '기사·차량', permission: 'DRIVER_READ', view: (id, operator) => (id ? <DriverDetail id={id} operator={operator} /> : <Drivers />) },
-  { hash: 'customers', name: '고객', permission: 'CUSTOMER_READ', view: (id, operator) => (id ? <CustomerDetail id={id} operator={operator} /> : <Customers />) },
-  { hash: 'calls', name: '호출·배정', permission: 'TRIP_READ', view: (id) => (id ? <CallDetail id={id} /> : <Calls />) },
-  { hash: 'trips', name: '운행 이력', permission: 'TRIP_READ', view: (id, operator) => (id ? <Trip id={id} operator={operator} /> : <Trips operator={operator} />) },
-  { hash: 'pools', name: '합승 이력', permission: 'TRIP_READ', view: (id, operator) => (id ? <PoolDetail id={id} operator={operator} /> : <Pools operator={operator} />) },
-  { hash: 'zones', name: '운영 현황', permission: 'TRIP_READ', view: () => <Zones /> },
-  { hash: 'cases', name: '문의', permission: 'CASE_READ', view: (id) => <Cases id={id} /> },
-  { hash: 'lost-items', name: '분실물', permission: 'CASE_READ', view: (id, operator) => (id ? <LostItemMatch tripId={id} /> : <LostItems operator={operator} />) },
-  { hash: 'moderation', name: '이상 징후·제재', permission: 'SANCTION_READ', view: (id, operator) => <Moderation id={id} operator={operator} /> },
-  { hash: 'orders', name: '주문·결제', permission: 'PAYMENT_READ', view: (id, operator) => (id ? <Order id={id} operator={operator} /> : <Orders />) },
-  { hash: 'payments', name: '환불 관리', permission: 'PAYMENT_READ', view: () => <PaymentTasks /> },
-  { hash: 'tasks', name: '환불·재확인 결과', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <PaymentTask id={id} /> },
-  { hash: 'refund', name: '환불 요청', permission: 'PAYMENT_READ', view: (id, operator) => <Refund id={id} operator={operator} /> },
-  { hash: 'policies', name: '운영 정책', permission: 'PAYMENT_READ', view: (id) => <Policy id={id} /> },
-  { hash: 'fare-policies', name: '정책 상세', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <PolicyVersion id={id} /> },
-  { hash: 'transactions', name: '결제사 거래', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <Transaction id={id} /> },
-  { hash: 'audit', name: '작업 이력', permission: 'AUDIT_READ', view: (id) => (id ? <AuditLog id={id} /> : <AuditLogs />) },
-  { hash: 'account', name: '운영자 권한', view: (_, operator) => <Account operator={operator} /> },
+  { hash: 'applications', name: '기사·차량 심사', group: 1, icon: 'shield', permission: 'DRIVER_REVIEW', view: (id) => (id ? <ApplicationDetail id={id} /> : <ApplicationList />) },
+  { hash: 'drivers', name: '기사·차량', group: 1, icon: 'taxi', permission: 'DRIVER_READ', view: (id, operator) => (id ? <DriverDetail id={id} operator={operator} /> : <Drivers />) },
+  { hash: 'customers', name: '고객', group: 1, icon: 'people', permission: 'CUSTOMER_READ', view: (id, operator) => (id ? <CustomerDetail id={id} operator={operator} /> : <Customers />) },
+  { hash: 'calls', name: '호출·배정', group: 2, icon: 'route', permission: 'TRIP_READ', view: (id) => (id ? <CallDetail id={id} /> : <Calls />) },
+  { hash: 'trips', name: '운행 이력', group: 2, icon: 'history', permission: 'TRIP_READ', view: (id, operator) => (id ? <Trip id={id} operator={operator} /> : <Trips operator={operator} />) },
+  { hash: 'pools', name: '합승 이력', group: 2, icon: 'share', permission: 'TRIP_READ', view: (id, operator) => (id ? <PoolDetail id={id} operator={operator} /> : <Pools operator={operator} />) },
+  { hash: 'zones', name: '운영 현황', group: 2, icon: 'grid', permission: 'TRIP_READ', view: () => <Zones /> },
+  { hash: 'cases', name: '문의', group: 3, icon: 'chat', permission: 'CASE_READ', view: (id) => <Cases id={id} /> },
+  { hash: 'lost-items', name: '분실물', group: 3, icon: 'lost', permission: 'CASE_READ', view: (id, operator) => (id ? <LostItemMatch tripId={id} /> : <LostItems operator={operator} />) },
+  { hash: 'moderation', name: '이상 징후·제재', group: 3, icon: 'warn', permission: 'SANCTION_READ', view: (id, operator) => <Moderation id={id} operator={operator} /> },
+  { hash: 'orders', name: '주문·결제', group: 4, icon: 'receipt', permission: 'PAYMENT_READ', view: (id, operator) => (id ? <Order id={id} operator={operator} /> : <Orders />) },
+  { hash: 'payments', name: '환불 관리', group: 4, icon: 'card', permission: 'PAYMENT_READ', view: () => <PaymentTasks /> },
+  { hash: 'tasks', name: '환불·재확인 결과', group: 4, icon: 'card', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <PaymentTask id={id} /> },
+  { hash: 'refund', name: '환불 요청', group: 4, icon: 'swap', permission: 'PAYMENT_READ', view: (id, operator) => <Refund id={id} operator={operator} /> },
+  { hash: 'policies', name: '운영 정책', group: 4, icon: 'sliders', permission: 'PAYMENT_READ', view: (id) => <Policy id={id} /> },
+  { hash: 'fare-policies', name: '정책 상세', group: 4, icon: 'sliders', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <PolicyVersion id={id} /> },
+  { hash: 'transactions', name: '결제사 거래', group: 4, icon: 'card', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <Transaction id={id} /> },
+  { hash: 'audit', name: '작업 이력', group: 5, icon: 'clock', permission: 'AUDIT_READ', view: (id) => (id ? <AuditLog id={id} /> : <AuditLogs />) },
+  { hash: 'account', name: '운영자 권한', group: 5, icon: 'lock', view: (_, operator) => <Account operator={operator} /> },
 ]
 
 function subscribe(changed: () => void) {
@@ -169,12 +170,22 @@ export default function App() {
 
   return (
     <div className="console">
+      <header className="top">
+        <Brand />
+        <p className="crumbs"><Icon name="grid" />운영 콘솔<Icon name="next" /><strong>{menu.name}</strong></p>
+      </header>
       <aside>
-        <p className="brand">모아타</p>
+        <p className="menu-title" aria-hidden="true">운영 메뉴</p>
         <nav aria-label="운영 메뉴">
-          {menus.filter((m) => !m.hidden).map((m) => <a key={m.hash} href={`#${m.hash}`} aria-current={m === menu ? 'page' : undefined}>{m.name}</a>)}
+          {menus.filter((m) => !m.hidden).map((m, i, shown) => (
+            <Fragment key={m.hash}>
+              {i > 0 && shown[i - 1].group !== m.group && <hr />}
+              <a href={`#${m.hash}`} aria-current={m === menu ? 'page' : undefined}><Icon name={m.icon} />{m.name}{m === menu && <Icon name="next" className="next" />}</a>
+            </Fragment>
+          ))}
         </nav>
         <div className="me">
+          <span className="face" aria-hidden="true">{operator.display_name.slice(0, 1)}</span>
           <strong>{operator.display_name}</strong>
           <span>{ROLES[operator.role]}</span>
           <button className="soft" onClick={() => void logOut()}>로그아웃</button>

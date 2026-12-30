@@ -29,6 +29,11 @@ POINT = "SRID=4326;POINT(127.0731 37.5154)"
 EXAMPLE = [{"민지": 1}, {"윤서": 2}, {"지호": 3}]
 
 
+def new_phone():
+    """0109는 같은 DB를 쓰는 다른 테스트와 도구가 비워 둔 번호대다."""
+    return f"0109{uuid.uuid4().int % 10**7:07}"
+
+
 def make_trip(
     conn,
     parties=EXAMPLE,
@@ -44,23 +49,27 @@ def make_trip(
     구간까지 탔는지}이고, 앞의 일행이 먼저 신청했다.
     """
 
-    def add(table, **columns):
+    def add(table, on_conflict="", **columns):
         names, marks = ", ".join(columns), ", ".join(["%s"] * len(columns))
-        return conn.execute(
-            f"insert into {table} ({names}) values ({marks}) returning *",
+        row = conn.execute(
+            f"insert into {table} ({names}) values ({marks}) {on_conflict} returning *",
             list(columns.values()),
-        ).fetchone()[0]
+        ).fetchone()
+        return row and row[0]
+
+    def add_person(table, **columns):
+        """이미 쓰는 번호면 새 번호로 다시 넣는다."""
+        skip = "on conflict (phone) where status <> 'WITHDRAWN' do nothing"
+        while not (person := add(table, skip, phone=new_phone(), **columns)):
+            pass
+        return person
 
     now, tag = datetime.now(timezone.utc), uuid.uuid4().hex
     start = now - timedelta(minutes=40)
 
-    def phone():
-        return f"010{uuid.uuid4().int % 10**8:08}"
-
     with conn.transaction():
-        driver = add(
+        driver = add_person(
             "drivers",
-            phone=phone(),
             name="가짜 기사",
             password_hash="x",
             status="ACTIVE",
@@ -183,9 +192,8 @@ def make_trip(
                 pin_ref=uuid.uuid4().hex,
             )
             for i, (name, last) in enumerate(party_of.items()):
-                member = add(
+                member = add_person(
                     "members",
-                    phone=phone(),
                     name=name,
                     gender="FEMALE",
                     birth_date="2001-03-15",

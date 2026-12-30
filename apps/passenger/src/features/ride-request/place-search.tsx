@@ -1,7 +1,7 @@
-import { Button, color, Failure, Field, Note, useTask } from '@moata/shared';
+import { Button, color, Failure, Field, Icon, Note, size, useTask, Text } from '@moata/shared';
 import * as Location from 'expo-location';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { listPlaces, type FoundPlace } from './api';
 import type { Place } from './handoff';
@@ -45,9 +45,12 @@ export function PlaceSearch({ label, canUseHere, disabled = false, onChoose }: P
         <Pressable
           key={i} onPress={() => onChoose({ name: place.name, address: place.address, lat: place.lat, lng: place.lng })} disabled={disabled || !is_in_service_area}
           accessibilityRole="button" accessibilityState={{ disabled: disabled || !is_in_service_area }} style={[styles.place, is_in_service_area ? null : styles.off]}>
-          <Text style={styles.name}>{place.name}</Text>
-          <Text style={styles.address}>{place.address}</Text>
-          {is_in_service_area ? null : <Text style={styles.address}>아직 모아타를 부를 수 없는 지역이에요.</Text>}
+          <Icon name="pin" />
+          <View style={styles.text}>
+            <Text style={styles.name}>{place.name}</Text>
+            <Text style={styles.address}>{place.address}</Text>
+            {is_in_service_area ? null : <Text style={styles.address}>아직 모아타를 부를 수 없는 지역이에요.</Text>}
+          </View>
         </Pressable>
       ))}
     </View>
@@ -56,8 +59,9 @@ export function PlaceSearch({ label, canUseHere, disabled = false, onChoose }: P
 
 const styles = StyleSheet.create({
   search: { gap: 12 },
-  place: { minHeight: 56, padding: 14, gap: 4, borderWidth: 1, borderColor: color.line, borderRadius: 12 },
+  place: { minHeight: 56, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: 1, borderBottomColor: color.line },
+  text: { flex: 1, minWidth: 0, gap: 3 },
   off: { opacity: 0.55 },
-  name: { fontSize: 15, fontWeight: '700', color: color.ink },
-  address: { fontSize: 13, color: color.sub },
+  name: { fontSize: size.item, fontWeight: '700', color: color.ink },
+  address: { fontSize: size.note, color: color.sub },
 });

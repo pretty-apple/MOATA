@@ -230,10 +230,12 @@ export function createSpeaker({ speak, stop }: { speak: (text: string, onEnd: ()
   let turn = 0;
   let startedAt = -Infinity;
   let waiting: string | null = null;
-  function start(text: string, now: number) {
+  let isFirst = false;
+  function start(text: string, now: number, first = false) {
     const mine = ++turn;
     startedAt = now;
     waiting = null;
+    isFirst = first;
     stop();
     speak(text, () => {
       if (mine !== turn) return;
@@ -241,10 +243,15 @@ export function createSpeaker({ speak, stop }: { speak: (text: string, onEnd: ()
       if (waiting !== null) start(waiting, Date.now());
     });
   }
-  return (text: string | null, now: number, urgent = false) => {
+  return (text: string | null, now: number, urgent = false, first = false) => {
+    const speaking = now - startedAt < MAX_SPEECH_MS;
     if (text !== null) {
-      if (!urgent && now - startedAt < MAX_SPEECH_MS) waiting = text;
-      else start(text, now);
+      if (!first && speaking && (isFirst || !urgent)) waiting = text;
+      else start(text, now, first);
+      return;
+    }
+    if (speaking && isFirst && !urgent) {
+      waiting = null;
       return;
     }
     turn += 1;

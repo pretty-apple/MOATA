@@ -1,9 +1,10 @@
-import { Button, Check, color, Note, Rows, Screen } from '@moata/shared';
+import { Badge, Button, Choices, color, Heading, Note, Rows, Screen, size, Text } from '@moata/shared';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { api, useSession } from '../../features/auth/api';
+import { MainBar } from '../../features/entry/main-bar';
 import { createPartyApi } from '../../features/party/api';
 import { READY_MINUTES } from '../../features/party/readiness';
 import { createPoolApi } from '../../features/pool/api';
@@ -16,6 +17,8 @@ import { confirmHref, partyRouteHref, PATHS, pickupZoneHref, type RideConditions
 import { openParty, PartyStop, RestartRide } from '../../features/ride-request/restart';
 
 const MODES: [RideConditions['mode'], string][] = [['PARTY_ONLY', '우리 일행끼리만 타기'], ['EXTERNAL_POOL', '다른 일행과 함께 타기']];
+const TAXIS = [['MEDIUM', '중형'], ['LARGE', '대형 (준비 중)']] as const;
+const READY = READY_MINUTES.map((value) => [value, value ? `${value}분 뒤` : '지금'] as const);
 const LIMITS = [
   ['walkLimitMinutes', 'walk_limit_minutes'], ['waitLimitMinutes', 'wait_limit_minutes'], ['detourLimitMinutes', 'detour_limit_minutes'],
 ] as const;
@@ -48,7 +51,7 @@ function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) 
   }, [isSavedMissing]);
   if (pending) {
     return (
-      <Screen title="같이 타기 설정" onBack={goBack}>
+      <Screen title="같이 타기 설정" onBack={goBack} bar={<MainBar active="택시 호출" />}>
         <Note title={flow.sent?.kind === 'SENDING' ? '앞에서 보낸 신청의 결과를 기다리고 있어요' : '앞에서 보낸 신청의 결과를 확인하지 못했어요'}>이미 접수됐을 수 있어요. 결과를 확인한 뒤에 새로 신청할 수 있어요.</Note>
         <Button title="신청 결과 확인하기" onPress={() => router.push(confirmHref(pending.plan, pending.conditions))} />
       </Screen>
@@ -56,10 +59,10 @@ function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) 
   }
   if (!check || !saved) {
     return (
-      <Screen title="같이 타기 설정" onBack={goBack}>
+      <Screen title="같이 타기 설정" onBack={goBack} bar={<MainBar active="택시 호출" />}>
         <LoadFailure failure={live.failure} busy={live.busy} onRetry={live.load} />
         {check?.kind === 'CALL' ? <PartyStop block={check} plan={plan} /> : null}
-        {live.busy && check?.kind !== 'CALL' ? <ActivityIndicator accessibilityLabel="일행과 동승 조건을 불러오는 중" /> : null}
+        {live.busy && check?.kind !== 'CALL' ? <ActivityIndicator color={color.primary} accessibilityLabel="일행과 동승 조건을 불러오는 중" /> : null}
       </Screen>
     );
   }
@@ -84,25 +87,22 @@ function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) 
 
   return (
     <Screen
-      title="같이 타기 설정" subtitle={`${plan.origin.name}에서 ${plan.destination.name}까지 · ${plan.pickupZone?.pickupZoneName ?? '승차장 정하지 않음'}`} onBack={goBack}
+      title="같이 타기 설정" subtitle={`${plan.origin.name}에서 ${plan.destination.name}까지 · ${plan.pickupZone?.pickupZoneName ?? '승차장 정하지 않음'}`} onBack={goBack} bar={<MainBar active="택시 호출" />}
       footer={<Button title="일행 경로 확인하기" busy={live.busy} disabled={!conditions || isLocked} onPress={next} />}>
-      <Section title="방식">
-        {MODES.map(([value, label]) => <Check key={value} label={label} checked={mode === value} disabled={isLocked} onChange={() => setMode(value)} />)}
-        {isPool ? (
-          <Note title="다른 일행과 함께 타기는 아직 신청할 수 없어요">
-            {`중형 택시를 같은 성별끼리 최대 ${saved.maxSize}명이 타는 방식이에요. 대표의 동승 동의를 저장할 방법이 아직 없어요. 우리 일행끼리만 타기를 골라 주세요.`}
-          </Note>
-        ) : null}
-      </Section>
-      <Rows items={[['우리 일행 (나 포함)', team ? `${team.acceptedIds.length}명` : check.kind === 'ALONE' ? '1명' : '확인 필요']]} />
-      <Section title="차종">
-        <Check label="중형" checked disabled={isLocked} onChange={() => {}} />
-        <Check label="대형 (준비 중)" checked={false} disabled onChange={() => {}} />
-      </Section>
+      <Choices pill label="방식" items={MODES} value={mode} disabled={isLocked} onChange={setMode} />
+      {isPool ? (
+        <Note title="다른 일행과 함께 타기는 아직 신청할 수 없어요">
+          {`중형 택시를 같은 성별끼리 최대 ${saved.maxSize}명이 타는 방식이에요. 대표의 동승 동의를 저장할 방법이 아직 없어요. 우리 일행끼리만 타기를 골라 주세요.`}
+        </Note>
+      ) : null}
+      <View style={styles.section}>
+        <Heading title="우리 일행" right={<Badge text={team ? `나 포함 ${team.acceptedIds.length}명` : check.kind === 'ALONE' ? '나 포함 1명' : '확인 필요'} />} />
+        <Choices label="차종" items={TAXIS} value="MEDIUM" disabled={isLocked} isOff={(taxi) => taxi === 'LARGE'} onChange={() => {}} />
+      </View>
       <Rows
         items={[
-          ['다른 팀을 포함한 인원', isPool ? `최대 ${saved.maxSize}명` : team ? `우리 일행 ${team.acceptedIds.length}명만` : '우리 일행만'],
-          ['성별', isPool ? '같은 성별끼리' : '상관없음'],
+          ['다른 팀을 포함한 인원', isPool ? `최대 ${saved.maxSize}명` : team ? `우리 일행 ${team.acceptedIds.length}명만` : '우리 일행만', 'people'],
+          ['성별', isPool ? '같은 성별끼리' : '상관없음', 'gender'],
         ]}
       />
       {isMember ? (
@@ -110,22 +110,18 @@ function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) 
       ) : (
         <>
           <Section title="출발 가능 시각">
-            {READY_MINUTES.map((value) => (
-              <Check
-                key={value} label={value ? `${value}분 뒤` : '지금'} checked={choice.readyInMinutes === value} disabled={isLocked}
-                onChange={() => setPicked({ ...picked, readyInMinutes: value })}
-              />
-            ))}
+            <Choices
+              pill label="출발 가능 시각" items={READY} value={choice.readyInMinutes} disabled={isLocked}
+              onChange={(value) => setPicked({ ...picked, readyInMinutes: value })}
+            />
             {team ? <Text style={styles.sub}>{readyNote(team.readyAt, choice.readyInMinutes)}</Text> : null}
           </Section>
           {LIMITS.map(([name, field]) => (
             <Section key={name} title={LABELS[field]}>
-              {OPTIONS[field].map((value) => (
-                <Check
-                  key={value} label={limitText(field, value)} checked={choice[name] === value}
-                  disabled={isLocked || (name === 'waitLimitMinutes' && value <= choice.readyInMinutes)} onChange={() => setPicked({ ...picked, [name]: value })}
-                />
-              ))}
+              <Choices
+                label={LABELS[field]} items={OPTIONS[field].map((value) => [value, limitText(field, value)] as const)} value={choice[name]} disabled={isLocked}
+                isOff={(value) => name === 'waitLimitMinutes' && value <= choice.readyInMinutes} onChange={(value) => setPicked({ ...picked, [name]: value })}
+              />
             </Section>
           ))}
           <Text style={styles.sub}>돌아가는 시간은 경로를 새로 만들 때 먼저 골라 둘 값이에요. 이미 만든 경로가 있으면 그 경로의 한도가 적용돼요.</Text>
@@ -143,7 +139,7 @@ function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) 
           </>
         ) : null}
         {team?.pendingCount ? <Note title={`답을 기다리는 초대가 ${team.pendingCount}건 있어요`}>신청하면 기다리는 초대는 마감되고 수락한 사람끼리만 타요.</Note> : null}
-        {team ? <Button kind="soft" title="일행 보기" onPress={() => openParty(router, plan)} /> : null}
+        {team ? <Button kind="outline" title="일행 보기" onPress={() => openParty(router, plan)} /> : null}
       </Section>
     </Screen>
   );
@@ -152,14 +148,13 @@ function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <View style={styles.section}>
-      <Text accessibilityRole="header" style={styles.heading}>{title}</Text>
+      <Heading title={title} />
       {children}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  section: { gap: 8 },
-  heading: { fontSize: 17, fontWeight: '700', color: color.ink },
-  sub: { fontSize: 13, lineHeight: 19, color: color.sub },
+  section: { gap: 10 },
+  sub: { fontSize: size.note, lineHeight: 19, color: color.sub },
 });

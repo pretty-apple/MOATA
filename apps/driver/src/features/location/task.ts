@@ -1,3 +1,4 @@
+import { color } from '@moata/shared';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
@@ -19,7 +20,7 @@ const background = createBackground<Location.LocationObject>({
       foregroundService: {
         notificationTitle: '영업 중이에요',
         notificationBody: '배차와 승객 안내에 내 위치를 쓰고 있어요.',
-        notificationColor: '#007d70',
+        notificationColor: color.primary,
         killServiceOnDestroy: true,
       },
     }),

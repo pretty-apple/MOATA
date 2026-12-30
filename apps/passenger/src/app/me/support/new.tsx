@@ -8,10 +8,11 @@ import {
     Screen,
     useIdempotencyKey,
     useTask,
+    Text,
 } from '@moata/shared';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { StyleSheet } from 'react-native';
 
 import { createCase } from '../../../features/support/api';
 import { buildCase, INQUIRIES, REPORTS } from '../../../features/support/support';

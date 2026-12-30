@@ -2,9 +2,16 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, StringConstraints
 
+from calls.schemas import Place
 from core.http import text
+from reservations.schemas import Won
 
 Tag = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z_]{0,29}$")]
+
+
+class DestinationIn(BaseModel):
+    destination: Place
+    confirmed_fare_estimate_krw: Won
 
 
 class ReviewIn(BaseModel):

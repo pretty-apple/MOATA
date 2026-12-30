@@ -9,6 +9,7 @@
   "peerDependencies": {
     "expo-constants": "*",
     "expo-crypto": "*",
+    "expo-font": "*",
     "expo-notifications": "*",
     "expo-secure-store": "*",
     "react": "*",

@@ -8,10 +8,11 @@ import {
     Screen,
     useIdempotencyKey,
     useTask,
+    Text,
 } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, StyleSheet } from 'react-native';
 
 import {
     type Card,
@@ -98,7 +99,7 @@ function ChangeCard({ paymentId }: { paymentId: string }) {
                 </>
             ) : null}
             {!payment && loading.busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {payment && !canChange ? (
                 <Note title="카드를 바꿀 수 없어요">

@@ -15,6 +15,7 @@ from core.redis import r
 from dispatch import repository as repo
 from dispatch import via
 from dispatch.presence import read_cached
+from fares.trip_estimates import read_my_estimate
 from navigation import service
 from navigation.schemas import Coordinate, RouteIn, RoutePoint
 
@@ -105,16 +106,17 @@ async def _read(member_id: str, trip_id: str) -> dict:
                   " where s.trip_id = %s and s.kind = 'DROPOFF' and s.sequence <= %s and p.status = 'BOARDED' and y.left_at is null"
                   " group by s.stop_id order by s.sequence", trip["ride_id"], trip["trip_party_id"], trip_id, trip["my_sequence"])
         stopover = await via.of_trip(conn, trip_id)
-    return {**trip, "stops": stops, "via": stopover if stopover and not stopover["is_passed"] else None}
+        fare = await read_my_estimate(conn, trip_id, member_id)
+    return {**trip, "stops": stops, "via": stopover if stopover and not stopover["is_passed"] else None, "fare": fare}
 
 
-def _is_fresh(view: dict) -> bool:
+def is_fresh(view: dict) -> bool:
     return view["recorded_at"] is not None and _now() - view["recorded_at"] <= FRESH
 
 
 def _is_usable(route: SavedRoute | None, view: dict) -> bool:
     now = _now()
-    return (route is not None and route.goes_via == bool(view["via"]) and _is_fresh(view) and view["boarded_at"] <= route.origin_at
+    return (route is not None and route.goes_via == bool(view["via"]) and is_fresh(view) and view["boarded_at"] <= route.origin_at
             and now - route.origin_at <= FRESH and route.origin_at - CLOCK_SKEW <= route.computed_at <= now + CLOCK_SKEW
             and [(leg.stop_id, leg.lat, leg.lng) for leg in route.legs] == [(stop["stop_id"], stop["lat"], stop["lng"]) for stop in view["stops"]])
 
@@ -128,7 +130,7 @@ def _parse(text: str | None) -> SavedRoute | None:
 
 async def _calculate(cache: _Cache, view: dict) -> SavedRoute | None:
     known = await read_cached(cache, view["shift_id"], view["seq"], view["recorded_at"])
-    if not _is_fresh(view):
+    if not is_fresh(view):
         return None
     now = _now()
     points = [RoutePoint(point_id=stop["stop_id"], lat=stop["lat"], lng=stop["lng"]) for stop in view["stops"]]
@@ -143,7 +145,7 @@ async def _calculate(cache: _Cache, view: dict) -> SavedRoute | None:
 
 
 async def _find_route(view: dict) -> SavedRoute | None:
-    if not _is_fresh(view):
+    if not is_fresh(view):
         return None
     cache = _Cache()
     key = f"trip-route:{view['trip_id']}:{','.join(stop['stop_id'] for stop in view['stops'])}{':via' if view['via'] else ''}"
@@ -208,7 +210,7 @@ def _present(view: dict, route: SavedRoute | None) -> dict:
             "remaining_seconds": max(0, math.ceil((arrive_at - _now()).total_seconds())) if route else None,
         },
         "polyline": [point.model_dump() for point in route.polyline] if route else [],
-        "my_provisional_fare_krw": None,
+        "my_provisional_fare_krw": view["fare"],
     }
 
 

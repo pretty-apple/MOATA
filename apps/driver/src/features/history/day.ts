@@ -12,3 +12,5 @@ export function dayTitle(day: string): string {
   const at = new Date(`${day}T00:00:00Z`);
   return `${at.getUTCMonth() + 1}월 ${at.getUTCDate()}일 (${WEEK[at.getUTCDay()]})`;
 }
+
+export const minutesOf = (from: string | null, to: string | null) => (from && to ? Math.round((Date.parse(to) - Date.parse(from)) / 60_000) : null);

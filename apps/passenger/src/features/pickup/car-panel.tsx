@@ -1,11 +1,11 @@
-import { Button, Note, Rows, koreaTime, useStream } from '@moata/shared';
+import { Button, Note, Rows, koreaTime, useStream, type IconName } from '@moata/shared';
 import { useEffect, useState } from 'react';
 
 import { api } from '../auth/api';
 import type { Assigned } from './assignment';
 import { arrivalText, distanceText, isLate, nextCar, type Car } from './car-location';
 
-type Row = [string, string];
+type Row = [string, string, IconName];
 
 export function CarPanel({ trip, isBlocked, onRefresh }: { trip: Assigned; isBlocked: boolean; onRefresh: () => Promise<void> }) {
   const [car, setCar] = useState<Car | null>(null);
@@ -21,9 +21,9 @@ export function CarPanel({ trip, isBlocked, onRefresh }: { trip: Assigned; isBlo
   const away = car && !isBlocked && distanceText(car, trip.pickup ?? {});
   const arrival = isBlocked || late ? null : arrivalText(trip.driver_eta_seconds);
   const rows: Row[] = [
-    ...(arrival ? [['차량 도착', arrival] as Row] : []),
-    ...(away ? [[late ? '마지막 위치' : '차량 위치', away] as Row] : []),
-    ...(car ? [['위치 갱신', `${koreaTime(car.recorded_at)}:${car.recorded_at.slice(17, 19)}`] as Row] : []),
+    ...(arrival ? [['차량 도착', arrival, 'taxi'] as Row] : []),
+    ...(away ? [[late ? '마지막 위치' : '차량 위치', away, 'pin'] as Row] : []),
+    ...(car ? [['위치 갱신', `${koreaTime(car.recorded_at)}:${car.recorded_at.slice(17, 19)}`, 'clock'] as Row] : []),
   ];
   async function refresh() {
     setBusy(true);

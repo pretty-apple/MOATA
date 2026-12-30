@@ -107,8 +107,8 @@ kubectl -n nmm delete job migrate --ignore-not-found
 (kubectl kustomize k8s/migrate) -replace "image: nmm-services$", "image: $IMG" | kubectl apply -f -
 kubectl -n nmm wait --for=condition=complete job/migrate --timeout=5m
 kubectl apply -k k8s/
-foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox","worker-payments") { kubectl -n nmm set image deployment/$d "*=$IMG" }
-foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox","worker-payments") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
+foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox","worker-payments","worker-dispatch") { kubectl -n nmm set image deployment/$d "*=$IMG" }
+foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox","worker-payments","worker-dispatch") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
 ```
 
 - Windows에서 `docker login`이 `The stub received bad data`로 실패하면 토큰이 Windows 자격 증명 저장소에 안 들어가는 것이다. 빈 `DOCKER_CONFIG` 폴더의 `config.json`에 `auths`를 직접 적어 push하고, 끝나면 그 파일을 지운다
@@ -153,7 +153,7 @@ aws s3 cp osrm/roads.graph "s3://$DOCS/maps/2026-12-28/roads.graph"
 (Get-FileHash osrm/roads.graph -Algorithm SHA256).Hash.ToLower()
 ```
 
-지도를 바꿀 때는 덮어쓰지 말고 새 날짜 폴더에 먼저 올린 뒤(같은 날이면 `2026-12-28-2`), `k8s/api.yaml`의 `MAP_KEY`와 `MAP_SHA256`을 함께 바꿔 배포한다. 되돌릴 때는 두 값을 이전 값으로 바꾼다. 쓰고 있는 폴더를 지우거나 덮어쓰면 새 `api` 파드가 켜지지 않는다.
+지도를 바꿀 때는 덮어쓰지 말고 새 날짜 폴더에 먼저 올린 뒤(같은 날이면 `2026-12-28-2`), `k8s/api.yaml`과 `k8s/workers.yaml`(`worker-dispatch`)의 `MAP_KEY`, `MAP_SHA256`을 같은 값으로 바꾸고 `DISPATCH_ROUTE_COST_VERSION`도 두 곳 모두 새 값으로 맞춰 배포한다. 되돌릴 때는 모두 이전 값으로 바꾼다. 쓰고 있는 폴더를 지우거나 덮어쓰면 새 `api` 파드가 켜지지 않는다.
 지도 형식을 바꾼 코드로 배포할 때도 새 지도를 먼저 올린다. 배포가 실패하면 `kubectl -n nmm get pods -l app=api`에서 `Init`이 붙은 파드를 찾아 `kubectl -n nmm logs <파드 이름> -c map`을 보고, 성공해도 `kubectl -n nmm logs -l app=api -c app --prefix --tail=-1`에 `도로 파일을 읽지 못함`이 없는지 본다.
 
 ## 부하 테스트

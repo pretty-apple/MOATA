@@ -1,7 +1,7 @@
-import { Button, Check, color, Failure, useTask } from '@moata/shared';
+import { Button, Check, color, Failure, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { StyleSheet } from 'react-native';
 
 import { type Card, listCards } from '../pay/api';
 import { nameCard } from '../pay/cards';

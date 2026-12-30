@@ -1,4 +1,4 @@
-import { Button, Failure, Screen } from '@moata/shared';
+import { Button, color, Failure, Screen } from '@moata/shared';
 import { Redirect, useRouter } from 'expo-router';
 import type { ReactNode } from 'react';
 import { ActivityIndicator } from 'react-native';
@@ -15,7 +15,7 @@ export function AssignedCall({ callId, tripId, children }: Props) {
   if (!current)
     return (
       <Screen label="승차 확인" title="배차를 확인하고 있어요" footer={<Button title="홈으로" onPress={() => router.dismissTo('/')} />}>
-        {error ? <Failure>{error}</Failure> : <ActivityIndicator accessibilityLabel="배차를 확인하는 중" />}
+        {error ? <Failure>{error}</Failure> : <ActivityIndicator color={color.primary} accessibilityLabel="배차를 확인하는 중" />}
       </Screen>
     );
   const party = partyOf(current, tripId, callId);

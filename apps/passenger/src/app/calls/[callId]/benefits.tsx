@@ -8,10 +8,11 @@ import {
     Screen,
     useIdempotencyKey,
     useTask,
+    Text,
 } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, StyleSheet } from 'react-native';
 
 import {
     type CallBenefits,
@@ -125,7 +126,7 @@ function ChangeBenefits({ callId }: { callId: string }) {
                 </>
             ) : null}
             {!saved && loading.busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {saved && !saved.is_changeable ? (
                 <Note title="이제 바꿀 수 없어요">

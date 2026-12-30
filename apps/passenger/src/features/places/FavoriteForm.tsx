@@ -1,6 +1,6 @@
-import { Button, color } from '@moata/shared';
+import { Button, color, Text } from '@moata/shared';
 import { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { PlaceSearch } from '../ride-request/place-search';
 import { PlaceRow } from './PlaceRow';

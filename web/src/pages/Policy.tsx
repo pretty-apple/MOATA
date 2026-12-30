@@ -1,6 +1,6 @@
 import type { FormEvent } from 'react'
 import { useFetch } from '../api/useFetch.ts'
-import { Facts, Failed, Table } from '../components.tsx'
+import { Back, Badge, Facts, Failed, Icon, Table } from '../components.tsx'
 import { label, time, won } from '../labels.ts'
 import type { OrderDetail, Share } from './Orders.tsx'
 
@@ -32,12 +32,10 @@ export default function Policy({ id }: { id: string | undefined }) {
     <>
       <h1>적용 정책 조회</h1>
       <p className="sub">지금 정책이 바뀌어도, 호출을 신청할 때 적용된 요금과 탑승 조건을 보여 줍니다.</p>
-      <section className="card">
-        <form className="filter" onSubmit={search}>
-          <label>호출 ID<input name="call_id" maxLength={50} required defaultValue={callId} /></label>
-          <button>조회</button>
-        </form>
-      </section>
+      <form className="filter" onSubmit={search}>
+        <label>호출 ID<input name="call_id" maxLength={50} required defaultValue={callId} /></label>
+        <button><Icon name="search" />조회</button>
+      </form>
       {callId && <Found callId={callId} />}
     </>
   )
@@ -52,7 +50,7 @@ function Found({ callId }: { callId: string }) {
     <>
       <div className="columns">
         <section className="card">
-          <h2>신청할 때의 조건</h2>
+          <h2><Icon name="sliders" />신청할 때의 조건</h2>
           <Facts items={{
             '신청 시각': time(data.requested_at), 지역: data.region, '탑승 유형': label(c.mode), 인원: unit(c.headcount, '명'), 차종: label(c.taxi_type),
             '동승 성별': label(c.gender_rule), '최대 인원': unit(c.max_party_size, '명'), '최대 도보 시간': unit(c.walk_limit_minutes, '분'),
@@ -60,7 +58,7 @@ function Found({ callId }: { callId: string }) {
           }} />
         </section>
         <section className="card">
-          <h2>적용된 정책</h2>
+          <h2><Icon name="receipt" />적용된 정책</h2>
           <Facts items={{
             정책: `${data.policy_name} ${data.version}판`, '정책 ID': <a href={`#fare-policies/${encodeURIComponent(data.policy_id)}`}>{data.policy_id}</a>,
             '적용 기간': `${time(data.valid_from)} ~ ${data.valid_to ? time(data.valid_to) : '계속'}`,
@@ -98,9 +96,10 @@ export function PolicyVersion({ id }: { id: string }) {
   if (!data) return <p aria-busy="true">불러오고 있어요</p>
   return (
     <>
-      <a href="#policies">적용 정책 조회</a>
+      <Back to="#policies">적용 정책 조회</Back>
       <h1>{data.name} {data.version}판</h1>
-      <section className="card">
+      <section className="card narrow">
+        <h2><Icon name="sliders" />정책 내용</h2>
         <Facts items={{
           '정책 ID': data.policy_id, 지역: data.region, '적용 시작': time(data.valid_from), '적용 끝': data.valid_to ? time(data.valid_to) : '계속',
           '승객 할인율': percent(data.discount_rate), '기사 추가 지급률': percent(data.driver_bonus_rate),
@@ -116,7 +115,7 @@ function CallOrder({ callId }: { callId: string }) {
   const { data, error, retry } = useFetch<{ items: { order_id: string }[] }>(`/orders?size=1&keyword=${encodeURIComponent(callId)}`)
   if (error) return <Failed message={error} retry={retry} />
   if (!data) return <p aria-busy="true">불러오고 있어요</p>
-  if (data.items.length === 0) return <section className="card"><h2>요금 적용 내역</h2><p className="sub">아직 정산된 주문이 없습니다.</p></section>
+  if (data.items.length === 0) return <section className="card"><h2><Icon name="receipt" />요금 적용 내역</h2><p className="sub">아직 정산된 주문이 없습니다.</p></section>
   return <Applied orderId={data.items[0].order_id} />
 }
 
@@ -128,9 +127,9 @@ function Applied({ orderId }: { orderId: string }) {
   const isSame = total === data.final_fare_krw
   return (
     <section className="card">
-      <h2>요금 적용 내역</h2>
-      <Facts items={{ 주문: orderId, 상태: label(data.status), '요금 상한': won(data.agreed_cap_krw), '확정 청구액': won(data.final_fare_krw), '서비스가 부담한 금액': won(data.service_support_krw) }} />
-      <p>개인별 분담금 {data.shares.map((s) => won(s.amount_krw)).join(' + ')} = <strong>{won(total)}</strong></p>
+      <h2><Icon name="receipt" />요금 적용 내역</h2>
+      <Facts items={{ 주문: orderId, 상태: <Badge code={data.status} />, '요금 상한': won(data.agreed_cap_krw), '확정 청구액': won(data.final_fare_krw), '서비스가 부담한 금액': won(data.service_support_krw) }} />
+      <p className="sum"><span>개인별 분담금</span><strong>{data.shares.map((s) => won(s.amount_krw)).join(' + ')} = {won(total)}</strong></p>
       <p className={isSame ? 'ok' : 'error'}>{isSame ? '분담금 합계가 청구액과 같습니다.' : '분담금 합계가 청구액과 다릅니다.'}</p>
       <a href={`#orders/${orderId}`}>이 주문의 거래 내역 보기</a>
     </section>

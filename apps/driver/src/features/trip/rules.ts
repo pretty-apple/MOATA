@@ -11,6 +11,7 @@ export type Trip = {
   pickup: (LatLng & { name: string; bay_id: string; bay_name: string }) | null; entrance_name: string | null; pickup_at: string | null;
   boarding_deadline_at: string | null; started_at: string | null; meter_total_krw: number | null; passenger_count: number; stops: Stop[];
   via?: (LatLng & { name: string; is_passed: boolean }) | null;
+  outdated?: boolean; moved?: { count: number; name: string }; // 서버 값이 아니라 앱이 붙인다
 };
 export type Party = { callId: string; order: number; members: Passenger[] };
 export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' | 'via' } | { type: 'alight'; ids: string[] };
@@ -47,6 +48,11 @@ export function viewOf(trip: Trip, interrupting: boolean) {
 export function parties(trip: Trip): Party[] {
   const all = people(trip);
   return [...new Set(all.map((p) => p.call_id))].map((callId, i) => ({ callId, order: i + 1, members: all.filter((p) => p.call_id === callId) }));
+}
+
+export function pickupKey(trip: Trip) {
+  const stop = trip.stops.find((s) => s.kind === 'PICKUP');
+  return stop ? [stop.stop_id, stop.lat, stop.lng].join() : '';
 }
 
 export const dropoffs = (trip: Trip) => trip.stops.filter((s) => s.kind === 'DROPOFF').sort((a, b) => a.sequence - b.sequence);
@@ -109,6 +115,21 @@ export const names = (members: Passenger[]) => members.map((p) => p.display_name
 // 경유지 통과는 순번을 올리지 않는다. 순번이 같으면 통과 전에 읽은 상세를 버린다.
 const isBeforeVia = (old: Trip, next: Trip) => old.state_version === next.state_version && !!old.via?.is_passed && next.via?.is_passed === false;
 export const newer = (old: Trip | null, next: Trip) => (old && (old.state_version > next.state_version || isBeforeVia(old, next)) ? old : next);
+
+const movedStop = (old: Trip, next: Trip) => (next.status !== 'IN_PROGRESS' ? undefined : dropoffs(next).find((stop) => {
+  const before = old.stops.find((s) => s.stop_id === stop.stop_id);
+  return before && !stop.passengers.every(isAlighted) && (before.name !== stop.name || before.lat !== stop.lat || before.lng !== stop.lng);
+}));
+
+export function follow(old: Trip | null, next: Trip): Trip {
+  if (!old || newer(old, next) === old) return old ?? next;
+  const stop = movedStop(old, next);
+  if (stop) return { ...next, moved: { count: (old.moved?.count ?? 0) + 1, name: stop.name } };
+  return old.moved ? { ...next, moved: old.moved } : next;
+}
+
+export const isOver = (trip: Trip) => trip.status !== 'ASSIGNED' && trip.status !== 'IN_PROGRESS';
+export const isOutdated = (trip: Trip, needed: number) => !isOver(trip) && trip.state_version < needed;
 
 export function isDone(saving: Saving, trip: Trip): boolean {
   if (saving.type === 'alight') return saving.ids.every((id) => people(trip).some((p) => p.participant_id === id && isAlighted(p)));

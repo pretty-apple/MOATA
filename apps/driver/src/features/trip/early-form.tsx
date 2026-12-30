@@ -1,8 +1,8 @@
-import { Button, Check, color, Failure } from '@moata/shared';
+import { Button, Check, color, Failure, Pair, Rows, size, Text } from '@moata/shared';
 import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, ScrollView, StyleSheet, View } from 'react-native';
 
-import { Details, Heading } from '../navigation/parts';
+import { Heading } from '../navigation/parts';
 import { choose, exitsOf, keep, pickedOf, signOf, toggle, type Choice } from './early';
 import { MeterField, Option } from './inputs';
 import { isDone, meterProblem, names, type Party, type Stop, type Trip } from './rules';
@@ -50,7 +50,7 @@ export function EarlyForm({ trip, busy, error, onClose, onSend }: Props) {
           {confirming ? (
             <ScrollView style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
               <Heading title="하차를 확인해 주세요" subtitle="요금은 운행이 끝난 뒤 정산해요" />
-              <Details items={[['승객', `일행 ${picked.party.order} · ${names(picked.party.members)}`], ['내리는 곳', picked.exit.stop.name]]} />
+              <Rows items={[['승객', `일행 ${picked.party.order} · ${names(picked.party.members)}`], ['내리는 곳', picked.exit.stop.name]]} />
               {picked.exit.meter === null ? <MeterField text={meter} onChange={setMeter} last={trip.meter_total_krw} disabled={busy} /> : null}
             </ScrollView>
           ) : (
@@ -67,7 +67,7 @@ export function EarlyForm({ trip, busy, error, onClose, onSend }: Props) {
                     />
                   ))}
                 </View>
-              ) : <Details items={[['내리는 곳', exits[0].stop.name]]} />}
+              ) : <Rows items={[['내리는 곳', exits[0].stop.name]]} />}
               {exits.find(({ stop }) => stop.sequence === choice.sequence)?.parties.map(({ callId, order, members }) => (
                 <View key={callId} style={styles.group}>
                   <Text accessibilityRole="header" style={styles.section}>일행 {order}</Text>
@@ -82,16 +82,11 @@ export function EarlyForm({ trip, busy, error, onClose, onSend }: Props) {
             </ScrollView>
           )}
           {error && sent.length ? <Failure>{error}</Failure> : null}
-          <View style={styles.actions}>
-            <View style={styles.third}>
-              <Button kind="soft" title={confirming ? '이전' : '닫기'} disabled={busy} onPress={() => (confirming ? pick(choice) : close())} />
-            </View>
-            <View style={styles.fill}>
-              {confirming
-                ? <Button title="하차 확인" busy={busy} disabled={!!problem} onPress={send} />
-                : <Button title="다음" busy={busy} disabled={!picked} onPress={() => pick(choice, true)} />}
-            </View>
-          </View>
+          <Pair left={<Button kind="outline" title={confirming ? '이전' : '닫기'} disabled={busy} onPress={() => (confirming ? pick(choice) : close())} />}>
+            {confirming
+              ? <Button title="하차 확인" busy={busy} disabled={!!problem} onPress={send} />
+              : <Button title="다음" busy={busy} disabled={!picked} onPress={() => pick(choice, true)} />}
+          </Pair>
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -99,13 +94,10 @@ export function EarlyForm({ trip, busy, error, onClose, onSend }: Props) {
 }
 
 const styles = StyleSheet.create({
-  dim: { flex: 1, justifyContent: 'center', padding: 21, backgroundColor: '#12244099' },
-  form: { maxHeight: '100%', padding: 21, gap: 18, borderRadius: 20, backgroundColor: '#ffffff' },
+  dim: { flex: 1, justifyContent: 'center', padding: 20, backgroundColor: color.dim },
+  form: { maxHeight: '100%', padding: 20, gap: 18, borderRadius: 20, backgroundColor: color.white },
   scroll: { flexGrow: 0, flexShrink: 1 },
   body: { gap: 18 },
   group: { gap: 10 },
-  section: { fontSize: 16, fontWeight: '800', color: color.ink },
-  actions: { flexDirection: 'row', gap: 12 },
-  third: { flex: 0.48 },
-  fill: { flex: 1 },
+  section: { fontSize: size.body, fontWeight: '800', color: color.ink },
 });

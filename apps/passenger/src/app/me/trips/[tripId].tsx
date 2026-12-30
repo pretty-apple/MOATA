@@ -1,18 +1,25 @@
 import {
+    Amount,
     Button,
     Check,
     color,
     Failure,
+    Heading,
+    type IconName,
+    InField,
+    LinkRow,
     Note,
     Rows,
     Screen,
-    Theme,
+    size,
     useTask,
+    Text,
 } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useContext, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
+import { MainBar } from '../../../features/entry/main-bar';
 import {
     type Adjustment,
     type Breakdown,
@@ -79,6 +86,12 @@ const TITLE = {
     VOIDED: '청구가 취소됐어요',
 };
 
+const SHARE_ICON: Record<string, IconName> = {
+    '탄 구간의 내 몫': 'wallet',
+    쿠폰: 'coupon',
+    포인트: 'point',
+};
+
 /** 확인 중인 결제가 있으면 결제사에 다시 물은 뒤의 영수증을 준다. */
 async function readReceipt(tripId: string): Promise<TripReceipt> {
     const receipt = await getTripReceipt(tripId);
@@ -114,7 +127,6 @@ async function read(tripId: string): Promise<Loaded> {
 /** 내지 않았으면 분담금 확인과 결제(P13, P14), 냈으면 영수증(P15). */
 export default function TripFare() {
     const router = useRouter();
-    const theme = useContext(Theme);
     const { tripId } = useLocalSearchParams<{ tripId: string }>();
     const [data, setData] = useState<Loaded | null>(null);
     const [chosen, setChosen] = useState('');
@@ -160,7 +172,11 @@ export default function TripFare() {
         router.canGoBack() ? router.back() : router.replace('/me/trips');
     if (!data)
         return (
-            <Screen title="요금 확인" onBack={back}>
+            <Screen
+                title="요금 확인"
+                onBack={back}
+                bar={<MainBar active="이용 내역" />}
+            >
                 {loading.error ? (
                     <>
                         <Failure>{loading.error}</Failure>
@@ -171,7 +187,7 @@ export default function TripFare() {
                         />
                     </>
                 ) : (
-                    <ActivityIndicator accessibilityLabel="불러오는 중" />
+                    <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
                 )}
             </Screen>
         );
@@ -200,6 +216,11 @@ export default function TripFare() {
               ['도착', at(receipt.ended_at)],
               ['차량 번호', receipt.plate_number],
           ];
+    const amount = won(
+        state === 'PAID' && approved
+            ? approved.amount_krw
+            : receipt.payable_krw,
+    );
     const failed = receipt.payments.at(-1)?.fail_reason;
     return (
         <Screen
@@ -208,6 +229,7 @@ export default function TripFare() {
                 canPay ? '직접 탄 구간만 나눠서 각자 결제해요.' : undefined
             }
             onBack={back}
+            bar={<MainBar active={canPay ? '택시 호출' : '이용 내역'} />}
             footer={
                 canPay ? (
                     <>
@@ -242,17 +264,12 @@ export default function TripFare() {
             {state === 'RETRY' && failed && !result.failure ? (
                 <Failure>{`지난 결제가 승인되지 않았어요. ${failed}`}</Failure>
             ) : null}
-            <View style={[styles.total, { backgroundColor: theme.tint }]}>
-                <Text style={styles.sub}>
-                    {state === 'PAID' ? '실결제액' : '내 결제액'}
-                </Text>
-                <Text style={[styles.amount, { color: theme.primary }]}>
-                    {won(
-                        state === 'PAID' && approved
-                            ? approved.amount_krw
-                            : receipt.payable_krw,
-                    )}
-                </Text>
+            <View>
+                <Amount
+                    label={state === 'PAID' ? '실결제액' : '내 결제액'}
+                    value={amount.replace(/원$/, '')}
+                    unit="원"
+                />
                 <Text style={styles.sub}>
                     {state === 'PAID' && approved
                         ? `${approved.method_label ?? '결제수단 없음'} · ${at(approved.approved_at)} 승인`
@@ -283,18 +300,19 @@ export default function TripFare() {
             {state === 'PAID' ? <Rows items={ride} /> : null}
             <Rows
                 items={[
-                    ['차량 전체 운임', won(receipt.total_fare_krw)],
-                    ['우리 일행 합계', won(receipt.party_final_krw)],
+                    ['차량 전체 운임', won(receipt.total_fare_krw), 'car'],
+                    ['우리 일행 합계', won(receipt.party_final_krw), 'people'],
                     [
                         '일행 요금 상한',
                         receipt.party_cap_krw === null
                             ? '없음'
                             : won(receipt.party_cap_krw),
+                        'shield',
                     ],
                 ]}
             />
-            <Button
-                kind="soft"
+            <LinkRow
+                icon="people"
                 title="우리 일행 요금 보기"
                 disabled={paying.busy}
                 onPress={() =>
@@ -304,19 +322,34 @@ export default function TripFare() {
                     })
                 }
             />
-            <Text accessibilityRole="header" style={styles.heading}>
-                내 분담금
-            </Text>
+            <Heading
+                title="내 분담금"
+                right={
+                    <InField.Provider value>
+                        <Button
+                            small
+                            kind="plain"
+                            title={
+                                showsSegments
+                                    ? '구간별 계산 접기'
+                                    : '구간별 계산 보기'
+                            }
+                            onPress={() => setShowsSegments(!showsSegments)}
+                        />
+                    </InField.Provider>
+                }
+            />
             <Rows
                 items={[
-                    ...buildShareRows(breakdown),
+                    ...buildShareRows(breakdown).map(
+                        ([name, value]): [string, string, IconName?] => [
+                            name,
+                            value,
+                            SHARE_ICON[name],
+                        ],
+                    ),
                     ['낼 금액', won(breakdown.payable_amount_krw)],
                 ]}
-            />
-            <Button
-                kind="soft"
-                title={showsSegments ? '구간별 계산 접기' : '구간별 계산 보기'}
-                onPress={() => setShowsSegments(!showsSegments)}
             />
             {showsSegments ? (
                 <>
@@ -329,9 +362,7 @@ export default function TripFare() {
             ) : null}
             {party.length > 1 ? (
                 <>
-                    <Text accessibilityRole="header" style={styles.heading}>
-                        일행 결제
-                    </Text>
+                    <Heading title="일행 결제" />
                     <Rows
                         items={party.map((one) => [
                             one.display_name,
@@ -346,9 +377,7 @@ export default function TripFare() {
             ) : null}
             {adjustments.length ? (
                 <>
-                    <Text accessibilityRole="header" style={styles.heading}>
-                        돌려받은 내역
-                    </Text>
+                    <Heading title="돌려받은 내역" />
                     <Rows
                         items={adjustments.map((one) => [
                             `${ADJUSTED[one.kind] ?? '정정'} · ${one.status === 'SUCCEEDED' ? '완료' : one.status === 'FAILED' ? '실패' : '처리 중'}\n${at(one.occurred_at)}`,
@@ -359,13 +388,11 @@ export default function TripFare() {
             ) : null}
             {receipt.tasks.length || canChange || canCorrect ? (
                 <>
-                    <Text accessibilityRole="header" style={styles.heading}>
-                        결제 변경·확인
-                    </Text>
+                    <Heading title="결제 변경·확인" />
                     {listLatest(receipt.tasks).map((task) => (
-                        <Button
+                        <LinkRow
                             key={task.task_id}
-                            kind="soft"
+                            icon="clock"
                             title={`${TASK_NAME[task.kind]} · ${describeState(task)}`}
                             onPress={() =>
                                 router.push({
@@ -376,8 +403,8 @@ export default function TripFare() {
                         />
                     ))}
                     {approved && canChange ? (
-                        <Button
-                            kind="soft"
+                        <LinkRow
+                            icon="card"
                             title="다른 카드로 바꾸기"
                             onPress={() =>
                                 router.push({
@@ -388,8 +415,8 @@ export default function TripFare() {
                         />
                     ) : null}
                     {approved && canCorrect ? (
-                        <Button
-                            kind="plain"
+                        <LinkRow
+                            icon="warn"
                             title="현장에서도 결제했어요"
                             onPress={() =>
                                 router.push({
@@ -402,8 +429,8 @@ export default function TripFare() {
                     ) : null}
                 </>
             ) : null}
-            <Button
-                kind="soft"
+            <LinkRow
+                icon="help"
                 title="이용 상세·평가·문의"
                 disabled={paying.busy}
                 onPress={() =>
@@ -415,9 +442,7 @@ export default function TripFare() {
             />
             {canPay && receipt.payable_krw > 0 ? (
                 <>
-                    <Text accessibilityRole="header" style={styles.heading}>
-                        결제할 카드
-                    </Text>
+                    <Heading title="결제할 카드" />
                     {cards.map((card) => (
                         <Check
                             key={card.method_id}
@@ -427,10 +452,9 @@ export default function TripFare() {
                             onChange={() => setChosen(card.method_id)}
                         />
                     ))}
-                    <Button
-                        kind="soft"
-                        title={
-                            cards.length ? '카드 추가·관리' : '카드 등록하기'
+                    <LinkRow
+                        icon="card"
+                        title={cards.length ? '카드 추가·관리' : '카드 등록하기'
                         }
                         disabled={paying.busy}
                         onPress={() => router.push('/me/pay')}
@@ -442,14 +466,6 @@ export default function TripFare() {
 }
 
 const styles = StyleSheet.create({
-    total: { padding: 16, borderRadius: 12, gap: 4 },
-    amount: { fontSize: 26, fontWeight: '800' },
-    heading: {
-        marginTop: 4,
-        fontSize: 17,
-        fontWeight: '700',
-        color: color.ink,
-    },
-    done: { fontSize: 15, fontWeight: '700', color: color.ink },
-    sub: { fontSize: 13, lineHeight: 19, color: color.sub },
+    done: { fontSize: size.item, fontWeight: '700', color: color.ink },
+    sub: { fontSize: size.note, lineHeight: 19, color: color.sub },
 });

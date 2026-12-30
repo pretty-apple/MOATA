@@ -1,6 +1,6 @@
-import { ApiError, Button, color, Failure, Theme, useTask } from '@moata/shared';
-import { useContext, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ApiError, Button, color, Failure, Heading, Icon, size, useTask, Text, type IconName } from '@moata/shared';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { getPoolEstimate, getRouteEstimate, type PoolEstimate, type RouteEstimate } from './api';
 import { distance, minutes, won } from './format';
@@ -13,7 +13,6 @@ type Props = { route: RideRoute; isSolo: boolean; onChoose: (isSolo: boolean) =>
 
 /** 예상을 견주어 호출 방식을 고른다. 예상을 못 받아도 고르고 계속할 수 있고, 갈 수 없는 경로(422)일 때만 onRefuse로 알린다. */
 export function RideEstimates({ route, isSolo, onChoose, onRefuse }: Props) {
-  const theme = useContext(Theme);
   const [path, setPath] = useState<RouteEstimate | null>(null);
   const [pool, setPool] = useState<PoolEstimate | null>(null);
   const pathTask = useTask();
@@ -34,33 +33,22 @@ export function RideEstimates({ route, isSolo, onChoose, onRefuse }: Props) {
 
   const solo = path?.options.find((one) => one.mode === 'SOLO' && one.taxi_type === 'MEDIUM');
   const shared = pool?.options.find((one) => one.mode === 'EXTERNAL_POOL');
-  const chosen = { borderColor: theme.primary, backgroundColor: theme.tint };
   const failure = [pathTask.error && `경로: ${pathTask.error}`, poolTask.error && `같이 타기 예상: ${poolTask.error}`].filter(Boolean).join('\n');
   return (
     <>
       {path ? <Text style={styles.path}>{distance(path.distance_meters)} · 약 {minutes(path.duration_seconds)}분</Text> : null}
-      <View style={styles.top}>
-        <Text accessibilityRole="header" style={styles.heading}>호출 방식</Text>
-        <Text style={styles.time}>1명일 때 예상 요금</Text>
-      </View>
+      <Heading title="호출 방식" right={<Text style={styles.time}>1명일 때 예상 요금</Text>} />
       <View role="radiogroup" aria-label="호출 방식" style={styles.options}>
-        <Pressable onPress={() => onChoose(false)} role="radio" aria-checked={!isSolo} style={[styles.option, isSolo ? null : chosen]}>
-          <View style={styles.top}>
-            <Text style={styles.name}>같이 타기</Text>
-            <Text style={[styles.fare, isSolo ? null : { color: theme.primary }]}>{won(shared?.min_fare_estimate_krw)}{shared?.min_fare_estimate_krw == null ? '' : '~'}</Text>
-          </View>
-          <Text style={styles.time}>{timeText(shared?.wait_seconds, shared?.duration_seconds)}</Text>
-          {shared?.max_saving_krw ? <Text style={[styles.saving, { color: theme.primary }]}>최대 {won(shared.max_saving_krw)} 절약</Text> : null}
-        </Pressable>
-        <Pressable onPress={() => onChoose(true)} role="radio" aria-checked={isSolo} style={[styles.option, isSolo ? chosen : null]}>
-          <View style={styles.top}>
-            <Text style={styles.name}>일반 호출</Text>
-            <Text style={[styles.fare, isSolo ? { color: theme.primary } : null]}>{won(solo?.fare_estimate_krw ?? pool?.solo_fare_estimate_krw)}</Text>
-          </View>
-          <Text style={styles.time}>{timeText(solo?.wait_seconds, path?.duration_seconds)}</Text>
-        </Pressable>
+        <Option
+          icon="people" name="같이 타기" isOn={!isSolo} onPress={() => onChoose(false)} time={timeText(shared?.wait_seconds, shared?.duration_seconds)}
+          fare={`${won(shared?.min_fare_estimate_krw)}${shared?.min_fare_estimate_krw == null ? '' : '~'}`} saving={shared?.max_saving_krw ? `최대 ${won(shared.max_saving_krw)} 절약` : ''}
+        />
+        <Option
+          icon="car" name="일반 호출" isOn={isSolo} onPress={() => onChoose(true)} time={timeText(solo?.wait_seconds, path?.duration_seconds)}
+          fare={won(solo?.fare_estimate_krw ?? pool?.solo_fare_estimate_krw)}
+        />
       </View>
-      {pathTask.busy || poolTask.busy ? <ActivityIndicator accessibilityLabel="예상 요금을 불러오는 중" /> : null}
+      {pathTask.busy || poolTask.busy ? <ActivityIndicator color={color.primary} accessibilityLabel="예상 요금을 불러오는 중" /> : null}
       {failure ? (
         <>
           <Failure>{failure}</Failure>
@@ -72,14 +60,34 @@ export function RideEstimates({ route, isSolo, onChoose, onRefuse }: Props) {
   );
 }
 
+type OptionProps = { icon: IconName; name: string; time: string; fare: string; saving?: string; isOn: boolean; onPress: () => void };
+
+function Option({ icon, name, time, fare, saving, isOn, onPress }: OptionProps) {
+  return (
+    <Pressable onPress={onPress} role="radio" aria-checked={isOn} style={[styles.option, isOn ? styles.chosen : null]}>
+      <View style={styles.top}>
+        <View style={[styles.mark, isOn ? { backgroundColor: color.primary } : null]}><Icon name={icon} size={18} tint={isOn ? color.white : color.primary} /></View>
+        <View style={styles.text}>
+          <Text style={styles.name}>{name}</Text>
+          <Text style={styles.time}>{time}</Text>
+        </View>
+        <Text style={[styles.fare, isOn ? { color: color.primaryText } : null]}>{fare}</Text>
+      </View>
+      {saving ? <Text style={styles.saving}>{saving}</Text> : null}
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
-  options: { gap: 20 },
-  path: { fontSize: 14, color: color.sub },
-  heading: { fontSize: 17, fontWeight: '700', color: color.ink },
-  option: { padding: 16, gap: 6, borderWidth: 1, borderColor: color.line, borderRadius: 12 },
-  top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  name: { fontSize: 16, fontWeight: '700', color: color.ink },
-  fare: { fontSize: 16, fontWeight: '800', color: color.ink },
-  time: { fontSize: 13, color: color.sub },
-  saving: { fontSize: 13, fontWeight: '700' },
+  options: { gap: 10 },
+  path: { fontSize: size.text, color: color.sub },
+  option: { overflow: 'hidden', borderWidth: 1, borderColor: color.border, borderRadius: 12, backgroundColor: color.white },
+  chosen: { borderColor: color.primary, backgroundColor: color.field },
+  top: { minHeight: 64, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  mark: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: color.tint },
+  text: { flex: 1, minWidth: 0, gap: 3 },
+  name: { fontSize: size.body, fontWeight: '700', color: color.ink },
+  fare: { flexShrink: 1, fontSize: size.lead, fontWeight: '800', textAlign: 'right', color: color.ink },
+  time: { fontSize: size.note, color: color.sub },
+  saving: { paddingLeft: 56, paddingRight: 12, paddingVertical: 8, fontSize: size.note, fontWeight: '700', color: color.primaryText, backgroundColor: color.tint },
 });

@@ -7,9 +7,7 @@ export type Trend = {
 }
 type Point = { at: number; waiting: number; isForecast: boolean }
 
-const ACTUAL = '#225cf1'
-const FORECAST = '#00855a'
-const [W, H, LEFT, RIGHT, TOP, BOTTOM] = [720, 240, 40, 48, 24, 28]
+const [W, H, LEFT, RIGHT, TOP, BOTTOM] = [520, 250, 34, 30, 28, 28]
 const MINUTE = 60_000
 const clock = (at: number) => new Date(at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
@@ -35,6 +33,7 @@ export default function WaitingChart({ trend }: { trend: Trend | undefined }) {
   const y = (waiting: number) => TOP + (1 - waiting / top) * (H - TOP - BOTTOM)
   // 빠진 분은 잇지 않는다. 이으면 재지 않은 값을 잰 것처럼 보인다
   const line = actual.map((p, i) => `${i && p.at - actual[i - 1].at <= 1.5 * MINUTE ? 'L' : 'M'}${x(p.at)},${y(p.waiting)}`).join('')
+  const areas = line.split('M').slice(1).map((part) => `M${part}V${H - BOTTOM}H${part.split(',')[0]}Z`)
   const next = [now, ...forecast].map((p, i) => `${i ? 'L' : 'M'}${x(p.at)},${y(p.waiting)}`).join('')
 
   function move(event: PointerEvent<SVGSVGElement>) {
@@ -46,31 +45,39 @@ export default function WaitingChart({ trend }: { trend: Trend | undefined }) {
   return (
     <>
       <p className="legend">
-        <span><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M0,4H24" stroke={ACTUAL} strokeWidth="2" /></svg>실제</span>
-        <span><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M0,4H24" stroke={FORECAST} strokeWidth="2" strokeDasharray="5 4" /></svg>예측</span>
+        <span><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M0,4H24" className="actual" /></svg>실제</span>
+        <span><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M0,4H24" className="forecast" strokeDasharray="5 4" /></svg>예측</span>
       </p>
       <div className="chart">
         <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`대기 인원 추이. 지금 ${now.waiting}명${forecast.map((p) => `, ${clock(p.at)} 예측 ${p.waiting}명`).join('')}`}
           onPointerMove={move} onPointerLeave={() => setNear(undefined)}>
+          <defs>
+            <linearGradient id="area" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="var(--primary)" stopOpacity="0.18" />
+              <stop offset="1" stopColor="var(--primary)" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {forecast.length > 0 && <rect className="ahead" x={x(now.at)} y={TOP} width={x(to) - x(now.at)} height={H - TOP - BOTTOM} rx="12" />}
           {[0, 1, 2, 3, 4].map((i) => (
             <g key={i}>
-              <path d={`M${LEFT},${y((top / 4) * i)}H${W - RIGHT}`} stroke="#dce4f0" />
+              <path d={`M${LEFT},${y((top / 4) * i)}H${W - RIGHT}`} className="grid" />
               <text x={LEFT - 8} y={y((top / 4) * i) + 4} textAnchor="end">{(top / 4) * i}</text>
             </g>
           ))}
           <text x={x(from)} y={H - 8}>{clock(from)}</text>
           <text x={x(now.at)} y={H - 8} textAnchor="middle">{clock(now.at)}</text>
           {forecast.length > 0 && <text x={x(to)} y={H - 8} textAnchor="middle">{clock(to)}</text>}
-          {near && <path d={`M${x(near.at)},${TOP}V${H - BOTTOM}`} stroke="#8a97aa" />}
-          <path d={line} fill="none" stroke={ACTUAL} strokeWidth="2" strokeLinejoin="round" />
-          {forecast.length > 0 && <path d={next} fill="none" stroke={FORECAST} strokeWidth="2" strokeDasharray="5 4" />}
+          {near && <path d={`M${x(near.at)},${TOP}V${H - BOTTOM}`} className="near" />}
+          {areas.map((d) => <path key={d} d={d} className="area" />)}
+          <path d={line} fill="none" className="actual" strokeWidth="3" strokeLinejoin="round" />
+          {forecast.length > 0 && <path d={next} fill="none" className="forecast" strokeWidth="3" strokeDasharray="7 6" />}
           {[now, ...forecast].map((p) => (
             <g key={p.at}>
-              <circle cx={x(p.at)} cy={y(p.waiting)} r="5" fill={p.isForecast ? FORECAST : ACTUAL} stroke="#fff" strokeWidth="2" />
+              <circle cx={x(p.at)} cy={y(p.waiting)} r="6" className={p.isForecast ? 'forecast' : 'actual'} strokeWidth="2" />
               <text className="value" x={x(p.at)} y={y(p.waiting) - 10} textAnchor="middle">{p.waiting}명</text>
             </g>
           ))}
-          {near && <circle cx={x(near.at)} cy={y(near.waiting)} r="5" fill={near.isForecast ? FORECAST : ACTUAL} stroke="#fff" strokeWidth="2" />}
+          {near && <circle cx={x(near.at)} cy={y(near.waiting)} r="6" className={near.isForecast ? 'forecast' : 'actual'} strokeWidth="2" />}
         </svg>
         {near && <div className="tip" style={{ left: `${Math.min(88, Math.max(12, (x(near.at) / W) * 100))}%` }}>{clock(near.at)} {name(near)} <strong>{near.waiting}명</strong></div>}
       </div>

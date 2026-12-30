@@ -5,6 +5,7 @@ import { WebView } from 'react-native-webview';
 
 import { ApiError, type Api, type Tokens } from './api';
 import { useTask } from './hooks';
+import { color } from './theme';
 import { Button, Failure, Screen } from './ui';
 
 export type KakaoFound<Prefill> = { result: 'LINK_REQUIRED' | 'SIGNUP_REQUIRED'; session: null; kakao_ticket: string; prefill: Prefill };
@@ -58,11 +59,11 @@ export function KakaoLogin<Prefill>({ api, app, onFound, onBack }: Props<Prefill
   if (!start)
     return (
       <Screen label="카카오 로그인" title="카카오로 시작하기" onBack={onBack} footer={error ? <Button title="다시 시도" onPress={begin} /> : null}>
-        {error ? <Failure>{error}</Failure> : <ActivityIndicator accessibilityLabel="불러오는 중" />}
+        {error ? <Failure>{error}</Failure> : <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />}
       </Screen>
     );
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#ffffff' }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: color.white }}>
       <WebView
         source={{ uri: start.authorize_url }}
         onError={() => answered.current || fail()}

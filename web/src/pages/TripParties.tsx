@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { messageOf } from '../api/cases.ts'
 import { request, type Operator } from '../api/client.ts'
 import { REVERSED, timelineOf, type Party } from '../api/trip-display.ts'
-import { Facts, Failed, Table } from '../components.tsx'
+import { Badge, Facts, Failed, Icon, Table } from '../components.tsx'
 import { passenger, seconds, time } from '../labels.ts'
 
 type Line = ReturnType<typeof timelineOf>
@@ -30,7 +30,7 @@ export default function TripParties({ tripId, status, operator }: { tripId: stri
   const line = items && timelineOf(items, status)
   return (
     <section className="card" aria-busy={busy}>
-      <h2 ref={heading} tabIndex={-1}>일행과 이동 구간</h2>
+      <h2 ref={heading} tabIndex={-1}><Icon name="route" />일행과 이동 구간</h2>
       {error ? <Failed message={error} retry={() => void load()} /> : !line ? (
         <>
           <p className="sub">누르면 열람 기록이 남습니다.</p>
@@ -38,7 +38,7 @@ export default function TripParties({ tripId, status, operator }: { tripId: stri
         </>
       ) : line.parties.length === 0 ? <p className="sub">저장된 일행이 없습니다.</p> : (
         <>
-          <Timeline line={line} />
+          <Rides line={line} />
           {line.parties.map((party) => (
             <section key={party.trip_party_id} className={`party party-${party.letter}`}>
               <h3><Mark letter={party.letter} /> 일행 {party.letter}</h3>
@@ -49,10 +49,11 @@ export default function TripParties({ tripId, status, operator }: { tripId: stri
               }} />
               <Table
                 name={`일행 ${party.letter} 승객`}
+                icon="people"
                 items={party.passengers}
                 columns={{
                   승객: (p) => p.name,
-                  상태: (p) => passenger(p.status),
+                  상태: (p) => <Badge code={p.status} text={passenger(p.status)} />,
                   탑승: (p) => time(p.boarded_at),
                   하차: (p) => (p.alighted_at ? `${time(p.alighted_at)}${p.end === REVERSED ? ` (${REVERSED})` : ''}` : p.bar ? p.end : '-'),
                 }}
@@ -67,7 +68,7 @@ export default function TripParties({ tripId, status, operator }: { tripId: stri
 
 const Mark = ({ letter }: { letter: string }) => <span className="mark" aria-hidden="true">{letter}</span>
 
-function Timeline({ line }: { line: Line }) {
+function Rides({ line }: { line: Line }) {
   return (
     <div className="rides" role="img" aria-label="승객별 이동 구간 그림. 같은 내용을 아래 일행별 표에서 읽을 수 있습니다.">
       {line.start && (

@@ -1,12 +1,12 @@
-import { Button, Failure, Note, Screen, useIdempotencyKey } from '@moata/shared';
+import { Button, color, Failure, Note, Screen, useIdempotencyKey } from '@moata/shared';
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import { useDuty } from '../shift/provider';
 import { alight, arrive, complete, interrupt, passVia, start } from './api';
 import { InterruptScreen } from './interrupt-screen';
-import { currentStop, nextParty, screenOf, viewOf, type Party, type Trip } from './rules';
+import { currentStop, nextParty, pickupKey, screenOf, viewOf, type Party, type Trip } from './rules';
 import { ArriveScreen, BoardScreen, DepartScreen, DropScreen, EmptyScreen, FinishScreen } from './screens';
 import { useGuidance } from './use-guidance';
 import { useTrip } from './use-trip';
@@ -16,7 +16,16 @@ const ENDED: Partial<Record<Trip['status'], string>> = { COMPLETED: '운행을 �
 
 export function LiveTrip({ tripId, onLeave }: { tripId: string; onLeave: () => void }) {
   const live = useTrip(tripId);
-  if (live.trip) return <Steps {...live} trip={live.trip} onLeave={onLeave} />;
+  const { current } = useDuty().state;
+  const assigned = current?.trip as { trip_id: string; proposal_id?: string } | null | undefined;
+  const proposalId = assigned?.trip_id === tripId ? assigned.proposal_id : undefined;
+  const last = useRef(proposalId);
+  useEffect(() => {
+    if (!proposalId || proposalId === last.current) return;
+    if (last.current) live.reread(current?.state_version ?? 0);
+    last.current = proposalId;
+  }, [proposalId]);
+  if (live.trip) return <Steps key={pickupKey(live.trip)} {...live} trip={live.trip} onLeave={onLeave} />;
   return <Unready error={live.loadError} onLoad={live.load} onLeave={onLeave} />;
 }
 
@@ -28,7 +37,7 @@ function Unready({ error, onLoad, onLeave }: { error: string; onLoad: () => void
           <Failure>{error}</Failure>
           <Button kind="soft" title="다시 시도" onPress={onLoad} />
         </>
-      ) : <ActivityIndicator accessibilityLabel="운행 정보를 불러오는 중" />}
+      ) : <ActivityIndicator color={color.primary} accessibilityLabel="운행 정보를 불러오는 중" />}
     </Screen>
   );
 }

@@ -33,7 +33,7 @@ function ZoneTable({ zones }: { zones: Zone[] }) {
                   <td className="first"><span className="letter" aria-hidden="true">{z.name.slice(0, 1)}</span>{z.name}</td>
                   <td><strong>{count(z.waiting_passenger_count, '명')}</strong></td>
                   <td>{count(z.entering_vehicle_count, '대')}</td>
-                  <td className={z.free_bay_count === 0 ? 'error' : 'ok'}>{count(z.free_bay_count, '칸')}</td>
+                  <td className={z.free_bay_count === null ? undefined : z.free_bay_count === 0 ? 'error' : 'ok'}>{count(z.free_bay_count, '칸')}</td>
                 </tr>
                 <tr className={z.free_bay_count === 0 ? 'level full' : 'level'}>
                   <td colSpan={4}>
@@ -66,12 +66,14 @@ export default function Zones() {
         <div>
           <h1>운영 현황</h1>
           <p className="sub">승차장별 실제 값과 5분·10분 뒤 예측을 봅니다. 값이 없으면 -로 보여요.</p>
+          <p className="sub" role="status">가장 오래된 측정 시각 {time(data.measured_at)}</p>
         </div>
         <button className="soft" onClick={() => [{ reload }, trends, accuracy].forEach((one) => one.reload())}><Icon name="refresh" />새로고침</button>
       </div>
       {venues.length === 0 && <section className="card">등록된 승차장이 없습니다.</section>}
       {venues.map((zones) => (
         <Fragment key={zones[0].event_venue_id}>
+          <h2 className="venue">{zones[0].event_venue_name}</h2>
           <dl className="stats" aria-label={zones[0].event_venue_name}>
             {[
               { name: '승차 대기', icon: 'people', value: total(zones.map((z) => z.waiting_passenger_count), '명') },
@@ -82,13 +84,13 @@ export default function Zones() {
           </dl>
           <div className="columns">
             <section className="card">
-              <Title icon="history" title="대기 인원 추이"><p>{zones[0].event_venue_name}</p></Title>
+              <Title icon="history" title="대기 인원 추이" />
               {trends.error ? <Failed message={trends.error} retry={trends.retry} />
                 : trends.data ? <WaitingChart trend={trends.data.items.find((one) => one.event_venue_id === zones[0].event_venue_id)} />
                   : <p aria-busy="true">불러오고 있어요</p>}
             </section>
             <section className="card">
-              <Title icon="pin" title="승차장별 현황"><p role="status">가장 오래된 측정 {time(data.measured_at)}</p></Title>
+              <Title icon="pin" title="승차장별 현황" />
               <ZoneTable zones={zones} />
             </section>
           </div>

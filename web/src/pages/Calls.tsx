@@ -3,7 +3,7 @@ import { summaryOf, proposalOf } from '../api/call-display.ts'
 import { useFetch } from '../api/useFetch.ts'
 import { useSearch } from '../api/useSearch.ts'
 import { Back, Badge, Facts, Failed, Filter, Icon, List } from '../components.tsx'
-import { label, seconds, time, tone } from '../labels.ts'
+import { eventTone, label, seconds, time, tone } from '../labels.ts'
 
 type Call = {
   call_id: string; call_no: string; call_status?: string; status?: string; headcount?: number; mode: string; requested_at: string; wait_limit_at: string | null
@@ -31,7 +31,6 @@ type TripEvent = { event_type: string; reason: string | null; actor?: string; ac
 const callStatus = (code: string | null) => code === 'REQUESTED' ? '배차 대기' : label(code)
 const Status = ({ code }: { code: string | null }) => <Badge code={code} text={callStatus(code)} />
 const STATUSES = ['REQUESTED', 'PROVISIONAL', 'CONFIRMED', 'BOARDED', 'COMPLETED', 'CANCELED', 'UNMATCHED', 'NO_SHOW']
-const DISPATCH_BAD = /DECLINED|TIMEOUT|SHIFT_ENDED/
 const words = (...pairs: string[]) => pairs.flatMap((name, i) => (i % 2 || pairs[i + 1] === '-' ? [] : [`${name}: ${pairs[i + 1]}`])).join(' · ')
 const people = (count: number | null) => (count === null ? '-' : `${count}명`)
 const tripLink = (id: string | null) => (id ? <a href={`#trips/${id}`}>{id}</a> : '없음')
@@ -146,7 +145,7 @@ function CallView({ id, onRefresh }: { id: string; onRefresh: () => void }) {
               // 내부 처리 시각이다. 고객에게 알렸다는 뜻이 아니다
               '처리 기록', e.notified_at ? seconds(e.notified_at) : '기록 없음',
             ),
-            look: DISPATCH_BAD.test(e.kind) ? 'bad' : 'primary',
+            look: eventTone(e.kind, e.reason),
           })}
         />
       </section>
@@ -156,7 +155,7 @@ function CallView({ id, onRefresh }: { id: string; onRefresh: () => void }) {
             path={`/trips/${encodeURIComponent(tripId)}/events`}
             title="운행 이력"
             icon="taxi"
-            moment={(e) => ({ at: time(e.occurred_at), title: label(e.event_type), sub: words('한 사람', label(e.actor_type ?? e.actor ?? null), '사유', label(e.reason)), look: tone(e.event_type) === 'bad' ? 'bad' : 'primary' })}
+            moment={(e) => ({ at: time(e.occurred_at), title: label(e.event_type), sub: words('한 사람', label(e.actor_type ?? e.actor ?? null), '사유', label(e.reason)), look: eventTone(e.event_type, e.reason) })}
           />
         </section>
       )}

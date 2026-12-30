@@ -115,7 +115,7 @@ function PagedList({ query, columns, gate }: { query: string; columns: Columns; 
   const data = error ? undefined : fresh ?? previous
   return (
     <section className="card" aria-busy={!fresh && !error}>
-      <Title icon="chat" title="처리할 문의">{data && <p role="status">모두 {data.total_count.toLocaleString('ko-KR')}건</p>}</Title>
+      <Title icon="chat" title="문의 목록">{data && <p role="status">모두 {data.total_count.toLocaleString('ko-KR')}건</p>}</Title>
       {error ? <Failed message={error} retry={retry} /> : !data ? <p aria-busy="true">불러오고 있어요</p> : (
         <>
           <Table name="목록" icon="chat" items={data.items} columns={columns} />

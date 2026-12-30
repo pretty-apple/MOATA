@@ -38,7 +38,7 @@ export function ApplicationList() {
         <List<Summary>
           key={turn}
           path="/applications"
-          title="기사 등록 신청"
+          title="심사 신청 목록"
           icon="receipt"
           query={query}
           columns={{
@@ -77,7 +77,7 @@ export function ApplicationDetail({ id }: { id: string }) {
                 }} />
               </section>
               <section className="card narrow">
-                <h2><Icon name="receipt" />제출 서류</h2>
+                <h2><Icon name="receipt" />서류</h2>
                 <ul className="documents">
                   {data.documents.map((document) => (
                     <li key={document.url}>

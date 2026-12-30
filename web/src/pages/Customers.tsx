@@ -225,9 +225,10 @@ function DetailView({ id, operator, onDenied }: { id: string; operator: Operator
     <>
       <h1>{data.display_name} <small>{data.customer_no}</small></h1>
       <section className="card narrow">
-        <h2><Icon name="people" />고객 정보 <Badge code={data.status} /></h2>
+        <h2><Icon name="people" />고객 정보</h2>
         <Facts items={{
           휴대폰: data.phone ?? '연락처 없음',
+          계정: <Badge code={data.status} />,
           가입: time(data.joined_at),
           '휴대폰 인증': verified(data.phone_verified),
           '본인 인증': verified(data.identity_verified),

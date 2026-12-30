@@ -172,13 +172,14 @@ export function DriverDetail({ id, operator }: { id: string; operator: Operator 
         <>
           <h1>{data.display_name} <small>{data.driver_no}</small></h1>
           <section className="card narrow">
-            <h2><Icon name="taxi" />기사 정보 <Badge code={data.duty_status} /></h2>
+            <h2><Icon name="taxi" />기사 정보</h2>
             <Facts items={{
               휴대폰: data.phone,
               소속: data.affiliation,
               심사: <Badge code={data.approval_status} />,
               '승인 시각': time(data.approved_at),
               계정: <Badge code={data.account_status} />,
+              근무: <Badge code={data.duty_status} />,
               '현재 차량': data.vehicle && `${data.vehicle.plate_number} · ${label(data.vehicle.taxi_type)} · ${data.vehicle.capacity}명`,
             }} />
           </section>

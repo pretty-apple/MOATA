@@ -7,6 +7,7 @@ import type { Application } from './documents';
 import { KINDS, RESULTS, vehicleRows } from './labels';
 
 export function statusTitle({ application }: State): string {
+  if (application?.status === 'APPROVED') return '심사를 통과했어요';
   if (application?.status === 'NEEDS_INFO') return '서류를 다시 확인해 주세요';
   if (application?.status === 'REJECTED') return '등록 신청이 반려됐어요';
   return '서류를 확인하고 있어요';
@@ -15,7 +16,7 @@ export function statusTitle({ application }: State): string {
 export function ApplicationStatus({ application, vehicle }: State) {
   if (!application) return null;
   const { status, reason, documents } = application;
-  if (status === 'APPROVED') return <Note title="심사를 통과했어요">배차 대기를 시작할 수 있어요.</Note>;
+  if (status === 'APPROVED') return <Note title="배차 대기를 시작할 수 있어요" />;
   return (
     <>
       <View>

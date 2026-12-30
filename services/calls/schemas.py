@@ -44,6 +44,7 @@ class CallIn(Strict):
     ready_at: UtcTime
     wait_limit_minutes: _whole(1, 120)
     payment_type: Literal["CARD", "ON_SITE"]
+    parent_call_id: Id | None = None  # 배차에 실패한 예약을 이어서 부를 때만 보낸다
     group_id: Id | None = None
     route_plan_id: Id | None = None
     via: Place | None = None
@@ -64,4 +65,26 @@ class CallIn(Strict):
             raise ValueError("외부 동승은 성별 조건이 있어야 한다")
         if self.payment_type == "CARD" and self.method_id is None:
             raise ValueError("카드 결제는 카드가 있어야 한다")
+        return self
+
+
+class ConversionQuery(Strict):
+    target_mode: Literal["SOLO", "PARTY_ONLY"]
+    route_plan_id: Id | None = None
+
+    @model_validator(mode="after")
+    def _has_no_solo_route(self) -> Self:
+        if self.target_mode == "SOLO" and self.route_plan_id is not None:
+            raise ValueError("혼자 타기에는 일행 경로가 없다")
+        return self
+
+
+class ConversionIn(ConversionQuery):
+    confirmed_fare_estimate_krw: _whole(0, 2**31 - 1)  # 화면에 보인 총액
+    quote_id: Annotated[str, Field(pattern=r"^cq_[0-9a-f]{32}$")]
+
+    @model_validator(mode="after")
+    def _has_party_route(self) -> Self:
+        if self.target_mode == "PARTY_ONLY" and self.route_plan_id is None:
+            raise ValueError("일행 전용은 모두가 확인한 경로가 있어야 한다")
         return self

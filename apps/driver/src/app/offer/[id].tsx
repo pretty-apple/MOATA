@@ -36,7 +36,7 @@ export default function Offer() {
   return (
     <Screen
       label="신규 배차 제안" title={request.is_pickup_blocked ? '승차 지점이 막혔어요' : request.pickup.name}
-      subtitle={request.is_pickup_blocked ? '지금은 수락할 수 없어요.' : `${request.pickup.bay_id} 칸 · ${request.pickup_at ? koreaTime(request.pickup_at) : '시각 확인 중'} 승차`}
+      subtitle={request.is_pickup_blocked ? '지금은 수락할 수 없어요.' : `${request.pickup.bay_name} · ${request.pickup_at ? koreaTime(request.pickup_at) : '시각 확인 중'} 승차`}
       footer={
         <>
           {reply?.isUnsure ? <Note title="결과를 확인하고 있어요">답이 저장됐는지 확인하는 중이에요. 다시 누르지 않아도 돼요.</Note> : null}
@@ -52,7 +52,12 @@ export default function Offer() {
           ['예상 수입', typeof request.estimated_income_krw === 'number' ? `${request.estimated_income_krw.toLocaleString('ko-KR')}원` : '확인 중'],
         ]}
       />
-      <Rows items={request.dropoff_areas.map((area, i) => [`하차 ${i + 1}`, area ?? '확인 중'])} />
+      <Rows
+        items={[
+          ...(request.via_areas ?? []).map((area): [string, string] => ['경유지', area ?? '확인 중']),
+          ...request.dropoff_areas.map((area, i): [string, string] => [`하차 ${i + 1}`, area ?? '확인 중']),
+        ]}
+      />
       {notice ? <Note title={notice} /> : null}
       <Failure>{error}</Failure>
       {request.is_pickup_blocked ? (

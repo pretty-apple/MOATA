@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
+from test_accounts import new_phone
 from test_call_create import group as confirmed_group, post as request_call, together
 
 POINT = "SRID=4326;POINT(127.0731 37.5154)"
@@ -34,7 +35,7 @@ def add(api, table, **columns):
 
 def person(api, name="김윤서", verified=True):
     from core.auth import create_access_token
-    phone = f"010{uuid.uuid4().int % 10**8:08}"
+    phone = new_phone()
     user = add(api, "members", phone=phone, name=name, gender="FEMALE", birth_date="2001-03-15", phone_verified=verified)
     session = add(api, "sessions", member_id=user, refresh_token_hash=uuid.uuid4().hex, expires_at=datetime.now(timezone.utc) + timedelta(days=1))
     return SimpleNamespace(id=user, phone=phone, session=session, token=create_access_token("customer", user, session)[0])
@@ -493,10 +494,6 @@ def test_current_group_checks_login_in_the_same_read(api, has_group, change):
 
 
 # ---- 초대 만들기
-
-
-def new_phone():
-    return f"010{uuid.uuid4().int % 10**8:08}"
 
 
 def invite(api, group, who, phone, status=201, error=None, headers=None):

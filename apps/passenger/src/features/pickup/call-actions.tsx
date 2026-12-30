@@ -193,7 +193,8 @@ function Actions({ callId, tripId, version, unassignedVersion, path, session, on
       <Button title={money(panel.estimate.fee_krw) + ' 확인 후 호출 취소'} busy={task.busy} disabled={!reason} onPress={confirm} />
     </>}
     {recovery && isChoosing && <>
-      <Note title={recovery.situation === 'DRIVER_CANCELED' ? '기사님이 취소해 다시 찾고 있어요' : '남은 일행의 탑승 방법을 선택해 주세요'}>
+      <Note title={recovery.situation === 'DRIVER_CANCELED' ? '기사님이 취소해 다시 찾고 있어요'
+        : recovery.situation === 'PICKUP_CHANGE_FAILED' ? '통제된 승차장을 바꾸지 못했어요. 무료로 취소할 수 있어요' : '남은 일행의 탑승 방법을 선택해 주세요'}>
         {until ? koreaTime(until) + '까지 · ' + (left ?? 0) + '초 남음' : '현재 가능한 선택지만 표시해요.'}
       </Note>
       <Rows items={[['남은 인원', recovery.remaining_passenger_count + '명'], ['예상 요금', money(recovery.party_fare_estimate_krw)], ['요금 상한', money(recovery.party_fare_cap_krw)]]} />

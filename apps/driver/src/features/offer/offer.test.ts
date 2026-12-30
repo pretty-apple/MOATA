@@ -3,14 +3,14 @@ import { test } from 'node:test';
 
 import { ApiError, createApi } from '../../../../packages/shared/src/api.ts';
 import { createDuty, type Me } from '../shift/duty.ts';
-import { canReply, createOffer, currentOf, isRiding, partyOf, requestOf, watchOf, type Current, type PastTrip, type Request } from './offer.ts';
+import { canReply, countOf, createOffer, currentOf, isRiding, partyOf, requestOf, watchOf, type Current, type PastTrip, type Request } from './offer.ts';
 
 const NOW = Date.parse('2026-12-24T13:04:30Z');
 const CAR = { vehicle_id: 'V1', plate_number: '서울 32바 4821', model: '쏘나타', color: '은색', taxi_type: 'MEDIUM' as const, capacity: 4 };
 const SHIFT = { shift_id: 'S1', vehicle_id: 'V1', duty_status: 'ONLINE' as const, online_at: '2026-12-24T12:00:00Z' };
 const ME: Me = { driver_id: 'D1', name: '김도현', account_status: 'ACTIVE', approval_status: 'APPROVED', is_pool_dispatch_enabled: true, vehicle: CAR, shift: null };
 const asked = (over: Partial<Request> = {}): Request => ({
-  proposal_id: 'PR-5', version: 1, attempt_no: 1, respond_by: '2026-12-24T13:04:41Z', pickup: { pickup_zone_id: 'B', name: 'B구역', bay_id: 'B-3', lat: 37.5, lng: 127 },
+  proposal_id: 'PR-5', version: 1, attempt_no: 1, respond_by: '2026-12-24T13:04:41Z', pickup: { pickup_zone_id: 'B', name: 'B구역', bay_id: 'B-3', bay_name: '3번 칸', lat: 37.5, lng: 127 },
   pickup_at: '2026-12-24T13:15:00Z', entrance_name: '동문', passenger_count: 3, dropoff_areas: ['송파구 잠실동'], estimated_income_krw: 25000, remaining_seconds: 11, can_respond: true, is_pickup_blocked: false, ...over,
 });
 const TRIP = { trip_id: 'T-1', proposal_id: 'PR-5', trip_status: 'ASSIGNED', is_pickup_blocked: false } as NonNullable<Current['trip']>;
@@ -697,6 +697,11 @@ test('승차 확인은 지금 운행에 남은 일행만 열고, 출발하면 �
   assert.equal(partyOf({ ...current, trip: null }, 'T-1', 'C-1'), null);
   for (const riding of [{ ...current, duty_status: 'ON_TRIP' }, { ...current, trip: { ...current.trip!, trip_status: 'IN_PROGRESS' } }] as Current[]) assert.deepEqual([isRiding(riding), partyOf(riding, 'T-1', 'C-1')], [true, null]);
   assert.equal(isRiding(current), false);
+});
+
+test('일행 인원은 서버가 센 값을 쓰고, 없으면 명단으로 센다', () => {
+  const party = { call_id: 'C-1', call_status: 'CONFIRMED', passengers: [{ participant_id: 'P-1', status: 'WAITING' }] };
+  assert.deepEqual([countOf({ ...party, passenger_count: 3 }), countOf(party)], [3, 1]);
 });
 
 test('온전하지 않은 요청은 화면에 띄울 요청으로 보지 않고 곧 다시 확인하며, 온전해지면 다시 띄운다', async () => {

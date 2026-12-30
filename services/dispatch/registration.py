@@ -51,7 +51,7 @@ async def _recheck(conn: AsyncConnection, request: dict, waiting_groups) -> str 
 
 async def prepare_solo(conn: AsyncConnection, job_id: str, call_id: str, *, area: dict | None, walks, legs, cost_version, seconds: int,
                        demo: bool = False) -> dict:
-    """즉시 단독 호출의 등록 요청을 만든다. conn은 트랜잭션 밖이어야 한다. 저장하지 않는다.
+    """즉시 단독·일행 전용 호출의 등록 요청을 만든다. conn은 트랜잭션 밖이어야 한다. 저장하지 않는다.
 
     READY면 {outcome, found, request, expected}, 아니면 수집 결과를 그대로 준다. found는 후보를 고를 때 쓴다.
     """
@@ -85,8 +85,9 @@ async def prepare_solo(conn: AsyncConnection, job_id: str, call_id: str, *, area
 async def _read_conditions(conn: AsyncConnection, call_id: str) -> dict | None:
     """register_job이 대조하지 않는 신청 조건과 좌표. 좌표가 있으므로 밖으로 내보내지 않는다."""
     call = await repo.row(
-        conn, "select c.party_id, c.policy_id, c.requested_at, c.wait_limit_at, c.via::text as via, st_y(c.origin::geometry) as lat,"
-        " st_x(c.origin::geometry) as lng, k.headcount, k.taxi_type, k.ready_at, k.zone_id, k.wait_limit"
+        conn, "select c.party_id, c.route_plan_id, c.policy_id, c.requested_at, c.wait_limit_at, c.via::text as via, st_y(c.via::geometry) as via_lat,"
+        " st_x(c.via::geometry) as via_lng, st_y(c.origin::geometry) as lat,"
+        " st_x(c.origin::geometry) as lng, k.headcount, k.taxi_type, k.ready_at, k.zone_id, k.wait_limit, k.walk_limit, k.detour_limit"
         " from calls c left join call_conditions k using (call_id) where c.call_id = %s", call_id)
     if not call:
         return None
@@ -108,7 +109,8 @@ def _is_from(found: dict, call: dict, read: dict, origins: list, destinations: l
             and (call["party_id"], call["rep_id"]) == (found["party_id"], found["rep_id"])
             and (read["headcount"], read["taxi_type"], read["zone_id"]) == (found["headcount"], found["taxi_type"], found["preferred_zone_id"])
             and at == {k: found[k] for k in at}
-            and set(origins) == {(read["lat"], read["lng"])} and set(destinations) == set(read["dropoffs"]))
+            and set(origins) == {(read["lat"], read["lng"])}
+            and set(destinations) == {*read["dropoffs"], *([(read["via_lat"], read["via_lng"])] if read["via"] else [])})
 
 
 def _solo_request(job_id: str, found: dict, call: dict, seconds: int) -> search.MatchRequest:
@@ -127,7 +129,7 @@ def _solo_request(job_id: str, found: dict, call: dict, seconds: int) -> search.
                              "taxi_type": limits["taxi_type"], "headcount": limits["headcount"], "ready_at": found["ready_at"],
                              "wait_limit_seconds": limits["wait_limit"] * 60,
                              "participants": [{"participant_id": x["participant_id"], "invite_seq": x["invite_seq"],
-                                               "dropoff_id": found["dropoff_ids"][rep]} for x in call["people"]]}]})
+                                               "dropoff_id": found["dropoff_ids"][x["participant_id"]]} for x in call["people"]]}]})
 
 
 async def register_solo(conn: AsyncConnection, request: dict, expected: dict, cost_version) -> dict:
@@ -161,7 +163,7 @@ async def register_solo(conn: AsyncConnection, request: dict, expected: dict, co
 
 async def _recheck_solo(conn: AsyncConnection, request: dict, cost_version: str | None) -> str | None:
     """register_job이 보지 않는 것만 본다."""
-    if len(request["calls"]) != 1 or [p["mode"] for p in request["party_snapshots"]] != ["SOLO"]:
+    if len(request["calls"]) != 1 or [p["mode"] for p in request["party_snapshots"]] not in (["SOLO"], ["PARTY_ONLY"]):
         return "NOT_ALONE"
     if await _is_expired(conn, request):
         return "JOB_EXPIRED"

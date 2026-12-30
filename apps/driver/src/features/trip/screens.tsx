@@ -11,7 +11,7 @@ import { exitsOf } from './early';
 import { EarlyForm } from './early-form';
 import { routeLine, secondsTo } from './guidance';
 import { MeterField } from './inputs';
-import { alightings, canArrive, closedMeter, dropoffs, isBoarded, lastAlightedAt, meterProblem, names, parties, people, type Party, type Passenger, type Stop, type Trip } from './rules';
+import { alightings, canArrive, closedMeter, dropoffs, headcount, isBoarded, lastAlightedAt, meterProblem, names, parties, people, type Party, type Passenger, type Stop, type Trip } from './rules';
 import type { useGuidance } from './use-guidance';
 
 const GREEN = '#007d70';
@@ -86,6 +86,28 @@ function MapPage({ guidance, title, tool, toolLabel, onLeave, pins, place, onlyT
 
 const isAtStop = ({ state }: Guided['guidance']) => state !== null && hasArrived(state.route.maneuvers, state.guide.along, state.guide.legIndex);
 
+function ViaRow({ via }: { via: Trip['via'] }) {
+  return via ? <Row icon={require('../../../assets/navigation/route.png')} title={via.name} detail={via.is_passed ? '이미 들렀어요' : '하차지로 가기 전에 들러요'} right="경유지" /> : null;
+}
+
+function ViaCheck({ via, busy, onVia }: { via: Trip['via']; busy: boolean; onVia: () => void }) {
+  const [asking, setAsking] = useState(false);
+  if (!via || via.is_passed) return <ViaRow via={via} />;
+  return (
+    <View>
+      <ViaRow via={via} />
+      <View style={styles.links}>
+        {asking ? (
+          <>
+            <LinkText title="아직이에요" disabled={busy} onPress={() => setAsking(false)} />
+            <LinkText title="네, 경유지 안내를 끝낼게요" disabled={busy} onPress={onVia} />
+          </>
+        ) : <LinkText title="경유지 들렀어요" disabled={busy} onPress={() => setAsking(true)} />}
+      </View>
+    </View>
+  );
+}
+
 function leftOf({ state }: Guided['guidance']) {
   return state ? distanceText(Math.max(0, legEnd(state.route.maneuvers, state.guide.legIndex) - state.guide.along)) : UNKNOWN;
 }
@@ -97,7 +119,7 @@ export function ArriveScreen({ trip, busy, error, onLeave, guidance, onArrive }:
   const { position } = guidance;
   const ready = canArrive(position, Date.now());
   const groups = parties(trip);
-  const count = people(trip).length;
+  const count = headcount(trip, people(trip));
   const eta = pickup ? etaOf(guidance, pickup.stop_id) : UNKNOWN;
   const pins = useMemo(() => (pickup ? [{ lat: pickup.lat, lng: pickup.lng, name: place, active: true }] : []), [pickup?.lat, pickup?.lng, place]);
   const arriveButton = (
@@ -131,7 +153,7 @@ export function ArriveScreen({ trip, busy, error, onLeave, guidance, onArrive }:
       <Stats items={[['도착 예정', eta], ['승차 시각', at(trip.pickup_at)], ['남은 거리', leftOf(guidance)]]} />
       <Row
         icon={require('../../../assets/navigation/users.png')} title={`일행 ${groups.length}팀`} strong right={`총 ${count}명`}
-        detail={groups.map(({ order, members }) => `일행 ${order}(${members.length}명)`).join(' · ')}
+        detail={groups.map(({ order, members }) => `일행 ${order}(${headcount(trip, members)}명)`).join(' · ')}
       />
       <Tip icon={require('../../../assets/navigation/note-pin.png')} title="지정된 칸에서 승객을 만나세요.">승차 지점이 바뀌면 다시 안내해 드려요.</Tip>
       <View style={styles.actions}>
@@ -153,25 +175,26 @@ const STATES: Record<Passenger['status'], { text: string; color: string; back: s
 
 export function BoardScreen({ trip, error, onLeave, onOpen }: Common & { onOpen: (party: Party) => void }) {
   const all = people(trip);
-  const boarded = all.filter(isBoarded).length;
+  const total = headcount(trip, all);
+  const boarded = headcount(trip, all.filter(isBoarded));
   const stops = dropoffs(trip);
   const goingTo = (p: Passenger) => stops.find((s) => s.passengers.some((one) => one.participant_id === p.participant_id))?.name ?? UNKNOWN;
   return (
     <Page title="탑승 확인" tool={PHONE} toolLabel="전화" onLeave={onLeave} error={error} footer={<View style={styles.waiting}><Text style={styles.waitingText}>승객 확인 중</Text></View>}>
       <Heading title="한 명씩 확인해 주세요" subtitle={`${pickupName(trip)} · ${at(trip.pickup_at)} 출발 예정`} />
-      <View accessible accessibilityLabel={`탑승 완료 ${all.length}명 중 ${boarded}명`} style={styles.progress}>
+      <View accessible accessibilityLabel={`탑승 완료 ${total}명 중 ${boarded}명`} style={styles.progress}>
         <View style={styles.progressRow}>
           <Text style={styles.progressTitle}>탑승 완료</Text>
-          <Text style={styles.progressCount}>{boarded} / {all.length}명</Text>
+          <Text style={styles.progressCount}>{boarded} / {total}명</Text>
         </View>
-        <View style={styles.track}><View style={[styles.bar, { width: `${(boarded / all.length) * 100}%` }]} /></View>
+        <View style={styles.track}><View style={[styles.bar, { width: `${(boarded / total) * 100}%` }]} /></View>
       </View>
       {parties(trip).map((party) => (
         <Pressable
-          key={party.callId} onPress={() => onOpen(party)} accessibilityRole="button" accessibilityLabel={`일행 ${party.order} ${party.members.length}명 탑승 확인`}
+          key={party.callId} onPress={() => onOpen(party)} accessibilityRole="button" accessibilityLabel={`일행 ${party.order} ${headcount(trip, party.members)}명 탑승 확인`}
           style={({ pressed }) => (pressed ? { opacity: 0.7 } : null)}>
           <View style={styles.partyRow}>
-            <Text style={styles.party}>일행 {party.order} · {party.members.length}명</Text>
+            <Text style={styles.party}>일행 {party.order} · {headcount(trip, party.members)}명</Text>
             <Text style={styles.open}>{party.members.every(isBoarded) ? '확인 완료' : '탑승 확인'} ›</Text>
           </View>
           {party.members.map((p) => (
@@ -203,7 +226,7 @@ export function EmptyScreen({ trip, onLeave }: Common) {
 }
 
 export function DepartScreen({ trip, busy, error, onLeave, guidance, onStart }: Common & Guided & { onStart: () => void }) {
-  const count = people(trip).length;
+  const count = headcount(trip, people(trip));
   const stops = dropoffs(trip);
   const seconds = secondsTo(guidance.state, stops.at(-1)?.stop_id);
   return (
@@ -212,6 +235,7 @@ export function DepartScreen({ trip, busy, error, onLeave, guidance, onStart }: 
       footer={<Button title="운행 시작" busy={busy} onPress={onStart} />}>
       <Heading title="모두 탑승했어요" subtitle={pickupName(trip)} />
       <Stats items={[['탑승', `${count} / ${count}명`], ['하차 지점', `${stops.length}곳`], ['예상 시간', seconds === null ? UNKNOWN : `${Math.max(1, Math.round(seconds / 60))}분`]]} />
+      <ViaRow via={trip.via} />
       <Text accessibilityRole="header" style={styles.section}>하차 순서</Text>
       <View>
         {stops.length > 1 ? <View style={styles.orderLine} /> : null}
@@ -231,9 +255,9 @@ export function DepartScreen({ trip, busy, error, onLeave, guidance, onStart }: 
   );
 }
 
-type DropProps = Common & Guided & { stop: Stop; party: Party; onAlight: (stop: Stop, party: Party, meter: number) => void; onInterrupt: () => void };
+type DropProps = Common & Guided & { stop: Stop; party: Party; onAlight: (stop: Stop, party: Party, meter: number) => void; onInterrupt: () => void; onVia: () => void };
 
-export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, onAlight, onInterrupt }: DropProps) {
+export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, onAlight, onInterrupt, onVia }: DropProps) {
   const arrived = isAtStop(guidance);
   const [wide, setWide] = useState(!arrived);
   const turn = `${stop.stop_id}/${party.callId}`;
@@ -246,7 +270,10 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
   const stops = dropoffs(trip);
   const who = names(party.members);
   const pins = useMemo(
-    () => stops.map((one, i) => ({ lat: one.lat, lng: one.lng, name: one.name, order: i + 1, active: one.stop_id === stop.stop_id })),
+    () => [
+      ...(trip.via && !trip.via.is_passed ? [{ ...trip.via, active: false }] : []),
+      ...stops.map((one, i) => ({ lat: one.lat, lng: one.lng, name: one.name, order: i + 1, active: one.stop_id === stop.stop_id })),
+    ],
     [trip, stop.stop_id],
   );
   const groupOf = (callId: string) => parties(trip).find((one) => one.callId === callId)!;
@@ -269,6 +296,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
         compact={(
           <>
             <Stats items={[['목적지', stop.name], ['도착 예정', etaOf(guidance, stop.stop_id)], ['남은 거리', leftOf(guidance)]]} />
+            <ViaCheck via={trip.via} busy={busy} onVia={onVia} />
             {button}
             {links}
           </>
@@ -276,6 +304,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
         footer={<View style={styles.fill}>{button}{links}</View>}>
         <Heading title={arrived ? `${stop.name}에 도착했어요` : `${stop.name}으로 이동하고 있어요`} subtitle={`${who} 님이 내리면 하차를 확인하세요.`} />
         <StopCard passenger={who} code={`일행 ${party.order}`} name={stop.name} count={party.members.length} />
+        <ViaCheck via={trip.via} busy={busy} onVia={onVia} />
         {later.length ? <Text accessibilityRole="header" style={styles.section}>다음 하차</Text> : null}
         {later.map((one, i) => (
           <Row
@@ -327,7 +356,7 @@ function MeterForm({ visible, last, who, busy, error, onClose, onSend }: MeterPr
 }
 
 export function FinishScreen({ trip, busy, error, onLeave, onComplete }: Common & { onComplete: () => void }) {
-  const all = people(trip);
+  const count = headcount(trip, people(trip));
   const stops = dropoffs(trip);
   const started = Date.parse(trip.started_at ?? '');
   const ended = lastAlightedAt(trip);
@@ -340,7 +369,7 @@ export function FinishScreen({ trip, busy, error, onLeave, onComplete }: Common 
       <Stats
         items={[
           ['실제 운행', ended === null || Number.isNaN(started) ? UNKNOWN : `${Math.round((ended - started) / 60_000)}분`],
-          ['하차 완료', `${all.length} / ${all.length}명`], ['일행', `${parties(trip).length}팀`],
+          ['하차 완료', `${count} / ${count}명`], ['일행', `${parties(trip).length}팀`],
         ]}
       />
       <Done items={items} />

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from psycopg import AsyncConnection
 
 from dispatch import repository as repo
-from dispatch import rules, search, service
+from dispatch import group_rematch, rules, search, service
 from dispatch.basis import canonical
 from matching import proposals
 from matching.engine import (
@@ -156,7 +156,7 @@ async def _propose(conn: AsyncConnection, selected: Selected) -> dict:
     calls, now = await repo.load_calls(conn, [c["call_id"] for c in candidate["calls"]]), await repo.clock(conn)
     if error := rules.check_quote(candidate, rules.fare_parties(calls), quote, now):
         return service.rejected(error)
-    if not calls.keys() <= set((await search.waiting_groups(conn, selected.job_id))["open"]):  # 고른 뒤 다른 작업이 맡았거나, 조를 유지할 호출이 됐다
+    if not group_rematch.can_propose(await search.waiting_groups(conn, selected.job_id), calls, selected.job_id):  # 고른 뒤 다른 작업이 맡았거나, 조를 유지할 호출이 됐다
         return service.rejected("STALE_CANDIDATE", {"detail": "지금은 새로 조합할 수 없는 호출이다"})
     place = await repo.row(conn, "select coalesce((select e.name from entrances e where e.zone_id = z.zone_id order by entrance_id limit 1), z.name) as entrance"
                                  " from zones z where zone_id = %s", candidate["zone_id"])
@@ -167,6 +167,8 @@ async def _propose(conn: AsyncConnection, selected: Selected) -> dict:
         route_plan_version=quote["route_plan_version"], expires_at=datetime.fromisoformat(quote["valid_until"])) for f in quote["parties"]}
     shown = to_candidate(job["request_body"], candidate, {i: c["requested_at"] for i, c in calls.items()})
     proposal_id = await proposals.create(conn, shown, fares, place["entrance"], datetime.fromisoformat(candidate["route_plan"]["pickup_at"]), selected=selected)
+    if await search.is_rematch_over(conn, list(calls)):  # 잠금·칸을 기다리는 사이 재탐색 기한이 지났으면 방금 만든 것까지 모두 되돌린다
+        raise proposals.StaleCandidate("상한 유지 재탐색 기한이 지났다")
     return service.result("APPLIED", service.held(await repo.load_proposal(conn, proposal_id)))
 
 

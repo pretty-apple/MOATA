@@ -10,6 +10,7 @@ import { CustomerDetail, Customers } from './pages/Customers.tsx'
 import { DriverDetail, Drivers } from './pages/Drivers.tsx'
 import Login from './pages/Login.tsx'
 import { LostItemMatch, LostItems } from './pages/LostItems.tsx'
+import Moderation from './pages/Moderation.tsx'
 import PaymentTask from './pages/PaymentTask.tsx'
 import PaymentTasks from './pages/PaymentTasks.tsx'
 import { Order, Orders } from './pages/Orders.tsx'
@@ -36,6 +37,7 @@ const MENUS: Menu[] = [
   { hash: 'zones', name: '운영 현황', permission: 'TRIP_READ', view: () => <Zones /> },
   { hash: 'cases', name: '문의', permission: 'CASE_READ', view: (id) => <Cases id={id} /> },
   { hash: 'lost-items', name: '분실물', permission: 'CASE_READ', view: (id, operator) => (id ? <LostItemMatch tripId={id} /> : <LostItems operator={operator} />) },
+  { hash: 'moderation', name: '이상 징후·제재', permission: 'SANCTION_READ', view: (id, operator) => <Moderation id={id} operator={operator} /> },
   { hash: 'orders', name: '주문·결제', permission: 'PAYMENT_READ', view: (id, operator) => (id ? <Order id={id} operator={operator} /> : <Orders />) },
   { hash: 'payments', name: '환불 관리', permission: 'PAYMENT_READ', view: () => <PaymentTasks /> },
   { hash: 'tasks', name: '환불·재확인 결과', permission: 'PAYMENT_READ', hidden: true, view: (id) => id && <PaymentTask id={id} /> },

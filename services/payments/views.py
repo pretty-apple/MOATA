@@ -46,9 +46,12 @@ RIDDEN = {  # 기사에게 보여 주는 운행 한 줄
         " desc limit 1)"
     ),
     "passenger_count": (
-        "(select count(*)::int from trip_passengers join trip_parties using"
-        " (trip_party_id) where trip_id = t.trip_id and status in ('BOARDED',"
-        " 'ALIGHTED'))"
+        # 단독은 대표 한 명만 저장하므로 신청 인원으로 센다
+        "(select coalesce(sum(case when c.mode = 'SOLO' then coalesce(k.headcount, 1)"
+        " else 1 end), 0)::int from trip_passengers p join trip_parties y using"
+        " (trip_party_id) join calls c on c.call_id = y.call_id left join"
+        " call_conditions k on k.call_id = y.call_id where y.trip_id = t.trip_id and"
+        " p.status in ('BOARDED', 'ALIGHTED'))"
     ),
     "started_at": "t.started_at",
     "ended_at": "t.ended_at",
@@ -606,10 +609,12 @@ async def get_driver_fares(driver_id: str, trip_id: str) -> dict:
             raise ApiError(403, "NOT_ASSIGNED_DRIVER", "배정된 기사만 할 수 있습니다.")
         parties = await fetch_all(
             conn,
-            "select tp.call_id, o.base_fare as fare_krw, c.payment_type, (select"
-            " count(*)::int from order_shares where order_id = o.order_id) as headcount"
-            " from orders o join trip_parties tp using (trip_party_id) join calls c"
-            " using (call_id) where tp.trip_id = %s order by c.requested_at, c.call_no",
+            "select tp.call_id, o.base_fare as fare_krw, c.payment_type, case when"
+            " c.mode = 'SOLO' then coalesce(k.headcount, 1) else (select count(*)::int"
+            " from order_shares where order_id = o.order_id) end as headcount from"
+            " orders o join trip_parties tp using (trip_party_id) join calls c on"
+            " c.call_id = tp.call_id left join call_conditions k on k.call_id ="
+            " tp.call_id where tp.trip_id = %s order by c.requested_at, c.call_no",
             trip_id,
         )
     return {

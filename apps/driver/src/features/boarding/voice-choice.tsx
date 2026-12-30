@@ -1,4 +1,4 @@
-import { Check, Failure, useTask, Text } from '@moata/shared';
+import { Check, Failure, Heading, useTask } from '@moata/shared';
 import * as SecureStore from 'expo-secure-store';
 import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
@@ -26,7 +26,7 @@ export function VoiceChoice() {
 
   return (
     <>
-      <Text style={{ color: '#122440', fontWeight: '700' }}>질문을 읽어 줄 목소리</Text>
+      <Heading title="질문을 읽어 줄 목소리" />
       <Check label="여자 목소리" checked={voice === 'WOMAN'} disabled={busy} onChange={() => choose('WOMAN')} />
       <Check label="남자 목소리" checked={voice === 'MAN'} disabled={busy} onChange={() => choose('MAN')} />
       <Failure>{error}</Failure>

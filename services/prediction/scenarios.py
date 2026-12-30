@@ -36,7 +36,7 @@ def shift_scenario(scenario: Scenario, story_at: datetime, now: datetime) -> Sce
     )
 
 
-_EVEN = {"zone_east": 1, "zone_arena": 1, "zone_station": 1}
+_EVEN = {"zone_jamsil_east": 1, "zone_jamsil_arena": 1, "zone_jamsil_station": 1}
 
 JAMSIL_2024_08_03 = Scenario(
     scenario_id="jamsil-2024-08-03",

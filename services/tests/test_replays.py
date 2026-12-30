@@ -24,8 +24,8 @@ def now():
 def admin(api, operator):  # noqa: F811
     api.sql("insert into event_venues (event_venue_id, name) values (%s, '잠실') on conflict do nothing", VENUE)
     api.sql("insert into zones (zone_id, event_venue_id, name, location, status) values"
-            " ('zone_east', %s, '동문', 'SRID=4326;POINT(127.07684 37.5154)', 'OPEN'),"
-            " ('zone_station', %s, '종합운동장역 1번 출구', 'SRID=4326;POINT(127.07472 37.51092)', 'OPEN') on conflict do nothing", VENUE, VENUE)
+            " ('zone_jamsil_east', %s, '동문', 'SRID=4326;POINT(127.07684 37.5154)', 'OPEN'),"
+            " ('zone_jamsil_station', %s, '종합운동장역 1번 출구', 'SRID=4326;POINT(127.07472 37.51092)', 'OPEN') on conflict do nothing", VENUE, VENUE)
     yield operator("ADMIN")["access_token"]
     api.sql("update event_replays set ended_at = clock_timestamp() where event_venue_id = %s and ended_at is null", VENUE)
 
@@ -49,7 +49,7 @@ def test_replay_moves_past_events_to_now(api, admin):
     found = forecast(api, admin)
     assert found["is_replay"] and [s["name"] for s in found["sessions"]] == ["팬미팅", "콘서트", "야구"]
     assert {s["event_session_id"] for s in found["sessions"]} == {s["event_session_id"] for s in made["sessions"]}
-    assert sorted(z["pickup_zone_id"] for z in found["zones"]) == ["zone_east", "zone_station"]
+    assert sorted(z["pickup_zone_id"] for z in found["zones"]) == ["zone_jamsil_east", "zone_jamsil_station"]
     for n in range(6):
         assert sum(z["buckets"][n]["taxi_people"] for z in found["zones"]) == sum(s["buckets"][n]["taxi_people"] for s in found["sessions"])
     assert sum(b["leaving_people"] for s in found["sessions"] for b in s["buckets"]) > 20000
@@ -97,9 +97,9 @@ def test_accuracy_leaves_out_replays(api, admin):
     api.sql("delete from event_replays where event_venue_id = %s", VENUE)
     first = now().replace(second=0) - timedelta(minutes=6)
     for bucket in (first, first + timedelta(minutes=5)):
-        api.sql("insert into zone_metrics (zone_id, bucket_at, waiting, inbound, occupied_bays, boarded) values ('zone_east', %s, 5, 0, 0, 0)", bucket)
+        api.sql("insert into zone_metrics (zone_id, bucket_at, waiting, inbound, occupied_bays, boarded) values ('zone_jamsil_east', %s, 5, 0, 0, 0)", bucket)
     api.sql("insert into forecasts (zone_id, as_of, horizon_min, model_ver, waiting_est, wait_min, capacity_left_est)"
-            " values ('zone_east', %s, 5, '재생-시험', 5, 0, 0)", first)
+            " values ('zone_jamsil_east', %s, 5, '재생-시험', 5, 0, 0)", first)
     assert samples() == 1
     api("POST", PATH, admin, 201, json=body())
     api.sql("update event_replays set created_at = %s where event_venue_id = %s", first + timedelta(minutes=3), VENUE)

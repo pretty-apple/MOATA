@@ -217,3 +217,23 @@ test('A, B, A로 바뀐 뒤 옛 재탐색 응답은 언제 와도 쓰지 않고,
     t.mock.timers.reset();
   }
 });
+
+test('확인하는 사이 A로 돌아와 목적지가 그대로여도, 그 전에 보낸 재탐색 응답은 쓰지 않고 새로 찾는다', async (t) => {
+  const app = drive(t, load(['s2'], 's2'));
+  await app.lose();
+  assert.equal(app.sent.length, 1);
+  await app.act({ type: 'pause' });
+  const before = app.state.route;
+  await app.ok(0, route('s2'));
+  assert.equal(app.state.route, before);
+  await app.lose();
+  assert.deepEqual([app.sent.length, app.state.searches], [2, 2]);
+  const found = route('s2');
+  await app.ok(1, found);
+  assert.equal(app.state.route, found);
+});
+
+test('확인하는 동안에는 하던 안내를 지우고 위치만 이어 간다', () => {
+  const now = run(load(['s2'], 's2', 950), { type: 'move', position: here(975), now: 1000 }, { type: 'pause' })!;
+  assert.deepEqual([now.say, now.guide.announced, Math.round(now.guide.along)], [null, [], 975]);
+});

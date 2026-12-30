@@ -62,7 +62,7 @@ export function useGuidance(trip: Trip, active: boolean) {
   }, [goal]);
 
   useEffect(() => {
-    if (outdated) dispatch({ type: 'begin' });
+    if (outdated) dispatch({ type: 'pause' });
   }, [outdated, position]);
 
   const [news, setNews] = useState<News | null>(null);
@@ -105,7 +105,7 @@ export function useGuidance(trip: Trip, active: boolean) {
   }, [state, on]);
   useEffect(() => () => rerouter.stop(), []);
 
-  useVoice(guiding && on && state ? state.say : null, on, news);
+  useVoice(guiding && on && state ? state.say : null, on && !outdated, news);
 
   const begin = () => {
     dispatch({ type: 'begin' });

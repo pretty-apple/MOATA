@@ -7,7 +7,8 @@ export type GuidanceAction =
   | TripAction<Directions>
   | { type: 'route'; route: Directions; goal: string; places: Places; position: Position; moves?: number }
   | { type: 'goal'; goal: string }
-  | { type: 'begin' };
+  | { type: 'begin' }
+  | { type: 'pause' };
 
 export function guidanceReducer(state: Guidance | null, action: GuidanceAction): Guidance | null {
   if (action.type === 'route') {
@@ -19,6 +20,7 @@ export function guidanceReducer(state: Guidance | null, action: GuidanceAction):
   }
   if (!state) return null;
   if (action.type === 'begin') return { ...state, say: null, guide: { ...state.guide, announced: [] } };
+  if (action.type === 'pause') return { ...state, say: null, searching: false, guide: { ...state.guide, announced: [] } };
   if (action.type !== 'goal') return tripReducer(state, action);
   const { route, guide, off } = state;
   if (route.legs[guide.legIndex].to === action.goal || route.legs[guide.legIndex + 1]?.to !== action.goal) return state;

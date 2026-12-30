@@ -34,7 +34,7 @@ def _is_count(value) -> bool:
 
 
 def _is_id(value) -> bool:
-    return isinstance(value, str) and value != ""
+    return isinstance(value, str) and value.strip() != ""
 
 
 def _time(value) -> datetime:
@@ -113,6 +113,7 @@ def allocate(forecast: Mapping, bucket_from: str, zones: list[Zone], vehicles: l
 
     forecast는 수요 예측 응답(#496)이고 vehicles에는 운행 중처럼 쓸 수 없는 차를 넣지 않는다.
     """
+    zones, vehicles = list(zones), list(vehicles)  # 여러 번 훑는다. 반복자를 받으면 두 번째에는 비어 0대가 된다
     per_taxi = _per_taxi(people_per_taxi)
     if not (all(_is_id(z.zone_id) and _is_count(z.max_count) and type(z.is_closed) is bool for z in zones)
             and all(_is_id(v.vehicle_id) for v in vehicles)):

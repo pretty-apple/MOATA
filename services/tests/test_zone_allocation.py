@@ -180,3 +180,16 @@ def test_a_bucket_off_the_ten_minute_grid_holds_the_plan(start):
 def test_an_unclear_zone_or_vehicle_holds_the_plan(known, vehicles):
     with pytest.raises(AllocationUnavailable, match="INPUT_INVALID"):
         allocate(forecast(9), NEXT, known, vehicles, 3)
+
+
+@pytest.mark.parametrize("known, vehicles", [
+    ([Zone(" ", 10, False)], []), ([Zone("\t", 10, False)], []), ([Zone("A", 10, False)], [Vehicle(" ", None), Vehicle("  ", None)]),
+    ([Zone("A", 10, False)], [Vehicle("\t\n", "A")])], ids=["공백 승차장 ID", "탭 승차장 ID", "공백 차량 ID", "탭 차량 ID"])
+def test_a_blank_id_holds_the_plan(known, vehicles):
+    with pytest.raises(AllocationUnavailable, match="INPUT_INVALID"):
+        allocate(forecast(9), NEXT, known, vehicles, 3)
+
+
+def test_iterators_give_the_same_plan_as_lists():
+    given, known, vehicles = forecast(27, 12, 9), zones(), fleet(7, A=2)
+    assert allocate(given, NEXT, iter(known), iter(vehicles), 3) == allocate(given, NEXT, known, vehicles, 3)

@@ -3,10 +3,10 @@ import { messageOf } from '@moata/shared/src/synced.ts';
 
 import { concerns, type Trip } from './rules.ts';
 
-type Event = { type: string; data: any };
-type Links = { tripId: string; read: () => Promise<Trip>; show: (trip: Trip) => void; fail: (message: string) => void; refresh: () => void };
+type Event = { type: string; data: any; scope?: string; state_version?: number | null };
+type Links = { tripId: string; read: () => Promise<Trip>; show: (trip: Trip) => void; fail: (message: string) => void; refresh: () => void; need: (version: number) => boolean };
 
-export function createFirstLoad({ tripId, read, show, fail, refresh }: Links) {
+export function createFirstLoad({ tripId, read, show, fail, refresh, need }: Links) {
   let running = false;
   let again = false;
   let loaded: Trip | null = null;
@@ -43,6 +43,9 @@ export function createFirstLoad({ tripId, read, show, fail, refresh }: Links) {
       else void load();
     },
     onEvent(event: Event, active: boolean, trip: Trip | null) {
+      const { type, scope, state_version, data } = event;
+      const isChange = type === 'trip.destination_changed' && scope === 'SHIFT' && data?.trip_id === tripId;
+      if (isChange && typeof state_version === 'number' && !need(state_version)) return;
       const known = trip ?? loaded;
       if (known) {
         if (active && concerns(event, known)) refresh();

@@ -113,6 +113,17 @@ def control(w, start, end, status="ACTIVE", zone="B"):
     w.add("zone_controls", zone_id=zone, operator_id="OP-1", starts_at=w.at(start), ends_at=end and w.at(end), reason="공연", status=status)
 
 
+def test_zone_free_only_after_the_deadline_is_not_asked(w):
+    add_solo(w, limit="13:10:00")
+    w.sql("update dispatch_pickup_policy set stop_seconds = 120 where zone_id = 'A'")
+    for bay, in w.sql("select bay_id from bays where zone_id = 'B'"):
+        reserve(w, "13:04:00", "13:10:10", bay=bay)
+    sources = Sources(w)
+    found = collect(w, sources, area=area(w, until="13:12:00"))
+    assert found["outcome"] == "READY" and {p["zone_id"] for p in found["pickups"]} == {"A"}
+    assert [len(asked) for asked in sources.asked_walk] == [1]
+
+
 def test_ready_input_keeps_the_basis_and_every_bay(w):
     add_solo(w, headcount=4)
     before = [w.count(t) for t in NOTHING_WRITTEN]
@@ -247,7 +258,7 @@ def test_an_expiry_inside_the_current_second_is_already_stale(w):
 
 
 def test_chosen_zone_is_used_alone_without_the_search_limit(w):
-    add_solo(w, zone="B")
+    add_solo(w, zone="B", limit="13:30:00")
     sources = Sources(w, walk=900)
     found = collect(w, sources)
     assert (points(found), found["preferred_zone_id"], sources.asked_walk) == (["POINT-01"], "B", [["POINT-01"]])

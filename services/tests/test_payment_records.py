@@ -22,6 +22,7 @@ from test_payments import (  # noqa: F401
     work,
 )
 
+from tools import payments_demo
 from tools.payments_demo import make_trip
 
 SOLO = {"parties": [{"가": 1}], "fares": (9000,)}
@@ -242,6 +243,27 @@ def test_real_pg_does_not_bill_external_pool(api, monkeypatch, parties, is_held)
         " (trip_party_id) where trip_id = %s",
         trip.id,
     ) == [(is_held, "ESTIMATED" if is_held else "BILLED", "UNPAID", 4500)]
+
+
+def test_demo_trip_skips_used_phones(api, monkeypatch):
+    """시연 운행이 뽑은 번호를 다른 기사나 회원이 이미 쓰면 새 번호로 만든다."""
+
+    def phones(trip):
+        return api.sql(
+            "select d.phone, m.phone from drivers d, members m where driver_id = %s and"
+            " member_id = %s",
+            trip.driver,
+            trip.people["가"].member,
+        )[0]
+
+    draw = payments_demo.new_phone
+    driver, member = phones(make_trip(api.conn, **SOLO))
+    drawn = [driver, draw(), member]
+    monkeypatch.setattr(
+        payments_demo, "new_phone", lambda: drawn.pop(0) if drawn else draw()
+    )
+    other_driver, other_member = phones(make_trip(api.conn, **SOLO))
+    assert not drawn and other_driver != driver and other_member != member
 
 
 def test_party_sees_its_order(api, ride, admin):  # noqa: F811

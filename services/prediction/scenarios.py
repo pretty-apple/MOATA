@@ -10,6 +10,7 @@ from prediction.egress import HourlyRides, Session
 class Scenario:
     scenario_id: str
     story_started_at: datetime
+    sessions_started_at: datetime
     sessions: tuple[Session, ...]
     # `python -m prediction event_day`의 event_taxi. 그날을 학습에서 빼고 예측한 값이다
     hours: tuple[HourlyRides, ...]
@@ -41,6 +42,7 @@ _EVEN = {"zone_east": 1, "zone_example_2": 1, "zone_example_3": 1}
 JAMSIL_2024_08_03 = Scenario(
     scenario_id="jamsil-2024-08-03",
     story_started_at=_utc(11, 45),  # 한국 시각 20:45
+    sessions_started_at=_utc(9, 0),
     sessions=(
         Session("evs_1", "야구", "BASEBALL", 15527, _utc(12, 25), 10, 9),
         Session("evs_2", "팬미팅", "FAN_MEETING", 10500, _utc(11, 55)),

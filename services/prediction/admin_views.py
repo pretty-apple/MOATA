@@ -33,6 +33,9 @@ ACCURACY = """select f.model_ver, f.horizon_min, count(*)::int,
       join zone_metrics at_first on at_first.zone_id = f.zone_id and
           at_first.bucket_at = f.as_of
     where f.as_of > now() - make_interval(hours => %s)
+      and not exists (select 1 from event_replays r join zones z using (event_venue_id)
+        where z.zone_id = f.zone_id and r.created_at < later.bucket_at
+          and coalesce(r.ended_at, 'infinity') > f.as_of)
     group by 1, 2 order by max(f.as_of) desc, 1, 2"""
 
 

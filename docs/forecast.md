@@ -68,7 +68,7 @@ SUMO 자료가 오면 3번의 `practice`를 빼고 `--data`만 받은 폴더로 
 
 ## 행사가 끝날 때 나올 사람 (시연)
 
-지난 행사를 지금 시각에 맞춰 재생하고, 앞으로 60분 동안 나올 사람을 10분마다 계산한다. 아직 DB와 API에 연결하지 않았다. 예시 응답은 [egress-forecast.json](contracts/examples/egress-forecast.json)이고 첫 명령으로 다시 만든다. 둘째 명령은 `scenarios.py`에 적어 둔 시간별 택시 승차를 구한다.
+지난 행사를 지금 시각에 맞춰 재생하고, 앞으로 60분 동안 나올 사람을 10분마다 계산한다. 재생과 행사 정보만 DB에 저장하고, 예측은 조회할 때마다 계산한다(`prediction/replays.py`). 예시 응답은 [egress-forecast.json](contracts/examples/egress-forecast.json)이고 첫 명령으로 다시 만든다. 둘째 명령은 `scenarios.py`에 적어 둔 시간별 택시 승차를 구한다.
 
 ```powershell
 python -m prediction egress --started-at 2027-01-05T05:00:00Z --output ../docs/contracts/examples/egress-forecast.json
@@ -167,6 +167,10 @@ docker compose exec api python tools/forecast_score.py
 | 운영자 O01 | `GET /api/v1/admin/pickup-zones` | 원래 있던 것. 운영자 웹의 `운영 현황` |
 | 운영자 O01 | `GET /api/v1/admin/pickup-zones/trends` | 행사장별 지난 30분의 대기 인원과 5분·10분 뒤 예측. 한 구역이라도 값이 없는 분은 뺀다 |
 | 운영자 O01 | `GET /api/v1/admin/forecasts/accuracy?hours=24` | `model_ver`별 평균 오차. `unchanged_abs_error`는 인원이 그대로라고 볼 때의 오차이고, 모델이 이보다 작아야 쓸 이유가 있다 |
+| 운영자 (시연) | `POST /api/v1/admin/event-sessions/replays` | 지난 행사를 `started_at`에 맞춰 재생. 같은 행사장의 앞 재생은 끝난다 |
+| 운영자 (시연) | `PUT /api/v1/admin/event-sessions/replays/{replay_id}/clock` | 이야기 속 시각(`story_at`)을 지금으로 옮긴다 |
+| 운영자 (시연) | `POST /api/v1/admin/event-sessions/replays/{replay_id}/end` | 재생을 끝낸다. 여러 번 불러도 같다 |
+| 운영자 (시연) | `GET /api/v1/admin/egress-forecasts?event_venue_id=` | 앞으로 60분 동안 10분마다 나올 사람과 택시 탈 사람. 다른 서버 코드는 `load_egress_forecast(conn, event_venue_id)`를 부른다 |
 
 혼잡도는 B와 정한 기준(대기 420초, 720초)을 쓴다. 걷는 시간은 직선 거리로 세고, 예상 요금은 목적지를 받지 않아 `null`이다. 기사 앱 D05와 운영자 웹에 화면이 있고, WebSocket `congestion.updated`는 아직 없어 기사 앱은 1분마다 다시 부른다.
 

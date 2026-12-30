@@ -1,4 +1,4 @@
-import { CallActions } from '../../../features/pickup/call-actions';
+import { CallActions, rematchOf } from '../../../features/pickup/call-actions';
 import { ArrivalPanel } from '../../../features/pickup/arrival';
 import { Alternatives } from '../../../features/pickup/alternatives';
 import { Button, Failure, Note, Rows, Screen, color, fileUrl, koreaTime, useLive, useStream } from '@moata/shared';
@@ -49,11 +49,19 @@ function Frame({ title, subtitle, children }: { title: string; subtitle?: string
 /** 확정된 배정이 있을 때만 승차 안내를 연다. 배정이 없으면 호출 화면으로 돌려보낸다. */
 function Assignment({ callId, session }: { callId: string; session: number }) {
   const router = useRouter();
-  const store = useMemo(() => createAssignment({ request: api.inSession(session), callId }), [callId, session]);
+  const rematches = useMemo(() => rematchOf(session), [session]);
+  const store = useMemo(
+    () => createAssignment({ request: api.inSession(session), callId, leftOf: () => rematches.heldOf(callId)?.command ?? null }),
+    [callId, session, rematches],
+  );
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
   const { stage, trip, error } = state;
   useLive(store, api.clock, watchOf(state));
   useStream('customer', api, store.onEvent);
+  // 재탐색을 접수했거나 결과를 모르게 되면 이전 운행을 바로 숨기고, 저장되지 않은 것을 알면 다시 확인한다
+  useEffect(() => rematches.subscribe(() => void store.load()), [rematches, store]);
+  const readHeld = () => rematches.heldOf(callId);
+  const held = useSyncExternalStore(rematches.subscribe, readHeld, readHeld)?.command;
   // 잠시 확인 중(CHECKING)인 동안에는 받은 도착 연락을 남긴다.
   useEffect(() => {
     if (stage === 'NONE' || stage === 'DENIED' || stage === 'RIDING') arrivalInbox.end(session, callId);
@@ -74,6 +82,14 @@ function Assignment({ callId, session }: { callId: string; session: number }) {
         <Note title="배정 정보를 볼 수 없어요">이 호출의 일행인지 확인하지 못했어요. 잠시 뒤 다시 확인해 주세요.</Note>
         {failure ?? <ActivityIndicator accessibilityLabel="배차를 확인하는 중" />}
         <Button kind="soft" title="홈으로" onPress={() => router.dismissTo('/')} />
+      </Frame>
+    );
+  // 이전 차량·연락은 숨기되 미결 안내, 같은 키 재시도와 다시 확인은 남긴다
+  if (!trip && held)
+    return (
+      <Frame title="승차 안내">
+        {error ? <Failure>{error}</Failure> : null}
+        <CallActions callId={callId} tripId={held.tripId} version={held.version} latestVersion={store.latestVersion} onChange={store.load} />
       </Frame>
     );
   if (!trip)
@@ -164,7 +180,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       {!isHeld && !failure && <>
         {!isBlocked && guide ? <ArrivalPanel session={session} callId={callId} proposalId={trip.proposal_id} recheck={recheck} /> : null}
         <DriverMessages key={ride} callId={callId} session={session} tripId={trip.trip_id} />
-        <CallActions callId={callId} tripId={trip.trip_id} onChange={recheck} />
+        <CallActions callId={callId} tripId={trip.trip_id} version={trip.state_version} onChange={recheck} />
       </>}
       {trip.stops.length && !isHeld ? <Rows items={trip.stops.map((stop): Row => [`하차 · ${stop.name}`, stop.eta ? `${koreaTime(stop.eta)} 예정` : '시각 확인 중'])} /> : null}
     </Frame>

@@ -1,8 +1,10 @@
 import { Button, Check, Failure, Note, Rows, Screen, useSecondsLeft } from '@moata/shared';
-import { useEffect, useSyncExternalStore } from 'react';
+import { Fragment, useEffect, useSyncExternalStore } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import { api } from '../auth/api';
+import type { TargetMode } from './api';
+import { comparisonRows, deadlineText, routeText, type Comparison } from './comparison';
 import { LimitControls, LimitRows, LoadFailure } from './controls';
 import { CAN_SUBMIT, MODE_TEXT, type Conversion } from './conversion';
 import { CallSession, useMatching, useNow, useReloadAt } from './session';
@@ -41,23 +43,36 @@ export function MatchingScreen({ callId, onChange, conversion }: Props) {
   );
 }
 
+type PanelProps = { conversion: Conversion; basis: object | null; version: number | null; waitLimitAt: string | null; disabled: boolean };
+
+// basis는 화면이 받은 매칭 조회 한 번이다. 순번과 마감이 그대로여도 새로 조회했으면 다시 따라간다
 // version은 지금 방식을 바꿀 수 있는 호출의 순번이다. 바꿀 수 없으면 null이고, 결과를 모르는 전환을 다시 묻는 것만 남긴다
-function ConversionPanel({ conversion, version, disabled }: { conversion: Conversion; version: number | null; disabled: boolean }) {
-  const { quote, isAgreed, isUnconfirmed, busy, notice, error } = useSyncExternalStore(conversion.subscribe, conversion.get);
+// 누를 때는 이번에 그린 상태와 견적, 비교를 함께 넘겨, 그사이 바뀐 내용에 대신 답하지 않게 한다
+function ConversionPanel({ conversion, basis, version, waitLimitAt, disabled }: PanelProps) {
+  const state = useSyncExternalStore(conversion.subscribe, conversion.get);
+  const { quote, isAgreed, isExpired, isUnconfirmed, busy, notice, error, comparison } = state;
   const estimate = quote?.estimate;
-  const left = useSecondsLeft(api.clock, estimate?.expires_at) ?? 0;
-  // 제안이나 배정이 와서 화면이 바뀌면 앞의 견적과 동의를 거둔다
+  const compared = comparison.type === 'READY' || comparison.type === 'EMPTY' ? comparison.value : null;
+  const isComparing = comparison.type === 'LOADING';
+  const until = quote?.endsAt ?? compared?.endsAt;
+  const left = useSecondsLeft(api.clock, until) ?? 0;
+  const isOver = isExpired || !(left > 0);
+  // 제안이나 배정이 와서 화면이 바뀌면 앞의 견적과 비교, 동의를 거둔다
   useEffect(() => {
-    conversion.follow(version);
+    conversion.follow(version, waitLimitAt);
     return () => conversion.follow(null);
-  }, [conversion, version]);
+  }, [conversion, basis, version, waitLimitAt]);
+  // 끝났는지는 conversion이 정한다. 끝나지 않았으면 아무것도 바꾸지 않는다
+  useEffect(() => {
+    if (until) conversion.expire();
+  }, [conversion, state, until, left]);
 
   if (isUnconfirmed) {
     return (
       <>
         <Note title="호출 방식을 바꿨는지 확인하고 있어요">결과를 확인하기 전에는 다시 바꿀 수 없어요.</Note>
         <Failure>{error}</Failure>
-        <Button kind="soft" title="결과 다시 확인" busy={busy} onPress={() => void conversion.resend()} />
+        <Button kind="soft" title="결과 다시 확인" busy={busy} onPress={() => void conversion.resend(state)} />
       </>
     );
   }
@@ -66,38 +81,84 @@ function ConversionPanel({ conversion, version, disabled }: { conversion: Conver
     <>
       {notice ? <Note title={notice} /> : null}
       <Failure>{error}</Failure>
-      {!estimate ? (
-        <Button kind="soft" title="호출 방식 변경 금액 보기" busy={busy} disabled={disabled} onPress={() => void conversion.ask()} />
+      {!quote || !estimate ? (
+        <>
+          {comparison.type === 'EMPTY' ? <Note title="지금 바꿀 수 있는 방식이 없어요" /> : null}
+          {compared ? (
+            <ComparisonView value={compared} left={left} disabled={disabled || busy} onPick={(mode) => void conversion.pick(compared, mode, state)} />
+          ) : null}
+          <Failure>{comparison.type === 'ERROR' ? `호출 방식을 비교하지 못했어요. ${comparison.message}` : ''}</Failure>
+          {conversion.hasComparison ? (
+            <Button
+              kind="soft" title={comparison.type === 'IDLE' || isComparing ? '호출 방식 비교하기' : '다시 비교하기'} busy={isComparing}
+              disabled={disabled || (busy && !isComparing)}
+              onPress={() => void conversion.compare(comparison, state)}
+            />
+          ) : null}
+          <Button
+            kind="soft" title="호출 방식 변경 금액 보기" busy={busy && !isComparing} disabled={disabled || isComparing}
+            onPress={() => void conversion.ask(null, state)}
+          />
+        </>
       ) : (
         <>
           <Rows
             items={[
               ['바꿀 방식', MODE_TEXT[estimate.target_mode]],
+              ['인원', `${quote.headcount}명`],
+              ['경로', routeText(estimate.route_plan_id, estimate.route_version)],
+              ['호출 버전', String(quote.version)],
               ['예상 총 요금', won(estimate.total_fare_estimate_krw)],
               ['내 예상 부담', won(estimate.my_fare_estimate_krw)],
-              ['이 금액의 유효 시간', left > 0 ? `${left}초` : '끝남'],
+              ['상대를 기다리는 마감', deadlineText(quote.waitLimitAt)],
+              ['이 금액의 기한', deadlineText(quote.endsAt)],
+              ['이 금액의 유효 시간', isOver ? '끝남' : `${left}초`],
             ]}
           />
-          {left > 0 ? null : <Button kind="soft" title="금액 다시 확인" busy={busy} disabled={disabled} onPress={() => void conversion.ask()} />}
+          {isOver ? <Button kind="soft" title="금액 다시 확인" busy={busy} disabled={disabled} onPress={() => void conversion.ask(quote, state)} /> : null}
           {CAN_SUBMIT ? (
             <>
               <Note title="지금 호출을 끝내고 새 호출로 이어가요">기다리는 시간은 늘어나지 않고, 잡아 둔 쿠폰과 포인트는 돌려받아요.</Note>
-              <Check label="예상 금액과 바뀌는 방식을 확인했어요" checked={isAgreed} disabled={disabled || !conversion.canAgree()} onChange={conversion.agree} />
-              <Button title={`${MODE_TEXT[estimate.target_mode]}로 바꾸기`} busy={busy} disabled={disabled || !conversion.canSubmit()} onPress={() => void conversion.submit()} />
+              <Check
+                label="예상 금액과 바뀌는 방식을 확인했어요" checked={isAgreed} disabled={disabled || isOver || !conversion.canAgree()}
+                onChange={(next) => conversion.agree(next, quote, state)}
+              />
+              <Button
+                title={`${MODE_TEXT[estimate.target_mode]}로 바꾸기`} busy={busy} disabled={disabled || isOver || !conversion.canSubmit()}
+                onPress={() => void conversion.submit(quote, state)}
+              />
             </>
           ) : (
             <Note title="지금은 예상 금액만 볼 수 있어요">호출 방식 바꾸기는 아직 준비하고 있어요.</Note>
           )}
-          <Button kind="plain" title="닫기" disabled={busy} onPress={conversion.close} />
+          <Button kind="plain" title="닫기" disabled={busy} onPress={() => conversion.close(quote, state)} />
         </>
       )}
     </>
   );
 }
 
+type ComparisonProps = { value: Comparison; left: number; disabled: boolean; onPick: (mode: TargetMode) => void };
+
+function ComparisonView({ value, left, disabled, onPick }: ComparisonProps) {
+  const { current, options, limits } = comparisonRows(value, left);
+  return (
+    <>
+      <Rows items={current} />
+      {options.map(({ mode, items }) => (
+        <Fragment key={mode}>
+          <Rows items={items} />
+          <Button kind="soft" title={`${MODE_TEXT[mode]} 금액 확인`} disabled={disabled || left === 0} onPress={() => onPick(mode)} />
+        </Fragment>
+      ))}
+      <Rows items={limits} />
+    </>
+  );
+}
+
 function MatchingStatus({ callId, onChange, conversion }: Props) {
   const now = useNow();
-  const live = useMatching(callId, onChange);
+  const live = useMatching(callId, onChange, conversion.suspend); // 다시 조회하거나 저장하기 시작하면 보던 금액과 동의를 바로 거둔다
   const { seen, failure, busy, isReady, isOutdated, draft, edit, save, isSaving, error, notify, refresh } = live;
   useReloadAt(seen && !isOutdated ? matchingDeadline(seen) : null, now, callId, live, notify);
 
@@ -141,7 +202,10 @@ function MatchingStatus({ callId, onChange, conversion }: Props) {
             <LimitRows saved={matching.preferences} />
           )}
           {!matching || matching.is_representative || isOver ? null : <Note title="조건은 일행의 대표만 바꿀 수 있어요" />}
-          <ConversionPanel conversion={conversion} version={canEdit ? matching.state_version : null} disabled={!isReady || isSaving} />
+          <ConversionPanel
+            conversion={conversion} basis={seen} version={canEdit ? matching.state_version : null}
+            waitLimitAt={canEdit ? matching.wait_limit_at : null} disabled={!isReady || isSaving}
+          />
           {!isOver && !failure ? <Button kind="soft" title={isOutdated ? TEXT.reload : '새로고침'} busy={busy} onPress={refresh} /> : null}
         </>
       ) : busy ? (

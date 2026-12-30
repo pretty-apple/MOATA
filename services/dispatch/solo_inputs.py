@@ -117,17 +117,22 @@ async def _read(conn: AsyncConnection, call_id: str, area: dict | None) -> dict:
             " st_distance(z.location, c.origin) as meters, d.pickup_point_id, d.revision, d.stop_seconds, d.cutoff_lead_seconds"
             " from zones z join calls c on c.call_id = %s left join dispatch_pickup_policy d on d.zone_id = z.zone_id"
             " where z.zone_id = any(%s) order by z.zone_id", call_id, targets)
-        bays = await repo.rows(conn, "select bay_id, zone_id, status from bays where zone_id = any(%s) order by bay_id", targets)
-        controls = await repo.rows(
-            conn, "select zone_id, starts_at, ends_at from zone_controls where zone_id = any(%s) and status <> all(%s)"
-            " and (ends_at is null or ends_at > %s) and starts_at < %s order by starts_at, control_id",
-            targets, list(repo.CONTROL_ENDED), now, until)
-        reservations = await repo.rows(
-            conn, "select bay_id, status, start_at, end_at, expires_at from reservations where bay_id = any(%s) and status <> 'RELEASED'"
-            " and (status = 'OCCUPIED' or end_at > %s and start_at < %s) order by start_at, reservation_id",
-            [b["bay_id"] for b in bays], now, until)
-    return {"now": now, "call": call, "people": people, "route": route, "has_proposal": bool(proposal), "targets": targets, "zones": zones, "bays": bays,
-            "controls": controls, "reservations": reservations}
+        spaces = await load_spaces(conn, targets, now, until)
+    return {"now": now, "call": call, "people": people, "route": route, "has_proposal": bool(proposal), "targets": targets, "zones": zones, **spaces}
+
+
+async def load_spaces(conn: AsyncConnection, zone_ids: list[str], now: datetime, until: datetime) -> dict:
+    """구역들의 칸과, 그 칸을 [now, until)에 막는 통제·예약. 동승 공급(pool_sources)도 쓴다."""
+    bays = await repo.rows(conn, "select bay_id, zone_id, status from bays where zone_id = any(%s) order by bay_id", zone_ids)
+    controls = await repo.rows(
+        conn, "select zone_id, starts_at, ends_at from zone_controls where zone_id = any(%s) and status <> all(%s)"
+        " and (ends_at is null or ends_at > %s) and starts_at < %s order by starts_at, control_id",
+        zone_ids, list(repo.CONTROL_ENDED), now, until)
+    reservations = await repo.rows(
+        conn, "select bay_id, status, start_at, end_at, expires_at from reservations where bay_id = any(%s) and status <> 'RELEASED'"
+        " and (status = 'OCCUPIED' or end_at > %s and start_at < %s) order by start_at, reservation_id",
+        [b["bay_id"] for b in bays], now, until)
+    return {"bays": bays, "controls": controls, "reservations": reservations}
 
 
 def _zone_ids(area) -> list[str]:
@@ -220,7 +225,7 @@ def _windows(snap: dict, space: dict, walk_seconds: int) -> dict[str, list[tuple
     found = {}
     for bay in space["bays"]:
         spans = [(max(a, earliest, after_lead), b - timedelta(seconds=zone["stop_seconds"])) for a, b in bay["free"]]
-        if windows := [(low, last + SECOND) for low, last in spans if low <= last]:
+        if windows := [(low, last + SECOND) for low, last in spans if low <= last and low < snap["call"]["wait_limit_at"]]:
             found[bay["bay_id"]] = windows
     return found
 

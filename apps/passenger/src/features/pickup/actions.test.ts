@@ -23,6 +23,39 @@ test('복구 선택지와 마감, 남은 인원 및 요금 상한을 고정한�
   assert.throws(() => recoveryBody({ ...offer, party_fare_cap_krw: null }, 'DEPART_WITH_REMAINING', 1));
 });
 
+test('재탐색과 함께 온 기한은 재탐색만 막고 출발과 무료 취소는 막지 않는다', () => {
+  const offer: Recovery = { call_id: 'C', situation: 'OTHER_PARTY_CANCELED', remaining_passenger_count: 1,
+    party_fare_estimate_krw: null, party_fare_cap_krw: 15000, state_version: 8, decide_by: new Date(5000).toISOString(),
+    options: ['REMATCH', 'DEPART_WITH_REMAINING', 'FREE_CANCEL'] };
+  assert.deepEqual(recoveryBody(offer, 'REMATCH', 4999), { decision: 'REMATCH', state_version: 8 });
+  for (const now of [5000, null]) {
+    assert.throws(() => recoveryBody(offer, 'REMATCH', now));
+    assert.deepEqual(recoveryBody(offer, 'FREE_CANCEL', now), { decision: 'FREE_CANCEL', state_version: 8 });
+    assert.equal(recoveryBody(offer, 'DEPART_WITH_REMAINING', now).decision, 'DEPART_WITH_REMAINING');
+  }
+});
+
+test('재탐색은 유효한 기한과 요금 상한이 모두 있어야 하고, 출발과 무료 취소의 기한 규칙은 그대로다', () => {
+  const offer: Recovery = { call_id: 'C', situation: 'OTHER_PARTY_CANCELED', remaining_passenger_count: 1,
+    party_fare_estimate_krw: null, party_fare_cap_krw: 15000, state_version: 8, decide_by: '2026-12-29T07:05:00Z',
+    options: ['REMATCH', 'DEPART_WITH_REMAINING', 'FREE_CANCEL'] };
+  const now = Date.parse('2026-12-29T07:00:00Z');
+  assert.deepEqual(recoveryBody({ ...offer, party_fare_cap_krw: 0 }, 'REMATCH', now), { decision: 'REMATCH', state_version: 8 });
+  for (const decide_by of [null, undefined, '', 'x', '2027', '2027-01-01', '2027-02-30T07:00:00Z', '2027-01-01T07:00:00', '2026-12-29T07:00:00Z'] as never[]) {
+    assert.throws(() => recoveryBody({ ...offer, decide_by }, 'REMATCH', now), `기한 ${String(decide_by)}`);
+    assert.equal(recoveryBody({ ...offer, decide_by }, 'FREE_CANCEL', now).decision, 'FREE_CANCEL');
+    assert.equal(recoveryBody({ ...offer, decide_by }, 'DEPART_WITH_REMAINING', now).decision, 'DEPART_WITH_REMAINING');
+  }
+  for (const party_fare_cap_krw of [null, undefined, -1, 1.5, NaN, Infinity, 2 ** 53, '9000'] as never[]) {
+    assert.throws(() => recoveryBody({ ...offer, party_fare_cap_krw }, 'REMATCH', now), `상한 ${String(party_fare_cap_krw)}`);
+    assert.equal(recoveryBody({ ...offer, party_fare_cap_krw }, 'FREE_CANCEL', now).decision, 'FREE_CANCEL');
+  }
+  // 재탐색이 없으면 기한이 비어 있어도 두 선택을 그대로 고른다
+  const without: Recovery = { ...offer, options: ['DEPART_WITH_REMAINING', 'FREE_CANCEL'], decide_by: null };
+  assert.equal(recoveryBody(without, 'FREE_CANCEL', null).decision, 'FREE_CANCEL');
+  assert.equal(recoveryBody(without, 'DEPART_WITH_REMAINING', null).decision, 'DEPART_WITH_REMAINING');
+});
+
 test('승차장 교체 후 옛 도착 정보를 버리고 서버 시각으로 도착 예정을 계산한다', () => {
   const arrival = { call_id: 'C', proposal_id: 'P', members: [], arrived_count: 0, total_count: 0 };
   assert.throws(() => verifyArrival(arrival, 'C', 'P2'));

@@ -114,8 +114,9 @@ function drive(t: TestContext, first: GuidanceAction) {
   const sent: ((route: Directions) => void)[] = [];
   let state = run(first)!;
   let goal = 's2';
+  let moves = 0;
   const sync = () => {
-    const guided = guideTo(state, goal);
+    const guided = guideTo(state, goal, moves);
     if (guided) rerouter.update(guided);
     else rerouter.stop();
   };
@@ -130,6 +131,7 @@ function drive(t: TestContext, first: GuidanceAction) {
     get state() { return state; },
     act: async (action: GuidanceAction) => { dispatch(action); await settle(); },
     aim: async (next: string) => { goal = next; dispatch({ type: 'goal', goal }); await settle(); },
+    move: async (count: number) => { moves = count; sync(); await settle(); },
     ok: async (i: number, next: Directions) => { sent[i](next); await settle(); },
     lose: async () => {
       for (let i = 0; i < 7; i++) {
@@ -169,4 +171,69 @@ test('목적지가 바뀌기 전에 보낸 재탐색 응답은 언제 와도 쓰
     if (late === '다시 벗어난 뒤') assert.equal(app.sent.length, 2);
     t.mock.timers.reset();
   }
+});
+
+const loadAs = (moves: number, ids: string[], goal: string, east = 0) => ({ ...load(ids, goal, east), moves }) as GuidanceAction;
+
+test('정차 ID가 같아도 목적지가 바뀌면 새 경로가 올 때까지 옛 경로로 안내하거나 도착으로 판정하지 않는다', () => {
+  const arrived = run(load(['s2'], 's2', 950), { type: 'move', position: here(990), now: 1000 })!;
+  assert.ok(guideTo(arrived, 's2', 0)!.say);
+  assert.equal(guideTo(arrived, 's2', 1), null);
+  assert.equal(needsRoute(guideTo(arrived, 's2', 1), ['s2']), true);
+  const fresh = guidanceReducer(arrived, loadAs(1, ['s2'], 's2'));
+  assert.deepEqual([guideTo(fresh, 's2', 1)!.say, needsRoute(guideTo(fresh, 's2', 1), ['s2'])], [null, false]);
+});
+
+test('A, B, A로 돌아와도 앞의 A 경로는 쓰지 않고, 늦게 온 A 응답이 새 경로를 덮지 않는다', () => {
+  const first = run(loadAs(0, ['s2'], 's2'));
+  assert.equal(guideTo(first, 's2', 2), null);
+  assert.equal(guideTo(guidanceReducer(first, loadAs(0, ['s2'], 's2', 100)), 's2', 2), null);
+  assert.equal(guideTo(guidanceReducer(first, loadAs(1, ['s2'], 's2', 100)), 's2', 2), null);
+  const fresh = guidanceReducer(first, loadAs(2, ['s2'], 's2', 200));
+  for (const late of [0, 1]) assert.equal(guidanceReducer(fresh, loadAs(late, ['s2'], 's2', 500)), fresh);
+});
+
+test('A, B, A로 바뀐 뒤 옛 재탐색 응답은 언제 와도 쓰지 않고, 재탐색 번호는 계속 늘어난다', async (t) => {
+  for (const late of ['새 경로를 기다릴 때', '새 경로를 받은 뒤', '다시 벗어난 뒤']) {
+    const app = drive(t, load(['s2'], 's2'));
+    await app.lose();
+    assert.deepEqual([app.sent.length, app.state.searches], [1, 1]);
+    await app.move(1);
+    await app.move(2);
+    if (late !== '새 경로를 기다릴 때') await app.act(loadAs(2, ['s2'], 's2'));
+    if (late === '다시 벗어난 뒤') {
+      await app.lose();
+      assert.equal(app.state.searches, 2);
+    }
+    const before = app.state.route;
+    await app.ok(0, route('s2'));
+    assert.equal(app.state.route, before, late);
+    if (late === '다시 벗어난 뒤') {
+      const found = route('s2');
+      await app.ok(1, found);
+      assert.equal(app.state.route, found);
+      assert.ok(guideTo(app.state, 's2', 2));
+    }
+    t.mock.timers.reset();
+  }
+});
+
+test('확인하는 사이 A로 돌아와 목적지가 그대로여도, 그 전에 보낸 재탐색 응답은 쓰지 않고 새로 찾는다', async (t) => {
+  const app = drive(t, load(['s2'], 's2'));
+  await app.lose();
+  assert.equal(app.sent.length, 1);
+  await app.act({ type: 'pause' });
+  const before = app.state.route;
+  await app.ok(0, route('s2'));
+  assert.equal(app.state.route, before);
+  await app.lose();
+  assert.deepEqual([app.sent.length, app.state.searches], [2, 2]);
+  const found = route('s2');
+  await app.ok(1, found);
+  assert.equal(app.state.route, found);
+});
+
+test('확인하는 동안에는 하던 안내를 지우고 위치만 이어 간다', () => {
+  const now = run(load(['s2'], 's2', 950), { type: 'move', position: here(975), now: 1000 }, { type: 'pause' })!;
+  assert.deepEqual([now.say, now.guide.announced, Math.round(now.guide.along)], [null, [], 975]);
 });

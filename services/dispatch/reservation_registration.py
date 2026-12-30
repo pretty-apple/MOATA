@@ -1,4 +1,5 @@
 """탐색 시점에 든 단독 예약을 예약 버전마다 배차 작업 한 건으로 남긴다 (#343). 후보·견적·칸·기사 요청은 하지 않는다.
+작업이 만든 제안이 닫히면(기사 소진, 확보 만료, 확정 실패) 승차 시각 전까지 다음 회차 작업을 새로 남긴다 (#349).
 
 워커는 advance를 부른다. register는 #341 판정의 window와 basis를 받는다. 예약 마감은 최신 승차 시각 T이고 탐색 구간은 [T-LEAD, T)만 받는다.
 분 내림으로 저장한 wait_limit_at로 먼저 닫지 않으므로, 그 값으로 거절하는 service.register_job을 쓰지 않는다.
@@ -20,10 +21,16 @@ from dispatch.reservation_eligibility import judge
 
 TAXI_TYPES = ("MEDIUM", "DELUXE")
 LEAD = timedelta(minutes=10)  # 시연 설정. 신청 최소 시간과는 다른 값이다
-# 아직 맡지 않은 호출에는 있을 수 없는 기록. 닫힌 제안이어도 수락이나 운행이 남아 있으면 모순이다
+# 아직 맡지 않은 호출에는 있을 수 없는 기록. 닫힌 제안이어도 수락이나 운행이 남아 있으면 모순이다.
+# 수락한 뒤 확정하지 못한 제안(RECHECK_FAILED)은 수락 이력이 남는 것이 맞다
 TAKEN = ("exists (select 1 from offer_parties o join proposals p using (proposal_id) where o.call_id = c.call_id"
-         " and (p.status <> 'CLOSED' or exists (select 1 from driver_requests r where r.proposal_id = p.proposal_id and r.decision = 'ACCEPTED')))"
+         " and (p.status <> 'CLOSED' or p.close_reason is distinct from 'RECHECK_FAILED' and exists (select 1 from driver_requests r where r.proposal_id = p.proposal_id and r.decision = 'ACCEPTED')))"
          " or exists (select 1 from trip_parties t where t.call_id = c.call_id)")
+
+# 이 예약 버전의 작업이 만들었다가 닫힌 제안 수. 작업 하나는 제안을 하나만 만들므로 끝난 회차 수와 같다
+ENDED = ("(select count(*) from offer_parties o join proposals p using (proposal_id) join dispatch_context d using (proposal_id)"
+         " where o.call_id = c.call_id and p.status = 'CLOSED' and (d.job_id = {0} or starts_with(d.job_id, {0} || '-r')))")
+FIRST = "'rsv-' || c.call_id || '-v' || c.version"
 
 
 @dataclass(frozen=True)
@@ -40,9 +47,11 @@ async def register(conn: AsyncConnection, window: Window, basis: dict) -> dict:
 
     basis = {"dispatch_generation", "scheduled_at"}  # #341이 판정할 때의 값
     """
-    job_id = f"rsv-{window.call_id}-v{window.version}"
+    first = f"rsv-{window.call_id}-v{window.version}"
     async with conn.transaction():
         await repo.lock(conn)
+        ended = await repo.row(conn, f"select {ENDED.format('%s::text')} as n from calls c where c.call_id = %s", first, first, window.call_id)
+        job_id = f"{first}-r{ended['n'] + 1}" if ended and ended["n"] else first
         saved = await repo.row(conn, "select request_body from dispatch_jobs where job_id = %s", job_id)
         calls, now = await repo.load_calls(conn, [window.call_id]), await repo.clock(conn)
         call = calls.get(window.call_id)
@@ -79,8 +88,8 @@ async def advance(connect: Callable, after: str = "", limit: int = 20) -> tuple[
             return [r["call_id"] for r in await repo.rows(
                 conn, "select c.call_id from calls c where c.call_id > %s and c.mode = 'SOLO' and c.status = 'REQUESTED'"
                 " and c.active_proposal_id is null and clock_timestamp() >= c.scheduled_at - %s and clock_timestamp() < c.scheduled_at"
-                " and (c.dispatch_job_id like 'rsv-%%' or c.dispatch_job_id is null and not exists"
-                "   (select 1 from dispatch_jobs j where j.job_id = 'rsv-' || c.call_id || '-v' || c.version))"
+                " and (c.dispatch_job_id like 'rsv-%%' or c.dispatch_job_id is null and"
+                f"   (select count(*) from dispatch_jobs j where j.job_id = {FIRST} or starts_with(j.job_id, {FIRST} || '-r')) <= {ENDED.format(FIRST)})"
                 " order by c.call_id limit %s", after, LEAD, limit)]
 
     async def handle(call_id):

@@ -24,6 +24,7 @@ function setup() {
     show: (next) => void world.shown.push(next.status),
     fail: (message) => void (world.error = message),
     refresh: () => void world.refreshed++,
+    need: () => true,
   });
   const send = (...events: { type: string; data: unknown }[]) => events.forEach((one) => first.onEvent(one, world.active, null));
   return { reads, world, first, send };

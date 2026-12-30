@@ -2,7 +2,8 @@
 
 DISPATCH_ETA_BASE_URL(길찾기 내부 원점)과 DISPATCH_ROUTE_COST_VERSION이 없거나 틀리면 만료 정리만 되고 기사 요청은 미뤄진다.
 즉시 단독·일행 전용 시작은 run의 solo로 공급자를 받을 때만 돈다. 시연 환경에서 DISPATCH_SOLO_VENUE_ID(행사장 ID)를 주면 켜진다.
-이때 API 프로세스와 DISPATCH_ROUTE_COST_VERSION이 같아야 하고, 이 프로세스에도 NAV_GRAPH_FILE이 있어야 한다.
+끝난 동승 호출을 다시 등록하는 회차는 DISPATCH_POOL_VENUE_ID를 줄 때만 돈다. 대기 중인 호출의 첫 동승 제안은 여기서 시작하지 않는다.
+둘 중 하나라도 켜면 API 프로세스와 DISPATCH_ROUTE_COST_VERSION이 같아야 하고, 이 프로세스에도 NAV_GRAPH_FILE이 있어야 한다.
 """
 import asyncio
 import contextlib
@@ -16,7 +17,7 @@ import httpx
 from psycopg_pool import AsyncConnectionPool
 
 from core.config import database_url
-from dispatch import eta, group_rematch, pickup_change, pipeline, recovery, rematch_handoff, reregistration, reservation_registration
+from dispatch import eta, group_rematch, pickup_change, pipeline, pool_sources, recovery, rematch_handoff, reregistration, reservation_registration
 from dispatch import solo_sources as sources
 from navigation import service as navigation
 from navigation import traffic
@@ -70,9 +71,13 @@ def reservation_sources() -> pipeline.SoloSources | None:
     return None
 
 
-def pool_supply() -> reregistration.Supply | None:
-    """거절·무응답, 상대 취소, 기사 취소 뒤 다시 찾을 동승 호출의 공급자를 조립하는 곳. 동승용 보행·비용 공급이 없어 다시 등록하지 않는다."""
-    return None
+def pool_supply(connect) -> reregistration.Supply | None:
+    """거절·무응답, 상대 취소, 기사 취소 뒤 다시 찾을 동승 호출의 시연용 공급자. 행사장을 지정하지 않으면 다시 등록하지 않는다."""
+    venue_id = os.getenv("DISPATCH_POOL_VENUE_ID", "").strip()
+    version = os.getenv("DISPATCH_ROUTE_COST_VERSION", "")
+    if venue_id and not version.strip():
+        log.warning("DISPATCH_ROUTE_COST_VERSION이 없어 동승 재등록을 켜지 않음")
+    return pool_sources.venue_supply(connect, venue_id, version) if venue_id and version.strip() else None
 
 
 async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str | None = None, interval: float = INTERVAL,
@@ -136,7 +141,7 @@ async def main():
         async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate, navigation_lifecycle():
             print("배차 복구 워커 시작", flush=True)
             await run(db.connection, stop, estimate=estimate, cost_version=os.getenv("DISPATCH_ROUTE_COST_VERSION"),
-                      solo=solo_sources(), reservation=reservation_sources(), pool=pool_supply())
+                      solo=solo_sources(), reservation=reservation_sources(), pool=pool_supply(db.connection))
 
 
 if __name__ == "__main__":

@@ -5,15 +5,20 @@ recheck(conn) -> #301 recheck의 결과(reason, data{target_mode, valid_until, b
 end_original(conn, data, now)  # 원호출을 MODE_CHANGED로 끝낸다. 점유한 혜택 해제도 여기다
 open_successor(conn, data, now) -> 새 call_id  # 최초 마감을 물려받는다
 거절하거나 실패하면 원호출과 그 작업은 그대로다. 커밋한 뒤 prepare_after_commit으로 후속 배차를 연다.
+
+calls.conversion._apply는 accept를 부른다. 후속 호출은 배차 워커가 찾아 가므로 커밋 뒤에 따로 부를 것이 없다.
 """
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import NamedTuple
 
 from psycopg import AsyncConnection
 from psycopg.pq import TransactionStatus
 
+from core.http import ApiError
 from dispatch import repository as repo
+from dispatch import supply
 
 log = logging.getLogger("uvicorn.error")
 SAME = ("status", "version", "state_version", "route_version", "dispatch_generation", "rep_id", "wait_limit_at")
@@ -23,6 +28,11 @@ class Switched(NamedTuple):
     reason: str | None  # recheck의 사유, ALREADY_SWITCHED, BASIS_CHANGED, QUOTE_EXPIRED, SWITCH_FAILED
     call_id: str
     follow_up: dict | None = None  # {"call_id", "mode", "dispatch_generation"}
+
+
+class _Checked(NamedTuple):
+    data: dict
+    reason: None = None
 
 
 class _Incomplete(Exception):
@@ -57,10 +67,42 @@ async def switch(conn: AsyncConnection, call_id: str, *, recheck: Callable[..., 
             follow_up = await _follow_up(conn, call_id)
             if not follow_up or follow_up["call_id"] != opened or not await _is_complete(conn, call, follow_up, data):
                 raise _Incomplete(call_id)
+    except ApiError:
+        raise
     except Exception:
         log.exception("호출 방식 전환 실패 %s", call_id)
         return Switched("SWITCH_FAILED", call_id)
     return Switched(None, call_id, follow_up)
+
+
+async def accept(conn: AsyncConnection, basis: dict, valid_until: datetime, end_original: Callable[[], Awaitable],
+                 open_successor: Callable[[], Awaitable[dict]]) -> dict:
+    if supply.source is None:  # 배차가 꺼진 서버에서 원호출을 끝내면 후속을 찾아 줄 곳이 없다
+        raise _unavailable()
+    opened = {}
+
+    async def recheck(_):
+        return _Checked({"target_mode": basis["target_mode"], "valid_until": valid_until, "basis": basis})
+
+    async def end(*_):
+        await end_original()
+
+    async def open_(*_):
+        opened.update(await open_successor())
+        return opened["call_id"]
+
+    done = await switch(conn, basis["call_id"], recheck=recheck, end_original=end, open_successor=open_)
+    if done.reason == "SWITCH_FAILED":
+        raise _unavailable()
+    if done.reason == "ALREADY_SWITCHED":
+        raise ApiError(409, "CALL_NOT_SEARCHING", "상대를 찾는 중인 동승 호출만 바꿀 수 있습니다.")
+    if done.reason:
+        raise ApiError(409, "FARE_ESTIMATE_CHANGED", "예상 금액이 바뀌었습니다. 다시 확인해 주세요.")
+    return opened
+
+
+def _unavailable() -> ApiError:
+    return ApiError(503, "DISPATCH_UNAVAILABLE", "지금은 배차를 처리할 수 없습니다. 잠시 후 다시 시도해 주세요.")
 
 
 async def prepare_after_commit(conn: AsyncConnection, done: Switched, dispatch: Callable[..., Awaitable]) -> bool:

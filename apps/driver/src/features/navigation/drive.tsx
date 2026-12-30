@@ -1,14 +1,15 @@
-import { Button, Failure } from '@moata/shared';
+import { Button, Failure, Text } from '@moata/shared';
 import { useEffect, useMemo, useReducer, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { MainBar } from '../entry/main-bar';
 import { loadRoute, type Directions, type Trip } from './api';
 import { useGps } from './gps';
 import { carAt, distanceText, hasArrived, legEnd, nextManeuver } from './guide';
 import { Banner, GuideMap } from './guide-map';
 import { SHEET_OVERLAP } from './map-props';
-import { clock, Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, TabBar, Tip, TopBar } from './parts';
+import { clock, Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, Tip, TopBar } from './parts';
 import { createRerouter } from './reroute';
 import { arrivalTime, startTrip, tripLine, tripReducer } from './trip';
 import { useForeground, useVoice } from './voice';
@@ -157,7 +158,7 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
           <Button small kind={stray ? 'primary' : 'soft'} title="경로 벗어나기" disabled={speed === null} onPress={() => dispatch({ type: 'stray', on: !stray })} />
         </View>
       ) : null}
-      <TabBar />
+      <MainBar active="운행" disabled />
     </SafeAreaView>
   );
 }
@@ -182,7 +183,7 @@ function Finished({ trip, confirmedAt, onLeave }: { trip: Trip; confirmedAt: num
         <Tip icon={require('../../../assets/navigation/info.png')} title="운행을 마치면 요금을 정산해요." />
       </ScrollView>
       <View style={styles.footer}><View style={styles.fill}><Button title="운행 종료" onPress={onLeave} /></View></View>
-      <TabBar />
+      <MainBar active="운행" disabled />
     </SafeAreaView>
   );
 }

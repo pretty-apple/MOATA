@@ -1,7 +1,7 @@
-import { Button, color, Failure, Note, Screen, useTask } from '@moata/shared';
+import { Button, color, Failure, Note, Screen, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { api } from '../features/auth/api';
 import { clock } from '../features/history/api';

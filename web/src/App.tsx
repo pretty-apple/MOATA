@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import Brand from './Brand.tsx'
 import { ApiError, clearToken, getToken, hasToken, request, type Operator } from './api/client.ts'
 import { Failed } from './components.tsx'
 import Account from './pages/Account.tsx'
@@ -170,7 +171,7 @@ export default function App() {
   return (
     <div className="console">
       <aside>
-        <p className="brand">모아타</p>
+        <Brand />
         <nav aria-label="운영 메뉴">
           {menus.filter((m) => !m.hidden).map((m) => <a key={m.hash} href={`#${m.hash}`} aria-current={m === menu ? 'page' : undefined}>{m.name}</a>)}
         </nav>

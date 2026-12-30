@@ -1,8 +1,8 @@
-import { Button, Check, Failure, Note, Rows, Screen, color } from '@moata/shared';
+import { Button, Check, Failure, Note, Rows, Screen, color, Text } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { EMPTY_PLAN, createPlanSession, moveStop, type PartyApi, type Plan, type Viewer } from './api';
 

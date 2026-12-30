@@ -1,7 +1,7 @@
 import { addNaverMapAuthFailureListener, NaverMapMarkerOverlay, NaverMapPathOverlay, NaverMapView, type NaverMapViewRef } from '@mj-studio/react-native-naver-map';
-import { color } from '@moata/shared';
+import { color, Text } from '@moata/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { MAP_HEIGHT, overviewCamera, SHEET_OVERLAP, type LatLng, type MapProps } from './map-props';
 

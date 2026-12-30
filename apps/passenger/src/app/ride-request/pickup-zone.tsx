@@ -1,7 +1,7 @@
-import { Button, color, Failure, Note, Screen, Theme, useTask } from '@moata/shared';
+import { Button, color, Failure, Note, Screen, Theme, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useContext, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { listPickupZones, listZoneEstimates, messageOf } from '../../features/ride-request/api';
 import { koreanTime } from '../../features/ride-request/format';
@@ -63,7 +63,7 @@ function PickupZones({ route, isSolo }: { route: RideRoute; isSolo: boolean }) {
       <View style={styles.tabs} role="tablist">
         {TIMES.map(([value, name]) => (
           <Pressable key={value} onPress={() => setTime(value)} role="tab" aria-selected={time === value} style={[styles.tab, time === value ? styles.tabOn : null]}>
-            <Text style={[styles.tabText, time === value ? { color: theme.primary } : null]}>{name}</Text>
+            <Text style={[styles.tabText, time === value ? { color: theme.text } : null]}>{name}</Text>
           </Pressable>
         ))}
       </View>

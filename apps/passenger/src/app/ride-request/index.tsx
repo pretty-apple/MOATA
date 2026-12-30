@@ -1,7 +1,7 @@
-import { Button, color, Failure, Screen, Theme } from '@moata/shared';
+import { Button, color, Failure, Screen, Theme, Text } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useContext, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { SavedPlaces } from '../../features/places/SavedPlaces';
 import { pickupZoneHref, reservationHref, type Place, type RideRoute } from '../../features/ride-request/handoff';

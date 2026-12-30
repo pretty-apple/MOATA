@@ -1,6 +1,6 @@
-import { ApiError, Button, color, Failure, Theme, useTask } from '@moata/shared';
+import { ApiError, Button, color, Failure, Theme, useTask, Text } from '@moata/shared';
 import { useContext, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { getPoolEstimate, getRouteEstimate, type PoolEstimate, type RouteEstimate } from './api';
 import { distance, minutes, won } from './format';
@@ -47,15 +47,15 @@ export function RideEstimates({ route, isSolo, onChoose, onRefuse }: Props) {
         <Pressable onPress={() => onChoose(false)} role="radio" aria-checked={!isSolo} style={[styles.option, isSolo ? null : chosen]}>
           <View style={styles.top}>
             <Text style={styles.name}>같이 타기</Text>
-            <Text style={[styles.fare, isSolo ? null : { color: theme.primary }]}>{won(shared?.min_fare_estimate_krw)}{shared?.min_fare_estimate_krw == null ? '' : '~'}</Text>
+            <Text style={[styles.fare, isSolo ? null : { color: theme.text }]}>{won(shared?.min_fare_estimate_krw)}{shared?.min_fare_estimate_krw == null ? '' : '~'}</Text>
           </View>
           <Text style={styles.time}>{timeText(shared?.wait_seconds, shared?.duration_seconds)}</Text>
-          {shared?.max_saving_krw ? <Text style={[styles.saving, { color: theme.primary }]}>최대 {won(shared.max_saving_krw)} 절약</Text> : null}
+          {shared?.max_saving_krw ? <Text style={[styles.saving, { color: theme.text }]}>최대 {won(shared.max_saving_krw)} 절약</Text> : null}
         </Pressable>
         <Pressable onPress={() => onChoose(true)} role="radio" aria-checked={isSolo} style={[styles.option, isSolo ? chosen : null]}>
           <View style={styles.top}>
             <Text style={styles.name}>일반 호출</Text>
-            <Text style={[styles.fare, isSolo ? { color: theme.primary } : null]}>{won(solo?.fare_estimate_krw ?? pool?.solo_fare_estimate_krw)}</Text>
+            <Text style={[styles.fare, isSolo ? { color: theme.text } : null]}>{won(solo?.fare_estimate_krw ?? pool?.solo_fare_estimate_krw)}</Text>
           </View>
           <Text style={styles.time}>{timeText(solo?.wait_seconds, path?.duration_seconds)}</Text>
         </Pressable>

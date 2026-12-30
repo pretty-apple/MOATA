@@ -1,8 +1,9 @@
-import { Button, color, Failure, Note, Rows, Screen, useTask } from '@moata/shared';
+import { Button, color, Failure, Note, Rows, Screen, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
+import { MainBar } from '../../features/entry/main-bar';
 import { clock, listTrips, routeOf, won, type HistoryPage } from '../../features/history/api';
 import { dayTitle, koreaToday, moveDay } from '../../features/history/day';
 
@@ -27,7 +28,7 @@ export default function History() {
   return (
     <Screen
       label="운행 내역" title={dayTitle(day)} subtitle={isToday ? '오늘 끝낸 운행이에요.' : '이날 끝낸 운행이에요.'}
-      onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
+      onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))} bar={<MainBar active="내역" />}>
       <View style={styles.days}>
         <Button small kind="soft" title="이전 날" disabled={busy} onPress={() => choose(moveDay(day, -1))} />
         <Button small kind="soft" title="다음 날" disabled={busy || isToday} onPress={() => choose(moveDay(day, 1))} />
@@ -61,7 +62,7 @@ export default function History() {
 }
 
 const styles = StyleSheet.create({
-  days: { flexDirection: 'row', gap: 8 },
+  days: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   trip: { paddingVertical: 14, gap: 6, borderBottomWidth: 1, borderBottomColor: color.line },
   line: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
   name: { flex: 1, fontSize: 15, fontWeight: '600', color: color.ink },

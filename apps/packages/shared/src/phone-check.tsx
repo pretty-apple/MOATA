@@ -1,10 +1,11 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { ApiError, type Api } from './api';
 import { digits, phoneInput } from './format';
 import { useTask } from './hooks';
-import { Button, Failure, Field, Note, Theme, color } from './ui';
+import { color } from './theme';
+import { Button, Failure, Field, Note, Text, TextInput, Theme } from './ui';
 
 type Sent = { id: string; phone: string; expiresAt: number; resendAt: number };
 
@@ -73,13 +74,13 @@ export function PhoneFields({ form, busy, blocked }: { form: ReturnType<typeof u
         <View>
           <View style={styles.between}>
             <Text style={styles.label}>인증번호</Text>
-            <Text style={[styles.left, { color: left ? theme.primary : color.bad }]}>
+            <Text style={[styles.left, { color: left ? theme.text : color.bad }]}>
               {left ? `남은 시간 ${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}` : '시간이 지났어요'}
             </Text>
           </View>
           <View style={styles.boxes}>
             {[0, 1, 2, 3, 4, 5].map((i) => (
-              <View key={i} style={[styles.box, { borderColor: i === form.code.length ? theme.primary : color.line }]}>
+              <View key={i} style={[styles.box, { borderColor: i === form.code.length ? theme.primary : color.border }]}>
                 <Text style={styles.digit}>{form.code[i] ?? ''}</Text>
               </View>
             ))}

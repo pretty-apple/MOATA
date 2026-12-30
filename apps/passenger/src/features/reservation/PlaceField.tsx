@@ -1,6 +1,6 @@
-import { Button, color } from '@moata/shared';
+import { Button, color, Text } from '@moata/shared';
 import { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import type { Place } from '../ride-request/handoff';
 import { PlaceSearch } from '../ride-request/place-search';
@@ -70,5 +70,5 @@ const styles = StyleSheet.create({
     label: { fontSize: 13, fontWeight: '700', color: color.sub },
     name: { fontSize: 15, fontWeight: '700', color: color.ink },
     address: { fontSize: 13, color: color.sub },
-    actions: { flexDirection: 'row', gap: 8, marginTop: 4 },
+    actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
 });

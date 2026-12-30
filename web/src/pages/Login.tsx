@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import Brand from '../Brand.tsx'
 import { ApiError, logIn, type Operator } from '../api/client.ts'
 
 export default function Login({ notice, onLogin }: { notice: string; onLogin: (operator: Operator) => void }) {
@@ -22,7 +23,7 @@ export default function Login({ notice, onLogin }: { notice: string; onLogin: (o
   return (
     <main className="login">
       <form className="card" onSubmit={submit}>
-        <p className="brand">모아타</p>
+        <Brand />
         <h1>운영자 로그인</h1>
         <label>
           사내 계정

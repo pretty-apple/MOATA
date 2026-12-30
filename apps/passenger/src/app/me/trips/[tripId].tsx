@@ -8,10 +8,11 @@ import {
     Screen,
     Theme,
     useTask,
+    Text,
 } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useContext, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import {
     type Adjustment,
@@ -246,7 +247,7 @@ export default function TripFare() {
                 <Text style={styles.sub}>
                     {state === 'PAID' ? '실결제액' : '내 결제액'}
                 </Text>
-                <Text style={[styles.amount, { color: theme.primary }]}>
+                <Text style={[styles.amount, { color: theme.text }]}>
                     {won(
                         state === 'PAID' && approved
                             ? approved.amount_krw

@@ -1,6 +1,6 @@
-import { Button, Check, Failure, Field, Note, Screen, useIdempotencyKey, useTask } from '@moata/shared';
+import { Button, Check, Failure, Field, Note, Screen, useIdempotencyKey, useTask, Text } from '@moata/shared';
 import { useState, type ReactNode } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, View } from 'react-native';
 
 import { api } from '../auth/api';
 import { pickAndUpload, type State, type Uploaded } from './api';

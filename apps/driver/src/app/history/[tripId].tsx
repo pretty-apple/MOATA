@@ -1,7 +1,7 @@
-import { Button, color, Failure, Note, Rows, Screen, Theme, useTask } from '@moata/shared';
+import { Button, color, Failure, Note, Rows, Screen, Theme, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useContext, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { clock, getFares, routeOf, won, type TripFares } from '../../features/history/api';
 
@@ -36,7 +36,7 @@ export default function Fares() {
       {trip?.is_settled ? (
         <>
           <View style={[styles.total, { backgroundColor: theme.tint }]}>
-            <Text style={[styles.sub, { color: theme.primary }]}>이번 운행 총 운임</Text>
+            <Text style={[styles.sub, { color: theme.text }]}>이번 운행 총 운임</Text>
             <Text style={styles.amount}>{won(trip.total_fare_krw)}</Text>
           </View>
           <Text accessibilityRole="header" style={styles.heading}>일행별 운임</Text>

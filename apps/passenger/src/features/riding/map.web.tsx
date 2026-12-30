@@ -1,4 +1,5 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { Text } from '@moata/shared';
+import { StyleSheet, View } from 'react-native';
 
 import { MAP_HEIGHT, type MapProps } from './map-props';
 

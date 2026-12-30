@@ -1,6 +1,6 @@
-import { Button, Check, color, Failure } from '@moata/shared';
+import { Button, Check, color, Failure, Text } from '@moata/shared';
 import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Details, Heading } from '../navigation/parts';
 import { choose, exitsOf, keep, pickedOf, signOf, toggle, type Choice } from './early';

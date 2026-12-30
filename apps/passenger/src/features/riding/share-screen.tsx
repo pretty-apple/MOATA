@@ -1,6 +1,6 @@
-import { Button, Failure, Note, Rows, color, koreaTime, useTask } from '@moata/shared';
+import { Button, Failure, Note, Rows, color, koreaTime, useTask, Text } from '@moata/shared';
 import { useState } from 'react';
-import { Share, StyleSheet, Text } from 'react-native';
+import { Share, StyleSheet } from 'react-native';
 
 import { DangerLink, Page, VehicleCard } from './parts';
 import type { Vehicle } from './ride';

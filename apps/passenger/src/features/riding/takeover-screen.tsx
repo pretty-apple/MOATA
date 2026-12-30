@@ -1,5 +1,5 @@
-import { Button, Failure, Note, color } from '@moata/shared';
-import { StyleSheet, Text, View } from 'react-native';
+import { Button, Failure, Note, color, Text } from '@moata/shared';
+import { StyleSheet, View } from 'react-native';
 
 import { Page, VehicleCard } from './parts';
 import { capText, noticeText, type Confirm, type TakeoverState } from './takeover';

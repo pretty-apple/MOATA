@@ -1,8 +1,8 @@
-import { ApiError, Button, Failure, Field, koreaTime, Note, Rows, Screen, Theme } from '@moata/shared';
+import { ApiError, Button, Failure, Field, koreaTime, Note, Rows, Screen, Theme, Text } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, View } from 'react-native';
 
 import { api, useSession } from '../../features/auth/api';
 

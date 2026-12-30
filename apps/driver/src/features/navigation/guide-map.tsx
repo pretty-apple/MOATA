@@ -1,5 +1,6 @@
+import { Text } from '@moata/shared';
 import type { ReactNode } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { instructionText, type Maneuver } from './guide';
 import { NavigationMap } from './map';

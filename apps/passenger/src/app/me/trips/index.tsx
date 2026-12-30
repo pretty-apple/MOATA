@@ -1,14 +1,14 @@
-import { Button, color, Failure, Note, Screen, useTask } from '@moata/shared';
+import { Button, color, Failure, Note, Screen, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
     ActivityIndicator,
     Pressable,
     StyleSheet,
-    Text,
     View,
 } from 'react-native';
 
+import { MainBar } from '../../../features/entry/main-bar';
 import {
     listTrips,
     type Trip,
@@ -75,6 +75,7 @@ export default function Trips() {
             onBack={() =>
                 router.canGoBack() ? router.back() : router.replace('/me')
             }
+            bar={<MainBar active="이용 내역" />}
         >
             <View style={styles.filters}>
                 {FILTERS.map(([code, name]) => (
@@ -171,7 +172,7 @@ export default function Trips() {
 }
 
 const styles = StyleSheet.create({
-    filters: { flexDirection: 'row', gap: 8 },
+    filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     trip: {
         padding: 16,
         gap: 6,

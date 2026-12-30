@@ -1,7 +1,7 @@
-import { Button, color, Failure, Field, Note, Screen, useIdempotencyKey, useTask } from '@moata/shared';
+import { Button, color, Failure, Field, Note, Screen, useIdempotencyKey, useTask, Text } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { api } from '../../features/auth/api';
 import { CATEGORIES, categoryName, STATUS, timeOf, type Case } from '../../features/support';

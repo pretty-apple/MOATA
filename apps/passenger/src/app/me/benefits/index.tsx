@@ -7,10 +7,11 @@ import {
     Screen,
     useIdempotencyKey,
     useTask,
+    Text,
 } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import {
     createCoupon,

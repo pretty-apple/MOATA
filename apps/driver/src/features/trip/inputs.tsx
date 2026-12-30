@@ -1,5 +1,5 @@
-import { color, digits, Field } from '@moata/shared';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { color, digits, Field, Text } from '@moata/shared';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { meterProblem } from './rules';
 

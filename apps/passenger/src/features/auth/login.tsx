@@ -1,7 +1,7 @@
-import { Button, Failure, Field, Screen, color, deviceName, useTask, type Tokens } from '@moata/shared';
+import { Button, Failure, Field, Screen, color, deviceName, useTask, type Tokens, Text } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { StyleSheet } from 'react-native';
 
 import { api } from './api';
 import { useSignup } from './signup';

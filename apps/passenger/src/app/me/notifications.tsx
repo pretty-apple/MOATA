@@ -1,7 +1,7 @@
-import { ApiError, Button, color, Failure, Note, Screen, Theme, useTask } from '@moata/shared';
+import { ApiError, Button, color, Failure, Note, Screen, Theme, useTask, Text } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useContext, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { api } from '../../features/auth/api';
 import { pathOf, type Target } from '../../features/entry/entry';
@@ -58,7 +58,7 @@ export default function Notifications() {
           accessibilityHint={pathOf(notice.target) ? '누르면 관련 화면이 열려요' : notice.read_at ? undefined : '누르면 읽음으로 바뀌어요'}
           style={[styles.notice, notice.read_at ? null : { backgroundColor: theme.tint }]}>
           <View style={styles.top}>
-            <Text style={[styles.category, { color: theme.primary }]}>{CATEGORY[notice.category]}{notice.read_at ? '' : ' · 안 읽음'}</Text>
+            <Text style={[styles.category, { color: theme.text }]}>{CATEGORY[notice.category]}{notice.read_at ? '' : ' · 안 읽음'}</Text>
             <Text style={styles.time}>{new Date(notice.occurred_at).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })}</Text>
           </View>
           <Text style={styles.title}>{notice.title}</Text>

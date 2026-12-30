@@ -1,7 +1,7 @@
-import { Check, Failure, useTask } from '@moata/shared';
+import { Check, Failure, useTask, Text } from '@moata/shared';
 import * as SecureStore from 'expo-secure-store';
 import { useEffect, useState } from 'react';
-import { Platform, Text } from 'react-native';
+import { Platform } from 'react-native';
 
 type Voice = 'WOMAN' | 'MAN';
 

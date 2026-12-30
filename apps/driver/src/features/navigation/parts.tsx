@@ -1,10 +1,9 @@
-import { color } from '@moata/shared';
+import { BackButton, Badge, color, Logo, Text } from '@moata/shared';
 import type { ReactNode } from 'react';
-import { Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native';
+import { Image, Pressable, StyleSheet, View, type ImageSourcePropType } from 'react-native';
 
 import { SHEET_OVERLAP } from './map-props';
 
-const GREEN = '#007d70';
 const SOFT = '#526680';
 
 const KOREA_MS = 9 * 3600_000;
@@ -13,36 +12,13 @@ export const clock = (ms: number) => new Date(ms + KOREA_MS).toISOString().slice
 export function TopBar({ title, tool, toolLabel, onBack }: { title: string; tool: ImageSourcePropType; toolLabel: string; onBack: () => void }) {
   return (
     <View style={styles.bar}>
-      <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel="뒤로" hitSlop={14} style={styles.back}>
-        <Image source={require('../../../assets/navigation/back.png')} style={{ width: 9, height: 15 }} />
-      </Pressable>
-      <Image source={require('../../../assets/navigation/symbol.png')} style={{ width: 34, height: 28 }} />
-      <Text style={styles.brand}>모아타</Text>
+      <BackButton onPress={onBack} />
+      <Logo />
       <View style={styles.barLine} />
-      <Text accessibilityRole="header" style={styles.barTitle}>{title}</Text>
+      <Text maxFontSizeMultiplier={1.3} accessibilityRole="header" style={styles.barTitle}>{title}</Text>
       <Pressable disabled accessibilityRole="button" accessibilityLabel={toolLabel} accessibilityState={{ disabled: true }} style={styles.off}>
         <Image source={tool} style={styles.tool} resizeMode="contain" />
       </Pressable>
-    </View>
-  );
-}
-
-const TABS: [string, ImageSourcePropType][] = [
-  ['배차', require('../../../assets/navigation/tab-taxi.png')],
-  ['승차장', require('../../../assets/navigation/tab-pin.png')],
-  ['운행 내역', require('../../../assets/navigation/tab-receipt.png')],
-  ['기사 정보', require('../../../assets/navigation/tab-user.png')],
-];
-
-export function TabBar() {
-  return (
-    <View style={styles.tabs}>
-      {TABS.map(([name, icon], i) => (
-        <Pressable key={name} disabled accessibilityRole="tab" accessibilityLabel={name} accessibilityState={{ disabled: true, selected: i === 0 }} style={styles.tab}>
-          <Image source={icon} style={styles.tabIcon} resizeMode="contain" />
-          <Text style={[styles.tabText, i === 0 ? { color: GREEN, fontWeight: '700' } : null]}>{name}</Text>
-        </Pressable>
-      ))}
     </View>
   );
 }
@@ -52,7 +28,7 @@ export function Heading({ title, subtitle, badge }: { title: string; subtitle: s
     <View style={styles.heading}>
       <View style={styles.headingRow}>
         <Text accessibilityRole="header" style={styles.title}>{title}</Text>
-        {badge ? <Text style={styles.badge}>{badge}</Text> : null}
+        {badge ? <Badge text={badge} /> : null}
       </View>
       <Text style={styles.subtitle}>{subtitle}</Text>
     </View>
@@ -65,7 +41,7 @@ export function Stats({ items }: { items: [string, string][] }) {
       {items.map(([name, value], i) => (
         <View key={name} accessible accessibilityLabel={`${name} ${value}`} style={[styles.stat, i ? styles.statLine : null]}>
           <Text style={styles.statName}>{name}</Text>
-          <Text style={[styles.statValue, i === items.length - 1 ? { color: GREEN } : null]}>{value}</Text>
+          <Text style={[styles.statValue, i === items.length - 1 ? { color: color.primaryText } : null]}>{value}</Text>
         </View>
       ))}
     </View>
@@ -80,7 +56,7 @@ export function Row({ icon, title, detail, right, strong }: { icon: ImageSourceP
         <Text style={styles.rowTitle}>{title}</Text>
         <Text style={styles.rowDetail}>{detail}</Text>
       </View>
-      <Text style={[styles.rowRight, strong ? { color: GREEN } : null]}>{right}</Text>
+      <Text style={[styles.rowRight, strong ? { color: color.primaryText } : null]}>{right}</Text>
     </View>
   );
 }
@@ -153,7 +129,7 @@ export function Details({ items }: { items: [string, string][] }) {
       {items.map(([name, value], i) => (
         <View key={name} style={[styles.detail, i ? styles.detailLine : null]}>
           <Text style={styles.detailName}>{name}</Text>
-          <Text style={[styles.detailValue, i === items.length - 1 ? { color: GREEN } : null]}>{value}</Text>
+          <Text style={[styles.detailValue, i === items.length - 1 ? { color: color.primaryText } : null]}>{value}</Text>
         </View>
       ))}
     </View>
@@ -173,21 +149,14 @@ export function Handle({ open, onPress }: { open: boolean; onPress: () => void }
 }
 
 const styles = StyleSheet.create({
-  bar: { height: 51, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#e4eaf2', backgroundColor: '#ffffff' },
-  back: { width: 25 },
-  brand: { marginLeft: 6, fontSize: 22, fontWeight: '900', color: GREEN },
-  barLine: { marginHorizontal: 14, width: 1, height: 16, backgroundColor: '#e4eaf2' },
+  bar: { minHeight: 51, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderBottomColor: '#e4eaf2', backgroundColor: '#ffffff' },
+  barLine: { marginHorizontal: 6, width: 1, height: 16, backgroundColor: '#e4eaf2' },
   barTitle: { flex: 1, fontSize: 16, fontWeight: '700', color: color.ink },
   off: { opacity: 0.45 },
   tool: { width: 21, height: 21 },
-  tabs: { height: 59, flexDirection: 'row', paddingHorizontal: 7, borderTopWidth: 1, borderTopColor: '#e4eaf2', backgroundColor: '#ffffff' },
-  tab: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 5 },
-  tabIcon: { width: 22, height: 22 },
-  tabText: { fontSize: 11, fontWeight: '600', color: color.sub },
   heading: { gap: 6 },
   headingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   title: { flexShrink: 1, fontSize: 23, lineHeight: 32, fontWeight: '800', color: color.ink },
-  badge: { overflow: 'hidden', paddingHorizontal: 17, paddingVertical: 5, borderRadius: 14, fontSize: 13, fontWeight: '700', color: GREEN, backgroundColor: '#e5f7f1' },
   subtitle: { fontSize: 15, lineHeight: 21, fontWeight: '500', color: color.sub },
   stats: { flexDirection: 'row', paddingVertical: 12, borderRadius: 16, backgroundColor: '#f5f7fa' },
   stat: { flex: 1, alignItems: 'center', gap: 6 },
@@ -199,15 +168,15 @@ const styles = StyleSheet.create({
   rowTitle: { fontSize: 16, fontWeight: '700', color: color.ink },
   rowDetail: { fontSize: 14, fontWeight: '500', color: SOFT },
   rowRight: { fontSize: 15, fontWeight: '700', color: color.ink },
-  tip: { flexDirection: 'row', gap: 12, padding: 15, borderRadius: 12, backgroundColor: '#e5f7f1' },
+  tip: { flexDirection: 'row', gap: 12, padding: 15, borderRadius: 12, backgroundColor: color.tint },
   tipIcon: { width: 18, height: 18 },
-  tipTitle: { fontSize: 15, fontWeight: '700', color: GREEN },
-  card: { flexDirection: 'row', alignItems: 'center', gap: 13, paddingVertical: 20, paddingHorizontal: 17, borderRadius: 16, backgroundColor: '#e5f7f1' },
+  tipTitle: { fontSize: 15, fontWeight: '700', color: color.primaryText },
+  card: { flexDirection: 'row', alignItems: 'center', gap: 13, paddingVertical: 20, paddingHorizontal: 17, borderRadius: 16, backgroundColor: color.tint },
   cardTitle: { fontSize: 17, fontWeight: '700', color: color.ink },
-  cardName: { fontSize: 15, fontWeight: '700', color: GREEN },
-  cardRight: { fontSize: 16, fontWeight: '700', color: GREEN },
-  outline: { flex: 2, minHeight: 52, borderWidth: 1.4, borderColor: GREEN, borderRadius: 14, backgroundColor: '#e5f7f1', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  outlineText: { fontSize: 16, fontWeight: '700', color: GREEN },
+  cardName: { fontSize: 15, fontWeight: '700', color: color.primaryText },
+  cardRight: { fontSize: 16, fontWeight: '700', color: color.primaryText },
+  outline: { flex: 2, minHeight: 52, borderWidth: 1.4, borderColor: color.primaryText, borderRadius: 14, backgroundColor: color.tint, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  outlineText: { fontSize: 16, fontWeight: '700', color: color.primaryText },
   offText: { flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center', opacity: 0.45 },
   danger: { fontSize: 15, fontWeight: '700', color: color.bad },
   doneLine: { position: 'absolute', left: 18, top: 28, bottom: 28, width: 2, backgroundColor: '#d8e2f0' },

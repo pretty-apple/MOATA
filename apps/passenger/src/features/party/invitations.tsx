@@ -1,8 +1,8 @@
-import { birthInput, Button, Check, digits, Failure, Field, Note, phoneInput, Rows, Screen, useTask } from '@moata/shared';
+import { birthInput, Button, Check, digits, Failure, Field, Note, phoneInput, Rows, Screen, useTask, Text } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Text } from 'react-native';
+import { ActivityIndicator } from 'react-native';
 
 import { api as account, useSession } from '../auth/api';
 import type { RideRoute } from '../ride-request/handoff';

@@ -5,6 +5,7 @@ import { WebView } from 'react-native-webview';
 
 import { ApiError, type Api, type Tokens } from './api';
 import { useTask } from './hooks';
+import { color } from './theme';
 import { Button, Failure, Screen } from './ui';
 
 export type KakaoFound<Prefill> = { result: 'LINK_REQUIRED' | 'SIGNUP_REQUIRED'; session: null; kakao_ticket: string; prefill: Prefill };
@@ -62,7 +63,7 @@ export function KakaoLogin<Prefill>({ api, app, onFound, onBack }: Props<Prefill
       </Screen>
     );
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: '#ffffff' }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: color.white }}>
       <WebView
         source={{ uri: start.authorize_url }}
         onError={() => answered.current || fail()}

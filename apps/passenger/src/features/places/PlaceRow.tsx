@@ -1,5 +1,5 @@
-import { color } from '@moata/shared';
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { color, Text } from '@moata/shared';
+import { Pressable, StyleSheet } from 'react-native';
 
 type Props = {
     title: string;

@@ -1,7 +1,7 @@
-import { Button, Check, color, Note, Rows, Screen } from '@moata/shared';
+import { Button, Check, color, Note, Rows, Screen, Text } from '@moata/shared';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { api, useSession } from '../../features/auth/api';
 import { createPartyApi } from '../../features/party/api';

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import Brand from '../Brand.tsx'
 import { Facts } from '../components.tsx'
 import { time } from '../labels.ts'
 
@@ -50,7 +51,7 @@ export default function Share({ token }: { token: string }) {
   return (
     <main className="login">
       <div className="card">
-        <p className="brand">모아타</p>
+        <Brand />
         <h1>안심 귀가 공유</h1>
         {ended ? <p role="status">{ended}</p> : (
           <>

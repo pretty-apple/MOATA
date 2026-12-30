@@ -9,6 +9,7 @@ import { api, useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
 import { HandsFree } from '../features/boarding/hands-free';
 import { VoiceChoice } from '../features/boarding/voice-choice';
+import { MainBar } from '../features/entry/main-bar';
 import { OfferCard } from '../features/offer/card';
 import { DutyCard } from '../features/shift/card';
 import { useDuty } from '../features/shift/provider';
@@ -54,7 +55,7 @@ function Account() {
   return (
     <Screen
       label={state?.vehicle ? '기사 계정' : '등록 심사'} title={state?.application ? statusTitle(state) : '심사 상태'}
-      footer={account}>
+      footer={account} bar={isRegistered ? <MainBar active="운행" /> : null}>
       {failure}
       {state?.vehicle || me?.vehicle || me?.shift ? <DutyCard /> : null}
       <OfferCard />

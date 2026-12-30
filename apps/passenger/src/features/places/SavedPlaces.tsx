@@ -1,7 +1,7 @@
-import { Button, color, Failure, useTask } from '@moata/shared';
+import { Button, color, Failure, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { StyleSheet } from 'react-native';
 
 import type { Place } from '../ride-request/handoff';
 import { type Favorite, listFavorites, listRecents, type Recent } from './api';

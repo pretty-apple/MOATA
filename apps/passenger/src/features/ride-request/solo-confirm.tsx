@@ -1,7 +1,7 @@
-import { Button, Check, color, Failure, Note, Rows, Screen, useIdempotencyKey, useTask } from '@moata/shared';
+import { Button, Check, color, Failure, Note, Rows, Screen, useIdempotencyKey, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { api } from '../auth/api';
 import { READY_MINUTES } from '../party/readiness';

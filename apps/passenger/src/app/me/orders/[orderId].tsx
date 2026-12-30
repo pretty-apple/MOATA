@@ -1,7 +1,7 @@
-import { Button, color, Failure, Rows, Screen, useTask } from '@moata/shared';
+import { Button, color, Failure, Rows, Screen, useTask, Text } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, StyleSheet } from 'react-native';
 
 import {
     getPartyBreakdown,

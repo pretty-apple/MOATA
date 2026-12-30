@@ -1,6 +1,6 @@
-import { color, Theme } from '@moata/shared';
+import { color, Theme, Text } from '@moata/shared';
 import { useContext } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { minutes } from './format';
 import { zoneSeconds, type CongestionLevel, type Zone, type ZoneEstimate, type ZoneTime } from './zones';
@@ -31,7 +31,7 @@ export function ZoneCard({ zone, estimates, time, isChosen, isRecommended, onCho
       <View style={styles.top}>
         <Text style={styles.name}>{zone.name}</Text>
         {zone.is_closed ? <Text style={styles.badge}>통제 중</Text> : level ? <Text style={[styles.badge, { color: ink, backgroundColor: paper }]}>{level}</Text> : null}
-        <Text style={[styles.total, isChosen ? { color: theme.primary } : null]}>{total === null || zone.is_closed ? '' : `총 ${total}분`}</Text>
+        <Text style={[styles.total, isChosen ? { color: theme.text } : null]}>{total === null || zone.is_closed ? '' : `총 ${total}분`}</Text>
       </View>
       {zone.is_closed ? null : (
         <Text style={styles.time}>

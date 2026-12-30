@@ -1,9 +1,9 @@
-import { Button, Note, Rows } from '@moata/shared';
+import { Badge, Button, Note, Rows } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useMemo, type ReactNode } from 'react';
 
 import { RideMap } from './map';
-import { DangerLink, Badge, Line, LinkRow, MapPage, Page, VehicleCard } from './parts';
+import { DangerLink, Line, LinkRow, MapPage, Page, VehicleCard } from './parts';
 import { boardedCount, boardingTitle, seatOf, type Over, type Passenger, type Ride, type View } from './ride';
 import { carNotice, pinsOf, ridingNote, routeTitle, stopLines, type RouteState } from './route';
 
@@ -37,7 +37,7 @@ export function BoardingScreen({ ride, failure, takeover, report, onBack }: Comm
       {ride.passengers.map((p) => (
         <Line
           key={p.participant_id} mark={p.display_name.slice(0, 1)} title={`${p.display_name}${p.participant_id === ride.me.participant_id ? ' · 나' : ''}`}
-          sub={[seatOf(p.seat), p.arrived_at ? '도착 완료' : ''].filter(Boolean).join(' · ')} right={<Badge text={STATUS[p.status]} isOn={p.status === 'BOARDED'} />}
+          sub={[seatOf(p.seat), p.arrived_at ? '도착 완료' : ''].filter(Boolean).join(' · ')} right={<Badge text={STATUS[p.status]} tone={p.status === 'BOARDED' ? 'primary' : 'plain'} />}
         />
       ))}
       <Rows items={[['탑승 확인', `${ride.passengers.length}명 중 ${boardedCount(ride)}명`], ['일행 PIN', ride.isPinChecked ? '확인 완료' : '확인 전']]} />

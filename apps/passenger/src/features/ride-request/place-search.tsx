@@ -1,7 +1,7 @@
-import { Button, color, Failure, Field, Note, useTask } from '@moata/shared';
+import { Button, color, Failure, Field, Note, useTask, Text } from '@moata/shared';
 import * as Location from 'expo-location';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { listPlaces, type FoundPlace } from './api';
 import type { Place } from './handoff';

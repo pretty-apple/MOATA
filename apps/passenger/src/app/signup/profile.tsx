@@ -1,7 +1,7 @@
-import { Button, Check, Failure, Field, Screen, Theme, color, useTask, birthInput, isoDate, isOldEnough } from '@moata/shared';
+import { Button, Check, Failure, Field, Screen, Theme, color, useTask, birthInput, isoDate, isOldEnough, Text } from '@moata/shared';
 import { Redirect, useRouter } from 'expo-router';
 import { useContext } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { useCreateAccount, useSignup } from '../../features/auth/signup';
 
@@ -48,7 +48,7 @@ export default function Profile() {
               <Pressable
                 key={value} role="radio" aria-checked={on} onPress={() => update({ gender: value })}
                 style={[styles.choice, on ? { borderColor: theme.primary, backgroundColor: theme.tint } : null]}>
-                <Text style={{ fontSize: 15, fontWeight: '700', color: on ? theme.primary : color.sub }}>{label}</Text>
+                <Text style={{ fontSize: 15, fontWeight: '700', color: on ? theme.text : color.sub }}>{label}</Text>
               </Pressable>
             );
           })}

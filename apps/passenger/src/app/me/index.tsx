@@ -1,8 +1,9 @@
-import { Button, color, Failure, Field, Note, Rows, Screen, useTask, deviceName } from '@moata/shared';
+import { Button, color, Failure, Field, Note, Rows, Screen, useTask, deviceName, Text } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, StyleSheet } from 'react-native';
 
+import { MainBar } from '../../features/entry/main-bar';
 import { api, type Me } from '../../features/auth/api';
 
 type Login = { session_id: string; device_name: string | null; issued_at: string; is_current: boolean };
@@ -41,7 +42,7 @@ export default function MyInfo() {
 
   return (
     <Screen
-      title="내 정보" onBack={() => router.dismissTo('/')}
+      title="내 정보" onBack={() => router.dismissTo('/')} bar={<MainBar active="마이" />}
       footer={
         <>
           <Failure>{leaving.error}</Failure>

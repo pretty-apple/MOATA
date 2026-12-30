@@ -1,12 +1,13 @@
-import { Button, color, Failure } from '@moata/shared';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Image, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native';
+import { Badge, Button, color, Failure, Text } from '@moata/shared';
+import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { Image, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, View, type ImageSourcePropType } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { MainBar } from '../entry/main-bar';
 import { carAt, distanceText, hasArrived, legEnd, nextManeuver, type Position } from '../navigation/guide';
 import { Banner, GuideMap } from '../navigation/guide-map';
 import { SHEET_OVERLAP, type MapStop } from '../navigation/map-props';
-import { clock, Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, TabBar, Tip, TopBar } from '../navigation/parts';
+import { clock, Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, Tip, TopBar } from '../navigation/parts';
 import { exitsOf } from './early';
 import { EarlyForm } from './early-form';
 import { routeLine, secondsTo } from './guidance';
@@ -14,7 +15,6 @@ import { MeterField } from './inputs';
 import { alightings, canArrive, closedMeter, dropoffs, headcount, isBoarded, lastAlightedAt, meterProblem, names, parties, people, type Party, type Passenger, type Stop, type Trip } from './rules';
 import type { useGuidance } from './use-guidance';
 
-const GREEN = '#007d70';
 const SOFT = '#526680';
 const UNKNOWN = '-';
 const PHONE = require('../../../assets/navigation/phone.png');
@@ -34,7 +34,7 @@ export function Page({ title, tool, toolLabel, onLeave, children, footer, error 
       <ScrollView style={styles.fill} contentContainerStyle={[styles.body, styles.page]}>{children}</ScrollView>
       {error ? <View style={styles.error}><Failure>{error}</Failure></View> : null}
       <View style={styles.footer}><View style={styles.fill}>{footer}</View></View>
-      <TabBar />
+      <MainBar active="운행" disabled />
     </SafeAreaView>
   );
 }
@@ -79,7 +79,7 @@ function MapPage({ guidance, title, tool, toolLabel, onLeave, pins, place, onlyT
           <View style={styles.footer}>{footer}</View>
         </>
       )}
-      <TabBar />
+      <MainBar active="운행" disabled />
     </SafeAreaView>
   );
 }
@@ -164,13 +164,13 @@ export function ArriveScreen({ trip, busy, error, onLeave, guidance, onArrive }:
   );
 }
 
-const STATES: Record<Passenger['status'], { text: string; color: string; back: string }> = {
-  WAITING: { text: '이동 중', color: SOFT, back: '#f3f6fa' },
-  CHECKED_IN: { text: '체크인', color: '#225cf1', back: '#eaf1ff' },
-  PIN_VERIFIED: { text: 'PIN 확인', color: '#225cf1', back: '#eaf1ff' },
-  RECHECK: { text: '다시 확인', color: color.bad, back: '#fdeef0' },
-  BOARDED: { text: '탑승 완료', color: GREEN, back: '#e5f7f1' },
-  ALIGHTED: { text: '하차 완료', color: SOFT, back: '#f3f6fa' },
+const STATES: Record<Passenger['status'], ComponentProps<typeof Badge>> = {
+  WAITING: { text: '이동 중', tone: 'plain' },
+  CHECKED_IN: { text: '체크인' },
+  PIN_VERIFIED: { text: 'PIN 확인' },
+  RECHECK: { text: '다시 확인', tone: 'bad' },
+  BOARDED: { text: '탑승 완료' },
+  ALIGHTED: { text: '하차 완료', tone: 'plain' },
 };
 
 export function BoardScreen({ trip, error, onLeave, onOpen }: Common & { onOpen: (party: Party) => void }) {
@@ -205,7 +205,7 @@ export function BoardScreen({ trip, error, onLeave, onOpen }: Common & { onOpen:
                   <Text style={styles.name}>{p.display_name}</Text>
                   <Text style={styles.place}>{goingTo(p)}</Text>
                 </View>
-                <Text style={[styles.state, { color: STATES[p.status].color, backgroundColor: STATES[p.status].back }]}>{STATES[p.status].text}</Text>
+                <Badge {...STATES[p.status]} />
               </View>
             </View>
           ))}
@@ -243,9 +243,9 @@ export function DepartScreen({ trip, busy, error, onLeave, guidance, onStart }: 
           <View key={stop.stop_id} style={styles.order}>
             <View style={[styles.number, i ? null : styles.firstNumber]}><Text style={[styles.numberText, i ? null : { color: '#ffffff' }]}>{i + 1}</Text></View>
             <View style={styles.orderText}>
-              <Text style={[styles.orderName, i ? null : { color: GREEN }]}>{stop.name}</Text>
+              <Text style={[styles.orderName, i ? null : { color: color.primaryText }]}>{stop.name}</Text>
               <Text style={styles.orderPeople}>{names(stop.passengers)}</Text>
-              <Text style={[styles.orderAt, i ? null : { color: GREEN }]}>{etaOf(guidance, stop.stop_id)} 예정</Text>
+              <Text style={[styles.orderAt, i ? null : { color: color.primaryText }]}>{etaOf(guidance, stop.stop_id)} 예정</Text>
             </View>
           </View>
         ))}
@@ -396,28 +396,27 @@ const styles = StyleSheet.create({
   link: { minHeight: 44, paddingHorizontal: 8, justifyContent: 'center' },
   linkText: { fontSize: 14, fontWeight: '700', color: SOFT },
   section: { fontSize: 19, fontWeight: '800', color: color.ink },
-  progress: { padding: 17, gap: 14, borderRadius: 16, backgroundColor: '#e5f7f1' },
+  progress: { padding: 17, gap: 14, borderRadius: 16, backgroundColor: color.tint },
   progressRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   progressTitle: { fontSize: 16, fontWeight: '700', color: color.ink },
-  progressCount: { fontSize: 20, fontWeight: '800', color: GREEN },
-  track: { height: 6, borderRadius: 3, backgroundColor: '#c3e5db' },
-  bar: { height: 6, borderRadius: 3, backgroundColor: GREEN },
+  progressCount: { fontSize: 20, fontWeight: '800', color: color.primaryText },
+  track: { height: 6, borderRadius: 3, backgroundColor: color.white },
+  bar: { height: 6, borderRadius: 3, backgroundColor: color.primaryText },
   partyRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   party: { fontSize: 18, fontWeight: '800', color: SOFT },
-  open: { fontSize: 15, fontWeight: '700', color: GREEN },
+  open: { fontSize: 15, fontWeight: '700', color: color.primaryText },
   person: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 13 },
   face: { width: 43, height: 43 },
   personText: { flex: 1, minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: 1, borderBottomColor: '#e4eaf2' },
   name: { fontSize: 16, fontWeight: '700', color: color.ink },
   place: { marginTop: 5, fontSize: 14, fontWeight: '500', color: SOFT },
-  state: { overflow: 'hidden', minWidth: 84, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 15, fontSize: 13, fontWeight: '700', textAlign: 'center' },
   waiting: { minHeight: 50, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#9baabd' },
   waitingText: { fontSize: 16, fontWeight: '700', color: '#ffffff' },
   orderLine: { position: 'absolute', left: 17, top: 34, bottom: 34, width: 2, backgroundColor: '#d8e2f0' },
   order: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 15 },
-  number: { marginLeft: 2, width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: '#e5f7f1' },
-  firstNumber: { backgroundColor: GREEN },
-  numberText: { fontSize: 14, fontWeight: '800', color: GREEN },
+  number: { marginLeft: 2, width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: color.tint },
+  firstNumber: { backgroundColor: color.primaryText },
+  numberText: { fontSize: 14, fontWeight: '800', color: color.primaryText },
   orderText: { flex: 1, minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderBottomColor: '#e4eaf2' },
   orderName: { flex: 1.1, fontSize: 16, fontWeight: '700', color: color.ink },
   orderPeople: { flex: 0.8, fontSize: 14, fontWeight: '600', color: SOFT },

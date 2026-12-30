@@ -1,6 +1,6 @@
-import { Button, color, Failure, Field, Theme } from '@moata/shared';
-import { useContext, useEffect, useReducer, useState } from 'react';
-import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Button, color, Failure, Field, Text } from '@moata/shared';
+import { useEffect, useReducer, useState } from 'react';
+import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { useGps } from '../navigation/gps';
@@ -15,7 +15,6 @@ export type Interruption = { reason: Reason; detail: string; meter: number; posi
 type Props = { trip: Trip; active: boolean; position: Position | null; busy: boolean; error: string; onClose: () => void; onSend: (what: Interruption) => void };
 
 export function InterruptScreen({ trip, active, position, busy, error, onClose, onSend }: Props) {
-  const theme = useContext(Theme);
   const [reason, setReason] = useState<Reason | null>(null);
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState('');
@@ -64,11 +63,9 @@ export function InterruptScreen({ trip, active, position, busy, error, onClose, 
                 <View style={styles.actions}>
                   <View style={styles.third}><Button kind="soft" title="돌아가기" disabled={busy} onPress={close} /></View>
                   <View style={styles.fill}>
-                    <Theme.Provider value={{ ...theme, primary: color.bad }}>
-                      {change
-                        ? <Button title="바뀐 내용 확인" busy={busy} onPress={() => setSeen(trip)} />
-                        : <Button title="중단 확인" busy={busy} disabled={!!problem} onPress={send} />}
-                    </Theme.Provider>
+                    {change
+                      ? <Button kind="danger" title="바뀐 내용 확인" busy={busy} onPress={() => setSeen(trip)} />
+                      : <Button kind="danger" title="중단 확인" busy={busy} disabled={!!problem} onPress={send} />}
                   </View>
                 </View>
               </View>

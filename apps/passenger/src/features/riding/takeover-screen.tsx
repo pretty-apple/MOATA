@@ -1,5 +1,4 @@
-import { Button, Failure, Note, color, Text } from '@moata/shared';
-import { StyleSheet, View } from 'react-native';
+import { Button, Failure, Note, Rows } from '@moata/shared';
 
 import { Page, VehicleCard } from './parts';
 import { capText, noticeText, type Confirm, type TakeoverState } from './takeover';
@@ -23,15 +22,6 @@ export function TakeoverNotice({ state: { notice, message, isBusy, isFailed }, o
   );
 }
 
-function Fact({ name, value }: { name: string; value: string }) {
-  return (
-    <View style={styles.fact}>
-      <Text style={styles.name}>{name}</Text>
-      <Text style={styles.value}>{value}</Text>
-    </View>
-  );
-}
-
 type ScreenProps = { confirm: Confirm; isChanged: boolean; isBusy: boolean; onSend: () => void; onBack: () => void };
 
 export function TakeoverScreen({ confirm: { headcount, cap, vehicle }, isChanged, isBusy, onSend, onBack }: ScreenProps) {
@@ -41,22 +31,12 @@ export function TakeoverScreen({ confirm: { headcount, cap, vehicle }, isChanged
       footer={
         <>
           <Button title="대표 이어받기 확정" busy={isBusy} onPress={onSend} />
-          <Button kind="soft" title="돌아가기" disabled={isBusy} onPress={onBack} />
+          <Button kind="outline" title="돌아가기" disabled={isBusy} onPress={onBack} />
         </>
       }>
       <Failure>{isChanged ? '내용이 바뀌었어요. 다시 확인해 주세요' : ''}</Failure>
-      <View style={styles.facts}>
-        <Fact name="함께 탈 인원" value={`${headcount}명`} />
-        <Fact name="우리 일행 요금 상한" value={capText(cap)} />
-      </View>
+      <Rows items={[['함께 탈 인원', `${headcount}명`, 'people'], ['우리 일행 요금 상한', capText(cap), 'wallet']]} />
       <VehicleCard vehicle={vehicle} />
     </Page>
   );
 }
-
-const styles = StyleSheet.create({
-  facts: { padding: 16, borderRadius: 12, backgroundColor: '#f6f8fc', gap: 16 },
-  fact: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 16 },
-  name: { fontSize: 14, color: color.sub },
-  value: { flexGrow: 1, fontSize: 14, fontWeight: '700', color: color.ink, textAlign: 'right' },
-});

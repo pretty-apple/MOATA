@@ -170,6 +170,7 @@ export function ridingTitle(stops: Stop[]): string {
   return `${name}${isOpen ? '로' : '으로'} 가고 있어요`;
 }
 
-export const stopTime = (eta: string | null, now: number) => (eta && Date.parse(eta) > now ? `${koreaTime(eta)} 도착 예정` : '도착 시각을 확인하고 있어요');
+export const arrivalOf = (eta: string | null, now: number) => (eta && Date.parse(eta) > now ? koreaTime(eta) : '');
+export const stopTime = (eta: string | null, now: number) => (arrivalOf(eta, now) ? `${arrivalOf(eta, now)} 도착 예정` : '도착 시각을 확인하고 있어요');
 
 export const seatOf = (seat: string | null) => SEATS[seat ?? ''] ?? '';

@@ -159,7 +159,7 @@ aws s3 ls "s3://$DOCS/maps/2026-12-28/"   # 세 파일이 모두 보여야 한�
 지도를 바꿀 때는 덮어쓰지 말고 새 날짜 폴더에 먼저 올린 뒤(같은 날이면 `2026-12-28-2`), `k8s/api.yaml`과 `k8s/workers.yaml`(`worker-dispatch`)의 `MAP_KEY`, `MAP_SHA256`을 같은 값으로 바꾸고 `DISPATCH_ROUTE_COST_VERSION`도 두 곳 모두 새 값으로 맞춰 배포한다. 되돌릴 때는 모두 이전 값으로 바꾼다. 쓰고 있는 폴더를 지우거나 덮어쓰면 새 `api` 파드가 켜지지 않는다.
 지도 형식을 바꾼 코드로 배포할 때도 새 지도를 먼저 올린다. 배포가 실패하면 `kubectl -n nmm get pods -l app=api`에서 `Init`이 붙은 파드를 찾아 `kubectl -n nmm logs <파드 이름> -c map`을 보고, 성공해도 `kubectl -n nmm logs -l app=api -c app --prefix --tail=-1`에 `도로 파일을 읽지 못함`이 없는지 본다.
 
-실시간 교통은 `k8s/api.yaml`과 `k8s/workers.yaml`(`worker-dispatch`)의 `NAV_TRAFFIC`으로 켜고 끈다. **두 곳을 항상 함께 바꾼다.** 한쪽만 켜면 두 서버의 계산이 어긋나는데 `DISPATCH_ROUTE_COST_VERSION`은 같아서 검사에 걸리지 않는다. 켜려면 둘 다 `'1'`로 두고, 끄려면 둘 다 `'0'`으로 바꾸고 `k8s/test_manifests.py`의 기대값도 맞춰 배포한다. 키는 `nmm/app`의 `ITS_API_KEY` 칸이다. 켠 뒤에는 `api`와 `worker-dispatch` 로그에 `고정 속도로 길을 찾음`이나 `교통 정보를 받지 못함`이 없는지 본다. 파드마다 ITS를 하루 288번쯤 부르므로 `api`가 늘면 호출도 함께 는다.
+실시간 교통은 `k8s/api.yaml`과 `k8s/workers.yaml`(`worker-dispatch`)의 `NAV_TRAFFIC`으로 켜고 끈다. **두 곳을 항상 함께 바꾼다.** 한쪽만 켜면 두 서버의 계산이 어긋나는데 `DISPATCH_ROUTE_COST_VERSION`은 같아서 검사에 걸리지 않는다. 켜려면 둘 다 `'1'`로 두고, 끄려면 둘 다 `'0'`으로 바꾸고 `k8s/test_manifests.py`의 기대값도 맞춰 배포한다. 키는 `nmm/app`의 `ITS_API_KEY` 칸이다. 서버는 켜질 때만 키를 읽으므로, 키를 넣거나 바꾸면 Secret `nmm-app`에 들어온 뒤(1시간 안) `kubectl -n nmm rollout restart deployment/api deployment/worker-dispatch`로 둘 다 다시 시작한다. `worker-dispatch`는 다시 켜질 때까지 배차가 잠시 멈춘다. 켠 뒤에는 `api`와 `worker-dispatch` 로그에 `고정 속도로 길을 찾음`이나 `교통 정보를 받지 못함`이 없는지 본다. 파드마다 ITS를 하루 288번쯤 부르므로 `api`가 늘면 호출도 함께 는다.
 
 ## 부하 테스트
 

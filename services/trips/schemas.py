@@ -2,7 +2,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
-from boarding.schemas import Lat, Lng, ParticipantIds
+from boarding.schemas import Accuracy, Lat, Lng, ParticipantIds
 from core.http import text
 
 Meter = Annotated[int, Field(ge=0, le=2**31 - 1)]
@@ -13,7 +13,7 @@ class ArrivalIn(BaseModel):
     bay_id: text(50)
     lat: Lat
     lng: Lng
-    accuracy_meters: Annotated[float, Field(ge=0, allow_inf_nan=False)]
+    accuracy_meters: Accuracy
 
 
 class StartIn(BaseModel):

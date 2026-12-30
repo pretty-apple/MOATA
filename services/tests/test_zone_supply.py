@@ -2,6 +2,7 @@
 import pytest
 from test_dispatch_store import dsn, run, w  # noqa: F401
 
+from dispatch import repository as repo
 from dispatch.zone_allocation import Vehicle, Zone, allocate
 from dispatch.zone_supply import load, next_bucket
 
@@ -97,3 +98,15 @@ def test_what_is_read_goes_straight_into_the_allocation(w):  # noqa: F811
     result = allocate(forecast, bucket, *read(w, extra=3), 1.5)
     assert [(z["zone_id"], z["existing_count"], z["new_count"]) for z in result["zones"]] == [("A", 0, 3), ("B", 1, 0)]
     assert (result["total_count"], result["unallocated_count"]) == (4, 0)
+
+
+def test_changes_committed_while_reading_are_not_mixed_in(w, monkeypatch):  # noqa: F811
+    load_drivers = repo.load_drivers
+
+    async def change_first(conn):  # 승차장을 읽은 직후 다른 연결이 차례로 커밋한다
+        w.sql("update zones set status = 'CLOSED' where zone_id = 'A'")
+        w.sql("update dispatch_presence set phase = 'NEARBY', zone_id = null, arrived_at = null where shift_id = 'S-V1'")
+        return await load_drivers(conn)
+    monkeypatch.setattr(repo, "load_drivers", change_first)
+    zones, vehicles = read(w)
+    assert (zones, vehicles) == ([Zone("A", 10, False), Zone("B", 10, False)], [Vehicle("V1", "B")])

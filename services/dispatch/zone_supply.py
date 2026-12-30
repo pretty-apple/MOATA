@@ -26,9 +26,11 @@ async def load(conn: AsyncConnection, event_venue_id: str, bucket_from: str, max
     """allocate에 넘길 (승차장, 차량). 승객을 태우러 가거나 태운 차, 요청에 답하는 중인 차는 넣지 않는다.
 
     extra는 모의 차량 수다. 근무로 저장하지 않고 알림 대상도 아니다.
+    승차장과 차량은 한 시점의 것이다. 격리 수준을 여기서 정하므로 트랜잭션 밖에서 부른다.
     """
     start = datetime.fromisoformat(bucket_from)
     async with conn.transaction():
+        await conn.execute("set transaction isolation level repeatable read read only")
         found = await repo.rows(conn, ZONES, list(repo.CONTROL_ENDED), start + BUCKET, start, event_venue_id)
         drivers = await repo.load_drivers(conn)
         now = await repo.clock(conn)  # 위치를 읽은 뒤의 시각. 먼저 읽으면 그 사이 들어온 위치를 미래의 것으로 본다

@@ -24,10 +24,10 @@ log = logging.getLogger("uvicorn.error")
 for _name in ("httpx", "httpcore"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
-ITS_URL = "https://openapi.its.go.kr:9443/trafficInfo"
+ITS_URL = "https://openapi.its.go.kr:9443/newTrafficInfo"
 KOREA = timezone(timedelta(hours=9))
 UPDATE_SECONDS = 300
-REQUEST_SECONDS = 10
+REQUEST_SECONDS = 30
 MAX_AGE = timedelta(minutes=15)
 MAX_AHEAD = timedelta(minutes=5)
 MIN_KMH, MAX_KMH = 0.1, 150

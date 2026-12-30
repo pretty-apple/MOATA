@@ -405,3 +405,10 @@ test('전체 보기 카메라에 경로와 정류장이 모두 들어온다', ()
   near(camera.longitude * 1e5, at(1500, 0).lng * 1e5);
   assert.ok(Number.isFinite(overviewCamera([at(0, 0)], 390).zoom));
 });
+
+test('지도가 크면 위아래로 긴 경로를 더 크게 보여 준다', () => {
+  const line = [at(0, 0), at(200, 3000)];
+  const zoom = (height?: number) => overviewCamera(line, 390, height).zoom;
+  assert.ok(zoom(560) > zoom() + 1);
+  assert.equal(zoom(204), zoom());
+});

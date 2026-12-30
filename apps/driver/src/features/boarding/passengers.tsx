@@ -1,4 +1,4 @@
-import { ApiError, Button, Check, Failure, Field, Note, useTask } from '@moata/shared';
+import { ApiError, Button, Check, Done, Failure, Field, LinkRow, Note, Pair, useTask } from '@moata/shared';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 
@@ -50,7 +50,7 @@ export function Passengers({ callId, tripId, participantIds }: { callId: string;
       {participantIds.map((id, i) => {
         const done = DONE[status[id]];
         return done ? (
-          <Note key={id} title={`승객 ${i + 1} · ${done}`} />
+          <LinkRow key={id} icon={status[id] === 'NO_SHOW' ? 'absent' : 'checked'} title={`승객 ${i + 1}`} right={status[id] === 'NO_SHOW' ? done : <Done text={done} />} />
         ) : (
           <Check
             key={id} label={`승객 ${i + 1}`} checked={chosen.includes(id)}
@@ -61,7 +61,7 @@ export function Passengers({ callId, tripId, participantIds }: { callId: string;
           />
         );
       })}
-      {needsRepresentative ? <Note title="대표가 타지 않았어요">일행이 새 대표를 정해야 출발할 수 있어요.</Note> : null}
+      {needsRepresentative ? <Note tone="bad" title="대표가 타지 않았어요">일행이 새 대표를 정해야 출발할 수 있어요.</Note> : null}
       {participantIds.every((id) => DONE[status[id]]) ? null : (
         <>
           {pinChecked ? null : (
@@ -78,12 +78,13 @@ export function Passengers({ callId, tripId, participantIds }: { callId: string;
           <Check label="승객에게 연락해 봤어요" checked={contacted} onChange={setContacted} />
           {confirming ? (
             <>
-              <Note title={`승객 ${participantIds.flatMap((id, i) => (chosen.includes(id) ? [i + 1] : [])).join(', ')}번을 안 탄 것으로 처리할까요?`}>한 번 처리하면 되돌릴 수 없어요.</Note>
-              <Button title="네, 안 탔어요" busy={busy} disabled={!chosen.length} onPress={() => send('no-show', { is_contact_attempted: contacted })} />
-              <Button kind="soft" title="취소" disabled={busy} onPress={() => setConfirming(false)} />
+              <Note tone="bad" title={`승객 ${participantIds.flatMap((id, i) => (chosen.includes(id) ? [i + 1] : [])).join(', ')}번을 안 탄 것으로 처리할까요?`}>한 번 처리하면 되돌릴 수 없어요.</Note>
+              <Pair left={<Button kind="outline" title="취소" disabled={busy} onPress={() => setConfirming(false)} />}>
+                <Button title="네, 안 탔어요" busy={busy} disabled={!chosen.length} onPress={() => send('no-show', { is_contact_attempted: contacted })} />
+              </Pair>
             </>
           ) : (
-            <Button kind="soft" title="고른 승객 미탑승 처리" disabled={busy || !chosen.length} onPress={() => setConfirming(true)} />
+            <Button kind="outline" title="고른 승객 미탑승 처리" disabled={busy || !chosen.length} onPress={() => setConfirming(true)} />
           )}
           <Failure>{error}</Failure>
           {error && !Object.keys(status).length ? <Button kind="soft" title="다시 불러오기" onPress={() => run(refresh)} /> : null}

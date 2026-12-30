@@ -5,7 +5,6 @@ import { Theme } from './context';
 
 const ICONS = {
   absent: require('../assets/icon/absent.png'),
-  ban: require('../assets/icon/ban.png'),
   bell: require('../assets/icon/bell.png'),
   calendar: require('../assets/icon/calendar.png'),
   call: require('../assets/icon/call.png'),
@@ -23,7 +22,6 @@ const ICONS = {
   headset: require('../assets/icon/headset.png'),
   help: require('../assets/icon/help.png'),
   info: require('../assets/icon/info.png'),
-  late: require('../assets/icon/late.png'),
   license: require('../assets/icon/license.png'),
   lock: require('../assets/icon/lock.png'),
   logout: require('../assets/icon/logout.png'),
@@ -47,7 +45,7 @@ const ICONS = {
   warn: require('../assets/icon/warn.png'),
 };
 
-export const PICTURES = { symbol: require('../assets/logo/large.png'), done: require('../assets/icon/done.png') };
+export const PICTURES = { symbol: require('../assets/logo/large.png'), done: require('../assets/icon/done.png'), back: require('../assets/logo/back.png') };
 
 export type IconName = keyof typeof ICONS;
 

@@ -18,7 +18,7 @@ export default function Fares() {
   const isOver = trip?.trip_status === 'COMPLETED' || trip?.trip_status === 'INTERRUPTED';
   const collects = trip?.parties.some((party) => party.payment_type === 'ON_SITE');
   const minutes = trip && minutesOf(trip.started_at, trip.ended_at);
-  const when = trip ? `${trip.started_at ? new Date(trip.started_at).toLocaleDateString('ko-KR') : ''}\n${clock(trip.started_at)} ~ ${clock(trip.ended_at)}` : '';
+  const when = trip ? `${trip.is_settled ? '' : `${trip.trip_no}\n`}${trip.started_at ? new Date(trip.started_at).toLocaleDateString('ko-KR') : ''}\n${clock(trip.started_at)} ~ ${clock(trip.ended_at)}` : '';
   return (
     <Screen
       label="운행 상세" title={trip ? undefined : '일행별 운임'} onBack={() => (router.canGoBack() ? router.back() : router.replace('/history'))} bar={<MainBar active="내역" />}>

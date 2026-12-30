@@ -16,6 +16,7 @@ export const color = {
   bad: '#CE2C31',
   badTint: '#FDEEF0',
   kakao: '#FEE500',
+  dim: '#15121E99',
 };
 
 export const gradient = 'linear-gradient(180deg, #775FD8, #5B43BE)';

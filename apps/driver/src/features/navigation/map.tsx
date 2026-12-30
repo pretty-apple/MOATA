@@ -1,7 +1,7 @@
 import { addNaverMapAuthFailureListener, NaverMapMarkerOverlay, NaverMapPathOverlay, NaverMapView } from '@mj-studio/react-native-naver-map';
-import { color, Failure, Text } from '@moata/shared';
+import { color, Failure, size, Text } from '@moata/shared';
 import { useEffect, useMemo, useState } from 'react';
-import { Image, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import type { LatLng } from './guide';
 import { overviewCamera, SHEET_OVERLAP, type MapProps } from './map-props';
@@ -16,7 +16,7 @@ const PADDING = { bottom: SHEET_OVERLAP };
 
 const coord = ({ lat, lng }: LatLng) => ({ latitude: lat, longitude: lng });
 
-export function NavigationMap({ line, stops, car, follow, moveMs }: MapProps) {
+export function NavigationMap({ line, stops, car, follow, moveMs, height }: MapProps) {
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -33,7 +33,7 @@ export function NavigationMap({ line, stops, car, follow, moveMs }: MapProps) {
   }, []);
   const coords = useMemo(() => line.map(coord), [line]);
   const { width } = useWindowDimensions();
-  const overview = useMemo(() => overviewCamera([...line, ...stops], width), [line, stops, width]);
+  const overview = useMemo(() => overviewCamera([...line, ...stops], width, height), [line, stops, width, height]);
   if (error) return <View style={styles.failure}><Failure>{error}</Failure></View>;
   if (!listening) return null;
   return (
@@ -44,17 +44,17 @@ export function NavigationMap({ line, stops, car, follow, moveMs }: MapProps) {
       isUseTextureViewAndroid isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} mapPadding={PADDING}
       locationOverlay={car ? {
         isVisible: true, position: coord(car), bearing: car.heading, circleRadius: 0,
-        image: require('../../../assets/navigation/car.png'), imageWidth: 40, imageHeight: 40,
+        image: require('../../../assets/navigation/car.png'), imageWidth: 56, imageHeight: 56,
       } : { isVisible: false }}>
-      {coords.length > 1 ? <NaverMapPathOverlay coords={coords} width={7} color="#007d70" outlineWidth={1} outlineColor="#ffffff" /> : null}
+      {coords.length > 1 ? <NaverMapPathOverlay coords={coords} width={10} color={color.primary} outlineWidth={2} outlineColor={color.white} /> : null}
       {stops.map((stop) => (
-        <NaverMapMarkerOverlay key={`${stop.name}/${stop.active}`} {...coord(stop)} width={130} height={48} anchor={{ x: 0.5, y: 0.87 }}>
+        <NaverMapMarkerOverlay key={`${stop.name}/${stop.active}`} {...coord(stop)} width={190} height={48} anchor={{ x: 0.5, y: 0.87 }}>
           <View key={`${stop.name}/${stop.active}`} collapsable={false} style={styles.stop}>
             <View style={[styles.bubble, stop.active ? styles.activeBubble : null]}>
-              {stop.order ? <Text style={[styles.order, stop.active ? styles.activeOrder : null]}>{stop.order}</Text> : null}
-              <Text style={[styles.name, stop.active ? styles.activeName : null]}>{stop.name}</Text>
+              {stop.order ? <Text maxFontSizeMultiplier={1} style={[styles.order, stop.active ? styles.activeOrder : null]}>{stop.order}</Text> : null}
+              <Text maxFontSizeMultiplier={1} numberOfLines={1} style={[styles.name, stop.active ? styles.activeName : null]}>{stop.name}</Text>
             </View>
-            <Image source={require('../../../assets/navigation/dot.png')} style={styles.dot} />
+            <View style={[styles.dot, stop.active ? styles.activeDot : null]} />
           </View>
         </NaverMapMarkerOverlay>
       ))}
@@ -65,12 +65,13 @@ export function NavigationMap({ line, stops, car, follow, moveMs }: MapProps) {
 const styles = StyleSheet.create({
   map: { flex: 1 },
   failure: { flex: 1, justifyContent: 'center', padding: 24 },
-  stop: { width: 130, height: 48, alignItems: 'center' },
-  bubble: { height: 30, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: '#d5dfea', backgroundColor: '#ffffff', flexDirection: 'row', alignItems: 'center', gap: 7 },
-  activeBubble: { borderColor: '#007d70', backgroundColor: '#007d70' },
-  order: { fontSize: 13, fontWeight: '800', color: '#007d70' },
-  activeOrder: { color: '#55f0c8' },
-  name: { fontSize: 13, fontWeight: '700', color: color.ink },
-  activeName: { color: '#ffffff' },
-  dot: { marginTop: 4, width: 12, height: 12 },
+  stop: { width: 190, height: 48, alignItems: 'center' },
+  bubble: { height: 30, paddingHorizontal: 10, borderRadius: 9, borderWidth: 1, borderColor: color.primarySoft, backgroundColor: color.white, flexDirection: 'row', alignItems: 'center', gap: 7 },
+  activeBubble: { borderColor: color.primary, backgroundColor: color.primary },
+  order: { fontSize: size.item, fontWeight: '800', color: color.primaryText },
+  activeOrder: { color: color.white },
+  name: { flexShrink: 1, fontSize: size.item, fontWeight: '800', color: color.ink },
+  activeName: { color: color.white },
+  dot: { marginTop: 3, width: 14, height: 14, borderRadius: 7, borderWidth: 3, borderColor: color.primary, backgroundColor: color.white },
+  activeDot: { borderColor: color.white, backgroundColor: color.primary },
 });

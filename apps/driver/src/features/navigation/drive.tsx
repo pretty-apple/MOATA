@@ -1,4 +1,4 @@
-import { Button, Failure, Text } from '@moata/shared';
+import { Badge, Button, color, Failure, Hero, LinkRow, Note, Pair, Rows, size, Stops, Text } from '@moata/shared';
 import { useEffect, useMemo, useReducer, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -8,8 +8,7 @@ import { loadRoute, type Directions, type Trip } from './api';
 import { useGps } from './gps';
 import { carAt, distanceText, hasArrived, legEnd, nextManeuver } from './guide';
 import { Banner, GuideMap } from './guide-map';
-import { SHEET_OVERLAP } from './map-props';
-import { clock, Details, Done, Handle, Heading, OffText, OutlineButton, Row, Sheet, Stats, StopCard, Tip, TopBar } from './parts';
+import { clock, Distance, Heading, Sheet, Stats, StopCard, TopBar } from './parts';
 import { createRerouter } from './reroute';
 import { arrivalTime, startTrip, tripLine, tripReducer } from './trip';
 import { useForeground, useVoice } from './voice';
@@ -82,74 +81,50 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
   };
 
   return (
-    <SafeAreaView style={styles.screen}>
-      <TopBar
-        title={stage ? '운행 중' : '승차장으로 이동'} onBack={onLeave}
-        tool={stage ? require('../../../assets/navigation/headset.png') : require('../../../assets/navigation/phone.png')}
-        toolLabel={stage ? '고객센터' : '전화'}
-      />
-      <GuideMap wide={wide} line={line} stops={pins} car={car} follow={guiding && wide} moveMs={speed ? 1000 / speed : 1000}>
+    <SafeAreaView edges={['bottom']} style={styles.screen}>
+      <GuideMap line={line} stops={pins} car={car} follow={guiding && wide} moveMs={speed ? 1000 / speed : 1000} onBack={onLeave}>
         {guiding && next && (wide || !arrived) ? <Banner next={next} searching={searching} arrivedAt={arrived ? place : null} /> : null}
       </GuideMap>
-      <Sheet>
-        {guiding ? <Handle open={!wide} onPress={() => setWide(!wide)} /> : <View style={styles.gap} />}
-        {gps.problem ? (
-          <View style={styles.problem}>
-            <View style={styles.fill}><Failure>{gps.problem}</Failure></View>
-            <Button small kind="soft" title="다시 시도" onPress={gps.retry} />
-          </View>
-        ) : null}
-        {wide ? (
-          <View style={styles.compact}>
-            <Stats items={[['목적지', place], ['도착 예정', eta()], ['남은 거리', distanceText(left)]]} />
-            {stop ? <Button title={`${passenger} 하차 확인`} onPress={confirm} /> : <View style={styles.actions}><OutlineButton title="승차장 도착" onPress={confirm} /></View>}
-          </View>
-        ) : null}
+      <Sheet
+        guiding={guiding} wide={wide} onWide={setWide}
+        footer={(
+          <>
+            {gps.problem ? (
+              <View style={styles.problem}>
+                <View style={styles.fill}><Failure>{gps.problem}</Failure></View>
+                <Button small kind="soft" title="다시 시도" onPress={gps.retry} />
+              </View>
+            ) : null}
+            {stop ? <Button title={`${passenger} 하차 확인`} onPress={confirm} /> : wide ? <Button title="승차장 도착" onPress={confirm} /> : (
+              <Pair even left={<Button kind="outline" title="승차장 도착" onPress={confirm} />}><Button title="길 안내 시작" onPress={begin} /></Pair>
+            )}
+          </>
+        )}>
+        {wide ? <Stats items={[['목적지', place], ['도착 예정', eta()], ['남은 거리', distanceText(left)]]} /> : stop ? (
+          <>
+            <Heading label="운행 중" title={arrived ? `${stop.name}에 도착했어요` : `${stop.name}으로 이동하고 있어요`} subtitle={`${passenger} 님이 내리면 하차를 확인하세요.`} />
+            <StopCard passenger={passenger!} code={stop.passengers[0].call_id} name={stop.name} count={stop.passengers.length} order={stage} />
+            {stage < stops.length ? <Text accessibilityRole="header" style={styles.section}>다음 하차</Text> : null}
+            <Stops
+              items={stops.slice(stage).map((later, i) => ({
+                key: later.stop_id, time: eta(i + 1), title: later.name, right: <Text style={styles.side}>{later.passengers[0].display_name} · {later.passengers.length}명</Text>,
+              }))}
+            />
+          </>
+        ) : (
+          <>
+            <View style={styles.goal}>
+              <View style={styles.place}><Heading label="승차장으로 이동" title={place} subtitle={trip.origin_name} /></View>
+              <View style={styles.far}><View><Badge text="배차 확정" /></View><Distance text={distanceText(left)} /></View>
+            </View>
+            <Stats items={[['승차 시각', clock(Date.parse(trip.pickup_at))], ['도착 예정', eta()]]} />
+            <LinkRow
+              icon="people" title={`일행 ${trip.party_count}팀`} right={`총 ${trip.passenger_count}명`}
+              sub={[...new Set(stops.flatMap((one) => one.passengers.map((p) => p.call_id)))].join(' · ')}
+            />
+          </>
+        )}
       </Sheet>
-      {wide ? null : (
-        <>
-          <ScrollView style={styles.fill} contentContainerStyle={styles.body}>
-            {stop ? (
-              <>
-                <Heading
-                  title={arrived ? `${stop.name}에 도착했어요` : `${stop.name}으로 이동하고 있어요`}
-                  subtitle={`${passenger} 님이 내리면 하차를 확인하세요.`}
-                />
-                <StopCard passenger={passenger!} code={stop.passengers[0].call_id} name={stop.name} count={stop.passengers.length} />
-                {stage < stops.length ? <Text accessibilityRole="header" style={styles.section}>다음 목적지</Text> : null}
-                {stops.slice(stage).map((later, i) => (
-                  <Row
-                    key={later.stop_id} icon={require('../../../assets/navigation/route.png')} title={later.name} strong={i === 0}
-                    detail={`${later.passengers[0].display_name} · ${later.passengers.length}명`} right={`${eta(i + 1)} 예정`}
-                  />
-                ))}
-              </>
-            ) : (
-              <>
-                <Heading title={place} subtitle={`${trip.origin_name} · 승객 ${trip.passenger_count}명`} badge="배차 확정" />
-                <Stats items={[['도착 예정', eta()], ['승차 시각', clock(Date.parse(trip.pickup_at))], ['남은 거리', distanceText(left)]]} />
-                <Row
-                  icon={require('../../../assets/navigation/users.png')} title={`일행 ${trip.party_count}팀`} strong right={`총 ${trip.passenger_count}명`}
-                  detail={[...new Set(stops.flatMap((one) => one.passengers.map((p) => p.call_id)))].join(' · ')}
-                />
-                <Tip icon={require('../../../assets/navigation/note-pin.png')} title="지정된 칸에서 승객을 만나세요.">승차 지점이 바뀌면 다시 안내해 드려요.</Tip>
-                <View style={styles.actions}>
-                  <OutlineButton title="승차장 도착" onPress={confirm} />
-                  <OffText title="배차 취소" />
-                </View>
-              </>
-            )}
-          </ScrollView>
-          <View style={styles.footer}>
-            {stop ? <View style={styles.fill}><Button title={`${passenger} 하차 확인`} onPress={confirm} /></View> : (
-              <>
-                <View style={styles.third}><Button kind="soft" title="상세 보기" disabled onPress={() => {}} /></View>
-                <View style={styles.fill}><Button title="길 안내 시작" onPress={begin} /></View>
-              </>
-            )}
-          </View>
-        </>
-      )}
       {__DEV__ && guiding ? (
         <View style={styles.simulator}>
           {([[null, 'GPS'], [0, '멈춤'], [1, '1배속'], [5, '5배속']] as const).map(([value, title]) => (
@@ -158,7 +133,6 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
           <Button small kind={stray ? 'primary' : 'soft'} title="경로 벗어나기" disabled={speed === null} onPress={() => dispatch({ type: 'stray', on: !stray })} />
         </View>
       ) : null}
-      <MainBar active="운행" disabled />
     </SafeAreaView>
   );
 }
@@ -169,36 +143,36 @@ function Finished({ trip, confirmedAt, onLeave }: { trip: Trip; confirmedAt: num
   const last = trip.stops[trip.stops.length - 1];
   return (
     <SafeAreaView style={styles.screen}>
-      <TopBar title="운행 종료" tool={require('../../../assets/navigation/receipt.png')} toolLabel="운행 내역" onBack={onLeave} />
-      <ScrollView style={styles.fill} contentContainerStyle={[styles.body, styles.finished]}>
-        <Heading title="모든 승객이 내렸어요" subtitle={`${trip.trip_id} · ${clock(startedAt)} 출발`} />
-        <Stats
+      <TopBar title="운행 종료" onBack={onLeave} />
+      <ScrollView style={styles.fill} contentContainerStyle={styles.body}>
+        <Hero title="모든 승객이 내렸어요" sub="실제 운행" value={`${Math.round((endedAt - startedAt) / 60_000)}`} unit="분" />
+        <Stops
           items={[
-            ['실제 운행', `${Math.round((endedAt - startedAt) / 60_000)}분`],
-            ['하차 완료', `${droppedAt.length} / ${trip.passenger_count}명`], ['일행', `${trip.party_count}팀`],
+            { key: 'pickup', time: clock(startedAt), title: trip.origin_name, right: <Text style={styles.side}>출발지</Text> },
+            ...trip.stops.map((stop, i) => ({
+              key: stop.stop_id, time: clock(droppedAt[i]), title: stop.name, right: <Text style={styles.side}>{stop.passengers[0].display_name}{stop === last ? ' · 최종 하차지' : ' 하차'}</Text>,
+            })),
           ]}
         />
-        <Done items={trip.stops.map((stop, i) => ({ name: stop.name, passenger: stop.passengers[0].display_name, at: clock(droppedAt[i]) }))} />
-        <Details items={[['출발지', trip.origin_name], ['최종 하차지', last.name], ['운행 종료 시각', clock(endedAt)]]} />
-        <Tip icon={require('../../../assets/navigation/info.png')} title="운행을 마치면 요금을 정산해요." />
+        <Rows items={[['하차 완료', `${droppedAt.length} / ${trip.passenger_count}명`, 'checked'], ['일행', `${trip.party_count}팀`, 'people'], ['운행 종료 시각', clock(endedAt), 'clock']]} />
+        <Note title="운행을 마치면 요금을 정산해요." />
       </ScrollView>
-      <View style={styles.footer}><View style={styles.fill}><Button title="운행 종료" onPress={onLeave} /></View></View>
+      <View style={styles.footer}><Button title="운행 종료" onPress={onLeave} /></View>
       <MainBar active="운행" disabled />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#ffffff' },
-  fill: { flex: 1 },
-  third: { flex: 0.48 },
-  gap: { height: SHEET_OVERLAP },
-  problem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingBottom: 12 },
-  compact: { paddingHorizontal: 20, paddingBottom: 12, gap: 12 },
-  body: { paddingHorizontal: 21, paddingTop: 4, paddingBottom: 12, gap: 13 },
-  finished: { paddingTop: 16 },
-  section: { fontSize: 19, fontWeight: '800', color: '#122440' },
-  actions: { flexDirection: 'row', gap: 12 },
-  footer: { flexDirection: 'row', gap: 11, paddingHorizontal: 21, paddingVertical: 10 },
-  simulator: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, paddingHorizontal: 20, paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#e4eaf2' },
+  screen: { flex: 1, backgroundColor: color.white },
+  fill: { flex: 1, minWidth: 0 },
+  problem: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  goal: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: 12 },
+  place: { flexGrow: 1, flexShrink: 1, flexBasis: 130 },
+  far: { marginLeft: 'auto', alignItems: 'flex-end' },
+  body: { paddingHorizontal: 20, paddingVertical: 16, gap: 18 },
+  section: { fontSize: size.lead, fontWeight: '800', color: color.ink },
+  side: { flexShrink: 1, maxWidth: '45%', fontSize: size.text, textAlign: 'right', color: color.sub },
+  footer: { paddingHorizontal: 16, paddingVertical: 10 },
+  simulator: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, paddingHorizontal: 20, paddingVertical: 6, borderTopWidth: 1, borderTopColor: color.line },
 });

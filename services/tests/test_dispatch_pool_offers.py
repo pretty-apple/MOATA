@@ -1,0 +1,165 @@
+"""배차 워커가 기다리는 동승 호출의 짝을 스스로 찾아 첫 제안부터 배정까지 잇는지 (#290). 대역은 도보·길찾기 답, 도착 시각, 시계뿐이다."""
+import asyncio
+import os
+import uuid
+
+import pytest
+from test_dispatch_pipeline import IDS, answer, connect, recover, w  # noqa: F401
+from test_dispatch_store import dsn  # noqa: F401
+from test_dispatch_worker import run_worker
+
+import worker_dispatch
+from dispatch import pipeline
+from dispatch.pool_offers import _targets, venue_offers
+from matching import proposals
+from navigation import walking
+from navigation.schemas import RouteOut
+
+needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
+NEW = "C-3001"
+
+
+class Roads:
+    """직선거리로 답하는 길찾기. during은 계산을 기다리는 동안 할 일이다."""
+
+    def __init__(self):
+        self.asked, self.status, self.during = 0, "OK", None
+
+    async def calculate(self, req, traffic):
+        self.asked += 1
+        if self.during:
+            self.during()
+        if self.status != "OK":
+            return RouteOut(status=self.status)
+        far = int(walking.meters((req.origin.lat, req.origin.lng), (req.destination.lat, req.destination.lng)))
+        return RouteOut(status="OK", distance_meters=far, duration_seconds=far // 5)
+
+
+async def walk(here, pickup):
+    return {"status": "OK", "walk_seconds": 300, "polyline": None}
+
+
+async def no_traffic():
+    return None
+
+
+def offers(w, connect, roads=None):  # noqa: F811
+    return venue_offers(connect, "VENUE-1", w.j["request"]["route_cost_version"], find=walk, calculate=(roads or Roads()).calculate, current=no_traffic)
+
+
+def step(run):
+    return asyncio.run(run())
+
+
+def respond(w, rep, decision="ACCEPTED"):  # noqa: F811
+    return asyncio.run(proposals.respond(w.member(rep), w.pid(), decision, 1, uuid.uuid4(), "hash"))
+
+
+def adopt(w):  # noqa: F811
+    """w.pid()가 워커가 만든 작업의 제안을 찾게 한다."""
+    w.j["request"]["job_id"] = w.one("select job_id from dispatch_context")
+
+
+def newcomer(w):  # noqa: F811
+    w.call(NEW, "PA-9", w.at("13:03:30"), w.at("13:18:30"), [("P2-new", 0)])
+
+
+@needs_db
+def test_waiting_calls_are_paired_offered_and_assigned(w, connect):  # noqa: F811
+    async def estimate(pickup, candidates, depart_at):
+        return [{**c, "pickup_point_id": pickup["pickup_point_id"], "status": "OK", "eta": w.z("13:08:00")} for c in candidates]
+    rounds, run, version = [], offers(w, connect), w.j["request"]["route_cost_version"]
+
+    async def waiting():
+        rounds.append(await run())
+        return rounds[-1]
+    run_worker(connect, lambda: len(rounds) > 3, estimate=estimate, cost_version=version, waiting=waiting)
+    assert w.count("dispatch_jobs") == w.count("proposals") == 1, rounds  # 회차를 되풀이해도 한 건이다
+    assert w.sql("select call_id from offer_parties order by call_id") == [(i,) for i in IDS]
+    adopt(w)
+
+    pipeline.link_dispatch()  # 워커가 끝나며 끊은 연결을 API 프로세스처럼 다시 잇는다
+    pipeline.configure_eta(estimate, version)
+    w.set("13:04:20")
+    respond(w, "P2")
+    recover(connect)
+    assert w.count("driver_requests") == 0  # 한쪽만 동의했다
+    w.set("13:04:25")
+    respond(w, "P3")
+    recover(connect)
+    recover(connect)
+    assert w.count("driver_requests") == 1
+    w.set("13:04:28")
+    done = answer(w, connect)
+    assert done["outcome"] == "APPLIED" and w.count("trips") == 1, done  # API 프로세스의 비용 버전과 같아야 확정된다
+
+
+@needs_db
+def test_a_call_without_a_partner_keeps_waiting(w, connect):  # noqa: F811
+    w.sql("update calls set status = 'CANCELED' where call_id = %s", IDS[1])
+    roads = Roads()
+    assert step(offers(w, connect, roads)) == {}
+    assert roads.asked == w.count("dispatch_jobs") == 0
+
+
+@needs_db
+def test_a_failed_pair_rests_and_is_tried_again(w, connect):  # noqa: F811
+    roads = Roads()
+    roads.status = "ERROR"
+    run = offers(w, connect, roads)
+    assert [d["outcome"] for d in step(run).values()] == ["REJECTED"]
+    asked = roads.asked
+    assert asked and step(run) == {} and roads.asked == asked  # 같은 짝을 회차마다 다시 계산하지 않는다
+    roads.status = "OK"
+    w.set("13:04:40")
+    w.seen("V1", "13:04:40")
+    step(run)
+    assert w.count("proposals") == 1
+
+
+@needs_db
+def test_another_partner_is_tried_after_a_failed_pair(w, connect):  # noqa: F811
+    newcomer(w)
+    roads, tried = Roads(), []
+    roads.status = "ERROR"
+    run = offers(w, connect, roads)
+    for _ in range(3):
+        tried.append(step(run))
+    assert sum(len(done) for done in tried) == 3 and tried[-1] == {}  # 세 호출이 만드는 세 짝을 한 번씩만 본다
+    assert w.count("dispatch_jobs") == 0
+
+
+@needs_db
+@pytest.mark.parametrize("change", [
+    "update calls set version = version + 1 where call_id = 'C-1043'", "update calls set status = 'CANCELED' where call_id = 'C-1043'",
+    "update dispatch_pickup_policy set revision = revision + 1"], ids=["조건 변경", "상대 취소", "승차 정책 변경"])
+def test_a_change_while_routes_are_computed_saves_nothing(w, connect, change):  # noqa: F811
+    roads = Roads()
+    roads.during = lambda: w.sql(change) if roads.asked == 1 else None
+    done = step(offers(w, connect, roads))
+    assert [d["outcome"] for d in done.values()] == ["REJECTED"], done
+    assert w.count("dispatch_jobs") == w.count("proposals") == 0
+
+
+@needs_db
+def test_released_calls_are_left_to_reregistration(w, connect):  # noqa: F811
+    run = offers(w, connect)
+    step(run)
+    adopt(w)
+    respond(w, "P2", "DECLINED")
+    newcomer(w)
+
+    async def main():
+        async with connect() as conn:
+            return await _targets(conn)
+    assert asyncio.run(main()) == [NEW]
+
+
+@pytest.mark.parametrize("venue, version, is_on", [(None, "MAP-2", False), (" ", "MAP-2", False), ("VENUE-1", " ", False), ("VENUE-1", "MAP-2", True)])
+def test_worker_starts_first_offers_only_when_the_pool_venue_is_configured(monkeypatch, venue, version, is_on):
+    monkeypatch.setenv("DISPATCH_SOLO_VENUE_ID", "VENUE-1")
+    monkeypatch.setenv("DISPATCH_ROUTE_COST_VERSION", version)
+    monkeypatch.delenv("DISPATCH_POOL_VENUE_ID", raising=False)
+    if venue is not None:
+        monkeypatch.setenv("DISPATCH_POOL_VENUE_ID", venue)
+    assert (worker_dispatch.waiting_offers(None) is not None) == is_on

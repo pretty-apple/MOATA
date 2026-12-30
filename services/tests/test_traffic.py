@@ -301,7 +301,7 @@ def test_server_updates_and_swaps_snapshots(server):
     assert seen[0].id != seen[1].id
     asked = requests[0].url
     assert (asked.scheme, asked.host, asked.port, asked.path) == (
-        "https", "openapi.its.go.kr", 9443, "/trafficInfo")
+        "https", "openapi.its.go.kr", 9443, "/newTrafficInfo")
     assert dict(asked.params) == {
         "apiKey": KEY, "type": "all", "getType": "json", "minX": "126.76",
         "maxX": "127.19", "minY": "37.42", "maxY": "37.7"}

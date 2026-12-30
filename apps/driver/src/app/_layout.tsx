@@ -35,6 +35,7 @@ export default function Layout() {
             <Stack.Screen name="congestion" />
             <Stack.Screen name="found-items" />
             <Stack.Screen name="offer/[id]" />
+            <Stack.Screen name="pickup-change" />
             <Stack.Screen name="history/index" />
             <Stack.Screen name="history/[tripId]" />
             <Stack.Screen name="me" />

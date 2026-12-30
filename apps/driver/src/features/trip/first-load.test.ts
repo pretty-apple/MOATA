@@ -178,3 +178,13 @@ test('조회 중이 아닐 때 다시 연결되거나 화면으로 돌아오면 
   first.resume();
   assert.deepEqual([reads.length, world.shown, world.refreshed], [3, ['ASSIGNED'], 1]);
 });
+
+test('첫 조회 중에 다시 읽으라고 하면 앞의 응답은 버리고 한 번 더 읽는다', async () => {
+  const { reads, world, first } = setup();
+  first.resume();
+  first.resume();
+  await reads[0].done(ASSIGNED);
+  assert.deepEqual([reads.length, world.shown], [2, []]);
+  await reads[1].done(ASSIGNED);
+  assert.deepEqual([reads.length, world.shown], [2, ['ASSIGNED']]);
+});

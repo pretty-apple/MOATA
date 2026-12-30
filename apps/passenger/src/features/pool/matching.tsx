@@ -1,4 +1,4 @@
-import { Button, Check, Failure, Note, Rows, Screen, useSecondsLeft } from '@moata/shared';
+import { Amount, Button, Check, Failure, Heading, Note, Rows, Screen, useSecondsLeft } from '@moata/shared';
 import { Fragment, useEffect, useSyncExternalStore } from 'react';
 import { ActivityIndicator } from 'react-native';
 
@@ -165,6 +165,7 @@ function MatchingStatus({ callId, onChange, conversion }: Props) {
   // 더 높은 번호를 보았으면 앞의 내용을 보여 주지 않는다
   const matching = isOutdated ? undefined : seen?.value;
   const passed = seen ? secondsSince(seen.at, now) : 0;
+  const waited = matching ? matching.elapsed_seconds + passed : 0;
   const left = matching ? secondsLeft(matching.remaining_seconds, passed) : null;
   const isOver = !!matching && isMatchingOver(matching);
   const isWaitOver = !isOver && left === 0 && matching?.matching_status === 'SEARCHING' && !ongoingProposal(matching);
@@ -178,25 +179,23 @@ function MatchingStatus({ callId, onChange, conversion }: Props) {
   const isAnswerable = !isOver && matching?.proposal?.status === 'REP_PENDING';
 
   return (
-    <Screen title="동승 매칭" footer={hasSave ? <Button title="조건 바꾸기" busy={isSaving} disabled={!canSave} onPress={save} /> : null}>
+    <Screen title={seen ? title : '동승 매칭'} subtitle={seen ? detail : undefined} footer={hasSave ? <Button title="조건 바꾸기" busy={isSaving} disabled={!canSave} onPress={save} /> : null}>
       <LoadFailure failure={failure} busy={busy} onRetry={refresh} />
       {seen ? (
         <>
-          <Note title={title}>{detail}</Note>
           {isAnswerable ? <Button title="제안 보기" busy={busy} onPress={refresh} /> : null}
           {!matching || isOver ? null : (
-            <Rows
-              items={[
-                ['기다린 시간', minutesText(matching.elapsed_seconds + passed)],
-                ['남은 시간', left === 0 ? '끝남' : minutesText(left)],
-              ]}
-            />
+            <>
+              <Amount label="경과 시간" value={`${Math.floor(waited / 60)}분 ${waited % 60}`} unit="초" />
+              <Rows items={[['남은 시간', left === 0 ? '끝남' : minutesText(left), 'clock']]} />
+            </>
           )}
           {canEdit && draft.isDropped ? <Note title="조건을 다시 골라 주세요">그사이 호출 상태가 바뀌어 고른 조건을 지웠어요.</Note> : null}
+          {matching ? <Heading title="탑승 조건" /> : null}
           {!matching ? null : canEdit ? (
             <LimitControls
               saved={matching.preferences} draft={draft.changes} disabled={isSaving || !isReady} onChange={edit}
-              isOpen={(name, value) => name !== 'wait_limit_minutes' || isWaitOpen(value, matching.elapsed_seconds + passed)}
+              isOpen={(name, value) => name !== 'wait_limit_minutes' || isWaitOpen(value, waited)}
             />
           ) : (
             <LimitRows saved={matching.preferences} />

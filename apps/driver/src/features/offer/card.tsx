@@ -2,6 +2,7 @@ import { Button, Note } from '@moata/shared';
 import { useRouter } from 'expo-router';
 
 import { AssignedTrip } from './assigned-trip';
+import { changeOf } from './change';
 import { requestOf } from './offer';
 import { useOffer } from './watch';
 
@@ -14,6 +15,7 @@ export function OfferCard() {
   return (
     <>
       {notice ? <Note title={notice} /> : null}
+      {changeOf(current) ? <Button title="승차장 변경 제안 보기" onPress={() => router.navigate('/pickup-change')} /> : null}
       {trip ? <AssignedTrip current={current!} trip={trip} /> : request ? (
         <Button title="새 배차 요청 보기" onPress={() => router.navigate({ pathname: '/offer/[id]', params: { id: request.proposal_id } })} />
       ) : null}

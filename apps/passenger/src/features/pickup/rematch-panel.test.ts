@@ -521,7 +521,7 @@ function mountPickup(screen: Screen) {
     '@moata/shared': { Button: 'Button', Failure: 'Failure', Note: 'Note', Rows: 'Rows', Screen: ({ children }: Node['props']) => children, color: {}, koreaTime,
       useLive: (live: typeof store) => void once(() => ((store = live).open(), true)), useStream: (_app: string, _api: object, onEvent: typeof listen) => (listen = onEvent) },
     react: {
-      useMemo: once, useState: (initial: unknown) => [once(() => initial), () => {}], useEffect: (run: () => unknown) => void once(() => (run(), true)),
+      useMemo: once, useCallback: (run: unknown) => run, useState: (initial: unknown) => [once(() => initial), () => {}], useEffect: (run: () => unknown) => void once(() => (run(), true)),
       useSyncExternalStore: (subscribe: (notify: () => void) => unknown, get: () => unknown) => (once(() => (subscribe(() => {}), true)), get()),
     },
     'react-native': { StyleSheet: { create: (styles: object) => styles } }, 'expo-location': {},
@@ -530,7 +530,7 @@ function mountPickup(screen: Screen) {
     '../../../features/pickup/call-actions': { CallActions: 'CallActions', rematchOf: screen.rematchOf }, '../../../features/pickup/assignment': assignment,
     '../../../features/pickup/arrival-received': { arrivalInbox: { end() {}, keepTrip() {} } },
     ...Object.fromEntries(['arrival', 'alternatives', 'ai-call', 'car-panel', 'driver-messages', 'changes', 'guide', 'share-location', 'walk'].map((name) => [`../../../features/pickup/${name}`, {}])),
-    '../../../features/benefits/BenefitsLink': {}, '../../../features/riding/map': {},
+    '../../../features/benefits/BenefitsLink': {}, '../../../features/riding/map': {}, '../../../features/riding/parts': {},
   });
   /** 승차 화면을 다시 그리고, 넘긴 값 그대로 공용 화면을 다시 그린다. */
   const redraw = () => {

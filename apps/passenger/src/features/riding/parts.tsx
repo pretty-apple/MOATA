@@ -1,7 +1,7 @@
 import { BackButton, Icon, Logo, Plate, Screen, color, size, Text } from '@moata/shared';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, type ComponentProps, type ReactNode } from 'react';
-import { BackHandler, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { SHEET_OVERLAP } from './map-props';
@@ -9,7 +9,7 @@ import type { Vehicle } from './ride';
 
 const TAXI: Record<string, string> = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
 
-function useBack(onBack: () => void) {
+export function useBack(onBack: () => void) {
   useFocusEffect(
     useCallback(() => {
       const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -26,22 +26,31 @@ export function Page({ onBack, ...screen }: ComponentProps<typeof Screen> & { on
   return <Screen {...screen} onBack={onBack} />;
 }
 
-export function MapPage({ title, subtitle, map, onBack, children }: { title: string; subtitle: string; map: ReactNode; onBack: () => void; children: ReactNode }) {
-  useBack(onBack);
+type MapPageProps = { title: string; subtitle?: string; map: ReactNode; isMapScrolling?: boolean; onBack: () => void; children: ReactNode };
+
+export function MapPage({ title, subtitle, map, isMapScrolling, onBack, children }: MapPageProps) {
+  const overlap = map ? styles.overlap : null;
   return (
     <SafeAreaView style={styles.page}>
       <View style={styles.bar}>
         <BackButton onPress={onBack} />
         <Logo />
       </View>
-      {map}
-      <ScrollView style={styles.sheet} contentContainerStyle={styles.body}>
-        <View>
-          <Text accessibilityRole="header" style={styles.title}>{title}</Text>
-          <Text style={styles.subtitle}>{subtitle}</Text>
-        </View>
-        {children}
-      </ScrollView>
+      {isMapScrolling ? null : map}
+      <KeyboardAvoidingView style={[styles.sheet, isMapScrolling ? null : overlap]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView keyboardShouldPersistTaps="handled">
+          {isMapScrolling ? map : null}
+          <View style={[styles.content, isMapScrolling ? overlap : null]}>
+            <View style={styles.body}>
+              <View>
+                <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+                {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
+              </View>
+              {children}
+            </View>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -62,7 +71,9 @@ export function DangerLink({ title, onPress }: { title: string; onPress: () => v
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: color.white },
   bar: { minHeight: 48, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  sheet: { flex: 1, marginTop: -SHEET_OVERLAP, borderTopLeftRadius: SHEET_OVERLAP, borderTopRightRadius: SHEET_OVERLAP, backgroundColor: color.white },
+  sheet: { flex: 1, backgroundColor: color.white },
+  content: { backgroundColor: color.white },
+  overlap: { overflow: 'hidden', marginTop: -SHEET_OVERLAP, borderTopLeftRadius: SHEET_OVERLAP, borderTopRightRadius: SHEET_OVERLAP },
   body: { padding: 20, gap: 20, width: '100%', maxWidth: 480, alignSelf: 'center' },
   title: { fontSize: size.title, fontWeight: '800', letterSpacing: -0.4, color: color.ink },
   subtitle: { marginTop: 6, fontSize: size.text, lineHeight: 20, color: color.sub },

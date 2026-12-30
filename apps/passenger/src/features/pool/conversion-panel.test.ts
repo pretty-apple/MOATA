@@ -237,7 +237,7 @@ function open({ isOpen = false, compare = null as null | ((basis: unknown) => Pr
     '../auth/api': { api, useSession: () => ({ ready: true, tokens: react.useSyncExternalStore(real.subscribe, real.getTokens) }) },
     './api': poolApi, './comparison': comparisonLogic, './conversion': isOpen ? opening : conversionLogic, './state': stateLogic,
   };
-  const ui = Object.fromEntries(['Button', 'Check', 'Failure', 'Note', 'Rows', 'Screen'].map((name) => [name, name]));
+  const ui = Object.fromEntries(['Amount', 'Button', 'Check', 'Failure', 'Heading', 'Note', 'Rows', 'Screen'].map((name) => [name, name]));
   const { useTask } = load('../../../../packages/shared/src/hooks.ts', { ...base, './api': sharedApi });
   const { useSecondsLeft } = load('../../../../packages/shared/src/live.ts', { ...base, './deadline': { keepFresh: () => () => {} } });
   const session = load('./session.tsx', { ...base, '@moata/shared': { ...ui, useTask } });

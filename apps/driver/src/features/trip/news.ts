@@ -1,7 +1,7 @@
 import type { Trip } from './rules.ts';
 
 const SHOW_MS = 10_000;
-export const CHECKING = '바뀐 목적지를 확인하고 있어요';
+export const CHECKING = '바뀐 위치를 확인하고 있어요';
 
 export type News = { text: string };
 

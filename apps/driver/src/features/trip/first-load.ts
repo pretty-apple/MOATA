@@ -35,16 +35,21 @@ export function createFirstLoad({ tripId, read, show, fail, refresh, need }: Lin
     show(next);
   }
 
+  function resume() {
+    if (loaded) refresh();
+    else if (running) again = true;
+    else void load();
+  }
+
   return {
     load,
-    resume() {
-      if (loaded) refresh();
-      else if (running) again = true;
-      else void load();
+    resume,
+    reread(version: number) {
+      if (need(version)) resume();
     },
     onEvent(event: Event, active: boolean, trip: Trip | null) {
       const { type, scope, state_version, data } = event;
-      const isChange = type === 'trip.destination_changed' && scope === 'SHIFT' && data?.trip_id === tripId;
+      const isChange = (type === 'trip.destination_changed' || type === 'pickup.changed') && scope === 'SHIFT' && data?.trip_id === tripId;
       if (isChange && typeof state_version === 'number' && !need(state_version)) return;
       const known = trip ?? loaded;
       if (known) {

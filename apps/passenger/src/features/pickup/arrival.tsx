@@ -55,11 +55,11 @@ export function ArrivalPanel({ session, callId, proposalId, recheck }: Props) {
     });
   }
   return <>
-    <Button title={report ? '도착 현황 새로고침' : '승차장 도착 · 일행 확인'} kind="soft" busy={task.busy} onPress={() => check(false)} />
+    <Button title={report ? '도착 현황 새로고침' : '승차장 도착 · 일행 확인'} kind={report ? 'soft' : 'primary'} busy={task.busy} onPress={() => check(false)} />
     <Failure>{task.error}</Failure>
     {report && <>
       <Note title={'일행 ' + report.total_count + '명 중 ' + report.arrived_count + '명 도착'} />
-      <Rows items={report.members.map((m, i) => ['일행 ' + (i + 1), m.arrived_at ? koreaTime(m.arrived_at) + ' 도착' : '도착 전'])} />
+      <Rows items={report.members.map((m, i) => ['일행 ' + (i + 1), m.arrived_at ? koreaTime(m.arrived_at) + ' 도착' : '도착 전', 'user'])} />
       <Button title="승차장에 도착했어요" busy={task.busy} onPress={() => check(true)} />
       <Button title="일행에게 도착 예정 시각 묻기" kind="soft" disabled={task.busy} onPress={() => update(null)} />
       {[3, 5].map(n => <Button key={n} kind="plain" title={n + '분 뒤 도착한다고 알리기'} disabled={task.busy} onPress={() => update(n)} />)}

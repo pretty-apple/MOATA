@@ -97,12 +97,15 @@ export function Pair({ left, even, children }: { left: ReactNode; even?: boolean
   return <View style={styles.pair}><View style={even ? styles.fill : styles.pairLeft}>{left}</View><View style={styles.fill}>{children}</View></View>;
 }
 
-export function Person({ mark, title, sub, isMe, right }: { mark?: string; title: string; sub?: string; isMe?: boolean; right?: ReactNode }) {
+type PersonProps = { mark?: string; photo?: { uri: string; label: string }; title: string; sub?: string; isMe?: boolean; right?: ReactNode };
+
+export function Person({ mark, photo, title, sub, isMe, right }: PersonProps) {
   return (
-    <View style={styles.person}>
+    <View style={[styles.person, photo ? styles.wrap : null]}>
       {mark ? <View style={[styles.mark, isMe ? styles.markMe : null]}><Text maxFontSizeMultiplier={1.3} style={[styles.markText, isMe ? { color: color.white } : null]}>{mark}</Text></View>
-        : <Image source={require('../assets/icon/person.png')} accessible={false} style={styles.mark} />}
-      <View style={styles.fill}>
+        : photo ? <Image source={{ uri: photo.uri }} accessibilityLabel={photo.label} style={styles.photo} />
+          : <Image source={require('../assets/icon/person.png')} accessible={false} style={styles.mark} />}
+      <View style={[styles.fill, photo ? styles.beside : null]}>
         <Text style={styles.name}>{title}</Text>
         {sub ? <Text style={styles.sub}>{sub}</Text> : null}
       </View>
@@ -120,19 +123,20 @@ export function Plate({ number, about, large }: { number: string; about?: string
   );
 }
 
-export type StopRow = { key: string; time: string; title: string; sub?: string; right?: ReactNode; isMine?: boolean };
+export type StopRow = { key: string; time?: string; label?: string; title: string; sub?: string; right?: ReactNode; isMine?: boolean };
 
 export function Stops({ items }: { items: StopRow[] }) {
   return (
     <View>
-      {items.map(({ key, time, title, sub, right, isMine }, i) => (
+      {items.map(({ key, time, label, title, sub, right, isMine }, i) => (
         <View key={key} style={[styles.stop, isMine ? styles.stopMine : null]}>
-          <Text style={styles.time}>{time}</Text>
+          {time === undefined ? null : <Text style={styles.time}>{time}</Text>}
           <View style={styles.rail}>
             <View style={[styles.wire, i === 0 ? { top: '50%' } : null, i === items.length - 1 ? { bottom: '50%' } : null]} />
             <View style={[styles.dot, isMine ? styles.dotMine : null]} />
           </View>
           <View style={[styles.fill, styles.stopText]}>
+            {label ? <Text style={styles.sub}>{label}</Text> : null}
             <Text style={styles.name}>{title}</Text>
             {sub ? <Text style={styles.sub}>{sub}</Text> : null}
           </View>
@@ -175,6 +179,9 @@ const styles = StyleSheet.create({
   sub: { marginTop: 3, fontSize: size.note, lineHeight: 18, color: color.sub },
   person: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   mark: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: color.tint },
+  wrap: { flexWrap: 'wrap' },
+  beside: { minWidth: 96 },
+  photo: { width: 72, height: 72, borderRadius: 36, backgroundColor: color.line },
   markMe: { backgroundColor: color.primary },
   markText: { fontSize: size.lead, fontWeight: '800', color: color.primaryText },
   name: { fontSize: size.body, fontWeight: '700', color: color.ink },

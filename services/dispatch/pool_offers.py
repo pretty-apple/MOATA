@@ -33,17 +33,21 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
     """부를 때마다 기다리는 호출을 한 바퀴 돌고 {호출: 결과}를 준다. 상대가 없는 호출은 결과에 없고 다음 회차에 다시 본다."""
     walks = walker(find)
     tried: dict[tuple[str, ...], datetime] = {}  # {제안하지 못한 짝: 다시 볼 시각}. 잃어도 한 번 더 계산할 뿐이다
+    seen: dict[str, set[str]] = {}  # {대상: 함께 탈 지점이 없어 지나온 상대}. 끝까지 보면 비운다. 회차가 길어져도 만료되지 않는다
 
     async def cost_version() -> str:
         return version
 
     async def usable(conn: AsyncConnection) -> Callable[[str, str], bool]:
-        """대상과 상대를 같은 기준으로 거르고, 쉬고 있는 짝은 뺀다. 대상이 그사이 빠졌으면 상대가 없다."""
+        """대상과 상대를 같은 기준으로 거르고, 쉬고 있는 짝과 지나온 상대는 뺀다. 대상이 그사이 빠졌으면 상대가 없다."""
         now = await repo.clock(conn)
         for pair in [pair for pair, until in tried.items() if until <= now]:
             del tried[pair]
         waiting = set(await _targets(conn))
-        return lambda target, other: {target, other} <= waiting and tuple(sorted((target, other))) not in tried
+        for target in seen.keys() - waiting:
+            del seen[target]
+        return lambda target, other: ({target, other} <= waiting and tuple(sorted((target, other))) not in tried
+                                      and other not in seen.get(target, ()))
 
     async def offer(target: str) -> dict | None:
         mark = time.monotonic()
@@ -51,9 +55,11 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
             snap = await pool_sources._read(conn, venue_id, [target], usable)
         now = snap["now"]
         places = pool_sources._places(snap, [target], await pool_sources._walk(walks, snap))
-        if len(places) != 2:  # 상대가 상한까지 찼으면 쉬게 해 다음 회차가 그 뒤의 상대를 보게 한다
+        if len(places) != 2:
             if len(partners := snap["partners"].get(target, ())) >= pool_sources.MAX_PARTNERS:
-                tried.update((tuple(sorted((target, i))), now + RETRY) for i in partners)
+                seen.setdefault(target, set()).update(partners)  # 다음 회차는 그 뒤의 상대를 본다
+            else:
+                seen.pop(target, None)  # 끝까지 봤다. 다음 회차는 처음부터 본다
             return None
         pair = tuple(sorted(places))
 

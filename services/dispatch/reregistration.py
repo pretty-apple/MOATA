@@ -212,7 +212,7 @@ def _deadline(job, job_id: str, call_id: str) -> datetime | None:
     return deadline if deadline.utcoffset() is not None else None
 
 
-# 커밋 뒤 등록 회차. 워커에는 아직 연결하지 않았다.
+# 커밋 뒤 등록 회차. 워커가 pool 공급자를 받았을 때만 돈다.
 # supply(대상 호출) -> (함께 넣을 호출, places, costs, 응답 제한 초) 또는 이번에 못 하면 None. 잠금 밖에서 부른다
 Supply = Callable[[list[str]], Awaitable[tuple | None]]
 # #294 상한 유지 재탐색이 남긴 값. 창은 상대 취소 +5분과 최초 대기 마감 가운데 이른 쪽이다. 만료된 작업은 맡은 것으로 보지 않는다

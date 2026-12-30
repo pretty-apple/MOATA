@@ -185,3 +185,100 @@ spec:
   replicas: 1
   strategy:
     type: Recreate
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-dispatch
+spec:
+  selector:
+    matchLabels:
+      app: worker-dispatch
+  template:
+    metadata:
+      labels:
+        app: worker-dispatch
+    spec:
+      serviceAccountName: api
+      nodeSelector:
+        nmm/pool: app
+      volumes:
+      - name: map
+        emptyDir: {}
+      initContainers:
+      - name: map
+        image: nmm-services
+        command:
+        - python
+        - -c
+        - |
+          import hashlib
+          import os
+          import sys
+          import boto3
+          from botocore.config import Config
+          boto3.client("s3", region_name="ap-northeast-2", config=Config(
+              connect_timeout=5, read_timeout=10, retries={"total_max_attempts": 3},
+          )).download_file(os.environ["DOCUMENTS_BUCKET"], os.environ["MAP_KEY"], "/map/roads.graph")
+          with open("/map/roads.graph", "rb") as file:
+              found = hashlib.file_digest(file, "sha256").hexdigest()
+          if found != os.environ["MAP_SHA256"]:
+              sys.exit(f"지도 파일의 SHA-256이 다름: {found}")
+        envFrom:
+        - configMapRef:
+            name: nmm-config
+        env:
+        - name: MAP_KEY
+          value: maps/2026-12-28/roads.graph
+        - name: MAP_SHA256
+          value: 210e8fdffc272379a7241771d0b02b9a6f46dcad3c0c5afd0909b2a87f14df77
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
+        volumeMounts:
+        - name: map
+          mountPath: /map
+      containers:
+      - name: app
+        image: nmm-services
+        command:
+        - python
+        - worker_dispatch.py
+        envFrom:
+        - configMapRef:
+            name: nmm-config
+        env:
+        - name: DB_USER
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_USER
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nmm-db
+              key: DB_PASSWORD
+        - name: NAV_GRAPH_FILE
+          value: /map/roads.graph
+        - name: DISPATCH_ETA_BASE_URL
+          value: http://api:8000
+        - name: DISPATCH_ROUTE_COST_VERSION
+          value: roads-2026-12-28
+        - name: DISPATCH_SOLO_VENUE_ID
+          value: venue_jamsil
+        volumeMounts:
+        - name: map
+          mountPath: /map
+          readOnly: true
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 512Mi
+  replicas: 1
+  strategy:
+    type: Recreate

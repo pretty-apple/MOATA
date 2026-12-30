@@ -8,7 +8,7 @@ from test_dispatch_solo_resume import needs_db, worker, written  # noqa: F401
 from test_dispatch_store import dsn, run, w  # noqa: F401
 
 import worker_dispatch
-from dispatch import pipeline, service
+from dispatch import engine_adapter, pipeline, service, views
 from dispatch.solo_sources import venue_sources
 from navigation.schemas import RouteOut
 
@@ -41,6 +41,29 @@ def test_call_is_held_asked_and_accepted_with_the_shared_cost_version(w, worker)
     body = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED", "decline_reason": None}
     answered = run(w, lambda c: service.reply_driver(c, "D-V1", pid, body, uuid.uuid4(), "accept", w.supply()))  # API가 대조하는 버전도 MAP-2다
     assert answered["data"]["proposal_status"] == "CONFIRMED" and w.count("trips") == 1
+
+
+@needs_db
+def test_waypoint_is_kept_from_the_quote_to_the_trip(w, worker):  # noqa: F811
+    w.sql("update call_conditions set zone_id = 'B', headcount = 3 where call_id = %s", CALL)
+    w.sql("update calls set via = 'SRID=4326;POINT(127.09 37.51)', via_name = '모아빌딩', via_address = '서울 송파구 잠실동 27-1' where call_id = %s", CALL)
+    start(worker)
+    worker.cycle()
+    assert written(w) == (1, 1, 1, 1, 0)
+    plan, quote = w.sql("select snapshot -> 'route_plan', snapshot -> 'quote' from dispatch_context")[0]
+    assert [(leg["from"], leg["to"], len(leg["on_board"])) for leg in plan["legs"]] == [("POINT-01", "VIA", 1), ("VIA", "STOP-1", 1)]
+    assert len(quote["leg_fares_krw"]) == 2 and sum(quote["leg_fares_krw"]) == quote["estimated_income_krw"]
+
+    event, = (e[4] for e in w.events("dispatch.requested"))
+    pending = run(w, lambda c: views.driver_current(c, "D-V1", engine_adapter.request_viewer(service.request_view), views.trip_view))["pending_request"]
+    for shown in (event, pending):
+        assert (shown["via_areas"], len(shown["dropoff_areas"]), shown["passenger_count"]) == (["송파구 잠실동"], 1, 3)
+        assert "모아빌딩" not in str(shown) and "27-1" not in str(shown)
+
+    body = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED", "decline_reason": None}
+    pid = w.one("select proposal_id from proposals")
+    assert run(w, lambda c: service.reply_driver(c, "D-V1", pid, body, uuid.uuid4(), "accept", w.supply()))["data"]["proposal_status"] == "CONFIRMED"
+    assert w.sql("select kind from trip_stops order by sequence") == [("PICKUP",), ("DROPOFF",)] and w.count("trip_passengers") == 1
 
 
 @needs_db

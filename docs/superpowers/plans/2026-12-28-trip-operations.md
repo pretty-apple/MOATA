@@ -52,7 +52,7 @@
 | 10 | E | `trip.ended`에 `trip_id`, 종료 상태, `ended_at`, 최종 미터 금액, 구간별 금액과 탑승자, 중단 사유와 그때 타고 있던 승객을 넣는다. 정산은 이벤트가 아니라 DB 기록으로 한다 |
 | 11 | E | 중단 위치를 `trip_stops`에 저장해 마지막 구간을 닫는다 |
 | 12 | E | 목적지 변경 총액은 지금까지의 미터 금액 + 남은 거리·시간 요금이다. 함수는 E가 만들고, 확인 화면과 변경 API가 같은 함수를 쓴다. 미터 금액이 없으면 C가 출발부터 달린 거리와 시간을 준다 |
-| 13 | E | 새 금액이 더 비쌀 때만 409 `FARE_ESTIMATE_CHANGED`다. `calls.fare_est`를 바꾸고, 단독은 `calls.agreed_cap`을 비운다 |
+| 13 | E | 새 금액이 승객이 확인한 금액보다 500원 넘게 비쌀 때만 409 `FARE_ESTIMATE_CHANGED`다. `calls.fare_est`에는 둘 중 작은 금액을 넣고, 단독은 `calls.agreed_cap`을 비운다 (2026-12-30 변경, `docs/payments.md`) |
 | 14 | D | PR #96으로 `boarding.updated`가 `state_version`을 쓴다. C는 `boarding/passengers.py`를 고치지 않는다 |
 | 15 | B | 첫 도착 때 승차 마감(`trips.boarding_deadline_at`)을 `max(예정 승차, 첫 도착) + 3분`으로 한 번만 저장한다. 예정 승차는 `proposals.pickup_at`이다. B는 배차 확정 때 `NULL`로 둔다 |
 | 16 | B | ETA는 `api` 서버의 내부 API로 준다. 한 번에 기사 30명까지이고 B는 잠그기 전에 부른다. B는 `OK`인 기사만 쓴다. 1단계와 다른 이슈로 만든다 |

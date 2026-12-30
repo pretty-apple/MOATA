@@ -76,9 +76,9 @@ def test_agreed_example_becomes_one_candidate():
     assert bay_id == "B-3" and candidate["candidate_id"] and candidate["route_plan_id"]
     assert {k: v for k, v in candidate.items() if k not in ("candidate_id", "route_plan_id")} == {
         "route_plan_version": 1, "calls": [{"call_id": "C-S1", "version": 1, "party_route_version": 1}], "zone_id": "B",
-        "pickup_point_id": "POINT-01", "boarding_window": {"from": t("13:04:03"), "until": t("13:19:00")}, "seat_count": 1,
-        "route_plan": {"pickup_at": t("13:04:03"),
-                       "stops": [{"sequence": 1, "stop_id": "STOP-1", "alight": ["P1"], "eta": t("13:19:03")}],
+        "pickup_point_id": "POINT-01", "boarding_window": {"from": t("13:05:32"), "until": t("13:19:00")}, "seat_count": 1,
+        "route_plan": {"pickup_at": t("13:05:32"),
+                       "stops": [{"sequence": 1, "stop_id": "STOP-1", "alight": ["P1"], "eta": t("13:20:32")}],
                        "passenger_times": [{"participant_id": "P1", "solo_seconds": 900, "pooled_seconds": 900, "detour_seconds": 0}],
                        "legs": [{"from": "POINT-01", "to": "STOP-1", "duration_seconds": 900, "distance_m": 5200, "on_board": ["P1"]}]}}
 
@@ -89,18 +89,45 @@ def test_four_riders_keep_one_reference_to_the_representative():
     assert [p["participant_id"] for p in candidate["route_plan"]["passenger_times"]] == ["P1"]
 
 
+def through(first="OK", last="OK"):
+    return ready(headcount=3, via_id="VIA", legs=[
+        leg(duration=600, distance=3000, status=first) | {"to": "VIA"}, leg("VIA", duration=400, distance=2500, status=last)])
+
+
+def test_waypoint_splits_the_way_without_a_stop_or_a_seat():
+    candidate, _ = pick(through())
+    plan = candidate["route_plan"]
+    assert plan["legs"] == [
+        {"from": "POINT-01", "to": "VIA", "duration_seconds": 600, "distance_m": 3000, "on_board": ["P1"]},
+        {"from": "VIA", "to": "STOP-1", "duration_seconds": 400, "distance_m": 2500, "on_board": ["P1"]}]
+    assert plan["stops"] == [{"sequence": 1, "stop_id": "STOP-1", "alight": ["P1"], "eta": t("13:22:12")}]
+    assert plan["passenger_times"] == [{"participant_id": "P1", "solo_seconds": 1000, "pooled_seconds": 1000, "detour_seconds": 0}]
+    assert candidate["seat_count"] == 3
+
+
+@pytest.mark.parametrize("ways", [{"first": "NO_ROUTE"}, {"last": "NO_ROUTE"}])
+def test_waypoint_needs_both_legs(ways):
+    assert pick(through(**ways)) is None
+
+
+def test_waypoint_without_its_legs_is_refused():
+    with pytest.raises(InvalidInput) as e:
+        pick(ready(via_id="VIA"))
+    assert e.value.reason == "COST_MISSING"
+
+
 def two(a=None, b=None, legs=None):
     return ready(a or pickup("POINT-02", "A", bays=[bay("A-2")]), b or pickup(), legs=legs)
 
 
 @pytest.mark.parametrize("found, chosen", [
-    (two(), ("13:04:03", "POINT-02", "A-2")),
-    (two(a=pickup("POINT-02", "A", walk=10, bays=[bay("A-2")])), ("13:04:03", "POINT-01", "B-3")),
-    (two(a=pickup("POINT-02", "A", walk=1, bays=[bay("A-2", boarding=("13:05:00", "13:29:01"))]),
-         b=pickup(walk=2, bays=[bay(boarding=("13:05:00", "13:29:01"))])), ("13:05:00", "POINT-02", "A-2")),
-    (two(legs=[leg("POINT-02", duration=901), leg()]), ("13:04:03", "POINT-01", "B-3")),
-    (two(legs=[leg("POINT-02", distance=5201), leg()]), ("13:04:03", "POINT-01", "B-3")),
-    (ready(pickup(bays=[bay("B-4"), bay("B-3")])), ("13:04:03", "POINT-01", "B-3")),
+    (two(), ("13:05:32", "POINT-02", "A-2")),
+    (two(a=pickup("POINT-02", "A", walk=10, bays=[bay("A-2")])), ("13:05:32", "POINT-01", "B-3")),
+    (two(a=pickup("POINT-02", "A", walk=1, bays=[bay("A-2", boarding=("13:06:00", "13:29:01"))]),
+         b=pickup(walk=2, bays=[bay(boarding=("13:06:00", "13:29:01"))])), ("13:06:00", "POINT-02", "A-2")),
+    (two(legs=[leg("POINT-02", duration=901), leg()]), ("13:05:32", "POINT-01", "B-3")),
+    (two(legs=[leg("POINT-02", distance=5201), leg()]), ("13:05:32", "POINT-01", "B-3")),
+    (ready(pickup(bays=[bay("B-4"), bay("B-3")])), ("13:05:32", "POINT-01", "B-3")),
 ], ids=["구역 ID", "짧은 보행", "이른 승차 다음 보행", "짧은 주행", "짧은 거리", "칸 ID"])
 def test_ties_are_broken_in_order_whatever_the_input_order(found, chosen):
     reversed_found = copy.deepcopy(found)
@@ -120,25 +147,25 @@ def test_identifiers_follow_the_job_versions_route_bay_and_time():
     assert len({base, *(c["candidate_id"] for c, _ in changed)}) == 5
 
 
-@pytest.mark.parametrize("walk, expected", [(58, ("13:05:00", "POINT-01", "B-3")), (59, None)], ids=["구간의 마지막 초", "1초 늦음"])
+@pytest.mark.parametrize("walk, expected", [(58, ("13:06:30", "POINT-01", "B-3")), (59, None)], ids=["구간의 마지막 초", "1초 늦음"])
 def test_arrival_must_fit_the_boarding_window(walk, expected):
-    assert at(ready(pickup(walk=walk, bays=[bay(boarding=("13:04:03", "13:05:01"))]))) == expected
+    assert at(ready(pickup(walk=walk, bays=[bay(boarding=("13:04:03", "13:06:31"))]))) == expected
 
 
-@pytest.mark.parametrize("free_until, expected", [("13:05:03", "13:04:03"), ("13:05:02", None)], ids=["끝 일치", "1초 부족"])
+@pytest.mark.parametrize("free_until, expected", [("13:06:32", "13:05:32"), ("13:06:31", None)], ids=["끝 일치", "1초 부족"])
 def test_stop_must_end_within_the_free_span(free_until, expected):
     found = ready(pickup(bays=[bay(free=("13:04:02", free_until))]))
     assert at(found) == (expected and (expected, "POINT-01", "B-3"))
 
 
 def test_confirmation_lead_and_the_first_wait_limit_bound_the_pickup():
-    assert at(ready(pickup(cutoff_lead_seconds=30)))[0] == "13:04:33"
-    assert at(ready(pickup(walk=897))) is not None and at(ready(pickup(walk=898))) is None  # 13:19:00 정각은 늦다
+    assert at(ready(pickup(cutoff_lead_seconds=120)))[0] == "13:06:03"
+    assert at(ready(pickup(walk=807))) is not None and at(ready(pickup(walk=808))) is None  # 13:19:00 정각은 늦다
 
 
 @pytest.mark.parametrize("change, chosen", [
     ({"blocked": [span("13:04:30", "13:06:00")]}, "13:06:00"),
-    ({"blocked": [span("13:05:03", "13:06:00")]}, "13:04:03"),
+    ({"blocked": [span("13:06:32", "13:07:00")]}, "13:05:32"),
     ({"blocked": [span("13:04:00", None)]}, None),
     ({"bays": [bay(pending=[("13:04:02", "13:07:00")])]}, "13:07:00"),
     ({"bays": []}, None),
@@ -148,6 +175,11 @@ def test_blocked_and_pending_spans_are_not_used(change, chosen):
     assert (built and built[0]) == chosen
 
 
+@pytest.mark.parametrize("walk, pickup_at", [(0, "13:05:32"), (300, "13:10:32")])
+def test_the_rider_can_still_walk_there_until_the_hold_ends(walk, pickup_at):
+    assert at(ready(pickup(walk=walk)))[0] == pickup_at
+
+
 def test_later_free_span_is_used_when_the_first_is_too_short():
     spot = bay()
     spot["free"] = [span("13:04:02", "13:04:30"), span("13:08:00", "13:30:00")]
@@ -155,7 +187,7 @@ def test_later_free_span_is_used_when_the_first_is_too_short():
 
 
 def test_no_route_drops_only_that_direction():
-    assert at(two(legs=[leg("POINT-02", status="NO_ROUTE"), leg()])) == ("13:04:03", "POINT-01", "B-3")
+    assert at(two(legs=[leg("POINT-02", status="NO_ROUTE"), leg()])) == ("13:05:32", "POINT-01", "B-3")
     assert pick(ready(legs=[leg(status="NO_ROUTE")])) is None
 
 

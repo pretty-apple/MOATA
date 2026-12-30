@@ -392,3 +392,12 @@ def test_a_deluxe_hold_without_a_deluxe_car_left_asks_nobody(w):  # noqa: F811
     assert done["outcome"] == "REJECTED" and w.count("driver_requests") == 0
     assert w.sql("select status, close_reason from proposals") == [("CLOSED", "NO_DRIVER")]
     assert w.count("reservations", "status = 'HELD'") == w.count("dispatch_member_holds") == 0
+
+
+@needs_db
+def test_a_waypoint_added_after_registration_holds_nothing(w):  # noqa: F811
+    found, make_quote = registered_solo(w)
+    w.sql("update calls set via = origin where call_id = %s", CALL)
+    with pytest.raises(InvalidInput) as e:
+        hold_registered(w, found, make_quote)
+    assert e.value.reason == "ROUTE_CHANGED" and w.count("proposals") == 0

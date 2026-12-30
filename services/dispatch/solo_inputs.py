@@ -21,6 +21,7 @@ from dispatch.match_state import free_spans
 
 SEARCH_WALK_SECONDS = 300  # 시연에서 승객이 구역을 고르지 않았을 때만 쓰는 탐색 범위. 호출의 도보 한도가 아니다
 SECOND = timedelta(seconds=1)
+VIA = "VIA"
 
 
 class _Stop(Exception):
@@ -51,7 +52,7 @@ async def _collect(conn, call_id, area, walks, legs, cost_version, demo) -> dict
     reachable = _reachable(before, spaces, walked, demo)
     queries, answers, current = [], [], None
     if reachable:
-        ids, queries = _queries(before, reachable)
+        _, queries = _queries(before, reachable)
         answers, current = await _legs(legs, cost_version, queries, before["now"])
 
     after = await _read(conn, call_id, area)
@@ -63,11 +64,12 @@ async def _collect(conn, call_id, area, walks, legs, cost_version, demo) -> dict
     reason = None
     # 걸어서도 차로도 갈 수 없다고 확인한 지점은 정리가 끝나도 달라지지 않는다
     settled = {point for point, walk in walked.items() if _is_unwalkable(after, walk, demo)}
-    costs = {"dropoff_ids": {}, "route_costs": [], "route_cost_version": None, "valid_until": None, "route_legs": []}
+    costs, via = {"dropoff_ids": {}, "route_costs": [], "route_cost_version": None, "valid_until": None, "route_legs": []}, {}
     if reachable:
         ids, pairs = _queries(after, reachable)
         costs = _costs([(q["from"], q["to"]) for q in pairs], answers, ids, after["now"], current)
-        routed = _routed(costs, ids)
+        via = {"via_id": pairs[-1]["from"]} if after["call"]["via"] else {}
+        routed = _routed(costs, ids, **via)
         settled |= {p["pickup_point_id"] for p in reachable} - routed
         reachable = [p for p in reachable if p["pickup_point_id"] in routed]
         reason = None if reachable else "NO_ROUTE"
@@ -83,7 +85,7 @@ async def _collect(conn, call_id, area, walks, legs, cost_version, demo) -> dict
             "expected": [call["version"], call["route_version"], call["dispatch_generation"]], "now": utc_z(after["now"]),
             "requested_at": utc_z(call["requested_at"]), "ready_at": utc_z(call["ready_at"]), "wait_limit_at": utc_z(call["wait_limit_at"]),
             "party_id": call["party_id"], "rep_id": rep["participant_id"], "headcount": call["headcount"], "taxi_type": call["taxi_type"],
-            "preferred_zone_id": call["preferred_zone_id"], "pickups": reachable, **costs, **party}
+            "preferred_zone_id": call["preferred_zone_id"], "pickups": reachable, **costs, **party, **via}
 
 
 async def _read(conn: AsyncConnection, call_id: str, area: dict | None) -> dict:
@@ -93,7 +95,8 @@ async def _read(conn: AsyncConnection, call_id: str, area: dict | None) -> dict:
         now = await repo.clock(conn)
         call = await repo.row(
             conn, "select c.status, c.mode, c.version, c.dispatch_generation, c.dispatch_job_id, c.scheduled_at, c.requested_at, c.wait_limit_at,"
-            " c.via::text as via, c.payment_type, st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, c.party_id, p.party_status,"
+            " c.via::text as via, st_y(c.via::geometry) as via_lat, st_x(c.via::geometry) as via_lng, c.payment_type,"
+            " st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, c.party_id, p.party_status,"
             " p.mode as party_mode, p.route_version, k.ready_at, k.headcount, k.taxi_type, k.zone_id as preferred_zone_id"
             " from calls c join parties p using (party_id) left join call_conditions k using (call_id) where c.call_id = %s", call_id)
         if not call:
@@ -114,17 +117,22 @@ async def _read(conn: AsyncConnection, call_id: str, area: dict | None) -> dict:
             " st_distance(z.location, c.origin) as meters, d.pickup_point_id, d.revision, d.stop_seconds, d.cutoff_lead_seconds"
             " from zones z join calls c on c.call_id = %s left join dispatch_pickup_policy d on d.zone_id = z.zone_id"
             " where z.zone_id = any(%s) order by z.zone_id", call_id, targets)
-        bays = await repo.rows(conn, "select bay_id, zone_id, status from bays where zone_id = any(%s) order by bay_id", targets)
-        controls = await repo.rows(
-            conn, "select zone_id, starts_at, ends_at from zone_controls where zone_id = any(%s) and status <> all(%s)"
-            " and (ends_at is null or ends_at > %s) and starts_at < %s order by starts_at, control_id",
-            targets, list(repo.CONTROL_ENDED), now, until)
-        reservations = await repo.rows(
-            conn, "select bay_id, status, start_at, end_at, expires_at from reservations where bay_id = any(%s) and status <> 'RELEASED'"
-            " and (status = 'OCCUPIED' or end_at > %s and start_at < %s) order by start_at, reservation_id",
-            [b["bay_id"] for b in bays], now, until)
-    return {"now": now, "call": call, "people": people, "route": route, "has_proposal": bool(proposal), "targets": targets, "zones": zones, "bays": bays,
-            "controls": controls, "reservations": reservations}
+        spaces = await load_spaces(conn, targets, now, until)
+    return {"now": now, "call": call, "people": people, "route": route, "has_proposal": bool(proposal), "targets": targets, "zones": zones, **spaces}
+
+
+async def load_spaces(conn: AsyncConnection, zone_ids: list[str], now: datetime, until: datetime) -> dict:
+    """구역들의 칸과, 그 칸을 [now, until)에 막는 통제·예약. 동승 공급(pool_sources)도 쓴다."""
+    bays = await repo.rows(conn, "select bay_id, zone_id, status from bays where zone_id = any(%s) order by bay_id", zone_ids)
+    controls = await repo.rows(
+        conn, "select zone_id, starts_at, ends_at from zone_controls where zone_id = any(%s) and status <> all(%s)"
+        " and (ends_at is null or ends_at > %s) and starts_at < %s order by starts_at, control_id",
+        zone_ids, list(repo.CONTROL_ENDED), now, until)
+    reservations = await repo.rows(
+        conn, "select bay_id, status, start_at, end_at, expires_at from reservations where bay_id = any(%s) and status <> 'RELEASED'"
+        " and (status = 'OCCUPIED' or end_at > %s and start_at < %s) order by start_at, reservation_id",
+        [b["bay_id"] for b in bays], now, until)
+    return {"bays": bays, "controls": controls, "reservations": reservations}
 
 
 def _zone_ids(area) -> list[str]:
@@ -175,7 +183,7 @@ def _check(snap: dict, area: dict | None) -> None:
             raise _held(reason)
     if call["taxi_type"] == "DELUXE" and call["payment_type"] != "CARD":
         raise _Stop("EXCLUDED", "UNSUPPORTED_CALL")
-    if call["via"]:
+    if call["via"] and (call["mode"], call["taxi_type"]) != ("SOLO", rules.TAXI_TYPE):
         raise _held("VIA_UNSUPPORTED")
     until = _until(area)
     if not until or until <= now or not snap["targets"] or len(snap["zones"]) != len(snap["targets"]):
@@ -212,7 +220,7 @@ def _spaces(snap: dict, until: datetime) -> list[dict]:
 def _windows(snap: dict, space: dict, walk_seconds: int) -> dict[str, list[tuple]]:
     """{칸: 승차를 시작할 수 있는 [시작, 끝)}. 정차가 빈 구간 안에서 끝나야 한다."""
     now, zone = snap["now"], space["zone"]
-    earliest = planning._ceil(max(snap["call"]["ready_at"], now + timedelta(seconds=walk_seconds)))
+    earliest = planning._ceil(max(snap["call"]["ready_at"], now + timedelta(seconds=walk_seconds) + rules.HOLD))
     after_lead = (now + timedelta(seconds=zone["cutoff_lead_seconds"])).replace(microsecond=0) + SECOND
     found = {}
     for bay in space["bays"]:
@@ -290,6 +298,7 @@ def _walk(row: dict, now: datetime) -> tuple[int, str] | None:
 
 
 def _queries(snap: dict, pickups: list[dict]) -> tuple[dict, list[dict]]:
+    """경유지가 있으면 승차 지점마다 경유지까지, 마지막에 경유지에서 하차지까지를 묻는다. 직행은 묻지 않는다."""
     people = {p["participant_id"]: p for p in snap["people"]}
     ids = party_flow.stop_ids(_stops(snap)) if snap.get("route") else planning.dropoff_stops({i: p["dropoff"] for i, p in people.items()})[0]
     places = {z["pickup_point_id"]: {"lat": z["lat"], "lng": z["lng"]} for z in snap["zones"]}
@@ -298,8 +307,17 @@ def _queries(snap: dict, pickups: list[dict]) -> tuple[dict, list[dict]]:
             stop = f"DROP-{stop}"
         ids[who] = stop
     places |= {stop: {"lat": people[who]["lat"], "lng": people[who]["lng"]} for who, stop in ids.items()}
-    return ids, [{"from": a, "to": b, "origin": places[a], "destination": places[b]}
-                 for a, b in planning.leg_queries([p["pickup_point_id"] for p in pickups], set(ids.values()))]
+    starts, call = [p["pickup_point_id"] for p in pickups], snap["call"]
+    if call["via"]:
+        stop, = ids.values()
+        via = VIA
+        while via in places:
+            via = f"{VIA}-{via}"
+        places[via] = {"lat": call["via_lat"], "lng": call["via_lng"]}
+        pairs = [*((start, via) for start in sorted(starts)), (via, stop)]
+    else:
+        pairs = planning.leg_queries(starts, set(ids.values()))
+    return ids, [{"from": a, "to": b, "origin": places[a], "destination": places[b]} for a, b in pairs]
 
 
 def _stops(snap: dict) -> list[dict]:
@@ -307,9 +325,11 @@ def _stops(snap: dict) -> list[dict]:
     return party_flow.confirmed_stops(snap["route"], snap["call"]["taxi_type"])[0]
 
 
-def _routed(costs: dict, ids: dict) -> set[str]:
-    """모든 하차지까지 바로 가는 길과, 하차 순서대로 잇는 길이 다 있는 승차 지점."""
+def _routed(costs: dict, ids: dict, via_id: str | None = None) -> set[str]:
+    """모든 하차지까지 바로 가는 길과, 하차 순서대로 잇는 길이 다 있는 승차 지점. 경유지가 있으면 앞뒤 구간이 다 있어야 한다."""
     ways = {(leg["from"], leg["to"]) for leg in costs["route_costs"]}
+    if via_id:
+        return {start for start, to in ways if to == via_id} if any(start == via_id for start, _ in ways) else set()
     order = sorted(set(ids.values()), key=lambda stop: int(stop.rsplit("-", 1)[1]))
     if any(way not in ways for way in zip(order, order[1:])):
         return set()

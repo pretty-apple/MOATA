@@ -88,6 +88,10 @@ spec:
               key: DB_PASSWORD
         - name: NAV_GRAPH_FILE
           value: /map/roads.graph
+        - name: DISPATCH_ENABLED
+          value: '1'
+        - name: DISPATCH_ROUTE_COST_VERSION
+          value: roads-2026-12-28
         volumeMounts:
         - name: map
           mountPath: /map

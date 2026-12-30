@@ -689,11 +689,12 @@ async def _save_attempt(conn: AsyncConnection, p: dict, attempt_no: int, driver:
 
 
 def request_view(p: dict, attempt: dict) -> dict:
-    """D06에 보이는 내용. 하차지는 구역까지만 순서대로 준다."""
+    """D06에 보이는 내용. 하차지와 경유지는 구역까지만 순서대로 준다."""
     people = {x["participant_id"]: x for c in p["calls"].values() for x in c["people"]}
     return {"proposal_id": p["proposal_id"], "version": p["version"], "attempt_no": attempt["attempt_no"], "respond_by": utc_z(attempt["expires_at"]),
             "pickup": repo.pickup_of(p["place"]), "pickup_at": utc_z(p["pickup_at"]), "entrance_name": p["entrance"],
             "passenger_count": p["snapshot"]["seat_count"], "dropoff_areas": [repo.area_of(people[s["alight"][0]]["dropoff_address"]) for s in p["route_plan"]["stops"]],
+            "via_areas": [repo.area_of(c["via_address"]) for c in p["calls"].values() if c.get("via")],
             "estimated_income_krw": p["snapshot"]["quote"]["estimated_income_krw"]}
 
 

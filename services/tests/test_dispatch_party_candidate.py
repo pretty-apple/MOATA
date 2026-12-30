@@ -144,7 +144,7 @@ def test_the_confirmed_route_gets_the_earliest_bay_and_its_saved_order():
     assert bay_id == "B-1"
     assert (candidate["zone_id"], candidate["pickup_point_id"], candidate["seat_count"]) == ("ZONE", "POINT", 3)
     assert candidate["calls"] == [{"call_id": "call_1", "version": 3, "party_route_version": 2}]
-    assert candidate["boarding_window"]["from"] == "2026-12-29T14:02:00Z" == candidate["route_plan"]["pickup_at"]
+    assert candidate["boarding_window"]["from"] == "2026-12-29T14:03:30Z" == candidate["route_plan"]["pickup_at"]
     assert [s["stop_id"] for s in candidate["route_plan"]["stops"]] == ["STOP-B", "STOP-A", "STOP-C"]
     assert made() == (candidate, bay_id)
 

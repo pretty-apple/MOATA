@@ -6,6 +6,7 @@ import { AppState } from 'react-native';
 
 import { api, useSession } from '../auth/api';
 import { createPoolApi, type LimitChanges } from './api';
+import { createConversion } from './conversion';
 import {
   NO_DRAFT, createLive, createMatchingEditor, createNotify, createOnce, createPreferenceEditor, createProposalWrites, createVersions, isBehind,
   readLatestMatching, sessionKey, type Deadline, type Live, type Turn,
@@ -153,6 +154,28 @@ export function useReloadAt(deadline: Deadline | null, now: number, callId: stri
     notify();
     void load();
   }, [deadline?.key, deadline?.at, now]);
+}
+
+// 호출 상세가 만든다. 전환하면 원호출이 끝나 매칭 화면이 새로 열리므로, 결과를 모르는 전환을 매칭 화면에 두면 다시 물을 키를 잃는다
+// isActive를 주는 useLive보다 뒤에 부른다. 화면에 돌아오면 부른 순서대로 실행되어, 앞서 부르면 아직 떠나 있는 것으로 보인다
+export function useConversion(callId: string, listeners: Parameters<typeof createConversion>[3]) {
+  const latest = useRef(listeners);
+  useEffect(() => {
+    latest.current = listeners;
+  });
+  const [conversion] = useState(() =>
+    createConversion({
+      call: () => pool.readCall(callId),
+      estimate: (mode) => pool.estimateConversion(callId, mode),
+      convert: (body, key) => pool.convert(callId, body, key),
+      now: api.clock.now,
+      top: () => topOf(callId),
+    }, callId, randomUUID, {
+      isActive: () => latest.current.isActive(), onChange: () => latest.current.onChange(), onConverted: (next) => latest.current.onConverted(next),
+    }),
+  );
+  useFocusEffect(useCallback(() => conversion.resume(), [conversion]));
+  return conversion;
 }
 
 // 호출·로그인마다 다시 생성하며, 제안 화면이 새 순번으로 열려도 응답은 이어진다.

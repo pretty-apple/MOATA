@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-DEPLOYS = {"api", "realtime", "worker-predict", "worker-match", "worker-outbox", "worker-payments"}
+DEPLOYS = {"api", "realtime", "worker-predict", "worker-match", "worker-outbox", "worker-payments", "worker-dispatch"}
 
 
 @pytest.fixture(scope="module")
@@ -103,8 +103,20 @@ def test_worker_payments(objs):
 
 
 def test_api_service_account(objs):
-    # S3 권한은 ServiceAccount api에만 있다 (platform 층). 다른 파드는 기본 계정
-    assert {n: p.get("serviceAccountName") for n, p in pods(objs).items() if p.get("serviceAccountName")} == {"api": "api"}
+    # S3 권한은 ServiceAccount api에만 있다 (platform 층). 지도를 받는 워커도 이 계정을 쓰고 다른 파드는 기본 계정
+    assert {n: p.get("serviceAccountName") for n, p in pods(objs).items() if p.get("serviceAccountName")} == {"api": "api", "worker-dispatch": "api"}
+
+
+def test_worker_dispatch(objs):
+    d = by_kind(objs, "Deployment")["worker-dispatch"]
+    assert (d["spec"]["strategy"]["type"], d["spec"]["replicas"]) == ("Recreate", 1)
+    api, worker = pods(objs)["api"], pods(objs)["worker-dispatch"]
+    assert (worker["initContainers"], worker["volumes"]) == (api["initContainers"], api["volumes"])
+    api_env, env = ({e["name"]: e.get("value") for e in p["containers"][0]["env"]} for p in (api, worker))
+    assert api_env["DISPATCH_ENABLED"] == "1"
+    assert env["DISPATCH_ROUTE_COST_VERSION"] == api_env["DISPATCH_ROUTE_COST_VERSION"] != ""
+    assert env["NAV_GRAPH_FILE"] == api_env["NAV_GRAPH_FILE"]
+    assert env["DISPATCH_ETA_BASE_URL"] == "http://api:8000" and env["DISPATCH_SOLO_VENUE_ID"]
 
 
 def test_services(objs):
@@ -122,7 +134,7 @@ def test_secret_env(objs):
     # nmm-db: DB 계정, nmm-app: JWT 서명 키·카카오 REST 키·Expo 토큰 (둘 다 platform 층 ExternalSecret)
     app = [{"configMapRef": {"name": "nmm-config"}}, {"secretRef": {"name": "nmm-app"}}]
     for name, uses_db, env_from in [("api", True, app), ("realtime", True, app),
-                                     ("worker-match", False, app[:1]), ("worker-predict", True, app[:1]), ("worker-outbox", True, app[:1])]:
+                                     ("worker-match", False, app[:1]), ("worker-predict", True, app[:1]), ("worker-outbox", True, app[:1]), ("worker-dispatch", True, app[:1])]:
         c = pods(objs)[name]["containers"][0]
         refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", []) if "valueFrom" in e}
         assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}) | (

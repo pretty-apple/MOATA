@@ -292,12 +292,12 @@ fare_krw = fares.get(call_id)             # 계산할 수 없으면 None
 - 스스로 연결을 열고 길찾기에 몇 초 걸릴 수 있다. 행을 잠그기 전, 트랜잭션 밖에서 부른다.
 - 경유지는 계산에 넣지 않는다. 그래서 경유지가 있는 호출은 목적지를 바꿀 수 없다.
 
-금액 조회(`GET /api/v1/customer/trips/{trip_id}/destination-estimate`)와 변경 API가 이 함수를 같이 쓴다. 두 API는 운행 담당이 만든다. 아래는 함수가 하지 않으니 API가 한다.
+금액 조회(`GET /api/v1/customer/trips/{trip_id}/destination-estimate`)와 변경 API가 이 함수를 같이 쓴다. 두 API는 `trips/destination.py`에 있다. 아래는 함수가 하지 않으니 API가 한다.
 
 두 API 모두 먼저 확인할 것:
 
 - 요청한 사람이 그 운행의 승객인지. 결과의 `polyline`에 승차 지점과 지금 택시 위치가 들어 있다.
-- 경유지(`calls.via`)가 없고 차종이 `MEDIUM`인지.
+- 경유지(`calls.via`)가 없고 차종이 `MEDIUM`인지. 아니면 409 `DESTINATION_CHANGE_UNAVAILABLE`이다. 요금 계산에 경유지를 들른 거리가 없어서, 이미 지난 경유지라도 있으면 모두 막는다.
 - 결과가 `None`이면 금액을 보여 주지 않고 목적지도 바꾸지 않는다.
 
 변경할 때는 금액을 다시 계산해 승객이 확인한 금액과 견준다. 화면을 보는 동안에도 요금이 조금 오를 수 있어 500원까지는 다시 묻지 않는다.
@@ -311,6 +311,7 @@ fare_krw = fares.get(call_id)             # 계산할 수 없으면 None
 - 변경할 때 넣는 금액은 `min(확인한 금액, 다시 계산한 금액)`이다. `calls.agreed_cap`은 비운다.
 - 409 응답에는 새 금액이 없다. 앱은 금액 조회를 다시 불러 새 금액을 확인받는다.
 - 실제 청구액은 미터 금액으로 정한다. `calls.fare_est`는 정산에 쓰지 않는다.
+- 한계: `Idempotency-Key`를 쓰지 않는다. 같은 요청을 바로 다시 보내면 저장된 값으로 성공하지만, A로 바꾸고 B로 바꾼 뒤 늦게 온 A 요청은 막지 못해 목적지가 다시 A로 바뀐다.
 
 **`read_my_estimate(conn, trip_id, member_id)`**: 승객 운행 화면의 `my_provisional_fare_krw`에 넣을 본인의 예상 요금. 모르면 `None`이다.
 

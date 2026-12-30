@@ -126,7 +126,7 @@ def test_ready_input_keeps_the_basis_and_every_bay(w):
     assert [(p["zone_id"], p["pickup_point_id"], p["revision"], p["stop_seconds"], p["cutoff_lead_seconds"], p["walk_seconds"], p["walk_source"],
              [b["bay_id"] for b in p["bays"]]) for p in found["pickups"]] == [
         ("A", "POINT-02", 1, 60, 0, 0, "ROUTE", ["A-2"]), ("B", "POINT-01", 1, 60, 0, 0, "ROUTE", ["B-3"])]
-    assert free(found) == [("13:04:02", "13:30:00")] and boarding(found) == [("13:04:03", "13:29:01")]
+    assert free(found) == [("13:04:02", "13:30:00")] and boarding(found) == [("13:05:32", "13:29:01")]
     assert sorted((x["from"], x["to"]) for x in found["route_costs"]) == [("POINT-01", "STOP-1"), ("POINT-02", "STOP-1")]
     assert found["route_legs"][0] == {"from": "POINT-01", "to": "STOP-1", "status": "OK", "duration_seconds": 900, "distance_m": 5200,
                                       "route_cost_version": "MAP-2", "valid_until": w.z("13:10:00")}
@@ -145,7 +145,6 @@ def test_ready_input_keeps_the_basis_and_every_bay(w):
     ("update call_conditions set ready_at = ready_at + interval '3 seconds' where call_id = 'C-S1'", "EXCLUDED", "NOT_READY"),
     ("update calls set wait_limit_at = '2026-12-24T13:04:02Z' where call_id = 'C-S1'", "EXCLUDED", "WAIT_EXPIRED"),
     ("update call_conditions set taxi_type = 'DELUXE' where call_id = 'C-S1'", "EXCLUDED", "UNSUPPORTED_CALL"),
-    ("update calls set via = origin, via_name = '잠실역' where call_id = 'C-S1'", "HELD", "VIA_UNSUPPORTED"),
     ("delete from call_conditions where call_id = 'C-S1'", "HELD", "DATA_MISSING"),
     ("update parties set party_status = 'ENDED' where party_id = 'PA-C-S1'", "HELD", "DATA_MISSING"),
     ("update party_members set dropoff = null where party_id = 'PA-C-S1'", "HELD", "DATA_MISSING"),
@@ -252,7 +251,7 @@ def test_chosen_zone_is_used_alone_without_the_search_limit(w):
     sources = Sources(w, walk=900)
     found = collect(w, sources)
     assert (points(found), found["preferred_zone_id"], sources.asked_walk) == (["POINT-01"], "B", [["POINT-01"]])
-    assert boarding(found) == [("13:19:02", "13:29:01")]
+    assert boarding(found) == [("13:20:32", "13:29:01")]
 
 
 def test_blocked_chosen_zone_is_not_replaced_without_consent(w):
@@ -317,7 +316,7 @@ def test_bay_spans_subtract_controls_and_reservations(w):
     reserve(w, "13:04:00", "13:19:00", "RELEASED")
     found = collect(w, area=area(w, "B"))
     assert free(found) == [("13:04:02", "13:10:00"), ("13:14:00", "13:16:00"), ("13:17:00", "13:20:00")]
-    assert boarding(found) == [("13:04:03", "13:09:01"), ("13:14:00", "13:15:01"), ("13:17:00", "13:19:01")]
+    assert boarding(found) == [("13:05:32", "13:09:01"), ("13:14:00", "13:15:01"), ("13:17:00", "13:19:01")]
     blocked = next(p for p in found["pickups"])["blocked"]
     assert blocked == [{"from": w.z("13:10:00"), "until": w.z("13:12:00")}, {"from": w.z("13:20:00"), "until": None}]
 
@@ -333,10 +332,10 @@ def test_each_stop_time_and_lead_is_applied_to_its_own_point(w):
 
 
 @pytest.mark.parametrize("end, stop, walk, expected", [
-    ("13:05:02", 59, 0, [("13:04:03", "13:04:04")]),
+    ("13:06:31", 59, 0, [("13:05:32", "13:05:33")]),
     ("13:05:02", 60, 0, "NO_OPEN_SPACE"),
-    ("13:08:00", 60, 178, [("13:07:00", "13:07:01")]),
-    ("13:08:00", 60, 179, "UNREACHABLE"),
+    ("13:08:00", 60, 88, [("13:07:00", "13:07:01")]),
+    ("13:08:00", 60, 89, "UNREACHABLE"),
 ])
 def test_boundaries_of_a_span(w, end, stop, walk, expected):
     add_solo(w)
@@ -478,7 +477,7 @@ def test_time_passing_while_waiting(w, clock, expected):
 def test_windows_follow_the_time_of_return(w):
     add_solo(w)
     found = collect(w, Sources(w, during=lambda: w.set("13:05:00")))
-    assert (found["now"], boarding(found)) == (w.z("13:05:00"), [("13:05:01", "13:29:01")])
+    assert (found["now"], boarding(found)) == (w.z("13:05:00"), [("13:06:30", "13:29:01")])
 
 
 @pytest.mark.parametrize("headcount", [1, 4])
@@ -488,6 +487,37 @@ def test_a_card_deluxe_call_keeps_its_vehicle_and_riders(w, headcount):
     found = collect(w)
     assert said(found) == ("READY", None)
     assert (found["taxi_type"], found["headcount"]) == ("DELUXE", headcount)
+
+
+VIA_AT = "update calls set via = 'SRID=4326;POINT(127.09 37.51)', via_name = '잠실역' where call_id = 'C-S1'"
+
+
+def test_a_medium_call_asks_to_the_waypoint_and_from_it(w):
+    add_solo(w, headcount=3)
+    w.conn.execute(VIA_AT)
+    sources = Sources(w)
+    found = collect(w, sources)
+    (asked,) = sources.asked_legs
+    assert [(q["from"], q["to"]) for q in asked] == [("POINT-01", "VIA"), ("POINT-02", "VIA"), ("VIA", "STOP-1")]
+    assert asked[0]["destination"] == asked[2]["origin"] == {"lat": 37.51, "lng": 127.09}
+    assert (said(found), points(found), found["via_id"], found["headcount"]) == (("READY", None), ["POINT-02", "POINT-01"], "VIA", 3)
+    assert list(found["dropoff_ids"].values()) == ["STOP-1"] and "127.0" not in json.dumps(found)
+
+
+@pytest.mark.parametrize("blocked, reached", [("POINT-01", ["POINT-02"]), ("VIA", [])], ids=["경유지까지", "경유지부터"])
+def test_a_missing_leg_is_not_replaced_by_the_direct_way(w, blocked, reached):
+    add_solo(w)
+    w.conn.execute(VIA_AT)
+    sources = Sources(w)
+    sources.change = lambda answers: [a | ({"status": "NO_ROUTE"} if a["from"] == blocked else {}) for a in answers]
+    found = collect(w, sources)
+    assert said(found) == (("READY", None) if reached else ("EMPTY", "NO_ROUTE")) and points(found) == reached
+
+
+def test_a_waypoint_changed_while_collecting_is_not_used(w):
+    add_solo(w)
+    w.conn.execute(VIA_AT)
+    assert said(collect(w, Sources(w, during=lambda: w.conn.execute("update calls set via = null")))) == ("CHANGED", "BASIS_CHANGED")
 
 
 def test_a_deluxe_call_with_a_waypoint_asks_nothing(w):

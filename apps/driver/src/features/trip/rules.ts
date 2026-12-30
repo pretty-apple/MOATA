@@ -10,9 +10,10 @@ export type Trip = {
   trip_id: string; status: 'ASSIGNED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELED' | 'INTERRUPTED'; state_version: number;
   pickup: (LatLng & { name: string; bay_id: string; bay_name: string }) | null; entrance_name: string | null; pickup_at: string | null;
   boarding_deadline_at: string | null; started_at: string | null; meter_total_krw: number | null; passenger_count: number; stops: Stop[];
+  via?: (LatLng & { name: string; is_passed: boolean }) | null;
 };
 export type Party = { callId: string; order: number; members: Passenger[] };
-export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' } | { type: 'alight'; ids: string[] };
+export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' | 'via' } | { type: 'alight'; ids: string[] };
 
 const MAX_ACCURACY_METERS = 50;
 const MAX_METER = 2 ** 31 - 1;
@@ -101,12 +102,17 @@ export function concerns({ type, data }: { type: string; data: any }, trip: Trip
 
 export const isBoarding = (trip: Trip) => trip.status === 'ASSIGNED' && trip.boarding_deadline_at !== null;
 
+export const waitsForVia = (trip: Trip) => trip.status === 'IN_PROGRESS' && trip.via?.is_passed === false;
+
 export const names = (members: Passenger[]) => members.map((p) => p.display_name).join(', ');
 
-export const newer = (old: Trip | null, next: Trip) => (old && old.state_version > next.state_version ? old : next);
+// 경유지 통과는 순번을 올리지 않는다. 순번이 같으면 통과 전에 읽은 상세를 버린다.
+const isBeforeVia = (old: Trip, next: Trip) => old.state_version === next.state_version && !!old.via?.is_passed && next.via?.is_passed === false;
+export const newer = (old: Trip | null, next: Trip) => (old && (old.state_version > next.state_version || isBeforeVia(old, next)) ? old : next);
 
 export function isDone(saving: Saving, trip: Trip): boolean {
   if (saving.type === 'alight') return saving.ids.every((id) => people(trip).some((p) => p.participant_id === id && isAlighted(p)));
+  if (saving.type === 'via') return trip.via?.is_passed === true;
   if (saving.type === 'complete') return trip.status === 'COMPLETED';
   if (saving.type === 'interrupt') return trip.status === 'INTERRUPTED';
   if (saving.type === 'start') return trip.status !== 'ASSIGNED' && trip.status !== 'CANCELED';

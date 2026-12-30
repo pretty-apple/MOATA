@@ -82,6 +82,7 @@ export default function MyInfo() {
           <Button kind="soft" title="일행·초대" onPress={() => router.push('/me/party')} />
           <Button kind="soft" title="알림" onPress={() => router.push('/me/notifications')} />
           <Button kind="soft" title="문의" onPress={() => router.push('/me/support')} />
+          <Button kind="soft" title="이용 제한" onPress={() => router.push('/me/restrictions')} />
           <Text accessibilityRole="header" style={styles.heading}>최근 로그인</Text>
           <Rows
             items={logins.map((login) => [

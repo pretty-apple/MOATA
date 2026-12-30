@@ -24,7 +24,8 @@ def now():
 def admin(api, operator):  # noqa: F811
     api.sql("insert into event_venues (event_venue_id, name) values (%s, '잠실') on conflict do nothing", VENUE)
     api.sql("insert into zones (zone_id, event_venue_id, name, location, status) values"
-            " ('zone_east', %s, '동문', 'SRID=4326;POINT(127.07684 37.5154)', 'OPEN') on conflict do nothing", VENUE)
+            " ('zone_east', %s, '동문', 'SRID=4326;POINT(127.07684 37.5154)', 'OPEN'),"
+            " ('zone_station', %s, '종합운동장역 1번 출구', 'SRID=4326;POINT(127.07472 37.51092)', 'OPEN') on conflict do nothing", VENUE, VENUE)
     yield operator("ADMIN")["access_token"]
     api.sql("update event_replays set ended_at = clock_timestamp() where event_venue_id = %s and ended_at is null", VENUE)
 
@@ -48,9 +49,9 @@ def test_replay_moves_past_events_to_now(api, admin):
     found = forecast(api, admin)
     assert found["is_replay"] and [s["name"] for s in found["sessions"]] == ["팬미팅", "콘서트", "야구"]
     assert {s["event_session_id"] for s in found["sessions"]} == {s["event_session_id"] for s in made["sessions"]}
-    assert [z["pickup_zone_id"] for z in found["zones"]] == ["zone_east"]
+    assert sorted(z["pickup_zone_id"] for z in found["zones"]) == ["zone_east", "zone_station"]
     for n in range(6):
-        assert found["zones"][0]["buckets"][n]["taxi_people"] == sum(s["buckets"][n]["taxi_people"] for s in found["sessions"])
+        assert sum(z["buckets"][n]["taxi_people"] for z in found["zones"]) == sum(s["buckets"][n]["taxi_people"] for s in found["sessions"])
     assert sum(b["leaving_people"] for s in found["sessions"] for b in s["buckets"]) > 20000
 
 

@@ -36,8 +36,7 @@ def shift_scenario(scenario: Scenario, story_at: datetime, now: datetime) -> Sce
     )
 
 
-# zone_east 말고는 자리만 잡은 이름이다. 승차장이 등록되면 바꾼다
-_EVEN = {"zone_east": 1, "zone_example_2": 1, "zone_example_3": 1}
+_EVEN = {"zone_east": 1, "zone_arena": 1, "zone_station": 1}
 
 JAMSIL_2024_08_03 = Scenario(
     scenario_id="jamsil-2024-08-03",
@@ -57,7 +56,7 @@ JAMSIL_2024_08_03 = Scenario(
         "야구: 20:45의 점수 차 10점과 9회 (5:15는 최종 점수)",
         "팬미팅: 끝난 시각 20:55, 관중 10,500명 (이틀 합계의 절반)",
         "콘서트: 끝난 시각 21:00 (기사의 약 3시간에서 계산)",
-        "승차장마다 똑같이 나눈 비율, zone_example_2와 zone_example_3",
+        "승차장마다 똑같이 나눈 비율",
     ),
 )
 

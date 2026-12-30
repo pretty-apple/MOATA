@@ -168,3 +168,14 @@ test('첫 조회 중에 온 변경보다 오래된 첫 응답도 다시 조회�
   for (let i = 0; i < 30; i++) await null;
   assert.deepEqual(shown, [6, 7]);
 });
+
+test('승차장이 바뀌었다는 이벤트를 받으면 새 승차장을 읽을 때까지 안내를 멈춘다', async (t) => {
+  const app = await setup(t);
+  await app.go(false);
+  await app.send({ ...changed(6), type: 'pickup.changed' });
+  assert.equal(app.outdated(), true);
+  await app.go(true);
+  assert.equal(app.outdated(), true);
+  await app.reads[1].done(at(6));
+  assert.equal(app.outdated(), false);
+});

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, follow, goalsOf, headcount, isDone, isOutdated, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, viewOf, waitsForVia, type Trip,
+  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, follow, goalsOf, headcount, isDone, isOutdated, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, pickupKey, screenOf, viewOf, waitsForVia, type Trip,
 } from './rules.ts';
 import { riding, trip } from './fixture.ts';
 
@@ -228,4 +228,12 @@ test('바뀐 목적지를 확인하는 동안에도 안내할 곳은 그대로�
   const now = riding(['a', 'c1', 'BOARDED', 2]);
   assert.deepEqual([isOutdated(now, 5), isOutdated(now, 6), isOutdated({ ...now, status: 'COMPLETED' }, 6)], [false, true, false]);
   assert.equal(nextGoal({ ...now, outdated: true }), 's2');
+});
+
+test('승차장이 바뀌었을 때만 앞의 안내를 버린다', () => {
+  const waiting = trip([['a', 'c1', 'WAITING', 2]], { boarding_deadline_at: null });
+  assert.equal(pickupKey(waiting), pickupKey({ ...waiting, state_version: 9 }));
+  assert.equal(pickupKey(waiting), pickupKey(placed(waiting, 's2', { name: '새 하차지', lat: 37.6 })));
+  assert.notEqual(pickupKey(waiting), pickupKey(placed(waiting, 's1', { name: '새 승차장', lat: 37.6 })));
+  assert.equal(pickupKey({ ...waiting, stops: [] }), '');
 });

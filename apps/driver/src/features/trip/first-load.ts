@@ -44,7 +44,7 @@ export function createFirstLoad({ tripId, read, show, fail, refresh, need }: Lin
     },
     onEvent(event: Event, active: boolean, trip: Trip | null) {
       const { type, scope, state_version, data } = event;
-      const isChange = type === 'trip.destination_changed' && scope === 'SHIFT' && data?.trip_id === tripId;
+      const isChange = (type === 'trip.destination_changed' || type === 'pickup.changed') && scope === 'SHIFT' && data?.trip_id === tripId;
       if (isChange && typeof state_version === 'number' && !need(state_version)) return;
       const known = trip ?? loaded;
       if (known) {

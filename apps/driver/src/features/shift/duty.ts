@@ -144,7 +144,7 @@ export function createDuty(request: Api['request']) {
         if (shiftId && Number.isInteger(event.state_version) && event.state_version! > sequence.latest('SHIFT', shiftId)) void load();
         return;
       }
-      if (event.type !== 'auth.ok' && !/^(dispatch|group|boarding)\./.test(event.type)) return;
+      if (event.type !== 'auth.ok' && !/^(dispatch|group|boarding|pickup)\./.test(event.type)) return;
       if (!isStateEvent(event) || sequence.isNew(event)) void load();
     },
   };

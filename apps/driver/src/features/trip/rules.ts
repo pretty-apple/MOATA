@@ -50,6 +50,11 @@ export function parties(trip: Trip): Party[] {
   return [...new Set(all.map((p) => p.call_id))].map((callId, i) => ({ callId, order: i + 1, members: all.filter((p) => p.call_id === callId) }));
 }
 
+export function pickupKey(trip: Trip) {
+  const stop = trip.stops.find((s) => s.kind === 'PICKUP');
+  return stop ? [stop.stop_id, stop.lat, stop.lng].join() : '';
+}
+
 export const dropoffs = (trip: Trip) => trip.stops.filter((s) => s.kind === 'DROPOFF').sort((a, b) => a.sequence - b.sequence);
 export const currentStop = (trip: Trip) => dropoffs(trip).find((s) => s.passengers.some(isBoarded));
 

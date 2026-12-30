@@ -123,19 +123,20 @@ export function Plate({ number, about, large }: { number: string; about?: string
   );
 }
 
-export type StopRow = { key: string; time: string; title: string; sub?: string; right?: ReactNode; isMine?: boolean };
+export type StopRow = { key: string; time?: string; label?: string; title: string; sub?: string; right?: ReactNode; isMine?: boolean };
 
 export function Stops({ items }: { items: StopRow[] }) {
   return (
     <View>
-      {items.map(({ key, time, title, sub, right, isMine }, i) => (
+      {items.map(({ key, time, label, title, sub, right, isMine }, i) => (
         <View key={key} style={[styles.stop, isMine ? styles.stopMine : null]}>
-          <Text style={styles.time}>{time}</Text>
+          {time === undefined ? null : <Text style={styles.time}>{time}</Text>}
           <View style={styles.rail}>
             <View style={[styles.wire, i === 0 ? { top: '50%' } : null, i === items.length - 1 ? { bottom: '50%' } : null]} />
             <View style={[styles.dot, isMine ? styles.dotMine : null]} />
           </View>
           <View style={[styles.fill, styles.stopText]}>
+            {label ? <Text style={styles.sub}>{label}</Text> : null}
             <Text style={styles.name}>{title}</Text>
             {sub ? <Text style={styles.sub}>{sub}</Text> : null}
           </View>

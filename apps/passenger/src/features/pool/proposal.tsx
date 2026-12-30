@@ -1,14 +1,15 @@
-import { Button, Failure, Note, Rows, Screen } from '@moata/shared';
+import { Button, Failure, Note, Plate, Rows, Screen, Stops, Text, color, size } from '@moata/shared';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { ActivityIndicator } from 'react-native';
+import { ActivityIndicator, StyleSheet } from 'react-native';
 
 import type { Decision } from './api';
 import { LoadFailure } from './controls';
 import { CallSession, acceptFor, pool, useLive, useNow, useRecheck, useReloadAt, useTop } from './session';
 import {
   checkAnswer, dropoffText, fareLine, isOngoing, latestConfirmed, minutesText, phaseOf, proposalDeadline, readBoth, readConfirmed, readFare, routeId, savingText,
-  timeText, won, type Entry, type FareRead, type Phase, type ProposalWrite,
+  won, type Entry, type FareRead, type Phase, type ProposalWrite,
 } from './state';
+import { stopRows } from './stop-rows';
 
 const PHASE: Record<Phase, [string, string?]> = {
   mismatch: ['제안 내용이 바뀌었어요', '다시 불러와 최신 내용을 확인해 주세요.'],
@@ -88,41 +89,41 @@ function ProposalStatus({ callId, proposalId, onChange, writer }: Props) {
   const proposal = value?.isMatched ? value.proposal : null;
   const trip = phase === 'assigned' ? value?.dispatch.trip : null;
 
+  const reload = value && phase !== 'mismatch' && isOngoing(value, entry) ? <Button small kind="plain" title="새로고침" busy={busy} onPress={refresh} /> : null;
+
   return (
     <Screen
-      title="동승 제안"
+      title="동승 제안" badge={phase === 'respond' && proposal ? `${Math.max(0, Math.ceil((Date.parse(proposal.expires_at) - now) / 1000))}초 남음` : undefined}
       footer={
         phase === 'respond' ? (
           <>
             <Button title="함께 탈게요" busy={answering.busy} disabled={!isReady} onPress={() => answer('ACCEPTED')} />
-            <Button kind="soft" title="거절할게요" disabled={answering.busy || !isReady} onPress={() => answer('DECLINED')} />
+            <Button kind="plain" title="거절할게요" disabled={answering.busy || !isReady} onPress={() => answer('DECLINED')} />
+            {reload}
           </>
         ) : failure || (phase && DONE.includes(phase)) ? (
           <Button kind="soft" title="매칭 상태 보기" busy={busy} onPress={refresh} />
         ) : null
       }>
       <LoadFailure failure={failure} busy={busy} onRetry={refresh} />
-      {phase ? <Note title={PHASE[phase][0]}>{PHASE[phase][1]}</Note> : busy ? <ActivityIndicator accessibilityLabel="불러오는 중" /> : null}
-      {value && (phase === 'mismatch' || isOngoing(value, entry)) ? (
-        <Button kind="soft" title={phase === 'mismatch' ? '다시 불러오기' : '새로고침'} busy={busy} onPress={refresh} />
-      ) : null}
+      {phase ? <Note title={PHASE[phase][0]}>{PHASE[phase][1]}</Note> : busy ? <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" /> : null}
+      {phase === 'mismatch' ? <Button kind="soft" title="다시 불러오기" busy={busy} onPress={refresh} /> : null}
       {trip ? (
-        <Rows
-          items={[
-            ['차량 번호', trip.vehicle.plate_number],
-            ['차량', [trip.vehicle.color, trip.vehicle.model].filter(Boolean).join(' · ') || '정보 없음'],
-            ['기사님', trip.driver.name],
-          ]}
+        <>
+          <Plate number={trip.vehicle.plate_number} about={[trip.vehicle.color, trip.vehicle.model].filter(Boolean).join(' · ') || '차량 정보 없음'} />
+          <Rows items={[['기사님', trip.driver.name, 'user']]} />
+        </>
+      ) : null}
+      {proposal ? (
+        <Stops
+          items={stopRows(proposal).map((stop) => ({
+            ...stop, right: stop.key === 'pickup' ? <Text style={styles.hint}>예상 승차</Text> : stop.isMine && typeof myFare === 'number' ? <Text style={styles.fare}>{won(myFare)}</Text> : null,
+          }))}
         />
       ) : null}
       {proposal ? (
         <Rows
           items={[
-            ...(phase === 'respond'
-              ? [['답할 수 있는 시간', `${Math.max(0, Math.ceil((Date.parse(proposal.expires_at) - now) / 1000))}초`] as [string, string]]
-              : []),
-            ['타는 곳', proposal.entrance ?? '확인 중'],
-            ['타는 시각', timeText(proposal.pickup_at)],
             ['함께 타는 상대 인원', `${proposal.companion_count}명`],
             ['내 일행 예상 요금', won(proposal.pooled_fare_est)],
             ...(myFare === null || myFare === 'failed' ? [] : [['내 예상 분담금', myFare === 'loading' ? '확인 중' : won(myFare)] as [string, string]]),
@@ -136,6 +137,12 @@ function ProposalStatus({ callId, proposalId, onChange, writer }: Props) {
       ) : null}
       <Failure>{myFare === 'failed' ? '예상 요금을 확인할 수 없어요.' : ''}</Failure>
       <Failure>{answering.error}</Failure>
+      {phase !== 'respond' ? reload : null}
     </Screen>
   );
 }
+
+const styles = StyleSheet.create({
+  hint: { fontSize: size.note, color: color.sub },
+  fare: { fontSize: size.title, fontWeight: '800', color: color.primaryText },
+});

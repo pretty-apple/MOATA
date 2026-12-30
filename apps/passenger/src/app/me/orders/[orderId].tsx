@@ -58,7 +58,7 @@ function PartyFare({ orderId }: { orderId: string }) {
                     <Button kind="soft" title="다시 불러오기" onPress={load} />
                 </>
             ) : !data ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {data ? (
                 <>

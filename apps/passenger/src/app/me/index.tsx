@@ -96,7 +96,7 @@ export default function MyInfo() {
           ) : null}
         </>
       ) : loading.busy ? (
-        <ActivityIndicator accessibilityLabel="불러오는 중" />
+        <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
       ) : null}
     </Screen>
   );

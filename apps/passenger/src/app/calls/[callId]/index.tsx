@@ -97,15 +97,17 @@ function CallStage({ callId }: { callId: string }) {
               {callActions}
             </ScrollView>
           ) : null}
-          {view.type === 'MATCHING' && view.isEnded ? null : <BenefitsLink callId={callId} />}
-          <Button kind="plain" title="뒤로" onPress={goBack} />
+          <View style={styles.line}>
+            {view.type === 'MATCHING' && view.isEnded ? null : <View style={styles.wide}><BenefitsLink callId={callId} /></View>}
+            <Button kind="plain" title="뒤로" onPress={goBack} />
+          </View>
         </SafeAreaView>
       </View>
     );
   const stage = view.type === 'WAITING' ? view.stage : null;
   return (
     <Screen title={stage ? WAITING[stage].title : '호출 확인'} onBack={goBack}>
-      {stage ? <Note title={WAITING[stage].note} /> : failure ? null : <ActivityIndicator accessibilityLabel="불러오는 중" />}
+      {stage ? <Note title={WAITING[stage].note} /> : failure ? null : <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />}
       {retry}
       {stage && stage !== 'ENDED' ? callActions : null}
       {stage && stage !== 'ENDED' ? <BenefitsLink callId={callId} /> : null}
@@ -114,6 +116,8 @@ function CallStage({ callId }: { callId: string }) {
 }
 
 const styles = StyleSheet.create({
-  fill: { flex: 1, backgroundColor: '#ffffff' },
+  fill: { flex: 1, backgroundColor: color.white },
+  line: { flexDirection: 'row', justifyContent: 'center', gap: 8 },
+  wide: { flex: 1 },
   actions: { width: '100%', maxWidth: 480, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 12, gap: 8, borderTopWidth: 1, borderTopColor: color.line },
 });

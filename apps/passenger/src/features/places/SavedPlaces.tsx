@@ -1,7 +1,6 @@
-import { Button, color, Failure, useTask, Text } from '@moata/shared';
+import { Button, Failure, Heading, useTask } from '@moata/shared';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { StyleSheet } from 'react-native';
 
 import type { Place } from '../ride-request/handoff';
 import { type Favorite, listFavorites, listRecents, type Recent } from './api';
@@ -28,9 +27,7 @@ export function SavedPlaces({ onChoose }: { onChoose: (place: Place) => void }) 
     return (
         <>
             {favorites.length ? (
-                <Text accessibilityRole="header" style={styles.heading}>
-                    즐겨찾기
-                </Text>
+                <Heading title="즐겨찾기" />
             ) : null}
             {favorites.map((one) => (
                 <PlaceRow
@@ -41,9 +38,7 @@ export function SavedPlaces({ onChoose }: { onChoose: (place: Place) => void }) 
                 />
             ))}
             {recents.length ? (
-                <Text accessibilityRole="header" style={styles.heading}>
-                    최근 이용한 곳
-                </Text>
+                <Heading title="최근 이용한 곳" />
             ) : null}
             {recents.map((one) => (
                 <PlaceRow
@@ -74,7 +69,3 @@ export function SavedPlaces({ onChoose }: { onChoose: (place: Place) => void }) 
         </>
     );
 }
-
-const styles = StyleSheet.create({
-    heading: { fontSize: 15, fontWeight: '700', color: color.ink },
-});

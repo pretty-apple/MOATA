@@ -126,7 +126,7 @@ function ChangeBenefits({ callId }: { callId: string }) {
                 </>
             ) : null}
             {!saved && loading.busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {saved && !saved.is_changeable ? (
                 <Note title="이제 바꿀 수 없어요">

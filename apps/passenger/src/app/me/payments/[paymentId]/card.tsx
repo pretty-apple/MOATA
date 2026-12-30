@@ -99,7 +99,7 @@ function ChangeCard({ paymentId }: { paymentId: string }) {
                 </>
             ) : null}
             {!payment && loading.busy ? (
-                <ActivityIndicator accessibilityLabel="불러오는 중" />
+                <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
             ) : null}
             {payment && !canChange ? (
                 <Note title="카드를 바꿀 수 없어요">

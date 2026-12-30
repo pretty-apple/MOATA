@@ -1,4 +1,4 @@
-import { Button, Note, Screen } from '@moata/shared';
+import { Button, Note, Screen, color } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useEffect } from 'react';
 import { ActivityIndicator } from 'react-native';
@@ -36,7 +36,7 @@ function Main({ session }: { session: number }) {
   return (
     <Screen title={isOngoing ? '진행 중인 호출이 있어요' : '로그인했어요'} footer={<Button kind="soft" title="내 정보" onPress={() => router.push('/me')} />}
       bar={<MainBar active="택시 호출" pickupId={view.stage === 'PICKUP' ? view.callId : null} />}>
-      {isChecking ? <ActivityIndicator accessibilityLabel="진행 중인 호출을 확인하는 중" /> : null}
+      {isChecking ? <ActivityIndicator color={color.primary} accessibilityLabel="진행 중인 호출을 확인하는 중" /> : null}
       {isChecking || view.stage === 'NONE' ? null : <Note title={title}>{note}</Note>}
       {knownId ? <Button title="호출 보기" onPress={() => open(knownId)} /> : null}
       {isUnknown ? <Button kind="soft" title="다시 불러오기" busy={isLoading} onPress={reload} /> : null}

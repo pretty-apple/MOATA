@@ -2,12 +2,14 @@ import { createContext, useContext, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text as NativeText, TextInput as NativeTextInput, View, type TextInputProps, type TextProps } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { Theme } from './context';
 import './fonts';
+import { Icon, type IconName } from './icon';
 import { color, gradient, size } from './theme';
 
-export const Theme = createContext({ primary: color.primary, text: color.primaryText, tint: color.tint, field: color.field, fieldLine: color.border, badge: '' });
+export { Theme };
 
-const InField = createContext(false);
+export const InField = createContext(false);
 
 export function Text({ style, ...props }: TextProps) {
   return <NativeText {...props} style={[styles.font, style]} />;
@@ -43,22 +45,23 @@ export function Badge({ text, tone = 'primary' }: BadgeProps) {
   return <Text style={[styles.badge, { color: ink, backgroundColor: back }]}>{text}</Text>;
 }
 
-type ScreenProps = { label?: string; title?: string; subtitle?: string; onBack?: () => void; progress?: number; footer?: ReactNode; bar?: ReactNode; children?: ReactNode };
+type ScreenProps = { label?: string; title?: string; badge?: string; subtitle?: string; onBack?: () => void; progress?: number; footer?: ReactNode; bar?: ReactNode; children?: ReactNode };
 
-export function Screen({ label, title, subtitle, onBack, progress, footer, bar, children }: ScreenProps) {
+export function Screen({ label, title, badge, subtitle, onBack, progress, footer, bar, children }: ScreenProps) {
   const theme = useContext(Theme);
   return (
     <SafeAreaView style={styles.screen}>
       <View style={styles.bar}>
         {onBack ? <BackButton onPress={onBack} /> : null}
         <View style={styles.fill}><Logo /></View>
-        {label ? <Text maxFontSizeMultiplier={1.3} style={[styles.label, { color: theme.text }]}>{label}</Text> : null}
+        {label ? <Text maxFontSizeMultiplier={1.3} style={[styles.badge, { color: theme.text, backgroundColor: theme.tint }]}>{label}</Text> : null}
       </View>
       <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
           {title ? (
             <View style={styles.titleRow}>
               <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+              {badge ? <Badge text={badge} /> : null}
             </View>
           ) : null}
           {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
@@ -76,15 +79,16 @@ export function Screen({ label, title, subtitle, onBack, progress, footer, bar, 
   );
 }
 
-type FieldProps = TextInputProps & { label: string; hint?: string; ok?: boolean; right?: ReactNode };
+type FieldProps = TextInputProps & { label: string; hint?: string; ok?: boolean; icon?: IconName; right?: ReactNode };
 
-export function Field({ label, hint, ok, right, ...input }: FieldProps) {
+export function Field({ label, hint, ok, icon, right, ...input }: FieldProps) {
   const theme = useContext(Theme);
   const [focused, setFocused] = useState(false);
   return (
     <View>
       <Text style={styles.fieldLabel}>{label}</Text>
       <View style={[styles.field, { backgroundColor: theme.field, borderColor: focused ? theme.primary : hint && !ok ? color.bad : theme.fieldLine }]}>
+        {icon ? <Icon name={icon} size={19} tint={color.faint} /> : null}
         <TextInput
           accessibilityLabel={label}
           autoCapitalize="none"
@@ -97,14 +101,19 @@ export function Field({ label, hint, ok, right, ...input }: FieldProps) {
         />
         <InField.Provider value>{right}</InField.Provider>
       </View>
-      {hint ? <Text accessibilityLiveRegion="polite" style={[styles.hint, { color: ok ? color.ok : color.bad }]}>{hint}</Text> : null}
+      {hint ? (
+        <View style={styles.hint}>
+          {ok ? <Icon name="checked" size={15} /> : null}
+          <Text accessibilityLiveRegion="polite" style={[styles.hintText, { color: ok ? color.ok : color.bad }]}>{hint}</Text>
+        </View>
+      ) : null}
     </View>
   );
 }
 
-type ButtonProps = { title: string; onPress: () => void; kind?: 'primary' | 'soft' | 'outline' | 'danger' | 'kakao' | 'plain'; small?: boolean; busy?: boolean; disabled?: boolean };
+type ButtonProps = { title: string; onPress: () => void; kind?: 'primary' | 'soft' | 'outline' | 'danger' | 'kakao' | 'plain'; small?: boolean; icon?: IconName; busy?: boolean; disabled?: boolean };
 
-export function Button({ title, onPress, kind = 'primary', small, busy, disabled }: ButtonProps) {
+export function Button({ title, onPress, kind = 'primary', small, icon, busy, disabled }: ButtonProps) {
   const theme = useContext(Theme);
   const inField = useContext(InField);
   const [background, text] = {
@@ -128,6 +137,7 @@ export function Button({ title, onPress, kind = 'primary', small, busy, disabled
         small ? (inField ? styles.fieldButton : styles.smallButton) : styles.button, { backgroundColor: background, opacity: disabled ? 0.45 : pressed ? 0.8 : 1 },
         kind === 'primary' ? styles.gradient : null, kind === 'primary' && !small ? styles.shadow : null, kind === 'outline' ? styles.outline : null,
       ]}>
+      {icon && !busy ? <Icon name={icon} size={18} tint={text} /> : null}
       {busy ? <ActivityIndicator color={text} /> : <Text style={[small ? (inField ? styles.fieldButtonText : styles.smallButtonText) : kind === 'primary' || kind === 'danger' ? styles.mainButtonText : styles.buttonText, { color: text }]}>{title}</Text>}
     </Pressable>
   );
@@ -138,7 +148,7 @@ export function Check({ label, checked, disabled, onChange }: { label: string; c
   return (
     <Pressable onPress={() => onChange(!checked)} disabled={disabled} role="checkbox" aria-checked={checked} aria-disabled={disabled} style={[styles.check, disabled ? { opacity: 0.45 } : null]}>
       <View style={[styles.checkMark, checked ? { backgroundColor: theme.primary, borderColor: theme.primary } : null]}>
-        {checked ? <Text style={styles.checkText}>✓</Text> : null}
+        {checked ? <Icon name="check" size={13} tint={color.white} /> : null}
       </View>
       <Text style={styles.checkLabel}>{label}</Text>
     </Pressable>
@@ -148,9 +158,12 @@ export function Check({ label, checked, disabled, onChange }: { label: string; c
 export function Note({ title, children }: { title: string; children?: string }) {
   const theme = useContext(Theme);
   return (
-    <View style={[styles.note, { backgroundColor: theme.tint }]}>
-      <Text style={[styles.noteTitle, { color: theme.text }]}>{title}</Text>
-      {children ? <Text style={styles.noteText}>{children}</Text> : null}
+    <View style={styles.note}>
+      <Icon name="info" />
+      <View style={styles.noteBody}>
+        <Text style={[styles.noteTitle, { color: theme.text }]}>{title}</Text>
+        {children ? <Text style={styles.noteText}>{children}</Text> : null}
+      </View>
     </View>
   );
 }
@@ -159,11 +172,12 @@ export function Failure({ children }: { children: string }) {
   return children ? <Text role="alert" accessibilityLiveRegion="assertive" style={styles.failure}>{children}</Text> : null;
 }
 
-export function Rows({ items }: { items: [string, string][] }) {
+export function Rows({ items }: { items: [string, string, IconName?][] }) {
   return (
     <View style={styles.rows}>
-      {items.map(([name, value], i) => (
+      {items.map(([name, value, icon], i) => (
         <View key={i} style={styles.row}>
+          {icon ? <Icon name={icon} /> : null}
           <Text style={styles.rowName}>{name}</Text>
           <Text style={styles.rowValue}>{value}</Text>
         </View>
@@ -180,9 +194,8 @@ const styles = StyleSheet.create({
   logo: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   badge: { overflow: 'hidden', alignSelf: 'center', paddingVertical: 5, paddingHorizontal: 12, borderRadius: 14, fontSize: size.note, lineHeight: 18, fontWeight: '700' },
   logoBadge: { paddingVertical: 3, paddingHorizontal: 9, color: color.primaryText, backgroundColor: color.tint },
-  label: { fontSize: size.note, fontWeight: '700' },
   body: { flexGrow: 1, padding: 20, width: '100%', maxWidth: 480, alignSelf: 'center' },
-  titleRow: { flexDirection: 'row', alignItems: 'center', minHeight: 44 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
   back: { width: 14, height: 44, justifyContent: 'center' },
   title: { flex: 1, fontSize: size.title, fontWeight: '800', letterSpacing: -0.4, color: color.ink },
   subtitle: { marginTop: 6, fontSize: size.text, lineHeight: 20, color: color.sub },
@@ -192,27 +205,28 @@ const styles = StyleSheet.create({
   fieldLabel: { marginBottom: 7, fontSize: size.text, fontWeight: '700', color: color.ink },
   field: { minHeight: 48, paddingLeft: 14, paddingRight: 8, borderWidth: 1, borderRadius: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   input: { flex: 1, minWidth: 0, paddingVertical: 12, fontSize: size.item, fontWeight: '600', color: color.ink, ...Platform.select({ web: { outlineStyle: 'none' as never } }) },
-  hint: { marginTop: 8, fontSize: size.note, fontWeight: '600' },
-  button: { minHeight: 62, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  hint: { marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  hintText: { flexShrink: 1, fontSize: size.note, fontWeight: '600' },
+  button: { minHeight: 62, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 16, flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center' },
   smallButton: { minHeight: 48, minWidth: 80, paddingHorizontal: 14, paddingVertical: 6, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   fieldButton: { minHeight: 34, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   gradient: { backgroundImage: gradient },
   shadow: { boxShadow: '0px 5px 14px #5B45C24D' },
   outline: { borderWidth: 1.4, borderColor: color.border },
-  mainButtonText: { fontSize: size.title, fontWeight: '800', letterSpacing: -0.3, textAlign: 'center' },
-  buttonText: { fontSize: size.lead, fontWeight: '800', textAlign: 'center' },
+  mainButtonText: { flexShrink: 1, fontSize: size.title, fontWeight: '800', letterSpacing: -0.3, textAlign: 'center' },
+  buttonText: { flexShrink: 1, fontSize: size.lead, fontWeight: '800', textAlign: 'center' },
   smallButtonText: { fontSize: size.body, fontWeight: '500', textAlign: 'center' },
   fieldButtonText: { fontSize: size.note, fontWeight: '800', textAlign: 'center' },
   check: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 10 },
   checkMark: { width: 22, height: 22, borderRadius: 11, borderWidth: 1, borderColor: color.faint, alignItems: 'center', justifyContent: 'center' },
-  checkText: { color: color.white, fontSize: size.note, fontWeight: '800' },
-  checkLabel: { flex: 1, fontSize: size.text, color: color.ink },
-  note: { padding: 16, borderRadius: 12, gap: 6 },
-  noteTitle: { fontSize: size.text, fontWeight: '700' },
-  noteText: { fontSize: size.note, lineHeight: 19, color: color.ink },
+  checkLabel: { flex: 1, fontSize: size.item, fontWeight: '600', color: color.ink },
+  note: { paddingTop: 18, borderTopWidth: 1, borderTopColor: color.line, flexDirection: 'row', gap: 10 },
+  noteBody: { flex: 1, minWidth: 0, gap: 4 },
+  noteTitle: { fontSize: size.item, lineHeight: 20, fontWeight: '700' },
+  noteText: { fontSize: size.note, lineHeight: 19, color: color.sub },
   failure: { fontSize: size.text, lineHeight: 20, fontWeight: '600', color: color.bad },
-  rows: { padding: 16, borderRadius: 12, backgroundColor: color.field, gap: 16 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', gap: 16 },
-  rowName: { fontSize: size.text, color: color.sub },
-  rowValue: { flexShrink: 1, fontSize: size.text, fontWeight: '700', color: color.ink, textAlign: 'right' },
+  rows: { paddingTop: 18, borderTopWidth: 1, borderTopColor: color.line, gap: 12 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  rowName: { flexShrink: 1, fontSize: size.item, color: color.sub },
+  rowValue: { flex: 1, minWidth: '45%', fontSize: size.item, fontWeight: '700', color: color.ink, textAlign: 'right' },
 });

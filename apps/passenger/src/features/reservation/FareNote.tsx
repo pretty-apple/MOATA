@@ -1,4 +1,4 @@
-import { Button, Failure, Note } from '@moata/shared';
+import { Button, Failure, Note, color } from '@moata/shared';
 import { ActivityIndicator } from 'react-native';
 
 import type { TaxiType } from './api';
@@ -9,7 +9,7 @@ type Props = { estimate: ReturnType<typeof useFares>; taxiType: TaxiType };
 /** 예상 요금을 기다리거나 받지 못했을 때의 안내. 받았으면 아무것도 보이지 않는다. */
 export function FareNote({ estimate, taxiType }: Props) {
     if (estimate.isLoading)
-        return <ActivityIndicator accessibilityLabel="예상 요금을 불러오는 중" />;
+        return <ActivityIndicator color={color.primary} accessibilityLabel="예상 요금을 불러오는 중" />;
     if (estimate.error)
         return (
             <>

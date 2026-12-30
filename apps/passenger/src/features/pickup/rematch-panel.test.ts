@@ -7,6 +7,7 @@ import { ApiError, createApi } from '../../../../packages/shared/src/api.ts';
 import { koreaTime } from '../../../../packages/shared/src/format.ts';
 import * as recovery from '../call-recovery/recovery.ts';
 import * as actions from './actions.ts';
+import * as assignment from './assignment.ts';
 import * as logic from './rematch-return.ts';
 import type { Offer } from './rematch-return.ts';
 
@@ -177,21 +178,29 @@ function mount(given: Offer = ALL) {
     effects = [];
     cells = [];
     shownKey = undefined;
+    task = createTask(); // useTask도 화면마다 하나다. 앞 화면의 요청이 새 화면을 막지 않는다
   };
-  /** version은 화면이 따로 조회한 배정의 버전이고, offer의 버전은 선택지 응답의 것이다. */
+  /** version은 화면이 따로 조회한 배정의 버전이고, offer의 버전은 선택지 응답의 것이다. props는 승차 화면이 실제로 넘긴 값이다. */
   const server = {
     offer: given as Offer | Error, callId: 'C1', tripId: 'T1', version: 4, now: NOW, session: 1, post: async (_?: Resend): Promise<unknown> => SAVED, posts: [] as Post[], changes: 0, left: [] as string[],
+    props: {} as object, gets: {} as Record<string, unknown>, wait: Promise.resolve(),
   };
-  const task = {
-    busy: false, error: '', last: Promise.resolve() as Promise<unknown>,
-    run(work: () => Promise<unknown>) {
-      if (task.busy) return;
-      Object.assign(task, { busy: true, error: '' });
-      task.last = work().catch((e) => (task.error = e.message)).finally(() => (task.busy = false));
-    },
+  const createTask = () => {
+    const mine = {
+      busy: false, error: '', last: Promise.resolve() as Promise<unknown>,
+      run(work: () => Promise<unknown>) {
+        if (mine.busy) return;
+        Object.assign(mine, { busy: true, error: '' });
+        mine.last = work().catch((e) => (mine.error = e.message)).finally(() => (mine.busy = false));
+      },
+    };
+    return mine;
   };
+  let task = createTask();
   const request = async (method: string, path: string, options: Omit<Post, 'path'> & { canResend: Resend }) => {
     if (method === 'GET') {
+      await server.wait;
+      if (path in server.gets) return structuredClone(server.gets[path]);
       if (server.offer instanceof Error) throw server.offer;
       return path.endsWith('/recovery-options') ? structuredClone(server.offer) : assert.fail(path);
     }
@@ -206,7 +215,7 @@ function mount(given: Offer = ALL) {
     '../call-recovery/recovery': recovery, './actions': actions, './rematch-panel': { RematchPanel }, './rematch-return': logic,
   });
   const look = () => {
-    const element = CallActions({ callId: server.callId, tripId: server.tripId, version: server.version, onChange: () => server.changes++ });
+    const element = CallActions({ callId: server.callId, tripId: server.tripId, version: server.version, onChange: () => server.changes++, ...server.props });
     if (shownKey !== undefined && shownKey !== element?.key) unmount(); // React처럼 key가 바뀌면 앞의 화면을 내리고 새로 띄운다
     shownKey = element?.key;
     at = 0;
@@ -220,7 +229,7 @@ function mount(given: Offer = ALL) {
     await task.last;
   };
   const held = () => rematchOf(server.session).heldOf('C1')?.status ?? null;
-  return { server, task, look, names, tap, held, open: () => tap('동승 일행 변경 · 재배차 확인'), remount: unmount, focus };
+  return { server, get task() { return task; }, look, names, tap, held, rematchOf, open: () => tap('동승 일행 변경 · 재배차 확인'), remount: unmount, focus };
 }
 
 test('공용 화면은 재탐색을 한 번만 그리고 출발·무료 취소를 그대로 둔다', async () => {
@@ -474,4 +483,200 @@ test('미결인 채 재탐색이 닫혔거나 남은 인원 출발이 저장되�
   departed.server.post = async () => ({ call_id: 'C1', decision: 'DEPART_WITH_REMAINING', call_status: 'CONFIRMED' });
   await departed.tap('남은 인원으로 출발 동의 확정');
   assert.equal(departed.held(), null);
+});
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+/** 재탐색의 결과를 모르게 된 뒤 새로 열린 화면. */
+async function leaveUnknown() {
+  const screen = mount();
+  await screen.open();
+  screen.server.post = async () => { throw new ApiError(0, 'NETWORK', '끊김'); };
+  await screen.tap('택시 다시 찾기');
+  screen.remount();
+  return screen;
+}
+
+/** 승차 화면을 실제 배정 조회와 재탐색 선택으로 띄운다. 이전 운행을 숨긴 화면만 그리므로 차량 안내의 부품은 이름도 두지 않는다. */
+function mountPickup(screen: Screen) {
+  const cells: unknown[] = [];
+  let at = 0;
+  const once = (make: () => unknown) => {
+    const i = at++;
+    if (!(i in cells)) cells[i] = make();
+    return cells[i];
+  };
+  const server = { version: 4, reads: 0 };
+  const request = async (_: string, path: string) => {
+    server.reads++;
+    if (!path.endsWith('/dispatch')) throw new ApiError(503, 'X', '실패');
+    return {
+      call_id: 'C1', call_status: 'CONFIRMED', dispatch_status: 'ASSIGNED', state_version: server.version, proposal: null,
+      trip: { trip_id: 'T1', status: 'ASSIGNED', pickup_at: '2026-12-29T07:10:00Z', entrance: null, driver: { name: '기사' }, vehicle: { plate_number: '1', model: null, color: null } },
+    };
+  };
+  let store!: ReturnType<typeof assignment.createAssignment>;
+  let listen!: (event: object) => void;
+  const { default: Pickup } = load('../../app/calls/[callId]/pickup.tsx', {
+    '@moata/shared': { Button: 'Button', Failure: 'Failure', Note: 'Note', Rows: 'Rows', Screen: ({ children }: Node['props']) => children, color: {}, koreaTime,
+      useLive: (live: typeof store) => void once(() => ((store = live).open(), true)), useStream: (_app: string, _api: object, onEvent: typeof listen) => (listen = onEvent) },
+    react: {
+      useMemo: once, useState: (initial: unknown) => [once(() => initial), () => {}], useEffect: (run: () => unknown) => void once(() => (run(), true)),
+      useSyncExternalStore: (subscribe: (notify: () => void) => unknown, get: () => unknown) => (once(() => (subscribe(() => {}), true)), get()),
+    },
+    'react-native': { StyleSheet: { create: (styles: object) => styles } }, 'expo-location': {},
+    'expo-router': { useRouter: () => ({}), useLocalSearchParams: () => ({ callId: 'C1' }) },
+    '../../../features/auth/api': { api: { clock: {}, inSession: () => request }, useSession: () => ({ session: screen.server.session }) },
+    '../../../features/pickup/call-actions': { CallActions: 'CallActions', rematchOf: screen.rematchOf }, '../../../features/pickup/assignment': assignment,
+    '../../../features/pickup/arrival-received': { arrivalInbox: { end() {}, keepTrip() {} } },
+    ...Object.fromEntries(['arrival', 'alternatives', 'ai-call', 'car-panel', 'driver-messages', 'changes', 'guide', 'share-location', 'walk'].map((name) => [`../../../features/pickup/${name}`, {}])),
+    '../../../features/benefits/BenefitsLink': {}, '../../../features/riding/map': {},
+  });
+  /** 승차 화면을 다시 그리고, 넘긴 값 그대로 공용 화면을 다시 그린다. */
+  const redraw = () => {
+    at = 0;
+    screen.server.props = flat({ type: Pickup, props: {} }).find((n) => n.type === 'CallActions')?.props ?? assert.fail('재탐색 안내가 없다');
+    screen.look();
+  };
+  redraw();
+  return {
+    server, redraw,
+    load: () => store.load(),
+    async hear(scope_id: string) {
+      listen({ event_id: 'E5', type: 'boarding.updated', occurred_at: '2026-12-29T07:00:00Z', scope: 'CALL', scope_id, state_version: 5, data: {} });
+      await store.settled();
+    },
+  };
+}
+
+const SEEN: [string, (pickup: ReturnType<typeof mountPickup>) => Promise<void>, boolean][] = [
+  ['새 소식 없음', async () => {}, true],
+  ['같은 버전을 다시 조회함', (p) => p.load(), true],
+  ['다른 호출의 알림', (p) => p.hear('C2'), true],
+  ['더 새 버전을 조회함', (p) => ((p.server.version = 5), p.load()), false],
+  ['더 새 버전의 알림만 오고 조회는 아직 옛것임', (p) => p.hear('C1'), false],
+];
+
+test('미결을 다시 보내다 인증을 갱신하는 사이 승차 화면이 더 새 버전을 봤으면 옛 명령을 다시 보내지 않는다', async () => {
+  for (const [name, see, isResent] of SEEN) {
+    const screen = await leaveUnknown();
+    const pickup = mountPickup(screen);
+    await pickup.load();
+    pickup.redraw();
+    await screen.tap('배차 다시 확인');
+    const { sent, refreshing, finish } = await expire(screen);
+    const tapped = screen.tap('택시 다시 찾기');
+    await refreshing;
+    await see(pickup);
+    pickup.redraw();
+    finish();
+    await tapped;
+    assert.deepEqual([sent.length, screen.held()], isResent ? [2, 'DONE'] : [1, 'UNKNOWN'], name);
+    // 보낸 것은 모두 처음 명령 그대로다. 본 버전으로 본문을 고치지 않는다
+    for (const { key, body } of sent) assert.deepEqual([key, body], ['key-1', { decision: 'REMATCH', state_version: 4 }], name);
+    if (isResent) continue;
+    screen.server.offer = { ...ALL, state_version: 5 };
+    await screen.tap('배차 다시 확인');
+    assert.deepEqual([screen.held(), sent.length], [null, 1], `${name}: 다시 확인하면 풀린다`);
+  }
+});
+
+test('미결을 다시 보내기 전에 승차 화면이 더 새 버전을 봤으면 조회를 더 하지 않고 막은 뒤 다시 확인을 남긴다', async () => {
+  for (const [name, see, isSent] of SEEN) {
+    const screen = await leaveUnknown();
+    const pickup = mountPickup(screen);
+    await pickup.load();
+    pickup.redraw();
+    await screen.tap('배차 다시 확인');
+    await see(pickup);
+    await tick();
+    pickup.redraw();
+    const { reads } = pickup.server;
+    screen.server.post = async () => SAVED;
+    await screen.tap('택시 다시 찾기');
+    await tick();
+    assert.deepEqual([screen.server.posts.length, screen.held()], isSent ? [2, 'DONE'] : [1, 'UNKNOWN'], name);
+    assert.equal(new Set(screen.server.posts.map((p) => JSON.stringify(p))).size, 1, name);
+    if (isSent) continue;
+    assert.equal(pickup.server.reads, reads, name);
+    assert.match(screen.look().titles, /요청 결과를 확인하지 못했어요/, name);
+    assert.deepEqual(screen.names(), ['취소 비용 확인', '배차 다시 확인'], name);
+  }
+});
+
+/** 미결을 다시 보낸다. 서버의 답은 succeed를 부를 때 온다. */
+async function resend(screen: Screen) {
+  await screen.tap('배차 다시 확인');
+  let succeed = () => {};
+  screen.server.post = () => new Promise((resolve) => (succeed = () => resolve(SAVED)));
+  const tapped = screen.tap('택시 다시 찾기');
+  return { tapped, succeed };
+}
+
+test('미결을 다시 보내는 사이 다시 들어온 화면은 앞 화면의 요청이 성공하면 배정을 더 조회하지 않고 접수로 바뀐다', async () => {
+  const screen = await leaveUnknown();
+  const { tapped, succeed } = await resend(screen);
+  screen.remount();
+  const pickup = mountPickup(screen);
+  await pickup.load();
+  screen.server.props = {}; // 배정을 다시 읽으라고 한 횟수를 센다
+  assert.match(screen.look().titles, /요청 결과를 확인하지 못했어요/);
+  const { changes } = screen.server;
+  const { reads } = pickup.server;
+  succeed();
+  await tapped;
+  await tick();
+  assert.equal(screen.held(), 'DONE');
+  assert.equal(screen.look().titles, '배차 상태를 확인하고 있어요');
+  assert.deepEqual(screen.names(), ['배차 다시 확인']);
+  assert.deepEqual([screen.server.changes - changes, pickup.server.reads - reads], [1, 0], '보낸 화면이 부른 한 번뿐이다');
+  await screen.tap('배차 다시 확인');
+  assert.deepEqual([screen.server.changes - changes, screen.server.posts.length], [2, 2]);
+});
+
+test('다시 들어온 화면이 선택지나 취소 비용을 열었거나 읽는 중이어도 앞 화면의 성공을 덮지 않는다', async () => {
+  const opened: [string, (screen: Screen) => Promise<() => Promise<void>>][] = [
+    ['선택지를 엶', async (s) => (await s.tap('배차 다시 확인'), async () => {})],
+    ['취소 비용을 엶', async (s) => {
+      s.server.gets = {
+        '/customer/calls/C1': { call_id: 'C1', trip_id: 'T1', state_version: 4, status: 'CONFIRMED' },
+        '/customer/calls/C1/cancellation-estimate': { can_cancel: true, fee_krw: 0, fee_reason: '', today_cancel_count: 0, will_be_restricted: false, restricted_until: null },
+      };
+      await s.tap('취소 비용 확인');
+      assert.ok(s.names().includes('돌아가기'));
+      return async () => {};
+    }],
+    ['선택지를 읽는 중', async (s) => {
+      let answer = () => {};
+      s.server.wait = new Promise((resolve) => (answer = resolve));
+      s.server.offer = { ...ALL, state_version: 5, options: [] };
+      const reading = s.tap('배차 다시 확인');
+      return async () => (answer(), void (await reading));
+    }],
+  ];
+  for (const [name, open] of opened) {
+    const screen = await leaveUnknown();
+    const { tapped, succeed } = await resend(screen);
+    screen.remount();
+    const finish = await open(screen);
+    const { changes } = screen.server;
+    succeed();
+    await tapped;
+    await finish();
+    const { titles, checks } = screen.look();
+    assert.deepEqual([titles, checks, screen.names()], ['배차 상태를 확인하고 있어요', [], ['배차 다시 확인']], name);
+    assert.deepEqual([screen.server.changes - changes, screen.server.posts.length], [1, 2], name);
+  }
+});
+
+test('앞 화면의 성공은 다른 운행·호출·로그인의 화면을 바꾸지 않는다', async () => {
+  for (const other of [{ tripId: 'T2' }, { callId: 'C2' }, { session: 2 }]) {
+    const screen = await leaveUnknown();
+    const { tapped, succeed } = await resend(screen);
+    Object.assign(screen.server, other);
+    screen.look();
+    succeed();
+    await tapped;
+    assert.deepEqual([screen.look().titles, screen.names()], ['', ['동승 일행 변경 · 재배차 확인', '취소 비용 확인']], JSON.stringify(other));
+  }
 });

@@ -14,8 +14,11 @@ export const rematchOf = createRematchChoices(randomUUID);
 const money = (n: number | null) => n == null ? '확인 중' : n.toLocaleString('ko-KR') + '원';
 type Panel = { call: Snapshot; estimate: Estimate } | Offer;
 type CancelEstimate = Estimate & Pick<Snapshot, 'call_id' | 'state_version' | 'trip_id'>;
-/** version은 화면이 확인한 배정의 호출 버전이다. 선택지 응답의 버전으로 대신하지 않는다. 없으면 재탐색을 보낼 수 없다. */
-type Props = { callId: string; tripId?: string; version?: number; unassignedVersion?: number; onChange?: () => void; canNavigate?: () => boolean };
+/**
+ * version은 화면이 확인한 배정의 호출 버전이다. 선택지 응답의 버전으로 대신하지 않는다. 없으면 재탐색을 보낼 수 없다.
+ * 미결을 붙잡은 화면의 version은 보낸 때의 것이라 멈춰 있다. 그 뒤에 본 버전은 latestVersion으로 읽는다.
+ */
+type Props = { callId: string; tripId?: string; version?: number; latestVersion?: () => number; unassignedVersion?: number; onChange?: () => void; canNavigate?: () => boolean };
 
 export function CallActions(props: Props) {
   const { session, tokens } = useSession();
@@ -23,7 +26,7 @@ export function CallActions(props: Props) {
   return tokens && path ? <Actions {...props} key={JSON.stringify([session, path, props.tripId])} session={session} path={path} /> : null;
 }
 
-function Actions({ callId, tripId, version, unassignedVersion, path, session, onChange, canNavigate }: Props & { session: number; path: string }) {
+function Actions({ callId, tripId, version, latestVersion, unassignedVersion, path, session, onChange, canNavigate }: Props & { session: number; path: string }) {
   const router = useRouter();
   const request = api.inSession(session);
   const rematches = rematchOf(session);
@@ -43,7 +46,7 @@ function Actions({ callId, tripId, version, unassignedVersion, path, session, on
   }, []));
   const task = useTask();
   const key = useIdempotencyKey();
-  const [panel, show] = useState<Panel>();
+  const [opened, show] = useState<Panel>();
   const [reason, select] = useState<keyof typeof reasons>();
   const [choice, choose] = useState<Decision>();
   const [notice, tell] = useState('');
@@ -53,7 +56,20 @@ function Actions({ callId, tripId, version, unassignedVersion, path, session, on
     if (!held || held.command.tripId !== tripId) return { step: 'CHOOSING' };
     return held.status === 'DONE' ? { step: 'ACCEPTED', view: { stage: 'RECHECK', callId } } : { step: 'UNKNOWN' };
   };
-  const [progress, report] = useState<Progress>(resumed());
+  const [reported, report] = useState<Progress>(resumed());
+  /** 이 운행의 재탐색이 접수됐는지. 다시 들어오기 전의 화면이 보낸 요청이 성공해도 따라간다. */
+  const isAccepted = () => resumed().step === 'ACCEPTED';
+  const [isDone, follow] = useState(isAccepted());
+  useLayoutEffect(() => { // rematches와 운행은 key가 같은 동안 바뀌지 않는다
+    const sync = () => follow(isAccepted());
+    sync();
+    return rematches.subscribeDone(sync);
+  }, []);
+  // 접수된 뒤에는 늦게 끝난 조회가 선택 단계나 취소 비용을 다시 열지 않는다
+  const progress = isDone && reported.step !== 'ACCEPTED' ? resumed() : reported;
+  const panel = isDone && opened && 'estimate' in opened ? undefined : opened;
+  /** 보낼 명령보다 새 버전을 이미 봤는지. */
+  const isOutdated = (sent: number) => (latestVersion?.() ?? sent) > sent;
   const recovery = panel && 'options' in panel ? panel : null;
   const left = useSecondsLeft(api.clock, recovery?.decide_by);
   // 재탐색은 RematchPanel이 따로 그리고 보낸다. 여기 기한은 나머지 선택의 것이다
@@ -75,6 +91,7 @@ function Actions({ callId, tripId, version, unassignedVersion, path, session, on
       if (kind === 'recover') {
         const options = await request<Offer>('GET', path + '/recovery-options');
         if (options.call_id !== callId || !Array.isArray(options.options)) stale();
+        if (isAccepted()) return; // 읽는 사이 접수됐다
         // 미결이 풀렸거나 선택지가 보던 배정과 다르면 배정부터 다시 읽는다
         const isSettled = rematches.settle(options);
         const now = latest.current;
@@ -105,6 +122,11 @@ function Actions({ callId, tripId, version, unassignedVersion, path, session, on
   function rematch() {
     if (!recovery) return;
     void task.run(async () => {
+      if (isOutdated(recovery.state_version)) { // 미결과 그 키는 그대로 두고 다시 확인하게 한다
+        show(undefined);
+        report(resumed());
+        stale();
+      }
       const command = rematches.pick(recovery, shown, api.clock.now());
       if (!command) {
         onChange?.();
@@ -115,7 +137,7 @@ function Actions({ callId, tripId, version, unassignedVersion, path, session, on
       try {
         const result = await request<unknown>('POST', path + '/recovery-decisions', {
           body: command.body, idempotencyKey: command.key,
-          canResend: () => isMounted.current && isFocused.current && rematchBody(recovery, latest.current, api.clock.now()) !== null,
+          canResend: () => isMounted.current && isFocused.current && !isOutdated(command.version) && rematchBody(recovery, latest.current, api.clock.now()) !== null,
         });
         report(rematches.done(command, result) ? { step: 'ACCEPTED', view: { stage: 'RECHECK', callId } } : { step: 'UNKNOWN' });
       } catch (e) {

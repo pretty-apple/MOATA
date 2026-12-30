@@ -89,7 +89,7 @@ function Assignment({ callId, session }: { callId: string; session: number }) {
     return (
       <Frame title="승차 안내">
         {error ? <Failure>{error}</Failure> : null}
-        <CallActions callId={callId} tripId={held.tripId} version={held.version} onChange={store.load} />
+        <CallActions callId={callId} tripId={held.tripId} version={held.version} latestVersion={store.latestVersion} onChange={store.load} />
       </Frame>
     );
   if (!trip)

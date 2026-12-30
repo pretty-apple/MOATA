@@ -201,6 +201,8 @@ export function createAssignment({ request, callId, leftOf = () => null }: Links
 
   return {
     ...store,
+    /** 조회와 알림에서 본 이 호출의 가장 높은 버전. 새로 조회하지 않는다. */
+    latestVersion: () => sequence.latest('CALL', callId),
     onEvent(event: StreamEvent) {
       const { stage, error } = store.get();
       if (stage === 'NONE' && !error) return; // 이미 호출 화면으로 보냈다. 그 뒤의 소식은 호출 화면이 받는다

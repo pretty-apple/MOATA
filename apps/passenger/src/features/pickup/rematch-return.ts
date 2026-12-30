@@ -35,6 +35,8 @@ export function createRematchChoice(newKey: () => string) {
   const calls = new Map<string, Sent>(); // 호출마다 마지막 선택
   const seen = new Map<string, Shown>(); // 호출마다 본 가장 높은 버전. 거절로 키를 버려도 남긴다
   const listeners = new Set<() => void>();
+  const doneListeners = new Set<() => void>();
+  const isDone = (callId: string) => calls.get(callId)?.status === 'DONE';
   /** 지금 가고 있는 바로 그 시도의 결과인지. 재시도하면 같은 키여도 다른 시도다. */
   const isSending = (command: Command) => calls.get(command.callId)?.status === 'SENDING' && calls.get(command.callId)?.command === command;
 
@@ -47,9 +49,11 @@ export function createRematchChoice(newKey: () => string) {
   /** 이전 운행을 숨기거나 푸는 순간을 알린다. 보내는 사이 화면을 나갔다 와도 새 화면이 바로 따라온다. */
   function put(callId: string, sent: Sent | null) {
     const wasHeld = !!heldOf(callId);
+    const wasDone = isDone(callId);
     if (sent) calls.set(callId, sent);
     else calls.delete(callId);
     if (wasHeld !== !!heldOf(callId)) listeners.forEach((notify) => notify());
+    if (wasDone !== isDone(callId)) doneListeners.forEach((notify) => notify());
   }
 
   return {
@@ -57,6 +61,11 @@ export function createRematchChoice(newKey: () => string) {
     subscribe(notify: () => void) {
       listeners.add(notify);
       return () => void listeners.delete(notify);
+    },
+    /** 접수 여부가 바뀐 순간만 알린다. 미결을 다시 보내 접수되면 붙잡은 운행은 그대로라 subscribe는 알리지 않고, 배정도 다시 조회하지 않는다. */
+    subscribeDone(notify: () => void) {
+      doneListeners.add(notify);
+      return () => void doneListeners.delete(notify);
     },
     /** 결과를 모르던 선택을 다시 보내는 중인지. */
     isRetry: (command: Command) => isSending(command) && !!calls.get(command.callId)?.isRetry,

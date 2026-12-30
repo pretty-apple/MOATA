@@ -232,7 +232,7 @@ spec:
             name: nmm-config
         env:
         - name: MAP_KEY
-          value: maps/2026-12-30/roads.graph
+          value: maps/2026-12-28/roads.graph
         - name: MAP_SHA256
           value: 210e8fdffc272379a7241771d0b02b9a6f46dcad3c0c5afd0909b2a87f14df77
         resources:

@@ -149,8 +149,8 @@ kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   #
 
 ```powershell
 $DOCS = terraform -chdir=infra/base output -raw documents_bucket
-foreach ($name in "roads.graph", "traffic_links.csv", "traffic_links.json") { aws s3 cp "osrm/$name" "s3://$DOCS/maps/2026-12-30/$name" }
-aws s3 ls "s3://$DOCS/maps/2026-12-30/"   # 세 파일이 모두 보여야 한다
+foreach ($name in "roads.graph", "traffic_links.csv", "traffic_links.json") { aws s3 cp "osrm/$name" "s3://$DOCS/maps/2026-12-28/$name" }
+aws s3 ls "s3://$DOCS/maps/2026-12-28/"   # 세 파일이 모두 보여야 한다
 (Get-FileHash osrm/roads.graph -Algorithm SHA256).Hash.ToLower()
 ```
 

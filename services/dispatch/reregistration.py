@@ -1,6 +1,7 @@
 """끝난 외부 동승 제안의 대상 호출을 다음 세대에 한 번만 등록한다 (#291).
 
-record_release는 A가 대표 거절·무응답으로 닫는 트랜잭션에서 부른다. 해제 직후 세대는 그때만 알 수 있어 dispatch_events에 남긴다.
+record_release는 대표 거절·무응답이나 신청 취소로 닫는 트랜잭션에서 부른다. 기사에게 넘기기 전이면 A가, 넘긴 뒤의 취소면 cancel이 부른다.
+해제 직후 세대는 그때만 알 수 있어 dispatch_events에 남긴다.
 reread는 그 커밋 뒤에 지금 값을 잠금 안에서 다시 읽어 plan에 넘긴다. 남은 기록이 없으면 현재 세대로 채우지 않는다.
 register는 다시 판정한 뒤에만 register_open으로 등록한다. 중단된 것은 pending이 다시 찾는다.
 plan은 #289 judge와 같은 값을 받아 대상마다 아래 judge를 적용한다. closed의 저장 확인값은 제안을 닫은 쪽이 넘긴다.
@@ -26,6 +27,8 @@ from dispatch.party_recovery import REMATCH_WINDOW
 
 ENDED = ("CANCELED", "UNMATCHED", "COMPLETED", "NO_SHOW")
 HOLDS = ("has_member_hold", "has_bay_hold", "has_assignment")
+CANCELED = "CALL_CANCELED"
+REASONS = (*research_eligibility.REFUSED, CANCELED)
 # reason은 해제 직후 dispatch_generation, version은 끝난 제안의 것이다. 할 일이 아니라 기록이라 notified_at을 바로 채운다
 RELEASED = "CALL_RELEASED"
 RECORD = ("insert into dispatch_events (proposal_id, call_id, kind, actor, version, reason, created_at, notified_at)"
@@ -44,7 +47,7 @@ PENDING = ("select distinct e.proposal_id from dispatch_events e join calls c us
 # 같은 제안·버전의 해제 기록이 처리 완료로 남아야 A의 종료가 끝난 것이다
 CLOSED = ("select status, close_reason, version from proposals p where proposal_id = %s and status = 'CLOSED' and exists"
           " (select 1 from dispatch_events e where e.proposal_id = p.proposal_id and e.version = p.version"
-          " and e.kind = 'HOLD_RELEASE_REQUESTED' and e.notified_at is not null)")
+          " and (e.kind = 'HOLD_RELEASE_REQUESTED' and e.notified_at is not null or e.kind = 'CLOSED'))")
 PAIR = "select call_id from offer_parties where proposal_id = %s order by call_id"
 BAY_HOLD = "select 1 from reservations r join offer_parties o using (proposal_id) where o.call_id = %s and r.status <> 'RELEASED' limit 1"
 ASSIGNMENT = ("select 1 from driver_requests d join offer_parties o using (proposal_id) where o.call_id = %s and d.closed_at is null"
@@ -88,8 +91,8 @@ def plan(closed: Mapping, calls: Mapping[str, Mapping], jobs: Mapping, excluded,
 
 
 async def record_release(conn: AsyncConnection, proposal_id: str, call_ids: list[str]) -> None:
-    """닫고 점유를 푼 트랜잭션 안에서, 이 제안이 쥐고 있던 호출을 넘겨 부른다. 거절·무응답이 아니거나 아직 쥔 호출은 남기지 않는다."""
-    await repo.change(conn, RECORD, RELEASED, proposal_id, list(research_eligibility.REFUSED), list(call_ids), RELEASED)
+    """닫고 점유를 푼 트랜잭션 안에서, 이 제안이 쥐고 있던 호출을 넘겨 부른다. 다시 찾을 사유가 아니거나 취소했거나 아직 쥔 호출은 남기지 않는다."""
+    await repo.change(conn, RECORD, RELEASED, proposal_id, list(REASONS), list(call_ids), RELEASED)
 
 
 async def released_generations(conn: AsyncConnection, proposal_id: str) -> dict[str, int]:
@@ -99,7 +102,7 @@ async def released_generations(conn: AsyncConnection, proposal_id: str) -> dict[
 async def pending(conn: AsyncConnection, after: str = "", limit: int = 20) -> list[str]:
     """해제 직후 세대 그대로 기다리는 호출이 남은 제안. 등록 전에 멈췄던 것을 다시 찾는다."""
     async with conn.transaction():
-        found = await repo.rows(conn, PENDING, list(research_eligibility.REFUSED), after, RELEASED, limit)
+        found = await repo.rows(conn, PENDING, list(REASONS), after, RELEASED, limit)
     return [r["proposal_id"] for r in found]
 
 
@@ -141,7 +144,7 @@ async def reread(conn: AsyncConnection, proposal_id: str, released: Mapping[str,
     saved = await repo.rows(conn, CLOSED, proposal_id)
     if not saved:
         return Plan("CLOSE_NOT_SAVED", {}, {})
-    if saved[0]["close_reason"] not in research_eligibility.REFUSED:  # 신청 취소는 취소한 호출의 근거가 따로 필요하다
+    if saved[0]["close_reason"] not in REASONS:
         return Plan("NOT_RESEARCH_REASON", {}, {})
     ids = [r["call_id"] for r in await repo.rows(conn, PAIR, proposal_id)]
     calls = {}
@@ -154,7 +157,13 @@ async def reread(conn: AsyncConnection, proposal_id: str, released: Mapping[str,
     excluded = [(r["call_lo"], r["call_hi"]) for r in await repo.rows(conn, EXCLUDED, ids, ids)]
     if released is None:
         released = await released_generations(conn, proposal_id)
-    closed = saved[0] | {"proposal_id": proposal_id, "call_ids": ids, "canceled_call_id": None, "released": released}
+    canceler = None
+    if saved[0]["close_reason"] == CANCELED:
+        gone = [i for i, c in calls.items() if c["status"] == "CANCELED"]
+        if len(gone) == 1:
+            canceler, = gone
+            released = {**released, canceler: calls[canceler]["dispatch_generation"]}
+    closed = saved[0] | {"proposal_id": proposal_id, "call_ids": ids, "canceled_call_id": canceler, "released": released}
     groups = await search.waiting_groups(conn)
     return plan(closed, calls, jobs, excluded, groups, await repo.clock(conn))
 

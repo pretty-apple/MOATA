@@ -11,8 +11,9 @@ from uuid import UUID, uuid4
 
 from psycopg import AsyncConnection
 
-from dispatch import cancel, commands, engine_adapter, expiry, finalize, match_state, matching_port, quoting, recovery, registration, search, service
-from dispatch import solo_candidate, solo_inputs, solo_resume, supply, views
+from dispatch import cancel, commands, engine_adapter, expiry, finalize, group_rematch, match_state, matching_port, party_flow, quoting, recovery
+from dispatch import registration, search, service
+from dispatch import reservation_quote, solo_candidate, solo_inputs, solo_resume, supply, views
 from dispatch import repository as repo
 from dispatch.selection import PREPARE_PROPOSAL
 from fares import quotes
@@ -97,8 +98,44 @@ async def _zones(conn: AsyncConnection, request: dict) -> list[str]:
             conn, "select zone_id from dispatch_pickup_policy where pickup_point_id = any(%s) order by zone_id", points)]
 
 
+HELD_BACK = """
+    select j.job_id, c.call_id from dispatch_jobs j join calls c on c.dispatch_job_id = j.job_id
+     where j.job_id > %s and j.request_body ? 'reservation' and c.status = 'REQUESTED' and c.active_proposal_id is null
+       and clock_timestamp() < c.scheduled_at
+     order by j.job_id limit %s"""
+
+
+async def hold_reservations(connect, sources: "SoloSources | SoloPerCall | None", after: str = "", limit: int = 20) -> tuple[dict, str]:
+    """등록해 둔 예약 작업(#343)을 견적·확보까지 잇는다 (#347). 기사 요청과 만료 정리는 기존 recovery 주기가 한다.
+
+    sources는 즉시 단독과 같은 모양이지만 area.until이 승차 시각의 정차 끝까지 닿아야 한다.
+    """
+    if sources is None or None in sources or supply.source is None:
+        return {}, after
+
+    async def fetch(after, limit):
+        async with connect() as conn, conn.transaction():
+            return [(r["job_id"], r["call_id"]) for r in await repo.rows(conn, HELD_BACK, after, limit)]
+
+    async def handle(item):
+        job_id, call_id = item
+        async with connect() as conn:
+            made = await sources.build(conn, call_id) if isinstance(sources, SoloPerCall) else sources
+            if made is None or None in made:
+                return None
+
+            async def make_quote(basis):
+                async with conn.transaction():
+                    return await quotes.make_quote(conn, basis)
+
+            area = await made.area(call_id)
+            given = await supply.load(conn, (area or {}).get("zone_ids") or [])
+            return await reservation_quote.hold(conn, job_id, area, made.walks, made.legs, made.cost_version, make_quote, given, made.is_current)
+    return await recovery.each(fetch, handle, lambda item: item[0], after, limit)
+
+
 async def resume(connect, cost_version: str, after: str = "", limit: int = 20) -> tuple[dict, str]:
-    """등록해 두고 제안까지 못 간 일반 합승 작업을 이어 간다. 새 작업은 만들지 않는다."""
+    """등록해 두고 제안까지 못 간 합승 작업을 이어 간다. 기사가 취소해 유지하는 조(#293)도 두 대표에게 다시 묻는다. 새 작업은 만들지 않는다."""
     async def fetch(after, limit):
         async with connect() as conn, conn.transaction():
             return [r["job_id"] for r in await repo.rows(
@@ -129,7 +166,7 @@ async def _still_ours(conn: AsyncConnection, job_id: str, job: dict) -> dict | N
             conn, "select c.call_id, c.version, p.route_version from calls c join parties p using (party_id)"
             " where c.dispatch_job_id = %s and c.status = 'REQUESTED'", job_id)}
     groups = await search.waiting_groups(conn, job_id)
-    if any(asked.get(i) != versions for i, versions in owned.items()) or not owned.keys() <= set(groups["open"]):
+    if any(asked.get(i) != versions for i, versions in owned.items()) or not group_rematch.can_propose(groups, owned, job_id):
         return None
     selection = job["selection_body"]
     if not selection:
@@ -233,7 +270,7 @@ async def _demo_walks(origin_was: tuple, spots: list, origin: dict, places: list
 
 
 async def start_solo(connect, sources: SoloSources | SoloPerCall | None, after: int | str = 0, limit: int = 20) -> tuple[dict, int | str]:
-    """저장만 됐거나 등록만 된 즉시 단독 호출을 확보까지 잇는다. 기사 요청과 만료 정리는 기존 recovery 주기가 한다."""
+    """저장만 됐거나 등록만 된 즉시 단독·일행 전용 호출을 확보까지 잇는다. 기사 요청과 만료 정리는 기존 recovery 주기가 한다."""
     if sources is None or None in sources or supply.source is None:
         return {}, after
 
@@ -296,7 +333,8 @@ async def _solo_step(conn: AsyncConnection, call_id: str, suppliers: SoloSources
         return await sources.is_current(version, until) and await _is_walk_unchanged(conn, sources, call_id, found)
 
     given = {**await supply.load(conn, await _zones(conn, job["request_body"])), "is_current": is_current}
-    return await quoting.hold_single(conn, step.job_id, solo_candidate.builder(found), quotes.make_quote, given, cost_until=until)
+    build = (party_flow if "party" in found else solo_candidate).builder(found)
+    return await quoting.hold_single(conn, step.job_id, build, quotes.make_quote, given, cost_until=until)
 
 
 async def _is_walk_unchanged(conn: AsyncConnection, sources: SoloSources, call_id: str, found: Mapping) -> bool:

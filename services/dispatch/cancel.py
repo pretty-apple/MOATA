@@ -19,7 +19,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
-from dispatch import cancel_rules, presence
+from dispatch import cancel_rules, group_rematch, presence
 from dispatch import repository as repo
 from dispatch.schemas import CancelIn
 from fares.estimates import FareRule, has_cancel_fee
@@ -105,6 +105,8 @@ async def _cancel_trip(conn: AsyncConnection, driver_id: str, trip_id: str, body
     await conn.execute("update trips set reason_detail = %s where trip_id = %s", (body.detail, trip_id))
     await _note(conn, trip_id, "DRIVER_CANCEL_REASON", body.reason, "DRIVER", now)
     await _end_trip(conn, trip, statuses, reason, "DRIVER", now)
+    if verdict["can_rematch"] and len(calls) == 2:  # 해제 직후 세대는 지금만 알 수 있다
+        await group_rematch.record_release(conn, trip["final_proposal_id"], list(calls))
     if not verdict["can_rematch"]:
         await conn.execute("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = %s and offline_at is null",
                            (now, trip["shift_id"]))
@@ -128,10 +130,11 @@ async def _end_unmatched(conn: AsyncConnection, call: dict, now: datetime) -> st
 # 아무것에도 묶이지 않은 대기 가운데 끝낼 것. 마지막 운행이 상한 유지 재탐색(PARTY_REMATCH)으로 끝난 호출도 재대기다. 운행 이력이 없으면 최초 미배정이고, 있으면 마지막이 기사 취소이며 모두 빠졌을 때만 재대기다.
 # 최초 미배정 단독 예약은 마감이 아니라 예약 시각부터다. 예약의 마감은 접수 시각에 예약까지 남은 분(내림)을 더한 값이라 최대 1분 이르다.
 # 저장값이 그 식과 다르거나 마감이 없으면 건드리지 않는다.
-# 잡힌 자원은 기한이 지났어도 소유한 쪽이 풀 때까지 건너뛴다.
+# 잡힌 자원은 기한이 지났어도 소유한 쪽이 풀 때까지 건너뛴다. 응답 마감이 지난 매칭 작업은 풀어 줄 쪽이 없어 묶인 것으로 보지 않는다.
 EXPIRED_WAITING = """
     c.status = 'REQUESTED' and c.wait_limit_at <= clock_timestamp()
-    and c.dispatch_job_id is null and c.active_proposal_id is null
+    and (c.dispatch_job_id is null or exists (select 1 from dispatch_jobs j where j.job_id = c.dispatch_job_id
+          and (j.request_body->>'deadline')::timestamptz <= clock_timestamp())) and c.active_proposal_id is null
     and (not exists (select 1 from trip_parties y where y.call_id = c.call_id)
          and (c.scheduled_at is null
            or c.mode = 'SOLO' and c.scheduled_at <= clock_timestamp()
@@ -169,7 +172,7 @@ async def close_expired_waiting(conn: AsyncConnection, limit: int = 100) -> int:
 # 배차가 확정된 뒤 승객이 한 취소만 자진 취소다(ID 102·115). 배차 전 신청 취소(ID 72)와 기사 취소는 before_status와 actor로 빠진다.
 # 같은 운행의 상대가 먼저 취소했거나, 마감 뒤 한 명이라도 오지 않아 한 취소는 면제다(CAN-06, ID 85). 남은 인원으로 가겠다고 한 뒤의 취소는 상대 때문이 아니다.
 # 마지막 줄은 지금 하려는 취소다. 이미 한 취소와 같은 기준으로 면제인지 본다.
-# shortcut: 승차장 통제로 인한 취소는 가리지 않는다. 통제를 입력하고 무료 취소를 여는 기능이 생기면 면제에 넣는다.
+# 승차장을 바꾸지 못해 무료로 한 취소(PICKUP_CHANGE_FAILED)는 먼저 남은 인원으로 가겠다고 했어도 면제다.
 SELF_CANCELS = """
     with done as (
       select e.call_id, e.event_no, e.occurred_at, y.trip_id, y.current_rep_id
@@ -180,14 +183,15 @@ SELF_CANCELS = """
       select %(call)s::text, null, null, %(trip)s::text, null where %(trip)s::text is not null)
     select d.event_no is null as is_this, m.member_id
       from done d left join party_members m on m.participant_id = d.current_rep_id
-     where not exists (select 1 from trip_parties o join call_events x using (call_id)
+     where not exists (select 1 from trip_events f where f.trip_id = d.trip_id and f.event_type = 'PICKUP_CHANGE_FAILED' and f.reason = d.call_id)
+       and (not exists (select 1 from trip_parties o join call_events x using (call_id)
                         where o.trip_id = d.trip_id and o.call_id <> d.call_id and x.after_status in ('CANCELED', 'NO_SHOW')
                           and (d.event_no is null or x.event_no < d.event_no))
        and not exists (select 1 from trip_parties o join trip_passengers p using (trip_party_id) join trip_events n using (ride_id)
                         where o.trip_id = d.trip_id and o.call_id <> d.call_id and n.event_type = 'NO_SHOW'
                           and (d.event_no is null or n.occurred_at < d.occurred_at))
         or exists (select 1 from trip_events t
-                    where t.trip_id = d.trip_id and t.event_type = 'DEPART_WITH_REMAINING' and t.reason = d.call_id)"""
+                    where t.trip_id = d.trip_id and t.event_type = 'DEPART_WITH_REMAINING' and t.reason = d.call_id))"""
 
 
 async def _read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None) -> dict:
@@ -225,7 +229,7 @@ async def estimate(member_id: str, call_id: str) -> dict:
 
 
 async def cancel_free(conn: AsyncConnection, member_id: str, call_id: str, body: CancelIn) -> dict:
-    """다른 일행이 빠진 뒤의 무료 취소. 무료로 할 수 있는지는 부르는 쪽이 같은 잠금 안에서 확인한다."""
+    """다른 일행이 빠졌거나 승차장을 바꾸지 못한 뒤의 무료 취소. 무료로 할 수 있는지는 부르는 쪽이 같은 잠금 안에서 확인한다."""
     return await _cancel(conn, member_id, call_id, body, is_free=True)
 
 

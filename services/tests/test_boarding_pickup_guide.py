@@ -1,10 +1,13 @@
 """#357 P09 승차 안내의 통제 상태, 차량 위치, 도보 경로."""
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from test_boarding import add, make_shift, ride  # noqa: F401
 
 from boarding import guide
+from fares.quotes import encode_polyline
+from navigation.walking import find_walk_route
 
 HERE = "lat=37.5164&lng=127.0731"
 LINE = [{"lat": 38.5, "lng": -120.2}, {"lat": 40.7, "lng": -120.95}, {"lat": 43.252, "lng": -126.453}]
@@ -111,6 +114,14 @@ def test_walk_route_comes_from_the_route_source(api, ride, walking):  # noqa: F8
     assert walking["asked"] == [({"lat": 37.5164, "lng": 127.0731}, {"lat": 37.5154, "lng": 127.0731})]
 
 
+def test_the_real_walk_map_is_used(api, ride):  # noqa: F811
+    x = ride()
+    data = read(api, x, HERE)
+    found = asyncio.run(find_walk_route({"lat": 37.5164, "lng": 127.0731}, {"lat": data["pickup"]["lat"], "lng": data["pickup"]["lng"]}))
+    assert found["status"] == "OK" and len(found["polyline"]) > 2
+    assert (data["walk_seconds"], data["walk_polyline"]) == (found["walk_seconds"], encode_polyline([(p["lat"], p["lng"]) for p in found["polyline"]]))
+
+
 def test_zero_seconds_is_a_real_answer(api, ride, walking):  # noqa: F811
     x = ride()
     walking["route"] = {"polyline": LINE, "walk_seconds": 0}
@@ -127,7 +138,8 @@ def test_no_position_asks_no_route(api, ride, walking):  # noqa: F811
     None, TimeoutError(), {"polyline": LINE[:1], "walk_seconds": 140}, {"polyline": LINE, "walk_seconds": -1},
     {"polyline": LINE, "walk_seconds": 1.5}, {"polyline": [{"lat": 91, "lng": 0}, LINE[1]], "walk_seconds": 140},
     {"polyline": [{"lat": float("nan"), "lng": 0}, LINE[1]], "walk_seconds": 140}, {"walk_seconds": 140},
-], ids=["없음", "시간 초과", "점 하나", "음수", "소수 초", "범위 밖", "숫자 아님", "선 없음"])
+    {"status": "NO_ROUTE", "walk_seconds": None, "polyline": None},
+], ids=["없음", "시간 초과", "점 하나", "음수", "소수 초", "범위 밖", "숫자 아님", "선 없음", "갈 길 없음"])
 def test_missing_route_keeps_only_the_estimate(api, ride, walking, answer):  # noqa: F811
     x = ride()
     walking["route"] = answer

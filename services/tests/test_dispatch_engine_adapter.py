@@ -131,6 +131,18 @@ def test_missing_material_shows_nothing(w, changes):
 
 
 @needs_db
+@pytest.mark.parametrize("seats", [1, 2, 4])
+def test_call_of_one_stored_rider_is_shown_with_its_headcount(w, seats):
+    ask(w)
+    material(w, seat_count=seats, route_plan={"stops": [{"alight": ["P1"]}]})
+    w.sql("delete from offer_parties where proposal_id = %s and call_id <> 'C-1042'", w.proposal)
+    w.sql("delete from party_members where party_id = (select party_id from calls where call_id = 'C-1042') and participant_id <> 'P1'")
+    shown = []
+    assert current(w, shown)["pending_request"]["proposal_id"] == w.proposal
+    assert shown[0][0]["snapshot"]["seat_count"] == seats
+
+
+@needs_db
 def test_reading_does_not_wait_for_locks(w):
     ask(w)
     material(w)

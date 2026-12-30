@@ -8,7 +8,7 @@ import type { Position } from '../navigation/guide';
 import { clock, Details, Heading } from '../navigation/parts';
 import { MeterField, Option } from './inputs';
 import { changeOf, interruptProblem, isFresh, latest, REASONS, type Reason } from './interrupt';
-import { currentStop, isAlighted, isBoarded, names, people, type Trip } from './rules';
+import { currentStop, headcount, isAlighted, isBoarded, names, people, type Trip } from './rules';
 import { Page } from './screens';
 
 export type Interruption = { reason: Reason; detail: string; meter: number; position: Position };
@@ -106,7 +106,7 @@ export function InterruptScreen({ trip, active, position, busy, error, onClose, 
             <Field label="상세 내용 (선택)" value={detail} onChangeText={setDetail} maxLength={500} multiline editable={!busy} />
             <MeterField text={meter} onChange={setMeter} last={last} disabled={busy} />
             <View style={styles.warning}>
-              <Text style={styles.warningTitle}>남은 {riding.length}명의 운행을 중단해요.</Text>
+              <Text style={styles.warningTitle}>남은 {headcount(trip, riding)}명의 운행을 중단해요.</Text>
               {left.length ? <Text style={styles.warningText}>먼저 하차한 {names(left)} 님의 기록은 유지돼요.</Text> : null}
               <Text style={styles.warningText}>운행 준비로 바뀌어 새 배차가 오지 않아요.</Text>
             </View>

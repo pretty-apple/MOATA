@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { readPartyConditions, readPartyPlan } from './conditions.ts';
 import {
-  conditionsHref, confirmHref, matchingHref, partyRouteHref, pickupZoneHref, readCreatedCall, readRideConditions, readRidePlan, readReservation, readRideRoute, rebookHref, reservationHref,
+  conditionsHref, confirmHref, matchingHref, partyRouteHref, pickupZoneHref, readCreatedCall, readIsSolo, readRideConditions, readRidePlan, readReservation, readRideRoute, rebookHref, reservationHref, soloConditions, soloHref,
   type RideConditions, type RidePlan,
 } from './handoff.ts';
 
@@ -56,10 +56,36 @@ test('P04의 조건이 P07로 그대로 넘어간다. 우회 0분도 남는다',
 
 test('꼭 필요한 조건이 없거나 틀리면 P07이 신청하지 않게 null이다', () => {
   const { params } = confirmHref(plan, conditions);
-  for (const [name, value] of [['mode', 'SOLO'], ['taxiType', undefined], ['headcount', '0'], ['headcount', '1.5'], ['readyInMinutes', undefined], ['readyInMinutes', '7'], ['waitLimitMinutes', undefined], ['genderRule', undefined]] as const) {
+  for (const [name, value] of [['mode', 'ALONE'], ['taxiType', undefined], ['headcount', '0'], ['headcount', '1.5'], ['readyInMinutes', undefined], ['readyInMinutes', '7'], ['waitLimitMinutes', undefined], ['genderRule', undefined]] as const) {
     assert.equal(readRideConditions({ ...params, [name]: value }), null, name);
   }
   assert.ok(readRideConditions({ ...params, mode: 'PARTY_ONLY', genderRule: undefined }));
+});
+
+test('혼자 타기는 P03에서 P04를 건너뛰고 P07로 간다. 같이 타기는 그대로다', () => {
+  assert.equal(readIsSolo(pickupZoneHref({ origin, destination }).params), false);
+  const zone = pickupZoneHref({ origin, destination }, true);
+  assert.equal(zone.pathname, '/ride-request/pickup-zone');
+  assert.equal(readIsSolo(zone.params), true);
+  assert.deepEqual(readRideRoute(zone.params), { origin, destination });
+  const { pathname, params } = soloHref(plan);
+  assert.equal(pathname, '/ride-request/confirm');
+  assert.deepEqual(readRidePlan(params), plan);
+  assert.deepEqual(readRideConditions(params), soloConditions(1, 0));
+});
+
+test('혼자 타기는 1~4명만 받고, 주소에 남은 동승 조건과 일행은 버린다', () => {
+  const { params } = confirmHref(plan, soloConditions(4, 5));
+  assert.deepEqual(readRideConditions(params), soloConditions(4, 5));
+  const stale = { ...params, taxiType: 'LARGE', waitLimitMinutes: '3', maxSize: '3', genderRule: 'SAME_GENDER', groupId: 'pty_10', routePlanId: 'rtp_8' };
+  assert.deepEqual(readRideConditions(stale), soloConditions(4, 5));
+  for (const [name, value] of [['headcount', '0'], ['headcount', '5'], ['headcount', undefined], ['readyInMinutes', '7'], ['readyInMinutes', undefined]] as const) {
+    assert.equal(readRideConditions({ ...params, [name]: value }), null, name);
+  }
+});
+
+test('혼자 타기의 대기 한도는 언제 출발하든 출발 가능 시각부터 10분이다', () => {
+  for (const ready of [0, 5, 10] as const) assert.equal(soloConditions(1, ready).waitLimitMinutes - ready, 10);
 });
 
 test('준비 시각은 고른 값만 넘어간다. 0은 지금이다', () => {

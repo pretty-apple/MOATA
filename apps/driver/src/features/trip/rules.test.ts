@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, goalsOf, isDone, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, viewOf, type Trip,
+  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, goalsOf, headcount, isDone, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, screenOf, viewOf, waitsForVia, type Trip,
 } from './rules.ts';
 import { riding, trip } from './fixture.ts';
 
@@ -25,6 +25,13 @@ test('승차 지점과 하차지에 모두 나와도 한 사람은 한 번만 �
   const now = trip([['a', 'c1', 'WAITING', 2], ['b', 'c1', 'WAITING', 3], ['c', 'c2', 'WAITING', 3]]);
   assert.deepEqual(people(now).map((p) => p.participant_id), ['a', 'b', 'c']);
   assert.deepEqual(parties(now).map(({ callId, order, members }) => [callId, order, members.length]), [['c1', 1, 2], ['c2', 2, 1]]);
+});
+
+test('단독은 신청 인원을, 동승은 명단의 인원을 보여 준다', () => {
+  const solo = trip([['a', 'c1', 'BOARDED', 2]], { passenger_count: 3 });
+  assert.deepEqual([headcount(solo, people(solo)), headcount(solo, parties(solo)[0].members), headcount(solo, [])], [3, 3, 0]);
+  const shared = trip([['a', 'c1', 'BOARDED', 2], ['b', 'c1', 'BOARDED', 3], ['c', 'c2', 'WAITING', 3]]);
+  assert.deepEqual([headcount(shared, people(shared)), ...parties(shared).map((one) => headcount(shared, one.members))], [3, 2, 1]);
 });
 
 test('지금 하차지는 타고 있는 승객이 있는 가장 앞 하차지다', () => {
@@ -168,4 +175,20 @@ test('같은 일행이 같은 곳에서 따로 내리면 내린 시각별로 보
   const times = ['10:03', '10:01', '10:02', '10:01'];
   now.stops[1].passengers.forEach((p, i) => { p.alighted_at = `2026-12-29T${times[i]}:00Z`; });
   assert.deepEqual(alightings(now).map(({ stop, members, at }) => [stop.sequence, members.map((m) => m.participant_id).join(''), at?.slice(11, 16)]), [[2, 'bd', '10:01'], [2, 'c', '10:02'], [2, 'a', '10:03']]);
+});
+
+test('운행 중에 아직 지나지 않은 경유지만 기다린다', () => {
+  const via = (is_passed: boolean) => ({ name: '잠실역', lat: 37.5, lng: 127, is_passed });
+  const now = riding(['a', 'c1', 'BOARDED', 2]);
+  assert.equal(waitsForVia({ ...now, via: via(false) }), true);
+  for (const one of [now, { ...now, via: null }, { ...now, via: via(true) }, { ...now, status: 'ASSIGNED' as const, via: via(false) }]) assert.equal(waitsForVia(one), false);
+  assert.deepEqual([via(true), via(false), null].map((one) => isDone({ type: 'via' }, { ...now, via: one })), [true, false, false]);
+});
+
+test('경유지를 지나기 전에 읽은 상세가 늦게 와도 되돌리지 않는다', () => {
+  const at = (is_passed: boolean, state_version = 5) => ({ ...riding(['a', 'c1', 'BOARDED', 2]), state_version, via: { name: '잠실역', lat: 37.5, lng: 127, is_passed } });
+  const [before, passed, later] = [at(false), at(true), at(true, 6)];
+  assert.equal(newer(passed, before), passed);
+  assert.equal(newer(before, passed), passed);
+  assert.equal(newer(passed, later), later);
 });

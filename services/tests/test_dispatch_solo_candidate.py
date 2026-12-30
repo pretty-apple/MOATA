@@ -89,6 +89,33 @@ def test_four_riders_keep_one_reference_to_the_representative():
     assert [p["participant_id"] for p in candidate["route_plan"]["passenger_times"]] == ["P1"]
 
 
+def through(first="OK", last="OK"):
+    return ready(headcount=3, via_id="VIA", legs=[
+        leg(duration=600, distance=3000, status=first) | {"to": "VIA"}, leg("VIA", duration=400, distance=2500, status=last)])
+
+
+def test_waypoint_splits_the_way_without_a_stop_or_a_seat():
+    candidate, _ = pick(through())
+    plan = candidate["route_plan"]
+    assert plan["legs"] == [
+        {"from": "POINT-01", "to": "VIA", "duration_seconds": 600, "distance_m": 3000, "on_board": ["P1"]},
+        {"from": "VIA", "to": "STOP-1", "duration_seconds": 400, "distance_m": 2500, "on_board": ["P1"]}]
+    assert plan["stops"] == [{"sequence": 1, "stop_id": "STOP-1", "alight": ["P1"], "eta": t("13:20:43")}]
+    assert plan["passenger_times"] == [{"participant_id": "P1", "solo_seconds": 1000, "pooled_seconds": 1000, "detour_seconds": 0}]
+    assert candidate["seat_count"] == 3
+
+
+@pytest.mark.parametrize("ways", [{"first": "NO_ROUTE"}, {"last": "NO_ROUTE"}])
+def test_waypoint_needs_both_legs(ways):
+    assert pick(through(**ways)) is None
+
+
+def test_waypoint_without_its_legs_is_refused():
+    with pytest.raises(InvalidInput) as e:
+        pick(ready(via_id="VIA"))
+    assert e.value.reason == "COST_MISSING"
+
+
 def two(a=None, b=None, legs=None):
     return ready(a or pickup("POINT-02", "A", bays=[bay("A-2")]), b or pickup(), legs=legs)
 
@@ -281,13 +308,15 @@ class Conn:
         yield
 
 
-def stored(monkeypatch, found, job_id="J-S1", generation=1, owner="J-S1", body_id="J-S1"):
+def stored(monkeypatch, found, job_id="J-S1", generation=1, owner="J-S1", body_id="J-S1", original=("SOLO", "MEDIUM")):
     """콜백이 읽는 작업·호출·시각을 대신한다. hold_single의 견적과 확보 호출을 센다."""
     asked = []
 
     async def row(conn, query, *args):
         if "dispatch_jobs" in query:
             return {"request_body": request_for(ready()) | {"job_id": body_id}} if args == (job_id,) else None
+        if "call_conditions" in query:
+            return original and {"mode": original[0], "taxi_type": original[1]}
         return {"dispatch_job_id": owner, "dispatch_generation": generation}
 
     async def clock(conn):
@@ -338,6 +367,42 @@ def test_broken_basis_asks_neither_quote_nor_hold(monkeypatch, found, kw):
     with pytest.raises(InvalidInput):
         hold(found)
     assert asked == []
+
+
+def of_taxi(found_taxi, party_taxi):
+    found = ready(taxi_type=found_taxi)
+    request = request_for(found)
+    request["party_snapshots"][0]["taxi_type"] = party_taxi
+    return found, request
+
+
+def test_a_deluxe_job_becomes_a_candidate():
+    found, request = of_taxi("DELUXE", "DELUXE")
+    assert pick(found, request=request)[1] == "B-3"
+
+
+@pytest.mark.parametrize("found_taxi, party_taxi", [("MEDIUM", "DELUXE"), ("DELUXE", "MEDIUM"), ("LARGE", "LARGE")])
+def test_a_vehicle_that_differs_or_is_unsupported_makes_no_candidate(found_taxi, party_taxi):
+    found, request = of_taxi(found_taxi, party_taxi)
+    with pytest.raises(InvalidInput):
+        pick(found, request=request)
+
+
+@pytest.mark.parametrize("original", [None, ("SOLO", "DELUXE"), ("SOLO", None), ("PARTY_ONLY", "MEDIUM")],
+                         ids=["원본 없음", "차종 다름", "차종 없음", "방식 다름"])
+def test_a_call_that_no_longer_matches_asks_neither_quote_nor_hold(monkeypatch, original):
+    asked = stored(monkeypatch, ready(), original=original)
+    with pytest.raises(InvalidInput):
+        hold(ready())
+    assert asked == []
+
+
+def test_an_input_without_an_outcome_is_malformed_not_a_crash(monkeypatch):
+    found = {k: v for k, v in ready().items() if k != "outcome"}
+    asked = stored(monkeypatch, ready())
+    with pytest.raises(InvalidInput) as e:
+        hold(found)
+    assert e.value.reason == "MALFORMED" and asked == []
 
 
 @pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")

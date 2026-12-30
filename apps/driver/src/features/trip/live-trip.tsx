@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import { useDuty } from '../shift/provider';
-import { alight, arrive, complete, interrupt, start } from './api';
+import { alight, arrive, complete, interrupt, passVia, start } from './api';
 import { InterruptScreen } from './interrupt-screen';
 import { currentStop, nextParty, screenOf, viewOf, type Party, type Trip } from './rules';
 import { ArriveScreen, BoardScreen, DepartScreen, DropScreen, EmptyScreen, FinishScreen } from './screens';
@@ -59,6 +59,7 @@ function Steps({ trip, active, load, loadError, save, busy, error, onLeave }: Li
       <>
         <DropScreen
           {...common} stop={stop} party={party} guidance={guidance} onInterrupt={() => setInterrupting(true)}
+          onVia={() => save({ type: 'via' }, () => passVia(trip))}
           onAlight={(at, who, meter) => save({ type: 'alight', ids: who.members.map((p) => p.participant_id) }, () => alight(trip, at, who, meter, alightKey))}
         />
         {viewOf(trip, interrupting) === 'INTERRUPT' ? (

@@ -2,8 +2,9 @@ import { CallActions } from '../../../features/pickup/call-actions';
 import { ArrivalPanel } from '../../../features/pickup/arrival';
 import { Alternatives } from '../../../features/pickup/alternatives';
 import { Button, Failure, Note, Rows, Screen, color, fileUrl, koreaTime, useLive, useStream } from '@moata/shared';
+import * as Location from 'expo-location';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 
 import { api, useSession } from '../../../features/auth/api';
@@ -16,10 +17,19 @@ import { DriverMessages } from '../../../features/pickup/driver-messages';
 import { createChanges, isPending, watchOf as watchChanges } from '../../../features/pickup/changes';
 import { createGuide, isMoveBlocked } from '../../../features/pickup/guide';
 import { ShareLocation } from '../../../features/pickup/share-location';
+import { walkMap } from '../../../features/pickup/walk';
+import { RideMap } from '../../../features/riding/map';
 
 type Row = [string, string];
 const TAXI = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
 const GUIDE_WATCH = { every: 10_000, deadline: null };
+
+/** 권한은 AiCall이 묻고 위치도 계속 받는다. 여기서는 이미 받은 위치만 쓴다. */
+async function locate() {
+  if (!(await Location.getForegroundPermissionsAsync()).granted) return null;
+  const found = await Location.getLastKnownPositionAsync({ maxAge: 30_000, requiredAccuracy: 100 });
+  return found && { lat: found.coords.latitude, lng: found.coords.longitude };
+}
 
 export default function Pickup() {
   const { callId } = useLocalSearchParams<{ callId: string }>();
@@ -80,10 +90,14 @@ function Assignment({ callId, session }: { callId: string; session: number }) {
 function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; session: number; recheck: () => Promise<void>; failure: ReactNode }) {
   const { call_id: callId, vehicle } = trip;
   const ride = JSON.stringify([session, callId, trip.trip_id, vehicle.plate_number]);
-  const store = useMemo(() => createGuide({ request: api.inSession(session), assignment: trip, onDoubt: () => void recheck() }), []); // 배정이 바뀌면 key가 달라져 새로 만든다
+  const store = useMemo(() => createGuide({ request: api.inSession(session), assignment: trip, onDoubt: () => void recheck(), locate }), []); // 배정이 바뀌면 key가 달라져 새로 만든다
   const { guide, isHeld, error } = useSyncExternalStore(store.subscribe, store.get, store.get);
   const changes = useMemo(() => createChanges({ request: api.inSession(session), callId }), [session, callId]);
   const change = useSyncExternalStore(changes.subscribe, changes.get, changes.get);
+  const walk = useMemo(() => guide && walkMap(guide), [guide]);
+  // 위치를 놓쳐 길이 잠깐 사라져도 승객이 옮긴 지도를 되돌리지 않게, 한 번 맞춘 뒤에는 그대로 둔다
+  const [hasLine, setHasLine] = useState(false);
+  if (!hasLine && walk?.line.length) setHasLine(true);
   const isBlocked = isMoveBlocked(trip, guide) || isPending(change.data) || !!change.data?.current?.is_closed;
   useLive(store, api.clock, GUIDE_WATCH);
   useLive(changes, api.clock, watchChanges(change.data, isBlocked));
@@ -106,6 +120,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       {trip.party_pin && !isHeld && !isBlocked ? <Note title={`일행 PIN ${trip.party_pin}`}>기사님이 물어보면 이 번호를 알려 주세요.</Note> : null}
       {guide ? (
         <>
+          {walk && !isBlocked ? <RideMap {...walk} car={null} fit={hasLine ? 1 : 0} /> : null}
           {isBlocked ? null : (
             <Rows
               items={[

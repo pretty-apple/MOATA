@@ -16,14 +16,17 @@ export function useForeground() {
   return foreground;
 }
 
-export function useVoice(say: { text: string } | null, foreground: boolean) {
+export function useVoice(say: { text: string } | null, foreground: boolean, first: { text: string } | null = null) {
   const [speaker] = useState(() => createSpeaker({
     stop: () => void Speech.stop(),
     speak: (text, onEnd) => Speech.speak(spokenText(text), { language, onDone: onEnd, onStopped: onEnd, onError: onEnd }),
   }));
   useEffect(() => speaker(say && say.text, Date.now(), say?.text === SEARCHING), [say, speaker]);
   useEffect(() => {
-    if (!foreground) speaker(null, Date.now());
+    if (first) speaker(first.text, Date.now(), true, true);
+  }, [first, speaker]);
+  useEffect(() => {
+    if (!foreground) speaker(null, Date.now(), true);
   }, [foreground, speaker]);
-  useEffect(() => () => speaker(null, Date.now()), [speaker]);
+  useEffect(() => () => speaker(null, Date.now(), true), [speaker]);
 }

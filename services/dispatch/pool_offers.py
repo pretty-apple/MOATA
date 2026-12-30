@@ -40,16 +40,22 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
     async def submit(*given, evidence) -> dict:
         return await pipeline.offer(connect, *given, evidence=evidence)
 
+    async def usable(conn: AsyncConnection) -> Callable[[str, str], bool]:
+        """상대도 대상과 같은 기준으로 거르고, 쉬고 있는 짝은 뺀다."""
+        now = await repo.clock(conn)
+        for pair in [pair for pair, until in tried.items() if until <= now]:
+            del tried[pair]
+        waiting = set(await _targets(conn))
+        return lambda target, other: other in waiting and tuple(sorted((target, other))) not in tried
+
     async def offer(target: str) -> dict | None:
         mark = time.monotonic()
         async with connect() as conn:
-            snap = await pool_sources._read(conn, venue_id, [target])
+            snap = await pool_sources._read(conn, venue_id, [target], usable)
         now = snap["now"]
-        for pair in [pair for pair, until in tried.items() if until <= now]:
-            del tried[pair]
-        snap["partners"] = {target: [i for i in snap["partners"].get(target, ()) if tuple(sorted((target, i))) not in tried]}
         places = pool_sources._places(snap, [target], await pool_sources._walk(walks, snap))
-        if len(places) != 2:
+        if len(places) != 2:  # 함께 탈 지점이 없는 상대도 쉬게 해 다음 회차가 그 뒤의 상대를 보게 한다
+            tried.update((tuple(sorted((target, i))), now + RETRY) for i in snap["partners"].get(target, ()))
             return None
         pair = tuple(sorted(places))
 

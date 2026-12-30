@@ -155,6 +155,35 @@ def test_released_calls_are_left_to_reregistration(w, connect):  # noqa: F811
     assert asyncio.run(main()) == [NEW]
 
 
+@needs_db
+def test_a_released_call_is_not_taken_as_a_newcomers_partner(w, connect):  # noqa: F811
+    step(offers(w, connect))
+    adopt(w)
+    respond(w, "P2", "DECLINED")
+    newcomer(w)
+    done = step(offers(w, connect))
+    assert done == {} and w.count("dispatch_jobs") == 1, done  # 풀린 호출의 짝은 재등록 회차가 맡는다
+
+
+@needs_db
+def test_a_partner_behind_five_unreachable_calls_is_reached(w, connect):  # noqa: F811
+    w.sql("update calls set status = 'CANCELED' where call_id = %s", IDS[1])
+    for n in range(5):  # 대상보다 먼저 접수했고 어느 승차 지점에도 걸어갈 수 없다
+        w.call(f"C-200{n}", f"PA-F{n}", w.at(f"13:00:0{n}"), w.at("13:18:00"), [(f"P2-far{n}", 0)])
+        w.sql("update calls set origin = st_translate(origin::geometry, 0.00001, 0)::geography where call_id = %s", f"C-200{n}")
+    home = w.one("select st_x(origin::geometry) from calls where call_id = %s", IDS[0])
+    newcomer(w)
+
+    async def find(here, pickup):
+        if here["lng"] != home:
+            return {"status": "NO_ROUTE", "walk_seconds": None, "polyline": None}
+        return await walk(here, pickup)
+    run = venue_offers(connect, "VENUE-1", w.j["request"]["route_cost_version"], find=find, calculate=Roads().calculate, current=no_traffic)
+    for _ in range(3):
+        step(run)
+    assert w.sql("select call_id from offer_parties order by call_id") == [(IDS[0],), (NEW,)]
+
+
 @pytest.mark.parametrize("venue, version, is_on", [(None, "MAP-2", False), (" ", "MAP-2", False), ("VENUE-1", " ", False), ("VENUE-1", "MAP-2", True)])
 def test_worker_starts_first_offers_only_when_the_pool_venue_is_configured(monkeypatch, venue, version, is_on):
     monkeypatch.setenv("DISPATCH_SOLO_VENUE_ID", "VENUE-1")

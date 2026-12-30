@@ -111,9 +111,9 @@ export function Field({ label, hint, ok, icon, right, ...input }: FieldProps) {
   );
 }
 
-type ButtonProps = { title: string; onPress: () => void; kind?: 'primary' | 'soft' | 'outline' | 'danger' | 'kakao' | 'plain'; small?: boolean; icon?: IconName; busy?: boolean; disabled?: boolean };
+type ButtonProps = { title: string; label?: string; onPress: () => void; kind?: 'primary' | 'soft' | 'outline' | 'danger' | 'kakao' | 'plain'; small?: boolean; icon?: IconName; busy?: boolean; disabled?: boolean };
 
-export function Button({ title, onPress, kind = 'primary', small, icon, busy, disabled }: ButtonProps) {
+export function Button({ title, label = title, onPress, kind = 'primary', small, icon, busy, disabled }: ButtonProps) {
   const theme = useContext(Theme);
   const inField = useContext(InField);
   const [background, text] = {
@@ -130,7 +130,7 @@ export function Button({ title, onPress, kind = 'primary', small, icon, busy, di
       onPress={onPress}
       disabled={off}
       accessibilityRole="button"
-      accessibilityLabel={title}
+      accessibilityLabel={label}
       accessibilityState={{ disabled: !!off, busy: !!busy }}
       hitSlop={small && inField ? 7 : undefined}
       needsOffscreenAlphaCompositing={!!disabled}

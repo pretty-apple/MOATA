@@ -6,14 +6,14 @@ import { rematchBody, type Offer, type Shown } from './rematch-return';
 
 export type Progress = { step: 'CHOOSING' | 'SENDING' | 'UNKNOWN' } | { step: 'ACCEPTED'; view: View };
 /** 선택지를 다시 읽기 전이면 offer가 null이고, 그때는 미결·접수 안내만 보인다. */
-type Props = { offer: Offer | null; shown: Shown; now: number | null; progress: Progress; onPick: () => void; onRecheck: () => void };
+type Props = { kind?: 'primary' | 'soft'; offer: Offer | null; shown: Shown; now: number | null; progress: Progress; onPick: () => void; onRecheck: () => void };
 
 /** 재탐색 선택과 그 뒤의 안내. 이전 배정의 차량·연락은 받지도 보이지도 않는다. */
-export function RematchPanel({ offer, shown, now, progress, onPick, onRecheck }: Props) {
+export function RematchPanel({ kind, offer, shown, now, progress, onPick, onRecheck }: Props) {
   const recheck = <Button kind="soft" title="배차 다시 확인" onPress={onRecheck} />;
   const ask = (title: string) => <><Note title={title} />{recheck}</>;
 
-  if (progress.step === 'SENDING') return <Button title="택시 다시 찾기" busy onPress={onPick} />;
+  if (progress.step === 'SENDING') return <Button kind={kind} title="택시 다시 찾기" busy onPress={onPick} />;
   if (progress.step === 'UNKNOWN') return ask('요청 결과를 확인하지 못했어요');
   if (progress.step === 'ACCEPTED') {
     const { view } = progress;
@@ -32,7 +32,7 @@ export function RematchPanel({ offer, shown, now, progress, onPick, onRecheck }:
   if (rematchBody(offer, shown, now)) {
     return <>
       {offer.decide_by && <Note title={koreaTime(offer.decide_by) + '까지 다시 찾기를 고를 수 있어요'} />}
-      <Button title="택시 다시 찾기" onPress={onPick} />
+      <Button kind={kind} title="택시 다시 찾기" onPress={onPick} />
     </>;
   }
   if (offer.decide_by && now === null) return ask('시각을 확인하고 있어요');

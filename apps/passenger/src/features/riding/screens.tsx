@@ -5,7 +5,7 @@ import { StyleSheet, View as Box } from 'react-native';
 
 import { MainBar } from '../entry/main-bar';
 import { RideMap } from './map';
-import { DangerLink, MapPage, Page, VehicleCard } from './parts';
+import { DangerLink, MapPage, Page, VehicleCard, useBack } from './parts';
 import { boardedCount, boardingTitle, seatOf, type Over, type Passenger, type Ride, type View } from './ride';
 import { carNotice, pinsOf, ridingNote, routeTitle, stopLines, type RouteState } from './route';
 
@@ -56,6 +56,7 @@ type RidingProps = Common & { ride: Ride; drive: RouteState; now: number; onBoar
 const NO_ROUTE = { polyline: [], pins: [] };
 
 export function RidingScreen({ ride, drive, now, failure, report, onBack, onBoarding, onShare, onEmergency }: RidingProps) {
+  useBack(onBack);
   const { route, isFailed, fit } = drive;
   const { polyline, pins } = useMemo(() => (route ? { polyline: route.polyline, pins: pinsOf(route) } : NO_ROUTE), [route]);
   const notice = carNotice(route, now);

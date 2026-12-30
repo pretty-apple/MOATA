@@ -1,4 +1,4 @@
-import { ApiError, Button, Check, Failure, Note, Rows, koreaTime, useIdempotencyKey, useSecondsLeft, useTask } from '@moata/shared';
+import { Amount, ApiError, Button, Check, Failure, Heading, Note, Rows, koreaTime, useIdempotencyKey, useSecondsLeft, useTask } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
@@ -12,6 +12,7 @@ import { createRematchChoices, isRefused, rematchBody, type Offer } from './rema
 /** 로그인마다 하나인 재탐색 선택. 승차 화면도 이것으로 이전 운행을 숨긴다. */
 export const rematchOf = createRematchChoices(randomUUID);
 const money = (n: number | null) => n == null ? '확인 중' : n.toLocaleString('ko-KR') + '원';
+const amount = (n: number | null) => n == null ? { value: '확인 중' } : { value: n.toLocaleString('ko-KR'), unit: '원' };
 type Panel = { call: Snapshot; estimate: Estimate } | Offer;
 type CancelEstimate = Estimate & Pick<Snapshot, 'call_id' | 'state_version' | 'trip_id'>;
 /**
@@ -206,26 +207,29 @@ function Actions({ callId, tripId, version, latestVersion, unassignedVersion, pa
       {progress.step !== 'ACCEPTED' ? <Button kind="plain" busy={task.busy} title="취소 비용 확인" onPress={() => load('cancel')} /> : null}
     </>}
     {panel && 'estimate' in panel && <>
+      <Heading title="호출을 취소할까요?" />
+      <Amount label="예상 취소 수수료" {...amount(panel.estimate.fee_krw)} />
       <Rows items={[
-        ['예상 취소 수수료', money(panel.estimate.fee_krw)],
-        ['오늘 취소', Number.isInteger(panel.estimate.today_cancel_count) ? panel.estimate.today_cancel_count + '회' : '확인 중'],
-        ['이용 제한', panel.estimate.will_be_restricted == null ? '확인 중' : panel.estimate.will_be_restricted ? (panel.estimate.restricted_until ? new Date(panel.estimate.restricted_until).toLocaleString('ko-KR') + '까지' : '제한 예정') : '없음'],
+        ['오늘 취소', Number.isInteger(panel.estimate.today_cancel_count) ? panel.estimate.today_cancel_count + '회' : '확인 중', 'receipt'],
+        ['이용 제한', panel.estimate.will_be_restricted == null ? '확인 중' : panel.estimate.will_be_restricted ? (panel.estimate.restricted_until ? new Date(panel.estimate.restricted_until).toLocaleString('ko-KR') + '까지' : '제한 예정') : '없음', 'lock'],
       ]} />
       {(Object.keys(reasons) as (keyof typeof reasons)[]).map(r => <Check key={r} label={reasons[r]} checked={r === reason} disabled={task.busy} onChange={() => select(r)} />)}
-      <Button title={money(panel.estimate.fee_krw) + ' 확인 후 호출 취소'} busy={task.busy} disabled={!reason} onPress={confirm} />
+      <Note tone="bad" title="취소하면 되돌릴 수 없어요." />
+      <Button kind="danger" title={money(panel.estimate.fee_krw) + ' 확인 후 호출 취소'} busy={task.busy} disabled={!reason} onPress={confirm} />
     </>}
     {recovery && isChoosing && <>
       <Note title={recovery.situation === 'DRIVER_CANCELED' ? '기사님이 취소해 다시 찾고 있어요'
         : recovery.situation === 'PICKUP_CHANGE_FAILED' ? '통제된 승차장을 바꾸지 못했어요. 무료로 취소할 수 있어요' : '남은 일행의 탑승 방법을 선택해 주세요'}>
         {until ? koreaTime(until) + '까지 · ' + (left ?? 0) + '초 남음' : '현재 가능한 선택지만 표시해요.'}
       </Note>
-      <Rows items={[['남은 인원', recovery.remaining_passenger_count + '명'], ['예상 요금', money(recovery.party_fare_estimate_krw)], ['요금 상한', money(recovery.party_fare_cap_krw)]]} />
+      <Amount label="요금 상한" {...amount(recovery.party_fare_cap_krw)} />
+      <Rows items={[['남은 인원', recovery.remaining_passenger_count + '명', 'people'], ['예상 요금', money(recovery.party_fare_estimate_krw), 'wallet']]} />
     </>}
-    {(recovery || (!panel && !isChoosing)) && <RematchPanel offer={recovery} shown={shown} now={api.clock.now()} progress={progress} onPick={rematch} onRecheck={recheck} />}
+    {(recovery || (!panel && !isChoosing)) && <RematchPanel kind={others.length ? 'soft' : 'primary'} offer={recovery} shown={shown} now={api.clock.now()} progress={progress} onPick={rematch} onRecheck={recheck} />}
     {isChoosing && others.length > 0 && <>
       {others.map(d =>
         <Check key={d} label={decisions[d]} checked={choice === d} disabled={task.busy} onChange={() => choose(d)} />)}
-      <Button title={choice ? decisions[choice] + ' 확정' : '선택 확인'} busy={task.busy} disabled={!choice || !available(until, api.clock.now())} onPress={confirm} />
+      <Button kind={choice === 'FREE_CANCEL' ? 'danger' : 'primary'} title={choice ? decisions[choice] + ' 확정' : '선택 확인'} busy={task.busy} disabled={!choice || !available(until, api.clock.now())} onPress={confirm} />
     </>}
     {panel && progress.step !== 'ACCEPTED' && <Button kind="plain" title="돌아가기" disabled={task.busy} onPress={() => {
       show(undefined);

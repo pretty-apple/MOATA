@@ -6,6 +6,7 @@ import { AppState } from 'react-native';
 
 import { api, useSession } from '../auth/api';
 import { createPoolApi, type LimitChanges } from './api';
+import type { ReadComparison } from './comparison';
 import { createConversion } from './conversion';
 import {
   NO_DRAFT, createLive, createMatchingEditor, createNotify, createOnce, createPreferenceEditor, createProposalWrites, createVersions, isBehind,
@@ -121,7 +122,8 @@ export function usePreferences() {
 }
 
 // 매칭 화면만 쓴다. 로그인이나 호출이 바뀌면 CallSession이 화면을 새로 만들어 편집값과 결과를 모르는 저장도 함께 버린다
-export function useMatching(callId: string, onChange: () => void) {
+// onStart는 조회나 저장을 시작하는 바로 그때 부른다. 새로고침, 마감, 복귀처럼 어디서 시작했든 같다. 화면이 사는 동안 바뀌지 않는 함수여야 한다
+export function useMatching(callId: string, onChange: () => void, onStart: () => void) {
   const top = useTop(callId);
   const [draft, setDraft] = useState(NO_DRAFT);
   const [editor] = useState(() =>
@@ -132,7 +134,10 @@ export function useMatching(callId: string, onChange: () => void) {
       top: () => topOf(callId),
     }, callId, randomUUID, setDraft, draft),
   );
-  const live = useLive(editor.read);
+  const live = useLive((turn) => {
+    onStart();
+    return editor.read(turn);
+  });
   const { notify, refresh } = useRecheck(onChange, live);
   const { busy: isSaving, error, run } = useTask();
   const screen = { ...live, isReady: live.isReady && live.current() === live.seen, draft, isSaving, notify };
@@ -142,7 +147,11 @@ export function useMatching(callId: string, onChange: () => void) {
     edit: (next: LimitChanges) => editor.edit(screen, next),
     // 보내지 않을 낡은 누름이 앞의 오류 안내를 지우지 않게 먼저 거른다
     save: () => {
-      if (editor.canSave(screen)) void run(() => editor.save(screen));
+      if (!editor.canSave(screen)) return;
+      void run(() => {
+        onStart();
+        return editor.save(screen);
+      });
     },
   };
 }
@@ -158,7 +167,8 @@ export function useReloadAt(deadline: Deadline | null, now: number, callId: stri
 
 // 호출 상세가 만든다. 전환하면 원호출이 끝나 매칭 화면이 새로 열리므로, 결과를 모르는 전환을 매칭 화면에 두면 다시 물을 키를 잃는다
 // isActive를 주는 useLive보다 뒤에 부른다. 화면에 돌아오면 부른 순서대로 실행되어, 앞서 부르면 아직 떠나 있는 것으로 보인다
-export function useConversion(callId: string, listeners: Parameters<typeof createConversion>[3]) {
+// compare는 지금 방식과 바꿀 방식을 같은 기준으로 견주는 공급이다. 아직 주는 곳이 없어 비워 두며, 없으면 금액 조회만 보인다
+export function useConversion(callId: string, listeners: Parameters<typeof createConversion>[3], compare: ReadComparison | null = null) {
   const latest = useRef(listeners);
   useEffect(() => {
     latest.current = listeners;
@@ -167,14 +177,39 @@ export function useConversion(callId: string, listeners: Parameters<typeof creat
     createConversion({
       call: () => pool.readCall(callId),
       estimate: (mode) => pool.estimateConversion(callId, mode),
-      convert: (body, key) => pool.convert(callId, body, key),
+      convert: (body, key, canResend) => pool.convert(callId, body, key, canResend),
+      compare,
       now: api.clock.now,
       top: () => topOf(callId),
     }, callId, randomUUID, {
-      isActive: () => latest.current.isActive(), onChange: () => latest.current.onChange(), onConverted: (next) => latest.current.onConverted(next),
+      // 앱이 앞에 있지 않으면 화면을 보고 있어도 떠난 것이다. 보내거나 다른 화면으로 옮기지 않는다
+      isActive: () => AppState.currentState === 'active' && latest.current.isActive(),
+      onChange: () => latest.current.onChange(), onConverted: (next) => latest.current.onConverted(next),
     }),
   );
-  useFocusEffect(useCallback(() => conversion.resume(), [conversion]));
+  // 떠나거나 앱이 가려지면(inactive, background) 보던 금액과 동의를 버린다. 결과를 모르는 전환은 남는다
+  // 앱이 쉬는 동안 기기의 시계가 멈출 수 있어, 돌아오면 서버 시각을 다시 맞춘 뒤에만 기한을 본다
+  // 가려진 사이 끝난 전환은 화면이나 앱으로 돌아왔을 때 한 번만 연다
+  useFocusEffect(
+    useCallback(() => {
+      let isAway = AppState.currentState !== 'active';
+      conversion.resume();
+      const change = AppState.addEventListener('change', (next) => {
+        if (next !== 'active') {
+          isAway = true;
+          conversion.leave();
+          return;
+        }
+        if (isAway) api.clock.reset();
+        isAway = false;
+        conversion.resume();
+      });
+      return () => {
+        change.remove();
+        conversion.leave();
+      };
+    }, [conversion]),
+  );
   return conversion;
 }
 

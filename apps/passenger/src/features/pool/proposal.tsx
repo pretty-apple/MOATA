@@ -87,6 +87,7 @@ function ProposalStatus({ callId, proposalId, onChange, writer }: Props) {
   };
 
   const proposal = value?.isMatched ? value.proposal : null;
+  const hasOneStop = proposal?.stops.filter((stop) => stop.is_mine).length === 1;
   const trip = phase === 'assigned' ? value?.dispatch.trip : null;
 
   const reload = value && phase !== 'mismatch' && isOngoing(value, entry) ? <Button small kind="plain" title="새로고침" busy={busy} onPress={refresh} /> : null;
@@ -117,7 +118,7 @@ function ProposalStatus({ callId, proposalId, onChange, writer }: Props) {
       {proposal ? (
         <Stops
           items={stopRows(proposal).map((stop) => ({
-            ...stop, right: stop.key === 'pickup' ? <Text style={styles.hint}>예상 승차</Text> : stop.isMine && typeof myFare === 'number' ? <Text style={styles.fare}>{won(myFare)}</Text> : null,
+            ...stop, right: stop.key === 'pickup' ? <Text style={styles.hint}>예상 승차</Text> : stop.isMine && hasOneStop && typeof myFare === 'number' ? <Text style={styles.fare}>{won(myFare)}</Text> : null,
           }))}
         />
       ) : null}

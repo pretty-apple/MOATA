@@ -133,6 +133,7 @@ export function Button({ title, onPress, kind = 'primary', small, icon, busy, di
       accessibilityLabel={title}
       accessibilityState={{ disabled: !!off, busy: !!busy }}
       hitSlop={small && inField ? 7 : undefined}
+      needsOffscreenAlphaCompositing={!!disabled}
       style={({ pressed }) => [
         small ? (inField ? styles.fieldButton : styles.smallButton) : styles.button, { backgroundColor: background, opacity: disabled ? 0.45 : pressed ? 0.8 : 1 },
         kind === 'primary' ? styles.gradient : null, kind === 'primary' && !small ? styles.shadow : null, kind === 'outline' ? styles.outline : null,

@@ -51,15 +51,14 @@ export function Amount({ label, value, unit, right }: { label?: string; value: s
   );
 }
 
-export function LinkRow({ title, sub, icon, danger, disabled, right, onPress }: { title: string; sub?: string; icon?: IconName; danger?: boolean; disabled?: boolean; right?: ReactNode; onPress: () => void }) {
+export function LinkRow({ title, sub, icon, disabled, onPress }: { title: string; sub?: string; icon?: IconName; disabled?: boolean; onPress: () => void }) {
   return (
     <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ disabled: !!disabled }} style={({ pressed }) => [styles.link, disabled ? { opacity: 0.45 } : pressed ? { opacity: 0.6 } : null]}>
-      {icon ? <Icon name={icon} size={22} tint={danger ? color.bad : undefined} /> : null}
+      {icon ? <Icon name={icon} size={22} /> : null}
       <View style={styles.fill}>
-        <Text style={[styles.linkTitle, danger ? { color: color.bad } : null]}>{title}</Text>
+        <Text style={styles.linkTitle}>{title}</Text>
         {sub ? <Text style={styles.sub}>{sub}</Text> : null}
       </View>
-      {right}
       <Icon name="next" size={18} tint={color.faint} />
     </Pressable>
   );
@@ -79,11 +78,11 @@ export function Person({ mark, title, sub, isMe, right }: { mark?: string; title
   );
 }
 
-export function Plate({ number, about }: { number: string; about?: string }) {
+export function Plate({ number, about, large }: { number: string; about?: string; large?: boolean }) {
   return (
     <View style={{ gap: 8 }}>
       {about ? <View style={styles.about}><Icon name="car" /><Text style={styles.aboutText}>{about}</Text></View> : null}
-      <Text style={styles.plate}>{number}</Text>
+      <Text style={[styles.plate, large ? styles.plateLarge : null]}>{number}</Text>
     </View>
   );
 }
@@ -119,7 +118,7 @@ const styles = StyleSheet.create({
   box: { flexGrow: 1, flexBasis: 56, minHeight: 46, paddingHorizontal: 8, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderWidth: 1, borderColor: color.border, borderRadius: 11, backgroundColor: color.white },
   boxOn: { borderColor: color.primary, backgroundColor: color.primary, backgroundImage: gradient },
   pills: { minHeight: 44, padding: 3, flexDirection: 'row', borderRadius: 22, backgroundColor: color.line },
-  pill: { flex: 1, minHeight: 38, paddingHorizontal: 6, paddingVertical: 4, alignItems: 'center', justifyContent: 'center', borderRadius: 19 },
+  pill: { flex: 1, minHeight: 42, paddingHorizontal: 6, paddingVertical: 4, alignItems: 'center', justifyContent: 'center', borderRadius: 19 },
   pillOn: { backgroundColor: color.primary, backgroundImage: gradient },
   choice: { flexShrink: 1, fontSize: size.item, fontWeight: '600', textAlign: 'center', color: color.sub },
   choiceOn: { fontWeight: '800', color: color.white },
@@ -137,8 +136,9 @@ const styles = StyleSheet.create({
   about: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   aboutText: { flexShrink: 1, fontSize: size.item, fontWeight: '500', color: color.sub },
   plate: { overflow: 'hidden', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, fontSize: size.title, lineHeight: 30, fontWeight: '800', textAlign: 'center', color: color.white, backgroundColor: color.ink },
-  stop: { minHeight: 54, marginHorizontal: -8, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 12 },
-  stopMine: { backgroundColor: color.tintStrong },
+  plateLarge: { fontSize: size.large, lineHeight: 42 },
+  stop: { minHeight: 54, marginHorizontal: -8, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  stopMine: { overflow: 'hidden', borderRadius: 12, backgroundColor: color.tintStrong },
   stopText: { paddingVertical: 8 },
   time: { minWidth: 38, fontSize: size.note, fontWeight: '600', color: color.sub },
   rail: { width: 14, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' },

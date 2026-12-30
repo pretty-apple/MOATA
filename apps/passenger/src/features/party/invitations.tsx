@@ -218,9 +218,9 @@ function Members({ roster, isSending, canEdit, onRemove }: {
     return (
       <Person
         key={one.participantId} mark={one.name?.slice(0, 1)} isMe={one.isMe} title={`${members.indexOf(one) + 1}. ${one.name ?? '일행'}${one.isMe ? ' · 나' : ''}`}
-        sub={isAccepted && !one.name ? '지금 이용할 수 없는 계정' : one.dropoffName ?? undefined}
+        sub={isAccepted && !one.name ? '지금 이용할 수 없는 계정' : one.isMe && one.dropoffName ? `내 하차지 · ${one.dropoffName}` : one.dropoffName ?? undefined}
         right={
-          one.isRepresentative ? <Badge text="대표" /> : isAccepted ? (
+          one.isRepresentative ? <Badge text="대표" /> : isAccepted && !one.name ? null : isAccepted ? (
             <View style={styles.joined}><Icon name="checked" size={18} /><Text style={styles.joinedText}>{STATUS_TEXT.ACCEPTED}</Text></View>
           ) : <Badge text={STATUS_TEXT[one.status]} tone="plain" />
         }

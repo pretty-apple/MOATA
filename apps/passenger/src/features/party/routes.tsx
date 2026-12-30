@@ -133,7 +133,7 @@ function PlanDetail({ plan, editor, isSending }: DetailProps) {
       />
       <Rows
         items={[
-          ...(mine ? [] : [['내 도착', NOT_GIVEN] as [string, string]]),
+          ...(mine && !isChanged ? [] : [['내 도착', clock(mine?.arriveAt)] as [string, string]]),
           ['경로 확인', plan.confirmation ? `${plan.confirmation.confirmed}/${plan.confirmation.total}명 · ${plan.confirmation.mine ? '내 확인 완료' : '내 확인 필요'}` : NOT_GIVEN],
           ['바로 갈 때', NOT_GIVEN], // 초안 응답에 없는 값이다
           ['더 걸리는 시간', minutes(mine?.detourSeconds)],

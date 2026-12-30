@@ -1,12 +1,12 @@
 import { Button, color, Failure, Field, Text } from '@moata/shared';
 import { useEffect, useReducer, useState } from 'react';
-import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { useGps } from '../navigation/gps';
 import type { Position } from '../navigation/guide';
 import { clock, Details, Heading } from '../navigation/parts';
-import { MeterField, Option } from './inputs';
+import { MeterField, Select } from './inputs';
 import { changeOf, interruptProblem, isFresh, latest, REASONS, type Reason } from './interrupt';
 import { currentStop, headcount, isAlighted, isBoarded, names, people, type Trip } from './rules';
 import { Page } from './screens';
@@ -16,7 +16,6 @@ type Props = { trip: Trip; active: boolean; position: Position | null; busy: boo
 
 export function InterruptScreen({ trip, active, position, busy, error, onClose, onSend }: Props) {
   const [reason, setReason] = useState<Reason | null>(null);
-  const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState('');
   const [meter, setMeter] = useState('');
   const [seen, setSeen] = useState(trip);
@@ -34,7 +33,6 @@ export function InterruptScreen({ trip, active, position, busy, error, onClose, 
   const check = () => interruptProblem({ reason, meter, last, position: here, now: Date.now(), gpsProblem: gps.problem });
   const problem = check();
   const change = changeOf(seen, trip);
-  const chosen = REASONS.find(([value]) => value === reason)?.[1];
   const riding = people(trip).filter(isBoarded);
   const left = people(trip).filter(isAlighted);
   const close = () => {
@@ -78,28 +76,7 @@ export function InterruptScreen({ trip, active, position, busy, error, onClose, 
                 ['탑승 중', names(riding)],
               ]}
             />
-            <View style={styles.group}>
-              <Text style={styles.label}>중단 사유</Text>
-              <Pressable
-                onPress={() => setOpen(!open)} disabled={busy} accessibilityRole="button" accessibilityLabel={`중단 사유 ${chosen ?? '고르기'}`}
-                accessibilityState={{ expanded: open, disabled: busy }} style={styles.select}>
-                <Text style={[styles.selected, chosen ? null : { color: '#526680' }]}>{chosen ?? '사유를 골라 주세요'}</Text>
-                <Image source={require('../../../assets/navigation/back.png')} style={[styles.arrow, open ? { transform: [{ rotate: '90deg' }] } : null]} />
-              </Pressable>
-              {open ? (
-                <View accessibilityRole="radiogroup" style={styles.group}>
-                  {REASONS.map(([value, title]) => (
-                    <Option
-                      key={value} title={title} chosen={reason === value} disabled={busy}
-                      onPress={() => {
-                        setReason(value);
-                        setOpen(false);
-                      }}
-                    />
-                  ))}
-                </View>
-              ) : null}
-            </View>
+            <Select label="중단 사유" items={REASONS} value={reason} disabled={busy} onChange={setReason} />
             <Field label="상세 내용 (선택)" value={detail} onChangeText={setDetail} maxLength={500} multiline editable={!busy} />
             <MeterField text={meter} onChange={setMeter} last={last} disabled={busy} />
             <View style={styles.warning}>
@@ -121,11 +98,6 @@ const styles = StyleSheet.create({
   problem: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   hint: { flex: 1, fontSize: 14, fontWeight: '600', color: '#526680' },
   actions: { flexDirection: 'row', gap: 12 },
-  group: { gap: 8 },
-  label: { fontSize: 14, fontWeight: '700', color: '#526680' },
-  select: { minHeight: 50, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 15, borderRadius: 12, backgroundColor: '#f3f6fa' },
-  selected: { flex: 1, fontSize: 16, fontWeight: '700', color: color.ink },
-  arrow: { width: 9, height: 15, transform: [{ rotate: '-90deg' }] },
   warning: { gap: 6, padding: 15, borderRadius: 12, backgroundColor: '#fdeef0' },
   warningTitle: { fontSize: 15, fontWeight: '700', color: color.bad },
   warningText: { fontSize: 14, fontWeight: '500', color: '#526680' },

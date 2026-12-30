@@ -156,13 +156,13 @@ export function Check({ label, checked, disabled, onChange }: { label: string; c
   );
 }
 
-export function Note({ title, children }: { title: string; children?: string }) {
+export function Note({ title, tone, children }: { title: string; tone?: 'bad'; children?: string }) {
   const theme = useContext(Theme);
   return (
     <View style={styles.note}>
-      <Icon name="info" />
+      <Icon name={tone ? 'warn' : 'info'} tint={tone && color.bad} />
       <View style={styles.noteBody}>
-        <Text style={[styles.noteTitle, { color: theme.text }]}>{title}</Text>
+        <Text style={[styles.noteTitle, { color: tone ? color.bad : theme.text }]}>{title}</Text>
         {children ? <Text style={styles.noteText}>{children}</Text> : null}
       </View>
     </View>

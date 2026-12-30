@@ -37,6 +37,7 @@ export default function Layout() {
             <Stack.Screen name="offer/[id]" />
             <Stack.Screen name="history/index" />
             <Stack.Screen name="history/[tripId]" />
+            <Stack.Screen name="me" />
             <Stack.Screen name="support/index" />
             <Stack.Screen name="support/[caseId]" />
             <Stack.Screen name="trip/[id]" />

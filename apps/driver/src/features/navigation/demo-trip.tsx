@@ -1,4 +1,4 @@
-import { Button, Failure, Screen, useTask } from '@moata/shared';
+import { Button, color, Failure, Screen, useTask } from '@moata/shared';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
@@ -18,7 +18,7 @@ export function DemoTrip({ onLeave }: { onLeave: () => void }) {
           <Failure>{error}</Failure>
           <Button kind="soft" title="다시 시도" onPress={load} />
         </>
-      ) : <ActivityIndicator accessibilityLabel="경로를 찾는 중" />}
+      ) : <ActivityIndicator color={color.primary} accessibilityLabel="경로를 찾는 중" />}
     </Screen>
   );
 }

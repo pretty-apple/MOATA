@@ -48,18 +48,18 @@ export function Signup({ kakao }: { kakao?: Kakao }) {
       footer={
         <>
           <Button title={kakao?.phone ? '가입하고 계속하기' : '인증하고 계속하기'} busy={busy} disabled={!name.trim() || !phoneReady || !passwordReady || !agreed.SERVICE || !agreed.PRIVACY} onPress={signUp} />
-          {kakao ? <Button kind="soft" title="이미 기사 계정이 있어요" disabled={busy} onPress={kakao.onLink} /> : null}
+          {kakao ? <Button kind="outline" title="이미 기사 계정이 있어요" disabled={busy} onPress={kakao.onLink} /> : null}
         </>
       }>
-      <Field label="이름" value={name} onChangeText={setName} maxLength={50} autoComplete="name" />
+      <Field label="이름" icon="user" value={name} onChangeText={setName} maxLength={50} autoComplete="name" />
       {kakao ? null : (
         <>
           <Field
-            label="비밀번호" value={password} onChangeText={setPassword} maxLength={64} secureTextEntry autoComplete="new-password"
+            label="비밀번호" icon="lock" value={password} onChangeText={setPassword} maxLength={64} secureTextEntry autoComplete="new-password"
             hint={weak}
           />
           <Field
-            label="비밀번호 확인" value={confirm} onChangeText={setConfirm} maxLength={64} secureTextEntry autoComplete="new-password"
+            label="비밀번호 확인" icon="lock" value={confirm} onChangeText={setConfirm} maxLength={64} secureTextEntry autoComplete="new-password"
             hint={confirm ? (confirm === password ? '비밀번호가 일치해요.' : '비밀번호가 달라요.') : ''} ok={confirm === password}
           />
         </>

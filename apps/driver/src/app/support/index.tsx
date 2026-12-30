@@ -37,7 +37,7 @@ export default function Support() {
 
   return (
     <Screen
-      title="고객센터" onBack={() => router.dismissTo('/')}
+      title="고객센터" onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
       footer={<Button title="문의 보내기" busy={sending.busy} disabled={!category || !body.trim()} onPress={send} />}>
       <View style={styles.choices}>
         {CATEGORIES.map(([code, name]) => (
@@ -62,7 +62,7 @@ export default function Support() {
           <Button kind="soft" title="다시 불러오기" onPress={() => load(last.page + 1)} />
         </>
       ) : loading.busy ? (
-        <ActivityIndicator accessibilityLabel="불러오는 중" />
+        <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
       ) : last.hasMore ? (
         <Button kind="soft" title="더 보기" onPress={() => load(last.page + 1)} />
       ) : null}

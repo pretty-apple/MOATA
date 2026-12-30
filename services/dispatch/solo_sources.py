@@ -23,8 +23,8 @@ log = logging.getLogger("uvicorn.error")
 JOB_SECONDS = 60
 KEPT_WALKS = 2000
 ZONES = """
-    select z.zone_id, d.pickup_point_id, st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng
-      from zones z join dispatch_pickup_policy d using (zone_id) where z.event_venue_id = %s order by z.zone_id"""
+    select z.zone_id, d.pickup_point_id, st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng,
+           d.stop_seconds from zones z join dispatch_pickup_policy d using (zone_id) where z.event_venue_id = %s order by z.zone_id"""
 
 
 def walker(find: Callable = walking.find_walk_route) -> Callable:
@@ -85,7 +85,9 @@ def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, 
                 log.warning("쓸 수 있는 승차 구역이 없어 배차를 시작하지 않음: %s (%s)", call_id,
                             "고른 구역이 행사장 밖이거나 승차 정책이 없음" if call["zone_id"] else "걸어서 갈 거리에 구역이 없거나 행사장 ID·승차 정책이 맞지 않음")
             return None
-        area = {"zone_ids": [z["zone_id"] for z in zones], "until": call["wait_limit_at"]}
+        # 승차는 마감 전에 시작하면 되고 정차는 그 뒤에 끝날 수 있다
+        stop = timedelta(seconds=max(z["stop_seconds"] for z in zones))
+        area = {"zone_ids": [z["zone_id"] for z in zones], "until": call["wait_limit_at"] + stop}
 
         async def within(_: str) -> dict:
             return area

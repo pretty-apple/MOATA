@@ -92,9 +92,14 @@ export type ConversionEstimate = {
 export type ConversionBody = { target_mode: TargetMode; route_plan_id?: string; confirmed_fare_estimate_krw: number; quote_id: string };
 // 새 호출의 내용은 다시 조회한다. 여기서는 어느 호출로 이어졌는지만 쓴다
 export type ConversionReceipt = { previous_call_id: string; call_id: string; mode: string; status: string };
-export type ConvertedCall = { call_id: string; mode: string; state_version: number; headcount: number }; // 바꾸기 전 호출 상세에서 쓰는 것
+// 바꾸기 전 호출 상세에서 쓰는 것
+export type ConvertedCall = {
+  call_id: string; mode: string; status: string; trip_id: string | null; wait_limit_at: string | null; state_version: number; headcount: number;
+};
 
-type Client = { request<T>(method: 'GET' | 'PATCH' | 'POST', path: string, options?: { body?: unknown; idempotencyKey?: string }): Promise<T> };
+// canResend는 401로 토큰을 갱신한 뒤 같은 요청을 다시 보내기 직전에 묻는다. false면 보내지 않고 NOT_RESENT로 거절한다
+type Options = { body?: unknown; idempotencyKey?: string; canResend?: () => boolean };
+type Client = { request<T>(method: 'GET' | 'PATCH' | 'POST', path: string, options?: Options): Promise<T> };
 
 const PREFERENCES = '/customer/me/pool-preferences';
 const callPath = (callId: string, rest: string) => `/customer/calls/${encodeURIComponent(callId)}/${rest}`;
@@ -113,8 +118,8 @@ export const createPoolApi = (client: Client) => ({
   readCall: (callId: string) => client.request<ConvertedCall>('GET', `/customer/calls/${encodeURIComponent(callId)}`),
   estimateConversion: (callId: string, mode: TargetMode) =>
     client.request<ConversionEstimate>('GET', callPath(callId, `conversion-estimates?target_mode=${mode}`)),
-  convert: (callId: string, body: ConversionBody, idempotencyKey: string) =>
-    client.request<ConversionReceipt>('POST', callPath(callId, 'conversions'), { body, idempotencyKey }),
+  convert: (callId: string, body: ConversionBody, idempotencyKey: string, canResend?: () => boolean) =>
+    client.request<ConversionReceipt>('POST', callPath(callId, 'conversions'), { body, idempotencyKey, ...(canResend ? { canResend } : {}) }),
   respond: (proposalId: string, version: number, decision: Decision, idempotencyKey: string) =>
     client.request<unknown>('POST', `${proposalPath(proposalId)}/responses`, { body: { version, decision }, idempotencyKey }),
 });

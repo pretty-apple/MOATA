@@ -584,7 +584,7 @@ async def _end(conn: AsyncConnection, locked: Locked, reason: str, close_reason:
         await _complete(conn, handoffs)
     await repository.record(conn, proposal.proposal_id, min(o.call_id for o in locked.offers), repository.HOLD_RELEASE, "SYSTEM", proposal.version,
                             reason, is_done=True)
-    # 풀린 직후의 세대는 이 트랜잭션에서만 알 수 있다. 거절·무응답이 아니면 B가 남기지 않는다
+    # 풀린 직후의 세대는 이 트랜잭션에서만 알 수 있다. 거절·무응답·신청 취소가 아니면 B가 남기지 않는다
     await reregistration.record_release(conn, proposal.proposal_id, [o.call_id for o in locked.offers if o.is_owned])
 
 

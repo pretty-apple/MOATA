@@ -11,6 +11,7 @@ from test_dispatch_store import dsn  # noqa: F401
 import worker_dispatch
 from dispatch import cancel, group_rematch, pipeline, planning, reregistration
 from dispatch.pool_sources import venue_supply
+from dispatch.schemas import CancelIn
 from matching import proposals
 from navigation import walking
 from navigation.schemas import RouteOut
@@ -69,6 +70,37 @@ def test_without_a_partner_the_chance_is_kept_for_later(w, connect):  # noqa: F8
     newcomer(w)
     done, = asyncio.run(reregistration.run_released(connect, supply))[0].values()
     assert done["outcome"] == "APPLIED"
+
+
+def leave(w, who="P2", call="C-1042"):  # noqa: F811
+    asked = CancelIn(reason="CHANGE_OF_PLAN", confirmed_fee_krw=0)
+    asyncio.run(cancel.cancel_call(w.member(who), call, asked, uuid.uuid4(), "h"))
+
+
+@needs_db
+@pytest.mark.parametrize("step", [offer, to_asked], ids=["대표 응답 전", "기사 요청 뒤"])
+def test_the_partner_of_a_canceled_call_is_offered_again_once(w, connect, step):  # noqa: F811
+    step(w, connect)
+    old = w.pid()
+    leave(w)
+    supply = supplier(w, connect)
+    assert asyncio.run(reregistration.run_released(connect, supply))[0] == {} and w.count("dispatch_jobs") == 1
+    newcomer(w)
+    for _ in range(2):
+        asyncio.run(reregistration.run_released(connect, supply))
+        resumed, _ = asyncio.run(pipeline.resume(connect, w.j["request"]["route_cost_version"]))
+        assert w.count("proposals") == 2 and w.count("dispatch_jobs") == 2, resumed
+    assert w.sql("select call_id from offer_parties where proposal_id <> %s order by call_id", old) == [("C-1043",), (NEW,)]
+    assert w.one("select status from calls where call_id = 'C-1042'") == "CANCELED"
+
+
+@needs_db
+def test_nothing_is_registered_after_both_calls_are_canceled(w, connect):  # noqa: F811
+    to_asked(w, connect)
+    leave(w)
+    leave(w, "P3", "C-1043")
+    newcomer(w)
+    assert asyncio.run(reregistration.run_released(connect, supplier(w, connect)))[0] == {} and w.count("dispatch_jobs") == 1
 
 
 @needs_db

@@ -1,25 +1,32 @@
 import { ApiError } from '@moata/shared';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useEffect, useReducer, useState } from 'react';
 
 import { useGps } from '../navigation/gps';
 import type { Places, Position } from '../navigation/guide';
 import { createRerouter } from '../navigation/reroute';
-import { useForeground, useVoice } from '../navigation/voice';
+import { useVoice } from '../navigation/voice';
 import { readRoute } from './api';
 import { guidanceReducer, guideTo, needsRoute, type Directions } from './guidance';
+import { createKeepAwake } from './keep-awake';
+import { createNews, noticeOf, type News } from './news';
 import { goalsOf, nextGoal, screenOf, type Trip } from './rules';
 
 const RETRY_MS = 5000;
+const NO_ROUTE = '경로를 찾지 못했어요. 다시 찾고 있어요.';
+const AWAKE_TAG = 'moata-trip-guidance';
+const keepAwake = createKeepAwake(() => activateKeepAwakeAsync(AWAKE_TAG), () => deactivateKeepAwake(AWAKE_TAG));
 
 const placesOf = (trip: Trip): Places => Object.fromEntries(trip.stops.map((stop) => [stop.stop_id, stop.name]));
 
 export function useGuidance(trip: Trip, active: boolean) {
-  const { trip_id } = trip;
+  const { trip_id, outdated = false, moved } = trip;
+  const moves = moved?.count ?? 0;
   const goal = nextGoal(trip);
   const goals = goalsOf(trip);
   const on = active && goal !== null;
   const [kept, dispatch] = useReducer(guidanceReducer, null);
-  const state = goal ? guideTo(kept, goal) : kept;
+  const state = outdated ? null : goal ? guideTo(kept, goal, moves) : kept;
   const [position, setPosition] = useState<Position | null>(null);
   const [routeProblem, setRouteProblem] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -45,17 +52,34 @@ export function useGuidance(trip: Trip, active: boolean) {
   }, [on]);
 
   useEffect(() => {
+    if (!on) return;
+    keepAwake(true);
+    return () => keepAwake(false);
+  }, [on]);
+
+  useEffect(() => {
     if (goal) dispatch({ type: 'goal', goal });
   }, [goal]);
 
-  const waiting = on && position !== null && (needsRoute(state, goals) || viaPassed !== routedPassed);
+  useEffect(() => {
+    if (outdated) dispatch({ type: 'pause' });
+  }, [outdated, position]);
+
+  const [news, setNews] = useState<News | null>(null);
+  const [teller] = useState(() => createNews(moves, setNews));
+  useEffect(() => {
+    if (on && !outdated && teller.update(moved)) setRouteProblem(NO_ROUTE);
+  }, [on, outdated, moves]);
+  useEffect(() => teller.stop, []);
+
+  const waiting = on && !outdated && position !== null && (needsRoute(state, goals) || viaPassed !== routedPassed);
   useEffect(() => {
     if (!waiting) return;
     let ended = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     readRoute(trip_id, position!).then((route) => {
       if (ended) return;
-      const action = { type: 'route' as const, route, goal: goal!, places: placesOf(trip), position: position! };
+      const action = { type: 'route' as const, route, goal: goal!, places: placesOf(trip), position: position!, moves };
       const matches = !needsRoute(guidanceReducer(null, action), goals);
       if (matches) {
         setRouteProblem('');
@@ -65,14 +89,14 @@ export function useGuidance(trip: Trip, active: boolean) {
     }).catch((e) => {
       if (ended) return;
       if (!(e instanceof ApiError)) console.error(e);
-      setRouteProblem('경로를 찾지 못했어요. 다시 찾고 있어요.');
+      setRouteProblem(NO_ROUTE);
       timer = setTimeout(() => setAttempt((n) => n + 1), RETRY_MS);
     });
     return () => {
       ended = true;
       clearTimeout(timer);
     };
-  }, [waiting, goals.join(), attempt, viaPassed]);
+  }, [waiting, goals.join(), attempt, viaPassed, moves]);
 
   const [rerouter] = useState(() => createRerouter<Directions>({ request: ({ position }) => readRoute(trip_id, position!), dispatch }));
   useEffect(() => {
@@ -81,12 +105,11 @@ export function useGuidance(trip: Trip, active: boolean) {
   }, [state, on]);
   useEffect(() => () => rerouter.stop(), []);
 
-  const foreground = useForeground();
-  useVoice(guiding && on && state ? state.say : null, foreground);
+  useVoice(guiding && on && state ? state.say : null, on && !outdated, news);
 
   const begin = () => {
     dispatch({ type: 'begin' });
     setBegun(true);
   };
-  return { state, position, gps, guiding, begin, routeProblem: waiting ? routeProblem : '' };
+  return { state, position, gps, guiding, begin, routeProblem: noticeOf(outdated, news, waiting ? routeProblem : '') };
 }

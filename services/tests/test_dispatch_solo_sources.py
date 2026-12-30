@@ -1,6 +1,7 @@
 """시연용 보행·도로 공급으로 혼자 타기가 기사 요청과 수락까지 가는지와, 근거가 모자라면 확보하지 않는지. 길찾기 답만 대역이다."""
 import asyncio
 import uuid
+from datetime import timedelta
 
 import pytest
 from test_dispatch_solo_inputs import CALL, control
@@ -41,6 +42,18 @@ def test_call_is_held_asked_and_accepted_with_the_shared_cost_version(w, worker)
     body = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED", "decline_reason": None}
     answered = run(w, lambda c: service.reply_driver(c, "D-V1", pid, body, uuid.uuid4(), "accept", w.supply()))  # API가 대조하는 버전도 MAP-2다
     assert answered["data"]["proposal_status"] == "CONFIRMED" and w.count("trips") == 1
+
+
+@needs_db
+def test_call_near_its_deadline_can_still_board_before_it(w, worker):  # noqa: F811
+    w.sql("update call_conditions set zone_id = 'B' where call_id = %s", CALL)
+    now = w.one("select at from fake.clock")
+    limit = now + timedelta(seconds=120)
+    w.sql("update calls set requested_at = %s, wait_limit_at = %s where call_id = %s", limit - timedelta(minutes=15), limit, CALL)
+    assert w.one("select stop_seconds from dispatch_pickup_policy where zone_id = 'B'") > 30
+    start(worker, seconds=0)
+    assert written(w) == (1, 1, 1, 0, 0)
+    assert w.one("select pickup_at from proposals") < limit
 
 
 @needs_db

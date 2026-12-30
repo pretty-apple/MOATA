@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 from psycopg import AsyncConnection
 
-from dispatch import pipeline, pool_sources, recovery, reregistration, search, solo_inputs
+from dispatch import pipeline, pool_sources, recovery, reregistration, search, service, solo_inputs
 from dispatch import repository as repo
 from dispatch.route_cost_supply import TrafficSource, current_traffic, legs_source
 from dispatch.solo_sources import roads, walker
@@ -37,16 +37,13 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
     async def cost_version() -> str:
         return version
 
-    async def submit(*given, evidence) -> dict:
-        return await pipeline.offer(connect, *given, evidence=evidence)
-
     async def usable(conn: AsyncConnection) -> Callable[[str, str], bool]:
-        """상대도 대상과 같은 기준으로 거르고, 쉬고 있는 짝은 뺀다."""
+        """대상과 상대를 같은 기준으로 거르고, 쉬고 있는 짝은 뺀다. 대상이 그사이 빠졌으면 상대가 없다."""
         now = await repo.clock(conn)
         for pair in [pair for pair, until in tried.items() if until <= now]:
             del tried[pair]
         waiting = set(await _targets(conn))
-        return lambda target, other: other in waiting and tuple(sorted((target, other))) not in tried
+        return lambda target, other: {target, other} <= waiting and tuple(sorted((target, other))) not in tried
 
     async def offer(target: str) -> dict | None:
         mark = time.monotonic()
@@ -54,8 +51,9 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
             snap = await pool_sources._read(conn, venue_id, [target], usable)
         now = snap["now"]
         places = pool_sources._places(snap, [target], await pool_sources._walk(walks, snap))
-        if len(places) != 2:  # 함께 탈 지점이 없는 상대도 쉬게 해 다음 회차가 그 뒤의 상대를 보게 한다
-            tried.update((tuple(sorted((target, i))), now + RETRY) for i in snap["partners"].get(target, ()))
+        if len(places) != 2:  # 상대가 상한까지 찼으면 쉬게 해 다음 회차가 그 뒤의 상대를 보게 한다
+            if len(partners := snap["partners"].get(target, ())) >= pool_sources.MAX_PARTNERS:
+                tried.update((tuple(sorted((target, i))), now + RETRY) for i in partners)
             return None
         pair = tuple(sorted(places))
 
@@ -65,6 +63,13 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
 
         async def is_current(asked: str, valid_until: datetime) -> bool:
             return asked == version and await clock() < valid_until
+
+        async def submit(*given, evidence) -> dict:
+            """근거는 새로 읽은 것이라, 짝을 고른 뒤 풀렸다가 다시 기다리는 호출은 세대로 알아본다. 그 뒤의 변경은 저장 단계가 막는다."""
+            if any(c["dispatch_generation"] != snap["calls"][c["call_id"]]["dispatch_generation"] for c in evidence.basis["calls"]):
+                return service.rejected("CALL_RELEASED")
+            return await pipeline.offer(connect, *given, evidence=evidence)
+
         until = min(snap["calls"][i]["wait_limit_at"] for i in pair)
         cost = TrafficSource(legs_source(roads(clock, version, until, calculate, current), cost_version, clock), cost_version, is_current)
         done = await first_offer.offer_guarded(connect, list(pair), _points(snap, places), walks=walks, cost=cost, submit=submit)

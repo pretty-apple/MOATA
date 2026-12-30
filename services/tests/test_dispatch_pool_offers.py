@@ -11,7 +11,7 @@ from test_dispatch_worker import run_worker
 import worker_dispatch
 from dispatch import pipeline
 from dispatch.pool_offers import _targets, venue_offers
-from matching import proposals
+from matching import first_offer, proposals
 from navigation import walking
 from navigation.schemas import RouteOut
 
@@ -182,6 +182,49 @@ def test_a_partner_behind_five_unreachable_calls_is_reached(w, connect):  # noqa
     for _ in range(3):
         step(run)
     assert w.sql("select call_id from offer_parties order by call_id") == [(IDS[0],), (NEW,)]
+
+
+@needs_db
+def test_a_target_released_before_its_turn_is_skipped(w, connect, monkeypatch):  # noqa: F811
+    newcomer(w)
+    save, declined = first_offer.offer_guarded, []
+
+    async def then_decline(*args, **kw):
+        done = await save(*args, **kw)
+        if not declined:  # 첫 제안 뒤, 함께 읽은 다음 대상의 차례 전에 거절된다
+            adopt(w)
+            declined.append(await proposals.respond(w.member("P2"), w.pid(), "DECLINED", 1, uuid.uuid4(), "hash"))
+        return done
+    monkeypatch.setattr(first_offer, "offer_guarded", then_decline)
+    done = step(offers(w, connect))
+    assert list(done) == [IDS[0]] and w.count("dispatch_jobs") == 1, done
+
+
+@needs_db
+def test_a_call_released_while_walking_is_not_saved(w, connect):  # noqa: F811
+    released = []
+
+    async def find(here, pickup):
+        if not released:  # 짝을 읽은 뒤 도보를 계산하는 사이 풀려 세대가 바뀐다
+            released.append(w.sql("update calls set dispatch_generation = dispatch_generation + 1 where call_id = %s", IDS[1]))
+        return await walk(here, pickup)
+    run = venue_offers(connect, "VENUE-1", w.j["request"]["route_cost_version"], find=find, calculate=Roads().calculate, current=no_traffic)
+    done = step(run)
+    assert done[IDS[0]]["outcome"] == "REJECTED", done
+    assert w.count("dispatch_jobs") == w.count("proposals") == 0
+
+
+@needs_db
+def test_a_lone_partner_is_looked_at_again_right_after_a_brief_failure(w, connect):  # noqa: F811
+    failing = [True]
+
+    async def find(here, pickup):
+        return None if failing else await walk(here, pickup)
+    run = venue_offers(connect, "VENUE-1", w.j["request"]["route_cost_version"], find=find, calculate=Roads().calculate, current=no_traffic)
+    assert step(run) == {}
+    failing.clear()
+    step(run)
+    assert w.count("proposals") == 1
 
 
 @pytest.mark.parametrize("venue, version, is_on", [(None, "MAP-2", False), (" ", "MAP-2", False), ("VENUE-1", " ", False), ("VENUE-1", "MAP-2", True)])

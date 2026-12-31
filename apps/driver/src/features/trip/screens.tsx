@@ -173,7 +173,7 @@ export function ArriveScreen({ trip, active, busy, error, onLeave, guidance, onA
         <Heading label="직접 도착 확인" title="승차장에 도착했나요?" subtitle="GPS로 위치를 확인하지 못했어요. 승차장이 맞는지 직접 보고 눌러 주세요." />
         <Rows items={[['승차장', place, 'pin'], ['승차 시각', at(trip.pickup_at), 'clock']]} />
         <Failure>{isSent ? error : ''}</Failure>
-        <Pair even left={<Button kind="outline" title="아니요" disabled={busy} onPress={closeAsk} />}>
+        <Pair left={<Button kind="outline" title="아니요" disabled={busy} onPress={closeAsk} />}>
           <Button title="네, 도착했어요" busy={busy} onPress={confirm} />
         </Pair>
       </Popup>
@@ -271,7 +271,7 @@ function AskBoarding({ trip, party, visible, late, wait, busy, error, onBoard, o
       {checking ? <Check label="승객에게 연락해 봤어요" checked={contacted} disabled={busy} onChange={setContacted} /> : null}
       <Failure>{error}</Failure>
       {checking ? (
-        <Pair even left={<Button kind="outline" title="돌아가기" disabled={busy} onPress={() => setChecking(false)} />}>
+        <Pair left={<Button kind="outline" title="돌아가기" disabled={busy} onPress={() => setChecking(false)} />}>
           <Button kind="danger" title="노쇼 처리" busy={busy} onPress={() => onAbsent(contacted)} />
         </Pair>
       ) : (
@@ -381,7 +381,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
         />
         <Rows items={[['내리는 곳', stop.name, 'pin'], ['승객', who, 'people']]} />
         <Failure>{error}</Failure>
-        <Pair even left={<Button kind="outline" title="아니요" disabled={busy} onPress={closeAsk} />}>
+        <Pair left={<Button kind="outline" title="아니요" disabled={busy} onPress={closeAsk} />}>
           <Button title="네, 내렸어요" busy={busy} onPress={() => onAlight(stop, party)} />
         </Pair>
       </Popup>

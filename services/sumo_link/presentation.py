@@ -83,7 +83,7 @@ async def state(response: Response):
     taxi, world = room.payload, room.world
     mode = phase(room)
     progress = max(0, min(1, 1 - world.left / max(world.routes[PAIRS[max(0, world.leg)]].meters, 1)))
-    if mode == "receipt" and room.finished and len(world.picked) == 30:
+    if mode == "receipt" and room.finished and room.fares and (len(world.picked) == 30 or world.time >= 4800):
         elapsed = max(0, time.monotonic() - room.finished - 12)
         if elapsed:
             mode = "replay" if elapsed <= 14 else "done"

@@ -112,9 +112,9 @@ function content(s) {
     if (f?.people) {
       const paid = f.people.reduce((n,a)=>n+a.amount,0);
       body += f.people.map(a=>row(a.name+(a.paid?' · 승인':' · 미결제'),won(a.amount))).join('')+
-        row('총 분담금',won(paid))+row('단독 견적 대비 절약',won(f.solo-paid))+row('미터 누계',won(f.meter))+row('배차 시 예상 기사 수입',won(f.estimate));
+        row('총 분담금',won(paid))+row('단독 견적 대비 절약',won(f.solo-paid))+row('미터 누계',won(f.meter))+row('기사 총 운임',won(f.driver));
     } else body += note(f?.error || '기존 정산 워커에서 계산하고 있어요.');
-    return [1294,'미터 입력을 마쳤습니다. 실제 과금은 발생하지 않습니다.',body];
+    return [1294,'운행을 마쳤습니다. 기사 총 운임은 운행 내역 기준이며 테스트 카드는 실제 과금되지 않습니다.',body];
   }
   const waiting = p === 'boarding';
   const next = {

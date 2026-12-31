@@ -4,7 +4,7 @@ from uuid import UUID
 
 from core.db import db
 from dispatch import repository as repo
-from payments import pg, service
+from payments import pg, service, views
 from payments.schemas import PaymentIn
 from sumo_link.seed import SOLO, TEAM, FRIEND, DRIVER, check_local, ident
 
@@ -40,6 +40,7 @@ async def settle(trip_id):
             key = UUID(ident("pay-" + share))
             await service.create_payment(row["member_id"], share, body, key, sha256(body.model_dump_json().encode()).hexdigest())
     final = await amounts(trip_id)
-    return dict(estimate=rows[0]["estimate"], meter=rows[0]["meter"],
+    driver = await views.get_driver_fares(DRIVER, trip_id)
+    return dict(estimate=rows[0]["estimate"], meter=rows[0]["meter"], driver=driver["total_fare_krw"],
                 solo=sum(row["solo"] for row in final if row["member_id"] != FRIEND),
                 people=[dict(name=row["name"], amount=row["amount"], paid=row["status"] == "PAID") for row in final])

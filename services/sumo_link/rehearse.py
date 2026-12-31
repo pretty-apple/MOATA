@@ -60,6 +60,9 @@ def wait(label, get, seconds=160):
 
 
 def run(driver, customers):
+    assert driver("auth/me")["approval_status"] == "APPROVED"
+    assert driver("applications/current")["status"] == "APPROVED"
+    assert driver("vehicle-registrations/current")
     car = driver("sumo")
     assert not car["guided"] and not driver("dispatch/current")["trip"], "이미 사용 중인 세션입니다."
     driver("shifts", dict(lat=car["lat"], lng=car["lng"], accuracy_meters=3))
@@ -93,6 +96,12 @@ def run(driver, customers):
     parties = [[person["participant_id"] for person in s["passengers"]] for s in drops]
     first = "sumo/calls/" + calls[0] + "/boarding"
     driver(first, dict(trip_id=trip["trip_id"], participant_ids=parties[0]), expect=409)
+    for rider, cid in zip(customers, calls):
+        point = rider("sumo")["walker"]
+        guide = rider(f"calls/{cid}/pickup-guide?lat={point['lat']}&lng={point['lng']}")
+        assert guide["pickup"]["bay_id"] == trip["pickup"]["bay_id"] and not guide["is_path_blocked"]
+        assert guide["vehicle"]["plate_number"].endswith("1234")
+        print("승차 안내", rider.name, guide["pickup"]["name"], guide["pickup"]["bay_name"])
     wait("동문 정차", lambda: driver("sumo")["stopped"])
     s = driver("sumo")
     driver(path + "/arrivals", dict(bay_id=trip["pickup"]["bay_id"], state_version=trip["state_version"],
@@ -101,11 +110,13 @@ def run(driver, customers):
     req = rider("calls/" + calls[1] + "/contact-requests",
                 dict(purpose="FIND_VEHICLE", message="차가 보이지 않아요. 어디 계세요?", is_approved=True,
                      confirmed_location=rider("sumo")["walker"]))
+    assert any(q["request_id"] == req["request_id"] for q in driver("contact-requests")["items"])
     reply = "sumo/contact-requests/" + req["request_id"] + "/answers"
     follow = driver(reply, dict(turn=1, heard="승차장에 있어요"))
     assert follow["follow_up_question"] == "앞에 무엇이 보이나요?", follow
     answer = driver(reply, dict(turn=2, heard="요금소 앞, 주황색 기둥 옆이에요"))
     assert "기둥" in answer["summary"], answer
+    assert rider("contact-requests/" + req["request_id"])["result"]["summary"] == answer["summary"]
     print("차량 찾기", follow["follow_up_question"], answer["summary"])
     time.sleep(3)
     driver(first, dict(trip_id=trip["trip_id"], participant_ids=parties[1]), expect=409)
@@ -134,6 +145,8 @@ def run(driver, customers):
 
     fares = wait("30대 출발과 정산", summary)
     assert len(fares["people"]) == sum(map(len, parties)) and all(p["paid"] for p in fares["people"]), fares
+    assert fares["driver"] == driver(path + "/fares")["total_fare_krw"] > 0
+    print("기사 총 운임", fares["driver"])
     assert all(len(c.locations) >= 2 for c in customers), [(p.name, len(p.locations)) for p in customers]
     print("WebSocket 승객별 위치 수", [len(p.locations) for p in customers], "테스트 승인", fares["people"])
 

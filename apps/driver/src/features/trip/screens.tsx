@@ -223,8 +223,8 @@ export function BoardScreen({ trip, active, busy, error, onLeave, onOpen, onBoar
               {isDone ? <Done text="확인 완료" /> : (
                 <Pressable
                   onPress={() => setChosen(party.callId)} accessibilityRole="button" accessibilityLabel={`일행 ${party.order} ${headcount(trip, party.members)}명 탑승 확인`}
-                  style={({ pressed }) => (pressed ? { opacity: 0.7 } : null)}>
-                  <Text style={styles.open}>탑승 확인</Text>
+                  style={({ pressed }) => [styles.open, pressed ? { opacity: 0.7 } : null]}>
+                  <Text style={styles.openText}>탑승 확인</Text>
                 </Pressable>
               )}
             </View>
@@ -447,7 +447,8 @@ const styles = StyleSheet.create({
   partyRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   partyName: { fontSize: size.body, fontWeight: '800', color: color.ink },
   partyCount: { fontWeight: '500', color: color.sub },
-  open: { overflow: 'hidden', paddingHorizontal: 16, paddingVertical: 11, borderRadius: 13, fontSize: size.body, fontWeight: '800', color: color.white, backgroundColor: color.primary },
+  open: { paddingHorizontal: 16, paddingVertical: 11, borderRadius: 13, backgroundColor: color.primary, backgroundImage: gradient },
+  openText: { fontSize: size.body, fontWeight: '800', color: color.white },
   waiting: { minHeight: 62, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: color.line },
   waitingText: { fontSize: size.title, fontWeight: '800', color: color.sub },
   answers: { gap: 10 },

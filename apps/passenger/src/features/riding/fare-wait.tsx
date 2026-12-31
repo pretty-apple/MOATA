@@ -83,7 +83,7 @@ const styles = StyleSheet.create({
   pillText: { fontSize: size.note, fontWeight: '700', color: color.ink },
   strongText: { color: color.primaryText },
   spin: { width: 16, height: 16, transform: [{ scale: 0.8 }] },
-  tips: { gap: 8, padding: 16, borderRadius: 14, borderWidth: 1, borderColor: '#DCD8EA', backgroundColor: '#F7F5FE' },
+  tips: { gap: 8, padding: 16, borderRadius: 14, borderWidth: 1, borderColor: color.border, backgroundColor: color.tintStrong },
   tipsTitle: { fontSize: size.body, fontWeight: '700', color: color.ink },
   tip: { flexDirection: 'row', gap: 8, paddingLeft: 6 },
   tipText: { fontSize: size.text, lineHeight: 20, color: color.ink },

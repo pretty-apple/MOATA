@@ -10,7 +10,7 @@ from starlette.datastructures import UploadFile
 
 from boarding import contacts, guide, passengers, riders, shares
 from boarding.current import invalid
-from boarding.schemas import AnswerIn, BoardingIn, CheckInIn, ContactIn, GuideQuery, LiveIn, LocationIn, MessageIn, NoShowIn, SafeNumberIn
+from boarding.schemas import AnswerIn, BoardingIn, CheckInIn, ContactIn, GuideQuery, LiveIn, LocationIn, MessageIn, NoShowIn, SafeNumberIn, ScanIn
 from core.auth import Customer, Driver, check_session, read_token
 from core.http import ApiError, ok, text
 from core.idempotency import IdempotencyKey, fingerprint
@@ -37,6 +37,11 @@ async def read_guide(request: Request, user: Customer, call_id: str, query: Anno
 @router.get("/customer/calls/{call_id}/boarding")
 async def read_my_boarding(request: Request, user: Customer, call_id: str):
     return ok(request, await riders.read_boarding(user, call_id), "탑승 상태 조회를 완료했습니다.")
+
+
+@router.post("/customer/calls/{call_id}/boarding")
+async def scan_vehicle(request: Request, user: Customer, call_id: str, body: ScanIn):
+    return ok(request, await riders.scan_vehicle(user, call_id, body), "탑승 확인을 완료했습니다.")
 
 
 @router.get("/customer/calls/{call_id}/boarding-info")

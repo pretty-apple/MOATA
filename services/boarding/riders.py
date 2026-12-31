@@ -1,15 +1,20 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 
 from psycopg import AsyncConnection
 
-from boarding.current import WAITING, call_not_found, current
-from boarding.schemas import CheckInIn
+from boarding.current import WAITING, call_not_found, current, invalid, lock
+from boarding.passengers import board_passengers
+from boarding.schemas import CheckInIn, ScanIn
 from core.db import db
 from core.http import ApiError, utc_z
+from dispatch import cancel
 from dispatch import repository as repo
+from trips.service import ACCURACY_METERS, ARRIVAL_METERS
 
+LOCATION_AGE, CLOCK_AHEAD = timedelta(seconds=15), timedelta(seconds=5)
 PEOPLE = """select p.participant_id, p.ride_id, p.status, p.seat_no, p.boarded_at, k.arrived_at, m.phone_verified,
     y.call_id = %(call)s as is_my_party, m.member_id = %(member)s as is_me,
     case when y.call_id = %(call)s then m.name else left(m.name, 1) || '*' end as display_name
@@ -58,16 +63,66 @@ async def _people(conn: AsyncConnection, trip: Any, call_id: str, member_id: str
     return [dict(zip(names, values)) for values in await cur.fetchall()]
 
 
-async def read_boarding(member_id: str, call_id: str) -> dict:
-    async with _reading(member_id, call_id) as (conn, trip):
-        people = await _people(conn, trip, call_id, member_id)
-        deadline = trip.is_arrived and (await repo.row(conn, "select boarding_deadline_at from trips where trip_id = %s", trip.trip_id))["boarding_deadline_at"]
-    return {"call_id": call_id, "trip_id": trip.trip_id, "is_pin_checked": trip.pin_checked_at is not None,
-            "boarding_deadline_at": utc_z(deadline) if deadline else None,
+async def _boarding(conn: AsyncConnection, trip: Any, call_id: str, member_id: str) -> dict:
+    people = await _people(conn, trip, call_id, member_id)
+    deadline = trip.is_arrived and (await repo.row(conn, "select boarding_deadline_at from trips where trip_id = %s", trip.trip_id))["boarding_deadline_at"]
+    return {"call_id": call_id, "trip_id": trip.trip_id, "call_status": trip.call_status, "state_version": trip.call_version,
+            "is_pin_checked": trip.pin_checked_at is not None, "boarding_deadline_at": utc_z(deadline) if deadline else None,
             "boarded_count": sum(p["status"] in ("BOARDED", "ALIGHTED") for p in people), "total_count": len(people),
-            "passengers": [{"participant_id": p["participant_id"], "display_name": p["display_name"], "seat": p["seat_no"],
+            "passengers": [{"participant_id": p["participant_id"], "display_name": p["display_name"], "is_my_party": p["is_my_party"], "seat": p["seat_no"],
                             "status": "WAITING" if p["status"] in WAITING else p["status"], "arrived_at": p["arrived_at"] and utc_z(p["arrived_at"]),
                             "boarded_at": p["boarded_at"] and utc_z(p["boarded_at"])} for p in people]}
+
+
+async def read_boarding(member_id: str, call_id: str) -> dict:
+    async with _reading(member_id, call_id) as (conn, trip):
+        return await _boarding(conn, trip, call_id, member_id)
+
+
+async def scan_vehicle(member_id: str, call_id: str, body: ScanIn) -> dict:
+    if not body.is_all_on_board:
+        raise invalid()
+    async with db.connection() as conn, conn.transaction():
+        await _check_member(conn, member_id, call_id)
+        await repo.lock(conn)
+        await cancel.lock_trip(conn, call_id)
+        await lock(conn, call_id)
+        await _check_member(conn, member_id, call_id)
+        trip = await _find_trip(conn, call_id)
+        if (trip.trip_id, trip.final_proposal_id) != (body.trip_id, body.proposal_id):
+            raise ApiError(409, "ASSIGNMENT_CHANGED", "배차 정보가 바뀌었습니다. 다시 확인해 주세요.")
+        ours = [p for p in await _people(conn, trip, call_id, member_id) if p["is_my_party"]]
+        me = next((p for p in ours if p["is_me"]), None)
+        if not me or me["participant_id"] != trip.current_rep_id:
+            raise ApiError(403, "NOT_REPRESENTATIVE", "일행의 대표만 탑승을 확인할 수 있습니다.")
+        await _check_vehicle(conn, trip, body.vehicle_code)
+        waiting = {p["participant_id"] for p in ours if p["status"] in WAITING}
+        if waiting:
+            if me["status"] == "NO_SHOW":
+                raise ApiError(409, "REPRESENTATIVE_NOT_CONFIRMED", "대표가 미탑승으로 처리되었습니다. 기사에게 PIN을 알려 주세요.")
+            await _check_place(conn, trip, body)
+            await board_passengers(conn, trip, call_id, waiting, "CUSTOMER")
+            trip = await _find_trip(conn, call_id)
+        return await _boarding(conn, trip, call_id, member_id)
+
+
+async def _check_vehicle(conn: AsyncConnection, trip: Any, code: str) -> None:
+    vehicle = await repo.row(conn, "select v.boarding_code from shifts s join vehicles v using (vehicle_id) where s.shift_id = %s", trip.shift_id)
+    if not vehicle or vehicle["boarding_code"] != code:
+        raise ApiError(409, "VEHICLE_MISMATCH", "배정된 차량이 아닙니다. 차량 번호를 확인해 주세요.")
+
+
+async def _check_place(conn: AsyncConnection, trip: Any, body: ScanIn) -> None:
+    if not trip.is_arrived:
+        raise ApiError(409, "DRIVER_NOT_ARRIVED", "기사가 아직 승차장에 도착하지 않았습니다.")
+    age = await repo.clock(conn) - body.located_at
+    if body.accuracy_meters > ACCURACY_METERS or not -CLOCK_AHEAD <= age <= LOCATION_AGE:
+        raise ApiError(422, "LOCATION_INACCURATE", "현재 위치를 정확히 확인하지 못했습니다. 다시 시도해 주세요.")
+    pickup = await repo.row(
+        conn, "select st_distance(location, st_setsrid(st_makepoint(%s::float8, %s::float8), 4326)::geography) as meters"
+              " from trip_stops where trip_id = %s and kind = 'PICKUP' order by sequence limit 1", body.lng, body.lat, trip.trip_id)
+    if pickup["meters"] > ARRIVAL_METERS:
+        raise ApiError(422, "TOO_FAR_FROM_PICKUP", "승차 지점에 더 가까이 이동해 주세요.")
 
 
 async def read_info(member_id: str, call_id: str) -> dict:

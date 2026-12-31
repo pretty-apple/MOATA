@@ -31,7 +31,7 @@ async def current(conn: AsyncConnection, call_id: str) -> Any | None:
         "select t.trip_id, t.shift_id, s.driver_id, t.final_proposal_id, p.trip_party_id, p.pin_ref, p.pin_checked_at, p.current_rep_id,"
         " coalesce(t.boarding_deadline_at <= clock_timestamp(), false) as is_deadline_passed,"
         " exists (select 1 from trip_stops where trip_id = t.trip_id and kind = 'PICKUP' and arrived_at is not null) as is_arrived,"
-        " c.status as call_status"
+        " c.status as call_status, c.state_version as call_version"
         " from trip_parties p join trips t using (trip_id) join shifts s using (shift_id) join calls c using (call_id)"
         " where p.call_id = %s and p.left_at is null and t.status in ('ASSIGNED', 'IN_PROGRESS')"
         " and c.status in ('CONFIRMED', 'BOARDED', 'NO_SHOW')", (call_id,))

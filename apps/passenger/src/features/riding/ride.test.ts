@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { ApiError } from '../../../../packages/shared/src/api.ts';
-import { boardedCount, boardingTitle, canReport, confirmedMe, createRide, fareTripOf, ridingTitle, seatOf, stopTime, waitText, watchOf } from './ride.ts';
+import { boardedCount, boardingTitle, canLeaveWait, canReport, confirmedMe, createRide, fareTripOf, ridingTitle, seatOf, stopTime, waitText, watchOf } from './ride.ts';
 import { createShare, createShelf } from './share.ts';
 
 const CALL = 'C-1';
@@ -400,6 +400,23 @@ test('확인하는 중에 온 공유 답은 쓰지 않고 공유 창도 열지 �
   assert.equal(view().stage, 'CHECKING');
   reply({ share_id: 'L-1', share_url: 'https://share.example/#x', started_at: AT, expires_at: '2026-12-29T16:00:00Z' });
   assert.deepEqual([await starting, saved], ['CHANGED', null]);
+});
+
+test('요금을 기다리는 화면은 오래 걸릴 수 있을 때만 화살표로 나갈 수 있다', async () => {
+  const { server, store, view, end } = setup();
+  server.current.my_ride.status = 'ALIGHTED';
+  await store.load();
+  assert.equal(canLeaveWait(view()), true);
+  end({ trip_status: 'IN_PROGRESS', alighted_at: AT });
+  await store.load();
+  assert.equal(canLeaveWait(view()), true);
+  end({ trip_status: 'COMPLETED', alighted_at: AT });
+  await store.load();
+  assert.equal(canLeaveWait(view()), false);
+  server.trip.share_id = 'S-1';
+  server.receipt.is_billing_held = true;
+  await store.load();
+  assert.equal(canLeaveWait(view()), true);
 });
 
 test('같은 일행이 아직 타고 있을 때만 동승자를 말하고, 운행이 끝나야 요금을 계산한다고 한다', async () => {

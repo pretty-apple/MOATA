@@ -1,10 +1,10 @@
-import { Badge, color, Icon, size, Text } from '@moata/shared';
+import { BackButton, Badge, color, Icon, size, Text } from '@moata/shared';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Image, ScrollView, StyleSheet, View as Box } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useBack } from './parts';
-import { waitText, type View } from './ride';
+import { canLeaveWait, waitText, type View } from './ride';
 
 const SCENE = require('../../../assets/riding/alighted.png');
 
@@ -28,6 +28,7 @@ export function FareWait({ view, report, onBack }: { view: Extract<View, { stage
     <SafeAreaView style={styles.screen}>
       <ScrollView contentContainerStyle={styles.body}>
         <Box style={styles.head}>
+          {canLeaveWait(view) ? <Box style={styles.back}><BackButton onPress={onBack} /></Box> : null}
           <Badge text="하차 완료" />
           <Text accessibilityRole="header" style={styles.title}>택시에서 내렸어요</Text>
           <Text accessibilityLiveRegion="polite" style={styles.note}>{note}</Text>
@@ -69,6 +70,7 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   head: { alignItems: 'center', gap: 10 },
+  back: { position: 'absolute', left: -4, top: 0, height: 29, justifyContent: 'center' },
   title: { fontSize: 32, fontWeight: '800', color: color.ink, textAlign: 'center' },
   note: { fontSize: size.body, color: color.sub, textAlign: 'center' },
   scene: { width: 329, height: 262, alignSelf: 'center' },

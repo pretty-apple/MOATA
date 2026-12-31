@@ -1,4 +1,6 @@
 """승차장별 배분에 넣을 승차장과 차량을 DB에서 읽고 구간을 고르는지 (#499). J17 시험 세계의 지금은 13:04:02다."""
+import os
+
 import pytest
 from test_dispatch_store import dsn, run, w  # noqa: F401
 
@@ -7,6 +9,7 @@ from dispatch.zone_allocation import Vehicle, Zone, allocate
 from dispatch.zone_supply import load, next_bucket
 
 BUCKET = "2026-12-24T13:10:00Z"
+needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 
 
 def read(w, extra=0, max_count=10):  # noqa: F811
@@ -28,6 +31,7 @@ def test_the_bucket_after_the_one_holding_the_forecast_time_is_chosen(computed_a
     assert next_bucket(computed_at) == expected
 
 
+@needs_db
 def test_waiting_and_arriving_taxis_count_at_their_zone_and_nearby_ones_can_be_sent(w):  # noqa: F811
     w.driver("V2", zone="A", phase="INBOUND")
     w.driver("V3")
@@ -40,6 +44,7 @@ def test_waiting_and_arriving_taxis_count_at_their_zone_and_nearby_ones_can_be_s
                                 Vehicle("extra-1", None), Vehicle("extra-2", None)]
 
 
+@needs_db
 @pytest.mark.parametrize("change", [
     "update shifts set duty_status = 'ASSIGNED'", "update shifts set duty_status = 'ON_TRIP'",
     "update shifts set duty_status = 'OFFLINE', offline_at = clock_timestamp()", "update drivers set approval_status = 'PENDING'",
@@ -52,11 +57,13 @@ def test_a_taxi_that_cannot_take_a_request_is_left_out(w, change):  # noqa: F811
     assert read(w)[1] == []
 
 
+@needs_db
 def test_a_location_thirty_seconds_old_is_still_used(w):  # noqa: F811
     w.seen("V1", "13:03:32")
     assert read(w)[1] == [Vehicle("V1", "B")]
 
 
+@needs_db
 @pytest.mark.parametrize("row", [
     "insert into driver_requests (proposal_id, attempt_no, shift_id, driver_id, vehicle_id, requested_at, expires_at)"
     " values ('prop', 1, 'S-V1', 'D-V1', 'V1', clock_timestamp(), clock_timestamp() + interval '15 seconds')",
@@ -67,6 +74,7 @@ def test_a_taxi_already_asked_or_on_a_trip_is_left_out(w, row):  # noqa: F811
     assert read(w)[1] == []
 
 
+@needs_db
 def test_a_driver_who_started_again_counts_once(w):  # noqa: F811
     w.sql("update shifts set duty_status = 'OFFLINE', offline_at = clock_timestamp() where shift_id = 'S-V1'")
     w.add("shifts", shift_id="S-V1-again", driver_id="D-V1", vehicle_id="V1", registration_id="REG-V1", online_at=w.at("13:03:00"))
@@ -75,6 +83,7 @@ def test_a_driver_who_started_again_counts_once(w):  # noqa: F811
     assert read(w)[1] == [Vehicle("V1", None)]
 
 
+@needs_db
 @pytest.mark.parametrize("starts, ends, status, is_closed", [
     ("13:00:00", "13:10:00", "ACTIVE", False), ("13:00:00", "13:10:01", "ACTIVE", True), ("13:19:59", "13:30:00", "ACTIVE", True),
     ("13:20:00", "13:30:00", "ACTIVE", False), ("13:00:00", None, "ACTIVE", True), ("13:00:00", None, "ENDED", False),
@@ -86,11 +95,13 @@ def test_a_zone_controlled_during_the_bucket_is_closed(w, starts, ends, status, 
     assert [z.is_closed for z in read(w)[0]] == [is_closed, False]
 
 
+@needs_db
 def test_a_zone_that_is_not_open_is_closed(w):  # noqa: F811
     w.sql("update zones set status = 'CLOSED' where zone_id = 'B'")
     assert [z.is_closed for z in read(w)[0]] == [False, True]
 
 
+@needs_db
 def test_what_is_read_goes_straight_into_the_allocation(w):  # noqa: F811
     bucket = next_bucket(w.z("13:04:02"))
     forecast = {"computed_at": w.z("13:04:02"), "zones": [{"pickup_zone_id": i, "buckets": [{"from": bucket, "taxi_people": n}]}
@@ -100,6 +111,7 @@ def test_what_is_read_goes_straight_into_the_allocation(w):  # noqa: F811
     assert (result["total_count"], result["unallocated_count"]) == (4, 0)
 
 
+@needs_db
 def test_changes_committed_while_reading_are_not_mixed_in(w, monkeypatch):  # noqa: F811
     load_drivers = repo.load_drivers
 
@@ -112,6 +124,7 @@ def test_changes_committed_while_reading_are_not_mixed_in(w, monkeypatch):  # no
     assert (zones, vehicles) == ([Zone("A", 10, False), Zone("B", 10, False)], [Vehicle("V1", "B")])
 
 
+@needs_db
 def test_a_location_fresh_at_the_snapshot_is_kept_even_if_reading_is_slow(w, monkeypatch):  # noqa: F811
     load_drivers, at = repo.load_drivers, [w.at("13:04:02")]
 

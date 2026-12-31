@@ -19,6 +19,7 @@ from psycopg_pool import AsyncConnectionPool
 from core.config import database_url
 from dispatch import eta, group_rematch, pickup_change, pipeline, pool_sources, recovery, rematch_handoff, reregistration, reservation_registration
 from dispatch import solo_sources as sources
+from dispatch import zone_allocations
 from navigation import service as navigation
 from navigation import traffic
 
@@ -119,7 +120,7 @@ async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str 
 
         await asyncio.gather(*(_every(stop, interval, step) for step in (
             lambda: recovery.expire(ports), hand_over, start_solo, register_reservations, hold_reservations,
-            register_released, register_rematches, register_kept_pairs,
+            register_released, register_rematches, register_kept_pairs, zone_allocations.rounds(connect),
             lambda: pickup_change.sweep(connect, cost_version))))
 
 

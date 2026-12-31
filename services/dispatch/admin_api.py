@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from core.db import db
 from core.http import ApiError, ok, text
 from core.permissions import allowed
-from dispatch import admin
+from dispatch import admin, zone_allocations
 
 router = APIRouter(prefix="/api/v1/admin")
 TripReader = Annotated[str, Depends(allowed("TRIP_READ"))]
@@ -16,6 +16,10 @@ TripReader = Annotated[str, Depends(allowed("TRIP_READ"))]
 class Page(BaseModel):
     page: int = Field(1, ge=1, le=100_000)
     size: int = Field(20, ge=1, le=admin.MAX_SIZE)
+
+
+class VenueQuery(BaseModel):
+    event_venue_id: text(50)
 
 
 class CallQuery(Page):
@@ -29,6 +33,12 @@ async def _read(query, operator_id: str, *args, missing: str = "CALL_NOT_FOUND")
             return await query(conn, operator_id, *args)
     except admin.NotFound:
         raise ApiError(404, missing, "대상을 찾을 수 없습니다.") from None
+
+
+@router.get("/zone-allocations")
+async def read_zone_allocations(request: Request, user: TripReader, q: Annotated[VenueQuery, Query()]):
+    async with db.connection() as conn:
+        return ok(request, await zone_allocations.latest(conn, q.event_venue_id), "승차장별 택시 배분 조회를 완료했습니다.")
 
 
 @router.get("/calls")

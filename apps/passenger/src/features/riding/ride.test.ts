@@ -404,7 +404,7 @@ test('확인하는 중에 온 공유 답은 쓰지 않고 공유 창도 열지 �
 
 test('같은 일행이 아직 타고 있을 때만 동승자를 말하고, 운행이 끝나야 요금을 계산한다고 한다', async () => {
   const { server, store, view, end } = setup();
-  const says = () => JSON.stringify(waitText(view()));
+  const says = (canAlarm = true) => JSON.stringify(waitText(view(), canAlarm));
   server.current.my_ride.status = 'ALIGHTED';
   await store.load();
   assert.match(says(), /동승자 이동 중/);
@@ -422,5 +422,8 @@ test('같은 일행이 아직 타고 있을 때만 동승자를 말하고, 운�
   server.receipt.is_billing_held = true;
   await store.load();
   assert.match(says(), /아직 내지 않아도 돼요/);
+  assert.match(says(), /알림으로 알려드려요/);
+  assert.doesNotMatch(says(false), /알림/);
+  assert.match(says(false), /이용 내역에서/);
   assert.doesNotMatch(says(), /계산 중/);
 });

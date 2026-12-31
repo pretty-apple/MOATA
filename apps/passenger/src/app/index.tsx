@@ -5,7 +5,7 @@ import { ActivityIndicator } from 'react-native';
 
 import { api, useSession } from '../features/auth/api';
 import { Login } from '../features/auth/login';
-import { claimFirstOpen, isWaitOver, ongoingId, textOf } from '../features/call-recovery/screen';
+import { claimFirstOpen, claimUnpaidLookup, endUnpaidLookup, isWaitOver, ongoingId, textOf } from '../features/call-recovery/screen';
 import { useRecovery } from '../features/call-recovery/useRecovery';
 import { MainBar } from '../features/entry/main-bar';
 import { HomeScreen } from '../features/home/home-screen';
@@ -33,10 +33,12 @@ function Main({ session }: { session: number }) {
   const isFree = view.stage === 'NONE';
   useFocusEffect(
     useCallback(() => {
-      if (!isFree || !claimFirstOpen(session)) return;
+      if (!isFree || !claimUnpaidLookup(session)) return;
       let isHere = true;
       void findUnpaidTrip(api.inSession(session)).then((tripId) => {
-        if (isHere && tripId) router.push({ pathname: '/me/trips/[tripId]', params: { tripId } });
+        if (!isHere) return;
+        endUnpaidLookup(session);
+        if (tripId) router.push({ pathname: '/me/trips/[tripId]', params: { tripId } });
       }, () => {});
       return () => {
         isHere = false;

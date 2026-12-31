@@ -155,8 +155,8 @@ export function createRide({ request, callId }: { request: Api['request']; callI
 
 export const isWaitingFare = ({ over }: { over: Over }) => over === 'ALIGHTED' || over === 'COMPLETED';
 
-export function waitText({ over, fare, isPartyRiding }: Extract<View, { stage: 'OVER' }>) {
-  const alarm = '앱을 닫거나 종료하셔도 알림으로 알려드려요';
+export function waitText({ over, fare, isPartyRiding }: Extract<View, { stage: 'OVER' }>, canAlarm: boolean) {
+  const alarm = canAlarm ? '앱을 닫거나 종료하셔도 알림으로 알려드려요' : '앱을 닫아도 괜찮아요. 요금은 이용 내역에서 볼 수 있어요';
   if (fare === 'HELD') return { note: '요금을 확인하고 있어요. 아직 내지 않아도 돼요', party: null, fare: '요금 확인 중', tips: ['확인이 끝나면 자동으로 결제 화면으로 넘어가요', alarm] };
   const tips = ['요금이 정해지면 자동으로 결제 화면으로 넘어가요', alarm];
   if (isPartyRiding) return { note: '동승자가 모두 내리면 최종 요금이 정해져요', party: '동승자 이동 중', fare: '요금 확정 대기 중', tips: ['마지막 일행이 내리면 요금이 확정돼요', ...tips] };

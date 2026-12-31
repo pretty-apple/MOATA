@@ -1,5 +1,5 @@
 import { Badge, color, Icon, size, Text } from '@moata/shared';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Image, ScrollView, StyleSheet, View as Box } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -19,7 +19,11 @@ function Pill({ icon, text, isStrong, left, top }: { icon: ReactNode; text: stri
 
 export function FareWait({ view, report, onBack }: { view: Extract<View, { stage: 'OVER' }>; report: ReactNode; onBack: () => void }) {
   useBack(onBack);
-  const { note, party, fare, tips } = waitText(view);
+  const [canAlarm, setCanAlarm] = useState(false);
+  useEffect(() => {
+    import('expo-notifications').then((push) => push.getPermissionsAsync()).then(({ granted }) => setCanAlarm(granted), () => {});
+  }, []);
+  const { note, party, fare, tips } = waitText(view, canAlarm);
   return (
     <SafeAreaView style={styles.screen}>
       <ScrollView contentContainerStyle={styles.body}>

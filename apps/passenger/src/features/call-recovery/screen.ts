@@ -79,3 +79,14 @@ export function claimFirstOpen(session: number): boolean {
   opened = session;
   return true;
 }
+
+let lookingUp: number | null = null;
+
+export function claimUnpaidLookup(session: number): boolean {
+  if (claimFirstOpen(session)) lookingUp = session;
+  return lookingUp === session;
+}
+
+export function endUnpaidLookup(session: number) {
+  if (lookingUp === session) lookingUp = null;
+}

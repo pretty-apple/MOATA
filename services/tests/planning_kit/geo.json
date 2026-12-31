@@ -1,0 +1,156 @@
+{
+  "map_version": "jamsil-demo-1",
+  "candidates": [
+    {
+      "zone_id": "A",
+      "permission": "SIM_ONLY",
+      "closed": false,
+      "blocked_windows": [],
+      "valid_from": "2024-08-03T11:50:00Z",
+      "valid_to": "2024-08-03T13:30:00Z",
+      "bays": 2,
+      "turn_sec": 60,
+      "waiting_space_people": 300,
+      "access_origin": "다사62004575",
+      "lane": "AB",
+      "approach": "in_A",
+      "side": "right",
+      "passenger_point": "walk_A",
+      "driver_point": "curb_A",
+      "walk_sec": {
+        "다사62004575": 90,
+        "다사62254600": 240,
+        "다사62504600": 500
+      },
+      "candidate_id": "A",
+      "policy_revision": 1
+    },
+    {
+      "zone_id": "B",
+      "permission": "SIM_ONLY",
+      "closed": false,
+      "blocked_windows": [],
+      "valid_from": "2024-08-03T11:50:00Z",
+      "valid_to": "2024-08-03T13:30:00Z",
+      "bays": 2,
+      "turn_sec": 60,
+      "waiting_space_people": 300,
+      "access_origin": "다사62254600",
+      "lane": "AB",
+      "approach": "in_B",
+      "side": "right",
+      "passenger_point": "walk_B",
+      "driver_point": "curb_B",
+      "walk_sec": {
+        "다사62004575": 240,
+        "다사62254600": 90,
+        "다사62504600": 240
+      },
+      "candidate_id": "B",
+      "policy_revision": 1
+    },
+    {
+      "zone_id": "C",
+      "permission": "SIM_ONLY",
+      "closed": false,
+      "blocked_windows": [],
+      "valid_from": "2024-08-03T11:50:00Z",
+      "valid_to": "2024-08-03T13:30:00Z",
+      "bays": 2,
+      "turn_sec": 60,
+      "waiting_space_people": 300,
+      "access_origin": "다사62504600",
+      "lane": "C",
+      "approach": "in_C",
+      "side": "right",
+      "passenger_point": "walk_C",
+      "driver_point": "curb_C",
+      "walk_sec": {
+        "다사62004575": 500,
+        "다사62254600": 240,
+        "다사62504600": 90
+      },
+      "candidate_id": "C",
+      "policy_revision": 1
+    }
+  ],
+  "lane_groups": {
+    "AB": 64,
+    "C": 48
+  },
+  "lane_origins": {
+    "AB": [
+      "다사62004575",
+      "다사62254600"
+    ],
+    "C": [
+      "다사62504600"
+    ]
+  },
+  "curbs": [
+    {
+      "road_id": "sim-road1",
+      "zone_id": "B",
+      "length_m": 240,
+      "bay_m": 8,
+      "bays": 2,
+      "margin_m": 6,
+      "min_teams": 32,
+      "blocked_m": [
+        [
+          0,
+          20
+        ],
+        [
+          120,
+          144
+        ],
+        [
+          220,
+          240
+        ]
+      ],
+      "access_m": {
+        "다사62004575": 20,
+        "다사62254600": 96,
+        "다사62504600": 200
+      },
+      "walk_to_access_s": {
+        "다사62004575": 40,
+        "다사62254600": 42,
+        "다사62504600": 62
+      },
+      "curb_lonlat": [
+        [
+          127.071,
+          37.511
+        ],
+        [
+          127.07372,
+          37.511
+        ]
+      ],
+      "sidewalk_lonlat": [
+        [
+          127.071,
+          37.511035
+        ],
+        [
+          127.07372,
+          37.511035
+        ]
+      ],
+      "route_anchor": "B",
+      "revision": 1,
+      "permission": "SIM_ONLY",
+      "approach": "in_B",
+      "side": "right",
+      "lane": "AB",
+      "turn_sec": 60,
+      "waiting_space_people": 64,
+      "access_origin": "다사62254600",
+      "valid_from": "2024-08-03T11:50:00Z",
+      "valid_to": "2024-08-03T13:30:00Z"
+    }
+  ]
+}

@@ -1,0 +1,196 @@
+"""DB의 지점·도로 구간이 지도가 되는지, 실제 보행망·내비와 이어지는지, 워커와 마이그레이션이 안전한지."""
+import asyncio
+
+import psycopg
+import pytest
+from planning_world import ORIGIN, add_curb, add_sites, connect_to, control, estimate, forecast, offers, replay, walk
+from test_dispatch_store import dsn, run, w  # noqa: F401
+from test_migrations import world  # noqa: F401
+from test_nav_engine import at, build  # noqa: F401
+
+import worker_plan
+from navigation.engine import find_paths_to
+from navigation.walking import find_walk_route
+from planning.spatial import site_map
+from planning.supply import controls, ledger
+
+
+def read_map(w, origins=(ORIGIN,), walk=walk):  # noqa: F811
+    async def go(conn):
+        centers = await site_map.read_centers(conn, origins)
+        raw = await site_map.read(conn, "VENUE-1", w.at("13:15:00"), await controls.read_blocks(conn, "VENUE-1", w.at("13:04:02")))
+        return centers, await site_map.build(raw, centers, walk)
+    return run(w, go)
+
+
+def test_a_grid_center_is_where_the_forecast_grid_is(w):  # noqa: F811
+    centers, _ = read_map(w, ["다사62004575", "다사62254600"])
+    (lng, lat), (east, north) = centers.values()
+    assert 127.06 < lng < east < 127.08 and 37.50 < lat < north < 37.52
+
+
+def test_the_real_walking_map_gives_times_that_grow_with_distance(w):  # noqa: F811
+    add_sites(w, "A")
+    _, geo = read_map(w, ["다사62254600", "다사61754600"], find_walk_route)
+    near, far = (geo["candidates"][0]["walk_sec"][o] for o in ("다사62254600", "다사61754600"))
+    assert 0 < near < far < 3600
+
+
+def test_an_unreachable_site_has_no_walking_time_instead_of_zero(w):  # noqa: F811
+    async def unknown(here, pickup):
+        return None
+    add_sites(w, "A")
+    assert read_map(w, walk=unknown)[1]["candidates"][0]["walk_sec"] == {}
+
+
+def test_bays_of_a_fixed_stand_are_kept_clear_on_the_curb(w):  # noqa: F811
+    add_curb(w)
+    w.sql("update zones set location = 'SRID=4326;POINT(127.073 37.51102)' where zone_id = 'A'")
+    add_sites(w, "A")
+    (start, end), = read_map(w)[1]["curbs"][0]["blocked_m"]
+    assert end - start == 8 and 170 < start < end < 185  # 구간의 가운데에 승차장 칸 하나
+
+
+def test_the_map_version_ignores_controls_and_free_bays(w):  # noqa: F811
+    add_sites(w)
+    first = read_map(w)[1]["map_version"]
+    control(w, "A")
+    w.sql("update bays set status = 'CLOSED' where zone_id = 'B'")
+    changed = read_map(w)[1]
+    assert changed["map_version"] == first and changed["candidates"][1]["bays"] == 0
+    w.sql("update planning_sites set approach_heading = 270 where candidate_id = 'A'")
+    assert read_map(w)[1]["map_version"] != first
+
+
+def test_a_bay_held_by_a_trip_is_not_offered(w):  # noqa: F811
+    add_sites(w)
+    w.sql("set session_replication_role = replica")
+    w.add("reservations", bay_id="A-2", proposal_id="x", start_at=w.at("13:16:00"), end_at=w.at("13:17:00"), seat_count=1, status="RESERVED",
+          expires_at=w.at("13:17:00"))
+    w.sql("set session_replication_role = origin")
+    assert {c["candidate_id"]: c["bays_by_slot"] for c in read_map(w)[1]["candidates"]} == {"A": [0, 1], "B": [1, 1]}
+
+
+@pytest.mark.parametrize("heading, meters", [(90, 300), (270, None), (30, 300), (29, None), (None, 300)])
+def test_a_car_must_arrive_on_the_side_the_site_faces(build, heading, meters):  # noqa: F811
+    graph = build({"a": (0, 0), "b": (500, 0)}, {1: (["a", "b"], {"oneway": "yes"})})
+    (_, path), = find_paths_to(graph, [(at(100, 0), None)], at(400, 0), arrival_heading=heading)
+    assert (path and round(path.meters)) == meters
+
+
+def test_a_car_on_a_two_way_road_goes_around_to_face_the_site(build):  # noqa: F811
+    graph = build({"a": (0, 0), "b": (500, 0), "c": (500, 200), "d": (0, 200), "e": (700, 0), "f": (700, 200)},
+                  {1: (["a", "b"], {}), 2: (["b", "c", "d", "a"], {}), 3: (["b", "e", "f", "c"], {})})
+    straight, around = (next(find_paths_to(graph, [(at(100, 0), 90)], at(400, 0), arrival_heading=h))[1].meters for h in (90, 270))
+    assert around > straight + 100
+
+
+# 워커
+
+def work(w, seconds=5, until=lambda: False, **given):  # noqa: F811
+    async def go():
+        stop = asyncio.Event()
+        task = asyncio.create_task(worker_plan.run(connect_to(w), stop, "VENUE-1", [ORIGIN], walk=walk, interval=.02, **given))
+        for _ in range(int(seconds / .02)):
+            if await asyncio.to_thread(until):
+                break
+            await asyncio.sleep(.02)
+        stop.set()
+        await asyncio.wait_for(task, 5)
+    asyncio.run(go())
+
+
+def test_the_worker_applies_controls_while_the_forecast_hangs(w):  # noqa: F811
+    add_sites(w)
+    replay(w)
+    w.driver("V2")
+    w.sql("update calls set status = 'CANCELED'")
+    work(w, forecast=forecast(), estimate=estimate(), until=lambda: w.count("zone_recommendations") > 0)
+    assert {o[2] for o in offers(w)} == {"OFFERED"}
+    for zone in {o[1] for o in offers(w)}:
+        control(w, zone)
+
+    async def hang(request):
+        await asyncio.sleep(1)
+        raise TimeoutError
+    work(w, forecast=hang, estimate=estimate(), until=lambda: w.count("zone_recommendations", "closed_at is null") == 0)
+    assert {o[3] for o in offers(w)} == {"STOP_CONTROL"}
+
+
+def test_a_control_change_starts_a_plan_without_waiting_a_minute(w):  # noqa: F811
+    add_sites(w)
+    replay(w)
+    w.sql("update calls set status = 'CANCELED'")
+    changed = []
+
+    def is_replanned():
+        if w.count("planning_runs") and not changed:
+            changed.append(w.one("select max(control_version) from planning_runs"))
+            control(w, "A")
+        return bool(changed) and w.one("select max(control_version) from planning_runs") > changed[0]
+    work(w, forecast=forecast(), estimate=estimate(), until=is_replanned)
+    assert is_replanned()
+
+
+def test_without_a_forecast_the_worker_only_reads_controls(w):  # noqa: F811
+    add_sites(w)
+    assert worker_plan.forecast_source() is None
+    work(w, until=lambda: w.count("planning_controls") > 0)
+    assert w.count("planning_controls") == 1 and w.count("planning_runs") == 0
+
+
+# 마이그레이션
+
+def test_the_downgrade_keeps_allocation_recommendations_and_refuses_to_drop_answers(world):  # noqa: F811
+    from sqlalchemy.exc import DBAPIError
+    from test_migrations import tables
+    from test_zone_allocation_tables import allocation, recommendation
+    w = world  # noqa: F811
+    recommendation(w, allocation(w))
+    w.down("0020")
+    before = tables(w.conn)
+    w.up("head")
+    w.down("0020")
+    assert tables(w.conn) == before
+    w.up("head")
+    w.add("planning_call_holds", call_id="C-1042", candidate_id="A", version=1, status="PAUSED", control_version=1, updated_at=w.at("13:00:00"))
+    with pytest.raises(DBAPIError, match="약속"):
+        w.down("0020")
+    assert w.count("planning_call_holds") == 1
+
+
+def test_one_car_and_one_driver_hold_one_open_recommendation(world):  # noqa: F811
+    from test_zone_allocation_tables import allocation, recommendation
+    w = world  # noqa: F811
+    add_sites(w)
+    w.sql("""insert into planning_runs (plan_id, event_venue_id, mode, generation, forecast_id, control_version, map_version, model_version, fleet_id, signature,
+             issued_at, valid_until, bucket_at, unplaced_teams, review_teams, later_teams)
+             values ('p1', 'VENUE-1', 'SHADOW', 1, 'f', 1, 'm', 'm', 'f', 's', %s, %s, %s, 0, 0, 0)""", w.at("13:04:00"), w.at("13:06:00"), w.at("13:15:00"))
+    planned = {"allocation_id": None, "plan_id": "p1", "event_venue_id": "VENUE-1", "driver_id": "D-V1", "vehicle_id": "V1", "zone_id": "A", "area_id": "A",
+               "candidate_id": "A", "slot_at": w.at("13:15:00"), "control_version": 1, "policy_revision": 1}
+    recommendation(w, **planned)
+    w.sql("update shifts set duty_status = 'OFFLINE', offline_at = clock_timestamp()")
+    w.add("shifts", shift_id="S-again", driver_id="D-V1", vehicle_id="V1", registration_id="REG-V1", online_at=w.at("13:03:00"))
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        recommendation(w, **{**planned, "shift_id": "S-again"})
+    for wrong in ({"allocation_id": allocation(w)}, {"plan_id": None}, {"driver_id": None}, {"policy_revision": None}):
+        with pytest.raises(psycopg.errors.CheckViolation):
+            recommendation(w, **{**planned, **wrong})
+    w.driver("V2")
+    w.sql("update zone_recommendations set status = 'CLOSED', closed_at = clock_timestamp()")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):  # 근무와 다른 기사·차량을 적을 수 없다
+        recommendation(w, **{**planned, "shift_id": "S-V2", "vehicle_id": "V2"})
+
+
+def test_applying_controls_and_answering_at_once_leaves_one_ending(w):  # noqa: F811
+    add_sites(w)
+    replay(w)
+    w.sql("update calls set status = 'CANCELED'")
+    w.sql("update dispatch_presence set phase = 'NEARBY', zone_id = null, arrived_at = null")
+    run(w, lambda c: ledger.apply_controls(c, "VENUE-1"))
+    from planning import cycle
+    asyncio.run(cycle.run(connect_to(w), "VENUE-1", [ORIGIN], forecast((1, 0)), estimate(), walk=walk))
+    (offer, driver, zone), = w.sql("select recommendation_id, driver_id, zone_id from zone_recommendations")
+    control(w, zone)
+    run(w, lambda c: ledger.apply_controls(c, "VENUE-1"), lambda c: ledger.respond(c, offer, driver, "ACCEPTED"))
+    assert offers(w) == [(driver, zone, "CLOSED", "STOP_CONTROL")]

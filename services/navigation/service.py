@@ -179,7 +179,7 @@ def _estimate_pickup_etas(req: PickupEtasIn, deadline: float) -> PickupEtasOut:
     try:
         for number, path in find_paths_to(
                 graph, [(_where(c), c.heading_degrees) for c, _ in asked],
-                _where(req.pickup), deadline, _traffic_for(graph)):
+                _where(req.pickup), deadline, _traffic_for(graph), req.pickup.heading_degrees):
             _, result = left.pop(number)
             if path is None:
                 result.status = "NO_ROUTE"

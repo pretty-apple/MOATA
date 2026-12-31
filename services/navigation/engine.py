@@ -13,6 +13,7 @@ from navigation.traffic import Traffic
 
 MAX_SNAP_METERS = 300
 MAX_HEADING_SNAP_METERS = 50
+MAX_ARRIVAL_TURN_DEGREES = 60
 SERVICE_ENTRY_PENALTY_SECONDS = 60
 UTURN_PENALTY_SECONDS = 60
 CHECK_EVERY = 1024
@@ -59,13 +60,17 @@ def find_path(graph: Graph, origin: LatLng | RoadEnd, destination: LatLng,
 
 def find_paths_to(graph: Graph, origins: Sequence[tuple[LatLng, int | None]],
                   destination: LatLng, deadline: float | None = None,
-                  traffic: Traffic | None = None) -> Iterator[tuple[int, Path | None]]:
+                  traffic: Traffic | None = None,
+                  arrival_heading: int | None = None) -> Iterator[tuple[int, Path | None]]:
     """출발지마다 find_path를 부른 것과 같은 경로를, 도착지에서 거꾸로 한 번에 찾는다.
 
     (출발지 순서, 경로)를 찾는 대로 준다. 제한 시간이 지나면 TimeoutError
+    arrival_heading을 주면 그 방향의 차로로 도착하는 경로만 찾는다. 길 건너편에는 닿아도 태울 수 없다
     """
     groups: list[tuple[dict[int, float], dict[int, dict[int, float]]]] = []
     both_ends = _snap_end(graph, destination, deadline)
+    if arrival_heading is not None:
+        both_ends = tuple(_facing(graph, destination, ends, arrival_heading) for ends in both_ends)
     for number, (origin, heading) in enumerate(origins):
         starts, ends = _snap_both(graph, origin, both_ends, heading, deadline)
         if not starts or not ends:
@@ -123,6 +128,13 @@ def _snap_end(graph: Graph, destination: LatLng,
               deadline: float | None) -> tuple[dict[int, float], dict[int, float]]:
     return (_snap(graph, destination, graph.leads_in | graph.leads_out, None, deadline),
             _snap(graph, destination, graph.leads_out, None, deadline))
+
+
+def _facing(graph: Graph, point: LatLng, ends: dict[int, float],
+            heading: int) -> dict[int, float]:
+    return {edge_id: fraction for edge_id, fraction in ends.items()
+            if abs((_project(graph.edges.points(edge_id), point)[2] - heading + 180) % 360 - 180)
+            <= MAX_ARRIVAL_TURN_DEGREES}
 
 
 def _snap_both(graph: Graph, origin: LatLng | RoadEnd,

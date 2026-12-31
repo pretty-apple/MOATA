@@ -2,6 +2,7 @@
 import asyncio
 import os
 import uuid
+from datetime import timedelta
 
 import pytest
 from test_dispatch_pipeline import IDS, answer, connect, recover, w  # noqa: F401
@@ -115,6 +116,24 @@ def test_a_failed_pair_rests_and_is_tried_again(w, connect):  # noqa: F811
     w.seen("V1", "13:04:40")
     step(run)
     assert w.count("proposals") == 1
+
+
+@needs_db
+@pytest.mark.parametrize("reason,shorter,expected", [
+    ("NO_ARRIVAL", True, 2), ("NO_ARRIVAL", False, 1), ("EVIDENCE_CHANGED", True, 1),
+])
+def test_only_failed_arrival_can_retry_early(w, connect, monkeypatch, reason, shorter, expected):  # noqa: F811
+    attempts = []
+
+    async def unavailable(*args, **kwargs):
+        attempts.append(1)
+        return {"error": None, "data": {"proposals": [{"outcome": "REJECTED", "error": reason}]}}
+
+    monkeypatch.setattr(first_offer, "offer_guarded", unavailable)
+    options = {"arrival_retry": timedelta(seconds=5)} if shorter else {}
+    run = venue_offers(connect, "VENUE-1", w.j["request"]["route_cost_version"], find=walk, **options)
+    later_rounds(w, run, "13:04:02", "13:04:06", "13:04:07")
+    assert len(attempts) == expected
 
 
 @needs_db

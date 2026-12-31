@@ -29,7 +29,7 @@ TARGETS = """
 
 
 def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk_route, calculate=navigation.calculate_route,
-                 current=current_traffic) -> Callable[[], Awaitable[dict]]:
+                 current=current_traffic, arrival_retry: timedelta = RETRY) -> Callable[[], Awaitable[dict]]:
     """부를 때마다 기다리는 호출을 한 바퀴 돌고 {호출: 결과}를 준다. 상대가 없는 호출은 결과에 없고 다음 회차에 다시 본다."""
     walks = walker(find)
     tried: dict[tuple[str, ...], datetime] = {}  # {제안하지 못한 짝: 다시 볼 시각}. 잃어도 한 번 더 계산할 뿐이다
@@ -82,7 +82,9 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
         done = await first_offer.offer_guarded(connect, list(pair), _points(snap, places), walks=walks, cost=cost, submit=submit)
         replies = (done["data"] or {}).get("proposals") or []
         if not any(r["outcome"] in ("APPLIED", "REPLAY") for r in replies):
-            tried[pair] = now + RETRY
+            # 위치가 갱신돼 도착 시각을 다시 계산할 때만 연습용 재시도 간격을 허용한다.
+            no_arrival = not done["error"] and replies and all(r["error"] == "NO_ARRIVAL" for r in replies)
+            tried[pair] = now + (arrival_retry if no_arrival else RETRY)
             log.warning("첫 동승 제안을 만들지 못함: %s", done["error"] or [r["error"] for r in replies] or "NO_CANDIDATE")
         return done
 

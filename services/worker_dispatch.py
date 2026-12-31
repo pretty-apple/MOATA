@@ -11,6 +11,7 @@ import logging
 import os
 import signal
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from functools import partial
 from urllib.parse import urlsplit
 
@@ -83,6 +84,10 @@ def pool_supply(connect) -> reregistration.Supply | None:
 def waiting_offers(connect) -> Callable[[], Awaitable[dict]] | None:
     """기다리는 동승 호출의 첫 제안을 시작하는 시연용 회차. 행사장을 지정하지 않으면 시작하지 않는다."""
     given = _pool_venue()
+    if given and os.getenv("MOATA_SUMO") == "1":
+        from sumo_link.seed import check_local
+        check_local()
+        return pool_offers.venue_offers(connect, *given, arrival_retry=timedelta(seconds=5))
     return pool_offers.venue_offers(connect, *given) if given else None
 
 

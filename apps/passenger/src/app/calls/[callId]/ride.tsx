@@ -8,7 +8,7 @@ import { api, useSession } from '../../../features/auth/api';
 import { EmergencyScreen, ReportScreen } from '../../../features/riding/help-screens';
 import { createReport, reportText, type Report } from '../../../features/riding/help';
 import { Page } from '../../../features/riding/parts';
-import { canReport, confirmedMe, createRide, tripOf, watchOf } from '../../../features/riding/ride';
+import { canReport, confirmedMe, createRide, fareTripOf, tripOf, watchOf } from '../../../features/riding/ride';
 import { createRoute, isRouteVisible } from '../../../features/riding/route';
 import { BoardingScreen, OverScreen, RidingScreen, StopList } from '../../../features/riding/screens';
 import { createShare } from '../../../features/riding/share';
@@ -89,6 +89,12 @@ function Riding({ callId, session }: { callId: string; session: number }) {
       void share.forget(me?.trip_id === view.tripId ? me : null);
     } else void share.load();
   }, [state]);
+
+  const fareTrip = fareTripOf(view);
+  const canMove = isRouteVisible(isFocused, appState, panel === 'emergency' ? panel : null);
+  useEffect(() => {
+    if (fareTrip && canMove) router.replace({ pathname: '/me/trips/[tripId]', params: { tripId: fareTrip } });
+  }, [router, fareTrip, canMove]);
 
   const goHome = useCallback(() => router.dismissTo('/'), [router]);
   const close = useCallback(() => setPanel(null), []);

@@ -4,6 +4,9 @@ import { koreaTime } from '@moata/shared/src/format.ts';
 import { createSequence, isStateEvent, type StreamEvent } from '@moata/shared/src/sequence.ts';
 import { createSynced } from '@moata/shared/src/synced.ts';
 
+import type { TripReceipt } from '../pay/api.ts';
+import { getPayState } from '../pay/fare.ts';
+
 export type Me = { call_id: string; trip_id: string; participant_id: string };
 export type Vehicle = { plate_number: string; model: string | null; taxi_type: string | null; color: string | null };
 export type Passenger = { participant_id: string; display_name: string; seat: string | null; status: 'WAITING' | 'BOARDED' | 'NO_SHOW' | 'ALIGHTED'; arrived_at: string | null };
@@ -16,7 +19,7 @@ export type Over = 'ALIGHTED' | 'NO_SHOW' | 'COMPLETED' | 'INTERRUPTED' | 'CANCE
 export type View =
   | { stage: 'LOADING' | 'CHECKING' | 'PICKUP' | 'CALL' }
   | { stage: 'BOARDING' | 'RIDING'; ride: Ride }
-  | { stage: 'OVER'; over: Over; tripId: string | null; shareId: string | null };
+  | { stage: 'OVER'; over: Over; tripId: string | null; shareId: string | null; fare?: 'READY' | 'HELD' };
 type State = { view: View; me: Me | null; error: string };
 
 type Current = {
@@ -52,6 +55,12 @@ export function createRide({ request, callId }: { request: Api['request']; callI
   const readCurrent = () => request<Current | null>('GET', '/customer/calls/current');
   const readTrip = (tripId: string) => request<Trip>('GET', `/customer/trips/${encodeURIComponent(tripId)}`);
 
+  async function withFare(view: Extract<View, { stage: 'OVER' }>): Promise<View> {
+    if (!isWaitingFare(view) || !view.tripId || !view.shareId) return view;
+    const receipt = await request<TripReceipt>('GET', `/customer/trips/${encodeURIComponent(view.tripId)}/receipt`).catch(() => null);
+    return receipt ? { ...view, fare: getPayState(receipt) === 'HELD' ? 'HELD' : 'READY' } : view;
+  }
+
   async function readEnd(isSameCall: boolean): Promise<View | null> {
     const { call_id, call_status, dispatch_status, trip } = await request<Dispatch>('GET', `${path}/dispatch`);
     if (call_id !== callId) return null;
@@ -67,7 +76,7 @@ export function createRide({ request, callId }: { request: Api['request']; callI
     const over = found.trip_id === tripId ? overOf(found, call_status) : null;
     if (!over) return null;
     const hadLeft = view.stage === 'OVER' && view.over === 'ALIGHTED' && view.tripId === tripId;
-    return { stage: 'OVER', over: over === 'INTERRUPTED' && hadLeft ? 'ALIGHTED' : over, tripId, shareId: found.share_id };
+    return withFare({ stage: 'OVER', over: over === 'INTERRUPTED' && hadLeft ? 'ALIGHTED' : over, tripId, shareId: found.share_id });
   }
 
   async function readRide(first: Current, me: Me): Promise<View | null> {
@@ -106,10 +115,10 @@ export function createRide({ request, callId }: { request: Api['request']; callI
     const { view, me: before } = store.get();
     if (my_ride.status === 'ALIGHTED' || my_ride.status === 'NO_SHOW') {
       const shareId = view.stage === 'OVER' && view.tripId === trip.trip_id ? view.shareId : null;
-      const over: View = { stage: 'OVER', over: my_ride.status, tripId: trip.trip_id, shareId };
+      const over = { stage: 'OVER', over: my_ride.status, tripId: trip.trip_id, shareId } as const;
       show(over, me);
       const found = shareId ? null : await readTrip(trip.trip_id).catch(() => null);
-      return { ...over, shareId: shareId ?? found?.share_id ?? null };
+      return withFare({ ...over, shareId: shareId ?? found?.share_id ?? null });
     }
     show(!before || isSameMe(before, me) ? view : { stage: 'CHECKING' }, me);
     if (trip.status === 'ASSIGNED' && call.status === 'CONFIRMED') return { stage: 'PICKUP' };
@@ -144,8 +153,12 @@ export function createRide({ request, callId }: { request: Api['request']; callI
   };
 }
 
+export const isWaitingFare = ({ over }: { over: Over }) => over === 'ALIGHTED' || over === 'COMPLETED';
+
+export const fareTripOf = (view: View): string | null => (view.stage === 'OVER' && view.fare === 'READY' ? view.tripId : null);
+
 export const watchOf = (view: View): Watch => ({
-  every: view.stage === 'OVER' && view.over !== 'ALIGHTED' && (view.shareId || !view.tripId || view.over === 'CANCELED') ? null : EVERY_MS,
+  every: view.stage === 'OVER' && (isWaitingFare(view) ? view.fare === 'READY' : view.shareId || !view.tripId || view.over === 'CANCELED') ? null : EVERY_MS,
   deadline: null,
 });
 

@@ -32,6 +32,8 @@ test('제안을 받았거나 배정된 호출은 대기 한도가 지나도 끝�
 test('이용 중인 호출만 다시 열 수 있다', () => {
   for (const stage of ['SEARCHING', 'PROPOSAL', 'WAITING', 'PICKUP', 'RIDING']) assert.equal(ongoingId(at({ stage })), 'call_1', stage);
   for (const stage of ['IDLE', 'NONE', 'LOADING', 'LEFT', 'ENDED', 'RECHECK', 'FAILED', 'UNAVAILABLE', 'INVALID']) assert.equal(ongoingId(at({ stage })), null, stage);
+  assert.equal(ongoingId(at({ stage: 'LEFT', status: 'ALIGHTED' })), 'call_1');
+  assert.equal(ongoingId(at({ stage: 'LEFT', status: 'NO_SHOW' })), null);
 });
 
 test('끝난 이유와 볼 수 없는 이유를 구분해 알린다', () => {

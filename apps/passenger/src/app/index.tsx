@@ -1,6 +1,6 @@
 import { Button, Note, Screen, color } from '@moata/shared';
-import { useRouter } from 'expo-router';
-import { useEffect } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useEffect } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import { api, useSession } from '../features/auth/api';
@@ -8,6 +8,7 @@ import { Login } from '../features/auth/login';
 import { claimFirstOpen, isWaitOver, ongoingId, textOf } from '../features/call-recovery/screen';
 import { useRecovery } from '../features/call-recovery/useRecovery';
 import { MainBar } from '../features/entry/main-bar';
+import { findUnpaidTrip } from '../features/pay/unpaid';
 import { PATHS } from '../features/ride-request/handoff';
 
 export default function Home() {
@@ -15,7 +16,7 @@ export default function Home() {
   return tokens ? <Main key={session} session={session} /> : <Login />;
 }
 
-/** 진행 중인 호출이 있으면 새 신청 대신 그 호출로 가는 길을 보여 준다. 앱을 열고 처음 한 번은 바로 그 호출을 연다. */
+/** 진행 중인 호출이 있으면 새 신청 대신 그 호출로 가는 길을 보여 준다. 앱을 열고 처음 한 번은 바로 그 호출이나 내지 않은 요금을 연다. */
 function Main({ session }: { session: number }) {
   const router = useRouter();
   const { view, detail, isLoading, reload } = useRecovery(null);
@@ -23,11 +24,25 @@ function Main({ session }: { session: number }) {
   const now = api.clock.now();
   const callId = ongoingId(state);
   const isOngoing = !!callId && !isWaitOver(state, now);
-  const open = (id: string) => router.push({ pathname: '/calls/[callId]', params: { callId: id } });
+  const open = (id: string) => router.push({ pathname: view.stage === 'LEFT' ? '/calls/[callId]/ride' : '/calls/[callId]', params: { callId: id } });
 
   useEffect(() => {
     if (callId && isOngoing && claimFirstOpen(session)) open(callId);
   }, [callId, isOngoing]);
+
+  const isFree = view.stage === 'NONE';
+  useFocusEffect(
+    useCallback(() => {
+      if (!isFree || !claimFirstOpen(session)) return;
+      let isHere = true;
+      void findUnpaidTrip(api.inSession(session)).then((tripId) => {
+        if (isHere && tripId) router.push({ pathname: '/me/trips/[tripId]', params: { tripId } });
+      }, () => {});
+      return () => {
+        isHere = false;
+      };
+    }, [isFree, session, router]),
+  );
 
   const { title, note } = textOf(state, now);
   const isChecking = view.stage === 'IDLE' || view.stage === 'LOADING';

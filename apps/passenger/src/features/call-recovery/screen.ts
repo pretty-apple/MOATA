@@ -49,7 +49,7 @@ export const isWaitOver = ({ view, detail }: Shown, now: number | null): boolean
 
 /** 아직 이용 중이라 열어 볼 화면이 있는 호출의 ID. */
 export const ongoingId = ({ view }: Pick<State, 'view'>): string | null =>
-  view.stage === 'SEARCHING' || view.stage === 'PROPOSAL' || view.stage === 'WAITING' || view.stage === 'PICKUP' || view.stage === 'RIDING' ? view.callId : null;
+  view.stage === 'SEARCHING' || view.stage === 'PROPOSAL' || view.stage === 'WAITING' || view.stage === 'PICKUP' || view.stage === 'RIDING' || (view.stage === 'LEFT' && view.status === 'ALIGHTED') ? view.callId : null;
 
 export function textOf(state: Shown, now: number | null): Text {
   const { view } = state;

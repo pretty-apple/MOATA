@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { ApiError } from '../../../../packages/shared/src/api.ts';
-import { boardedCount, boardingTitle, canReport, confirmedMe, createRide, ridingTitle, seatOf, stopTime, watchOf } from './ride.ts';
+import { boardedCount, boardingTitle, canReport, confirmedMe, createRide, fareTripOf, ridingTitle, seatOf, stopTime, watchOf } from './ride.ts';
 import { createShare, createShelf } from './share.ts';
 
 const CALL = 'C-1';
@@ -21,6 +21,7 @@ function setup() {
     assignment: { call_id: CALL, trip_id: 'T-1', stops: [{ sequence: 2, name: '강남역', eta: AT }], pickup: { name: 'B구역', bay_name: '3번 칸', entrance_name: '동문' }, party_pin: '4829' } as Answer,
     dispatch: { call_id: CALL, call_status: 'BOARDED', dispatch_status: 'ASSIGNED', trip: { trip_id: 'T-1', status: 'IN_PROGRESS' } } as Answer,
     trip: { trip_id: 'T-1', trip_status: 'IN_PROGRESS', boarded_at: AT, alighted_at: null, share_id: null } as Answer,
+    receipt: { status: 'UNPAID', is_billing_held: false, payments: [] } as Answer,
     asked: [] as string[],
     onGet: (async () => {}) as (path: string) => Promise<void>,
   };
@@ -28,7 +29,7 @@ function setup() {
     callId: CALL,
     request: (async (_: string, path: string) => {
       server.asked.push(path);
-      const key = path === '/customer/calls/current' ? 'current' : path.startsWith('/customer/trips/') ? 'trip' : path.endsWith('/boarding') ? 'boarding'
+      const key = path === '/customer/calls/current' ? 'current' : path.endsWith('/receipt') ? 'receipt' : path.startsWith('/customer/trips/') ? 'trip' : path.endsWith('/boarding') ? 'boarding'
         : path.endsWith('/boarding-info') ? 'info' : path.endsWith('/assignment') ? 'assignment' : 'dispatch';
       const answer = structuredClone(server[key]);
       await server.onGet(path);
@@ -252,15 +253,59 @@ test('내린 뒤에는 확인에 실패해도 안내가 사라지지 않고, 나
   assert.equal(view().over, 'ALIGHTED');
 });
 
-test('정산 전에는 이용 상세가 없고 정산되면 나온다', async () => {
+test('내린 뒤 요금이 정해지면 그때 요금 화면을 연다', async () => {
   const { server, store, view, end } = setup();
+  server.current.my_ride.status = 'ALIGHTED';
   await store.load();
+  assert.deepEqual([fareTripOf(view()), watchOf(view()).every], [null, 15_000]);
   end({ trip_status: 'COMPLETED', alighted_at: AT });
   await store.load();
-  assert.deepEqual([view().shareId, watchOf(view()).every], [null, 15_000]);
+  assert.deepEqual([fareTripOf(view()), watchOf(view()).every], [null, 15_000]);
   server.trip.share_id = 'S-1';
   await store.load();
-  assert.deepEqual([view().shareId, watchOf(view()).every], ['S-1', null]);
+  assert.deepEqual([fareTripOf(view()), watchOf(view()).every], ['T-1', null]);
+});
+
+test('현장 결제나 0원처럼 이미 낸 것으로 정해져도 요금 화면을 연다', async () => {
+  const { server, store, view, end } = setup();
+  await store.load();
+  server.receipt.status = 'PAID';
+  end({ trip_status: 'COMPLETED', alighted_at: AT, share_id: 'S-1' });
+  await store.load();
+  assert.equal(fareTripOf(view()), 'T-1');
+});
+
+test('청구가 보류되면 열지 않고, 보류가 풀리면 연다', async () => {
+  const { server, store, view, end } = setup();
+  await store.load();
+  server.receipt.is_billing_held = true;
+  end({ trip_status: 'COMPLETED', alighted_at: AT, share_id: 'S-1' });
+  await store.load();
+  assert.deepEqual([fareTripOf(view()), view().fare, watchOf(view()).every], [null, 'HELD', 15_000]);
+  server.receipt.is_billing_held = false;
+  await store.load();
+  assert.equal(fareTripOf(view()), 'T-1');
+});
+
+test('영수증을 읽지 못하면 열지 않고 다시 확인한다', async () => {
+  const { server, store, view, end } = setup();
+  await store.load();
+  end({ trip_status: 'COMPLETED', alighted_at: AT, share_id: 'S-1' });
+  server.onGet = async (path) => {
+    if (path.endsWith('/receipt')) throw new ApiError(0, 'NETWORK', '끊김');
+  };
+  await store.load();
+  assert.deepEqual([view().over, fareTripOf(view()), watchOf(view()).every], ['COMPLETED', null, 15_000]);
+});
+
+test('타지 않았거나 중단된 운행은 요금 화면을 저절로 열지 않는다', async () => {
+  for (const [trip, status] of [[{ trip_status: 'COMPLETED', boarded_at: null }, 'NO_SHOW'], [{ trip_status: 'INTERRUPTED' }, 'BOARDED']] as const) {
+    const { store, view, end } = setup();
+    await store.load();
+    end({ ...trip, share_id: 'S-1' }, status);
+    await store.load();
+    assert.deepEqual([view().stage, fareTripOf(view()), watchOf(view()).every], ['OVER', null, null]);
+  }
 });
 
 test('타지 않은 것으로 처리되면 그렇게 알린다', async () => {

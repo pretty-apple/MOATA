@@ -102,7 +102,7 @@ export function NaverMap({ maps, line, stops, car, follow, focus, center }: MapP
   const range = shown.map(({ lat, lng }) => `${lat},${lng}`).join(' ');
   const isFollowing = follow && !!car;
   useEffect(() => {
-    if (view && !isFollowing && shown.length) view.fitBounds(shown.map(at), { ...MARGIN, maxZoom: FOLLOW_LEVEL });
+    if (view && !isFollowing && !center && shown.length) view.fitBounds(shown.map(at), { ...MARGIN, maxZoom: FOLLOW_LEVEL });
   }, [view, isFollowing, range, width, height]);
   useEffect(() => {
     if (view && isFollowing) view.setZoom(FOLLOW_LEVEL);

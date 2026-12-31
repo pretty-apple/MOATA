@@ -1,6 +1,6 @@
 import { Badge, Button, Check, color, Done, Failure, gradient, Hero, LinkRow, Note, Pair, Person, Rows, size, Stops, Text, useSecondsLeft } from '@moata/shared';
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { api } from '../auth/api';
@@ -281,6 +281,7 @@ function AskBoarding({ trip, party, visible, late, wait, busy, error, onBoard, o
         </View>
       )}
       {checking ? null : <Text style={styles.waitText}>{late ? '승차 마감이 지났어요. 미탑승을 누르면 노쇼로 처리할 수 있어요.' : `미탑승을 눌러도 ${wait ? `마감까지 ${wait} 동안 ` : ''}기다렸다가 다시 물어봐요.`}</Text>}
+      {late && !checking ? <LinkText title="닫고 연락하기" disabled={busy} onPress={onLater} /> : null}
     </Popup>
   );
 }
@@ -408,22 +409,24 @@ export function FinishScreen({ trip, busy, error, onLeave, onComplete }: Common 
   const minutes = ended === null || Number.isNaN(started) ? UNKNOWN : `${Math.round((ended - started) / 60_000)}`;
   const last = stops[stops.length - 1]?.name;
   return (
-    <Page title="운행 종료" onLeave={onLeave} error={error} footer={<Button title="운행 종료" busy={busy} disabled={!!problem} onPress={() => onComplete(Number(text))} />}>
-      <Hero title="모든 승객이 내렸어요" sub="실제 운행" value={minutes} unit="분" label={`실제 운행 ${minutes}분`} />
-      <MeterField text={text} onChange={setText} last={trip.meter_total_krw} disabled={busy} />
-      <View style={styles.part}>
-        <Stops
-          items={[
-            { key: 'pickup', time: at(trip.started_at), title: pickupName(trip), right: <Text style={styles.side}>출발지</Text> },
-            ...alightings(trip).map((one, i) => ({
-              key: `${i}`, time: at(one.at), title: one.stop.name, right: <Text style={styles.side}>{names(one.members)}{one.stop.name === last ? ' · 최종 하차지' : ' 하차'}</Text>,
-            })),
-          ]}
-        />
-      </View>
-      <Rows items={[['하차 완료', `${count} / ${count}명`, 'checked'], ['일행', `${parties(trip).length}팀`, 'people'], ['마지막 하차 시각', ended === null ? UNKNOWN : clock(ended), 'clock']]} />
-      <Note title="운행을 마치면 일행마다 탄 거리만큼 나눠 정산해요." />
-    </Page>
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.fill}>
+      <Page title="운행 종료" onLeave={onLeave} error={error} footer={<Button title="운행 종료" busy={busy} disabled={!!problem} onPress={() => onComplete(Number(text))} />}>
+        <Hero title="모든 승객이 내렸어요" sub="실제 운행" value={minutes} unit="분" label={`실제 운행 ${minutes}분`} />
+        <MeterField text={text} onChange={setText} last={trip.meter_total_krw} disabled={busy} />
+        <View style={styles.part}>
+          <Stops
+            items={[
+              { key: 'pickup', time: at(trip.started_at), title: pickupName(trip), right: <Text style={styles.side}>출발지</Text> },
+              ...alightings(trip).map((one, i) => ({
+                key: `${i}`, time: at(one.at), title: one.stop.name, right: <Text style={styles.side}>{names(one.members)}{one.stop.name === last ? ' · 최종 하차지' : ' 하차'}</Text>,
+              })),
+            ]}
+          />
+        </View>
+        <Rows items={[['하차 완료', `${count} / ${count}명`, 'checked'], ['일행', `${parties(trip).length}팀`, 'people'], ['마지막 하차 시각', ended === null ? UNKNOWN : clock(ended), 'clock']]} />
+        <Note title="운행을 마치면 일행마다 탄 거리만큼 나눠 정산해요." />
+      </Page>
+    </KeyboardAvoidingView>
   );
 }
 

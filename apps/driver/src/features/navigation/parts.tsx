@@ -130,7 +130,7 @@ export function Sheet({ summary, compact = false, fit = 0, children, footer }: S
       step: (dy: number) => {
         begin();
         move(dy);
-        end(0);
+        drag = null; // 아직 새 높이로 그려지지 않아 잰 높이를 쓰는 end를 부르지 않는다
       },
     };
   });
@@ -154,6 +154,7 @@ export function Sheet({ summary, compact = false, fit = 0, children, footer }: S
         onLayout={({ nativeEvent }) => {
           seen.current.footer = nativeEvent.layout.height;
           resize('footer', nativeEvent.layout.height);
+          setHeight((kept) => (kept === null ? null : Math.max(kept, HANDLE + nativeEvent.layout.height)));
         }}
         style={styles.footer}>
         {footer}

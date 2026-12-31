@@ -108,12 +108,14 @@ export function isNearPickup(trip: Trip, position: Position | null, now: number)
 // 지나가기만 하는 차를 거른다. GPS가 튀는 만큼은 멈춘 것으로 본다
 const STILL_METERS = 15;
 const STAY_MS = 5000;
-export type Stay = { at: LatLng; since: number } | null;
+export type Stay = { at: LatLng; since: number; last: number } | null;
 
-/** 승차장 근처에서 멈춘 자리와 때. 근처를 벗어나거나 움직이면 처음부터 다시 잰다. */
+/** 승차장 근처에서 멈춘 자리와 때. 근처를 벗어나거나 움직이거나 위치가 끊기면 처음부터 다시 잰다. */
 export function stayNear(old: Stay, trip: Trip, position: Position | null, now: number): Stay {
   if (!position || !isNearPickup(trip, position, now)) return null;
-  return old && metersBetween(old.at, position) <= STILL_METERS ? old : { at: { lat: position.lat, lng: position.lng }, since: position.time };
+  const { lat, lng, time } = position;
+  const isStill = old && time - old.last <= MAX_AGE_MS && metersBetween(old.at, position) <= STILL_METERS;
+  return isStill ? { ...old, last: time } : { at: { lat, lng }, since: time, last: time };
 }
 
 export const hasStayed = (stay: Stay, position: Position | null) => !!stay && !!position && position.time - stay.since >= STAY_MS;

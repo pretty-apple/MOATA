@@ -1,7 +1,7 @@
 import { Badge, Button, color, Icon, LinkRow, Note, Pair, PICTURES, size, Text } from '@moata/shared';
 import * as Location from 'expo-location';
 import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { BackHandler, Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -74,9 +74,13 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
   const foreground = useForeground();
   const zones = useZones();
   const today = useToday();
+  const isLocating = useRef(false); // '내 위치로 이동'을 누르고 새 위치를 기다리는 중
   const place = (next: Position) => {
     setPosition(next);
     setFirst((kept) => kept ?? next);
+    if (!isLocating.current) return;
+    isLocating.current = false;
+    setCenter({ lat: next.lat, lng: next.lng });
   };
   const isOn = !!me?.shift;
   const moving = useGps(focused && foreground && isOn, place, true, watchSlowly);
@@ -102,7 +106,9 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
   const back = () => (router.canGoBack() ? router.back() : setLeaving(true));
   const locate = () => {
     if (position) setCenter({ lat: position.lat, lng: position.lng });
-    if (!position || !isOn) gps.retry();
+    if (position && isOn) return;
+    isLocating.current = true;
+    gps.retry();
   };
   return (
     <SafeAreaView edges={['bottom']} style={styles.screen}>

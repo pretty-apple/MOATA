@@ -35,6 +35,8 @@ export function NavigationMap({ line, stops, car, follow, moveMs, height, focus,
   const coords = useMemo(() => line.map(coord), [line]);
   const { width } = useWindowDimensions();
   const overview = useMemo(() => overviewCamera(focus ?? [...line, ...stops], width, height), [line, stops, focus, width, height]);
+  // 고른 자리가 있으면 시트 높이가 바뀌어도 전체 보기로 돌아가지 않는다
+  const still = useMemo(() => (center ? { ...coord(center), zoom: CENTER_ZOOM, bearing: 0, tilt: 0 } : overview), [center, overview]);
   const map = useRef<NaverMapViewRef>(null);
   useEffect(() => {
     if (center) map.current?.animateCameraTo({ ...coord(center), zoom: CENTER_ZOOM, duration: 300 });
@@ -45,7 +47,7 @@ export function NavigationMap({ line, stops, car, follow, moveMs, height, focus,
     <NaverMapView
       ref={map}
       style={styles.map}
-      camera={follow && car ? { ...coord(car), zoom: 16.5, bearing: car.heading, tilt: 0 } : overview}
+      camera={follow && car ? { ...coord(car), zoom: 16.5, bearing: car.heading, tilt: 0 } : still}
       animationDuration={follow && car ? moveMs : 300} animationEasing={follow && car ? 'Linear' : 'EaseOut'}
       isUseTextureViewAndroid isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} mapPadding={PADDING}
       locationOverlay={car ? {

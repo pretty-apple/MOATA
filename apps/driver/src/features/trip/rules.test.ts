@@ -257,6 +257,7 @@ test('승차장 근처에서 5초 멈춰야 도착으로 보고, 지나가는 �
   assert.deepEqual(run([[80, 0], [78, 2500], [84, 5000]]), [false, false, true]);
   assert.deepEqual(run([[90, 0], [50, 3000], [10, 6000], [-30, 9000], [-70, 12_000]]), [false, false, false, false, false]);
   assert.deepEqual(run([[95, 0], [105, 3000], [95, 5000], [95, 9000], [95, 10_000]]), [false, false, false, false, true]);
+  assert.deepEqual(run([[80, 0], [80, 30_000], [80, 33_000], [80, 35_000]]), [false, false, false, true]);
 });
 
 test('일행을 차례로 묻고, 미탑승으로 답한 일행은 마감 뒤에 한 번 더 묻는다', () => {

@@ -8,6 +8,8 @@ import math
 import os
 import time
 
+from psycopg.errors import DeadlockDetected, SerializationFailure
+
 from core.db import db
 from core.http import utc_z
 from core.redis import LOCATIONS, r
@@ -27,6 +29,7 @@ class Link:
         self.plan = forecast()
         self.seen = {}
         self.session = self.last_fix = None
+        self.fix_conflicts = 0
         self.published = 0
         self.shift = None
         self.started = self.arrived = self.finished = None
@@ -43,8 +46,13 @@ class Link:
     def online(self, who):
         return time.monotonic() - self.seen.get(who, -100) < 6
 
+    def fix_id(self):
+        return self.session, self.shift, self.payload["lat"], self.payload["lng"]
+
     def driver(self):
-        return {**{k: self.payload[k] for k in ("lat", "lng", "heading", "meters", "stopped", "leg")},
+        # 마지막 위치 저장이 끝난 뒤에야 앱의 도착·하차 버튼을 활성화한다.
+        return {**{k: self.payload[k] for k in ("lat", "lng", "heading", "meters", "leg")},
+                "stopped": self.payload["stopped"] and self.last_fix == self.fix_id(),
                 "eta": round(self.world.routes["lake", "east"].seconds * 1.6 * self.world.left / max(1, self.world.routes["lake", "east"].meters)),
                 "traffic": self.traffic_at, "error": self.error, "ready": self.near(),
                 "guided": self.world.leg >= 0, "time": self.world.time}
@@ -110,14 +118,26 @@ class Link:
 
     async def publish(self):
         # 정지 중 순번을 계속 바꾸면 경로 계산 후 재검증할 때 배차 후보가 사라진다.
-        fix = (self.session, self.shift, self.payload["lat"], self.payload["lng"])
-        if self.last_fix == fix and time.monotonic() - self.published < 10:
+        fix = self.fix_id()
+        # 하차·운행 종료 트랜잭션과 같은 근무 행을 다시 잠그지 않는다.
+        parked = self.payload["stopped"] and self.payload["leg"] > 0
+        if self.last_fix == fix and (parked or time.monotonic() - self.published < 10):
             return
         # 기존 위치 검증(세션·근무·차량·순번), 저장, Redis 구독 경로를 그대로 거친다.
         now = datetime.now(timezone.utc)
         data = dict(lat=self.payload["lat"], lng=self.payload["lng"], heading_degrees=self.payload["heading"] % 360,
                     accuracy_meters=3, seq=int(now.timestamp()*1000), recorded_at=utc_z(now))
-        if await presence.receive(db, r, data, driver_id=DRIVER, session_id=self.session, shift_id=self.shift):
+        try:
+            saved = await presence.receive(db, r, data, driver_id=DRIVER, session_id=self.session, shift_id=self.shift)
+        except (DeadlockDetected, SerializationFailure):
+            # 롤백된 위치만 다음 틱에 다시 보낸다. 운행이나 정산 요청을 재실행하지 않는다.
+            self.fix_conflicts += 1
+            if self.fix_conflicts >= 3:
+                raise
+            log.warning("근무 상태 갱신과 겹친 차량 위치를 다음 회차에 다시 전송합니다.")
+            return
+        self.fix_conflicts = 0
+        if saved:
             self.published = time.monotonic()
             self.last_fix = fix
             await r.publish(LOCATIONS, json.dumps(dict(shift_id=self.shift, seq=data["seq"], recorded_at=data["recorded_at"])))
@@ -161,7 +181,7 @@ class Link:
                 if self.session:
                     if now - self.last_post > 0.75:
                         await self.observe()
-                        if self.shift and self.online(DRIVER) and not self.finished:
+                        if self.shift and self.online(DRIVER) and not (self.trip and self.trip["status"] == "COMPLETED"):
                             await self.publish()
                         self.last_post = now
                     self.advance(now-previous)

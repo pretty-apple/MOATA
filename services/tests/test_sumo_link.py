@@ -1,5 +1,7 @@
 """일반 API의 격리, 테스트 결제 제한과 시연 입력 검증. TraCI 설치 없이도 실행한다."""
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -52,3 +54,34 @@ def test_local_recognition_requires_landmark_and_filters_contact(monkeypatch):
     assert not vague.is_clear and vague.follow_up_question == "앞에 무엇이 보이나요?"
     assert "주황색 기둥" in ask("요금소 앞, 주황색 기둥 옆이에요", vague.follow_up_question).summary
     assert not ask("요금소 010-1234-5678").is_clear
+
+
+def test_parked_fix_is_committed_before_alighting_and_not_written_again(monkeypatch):
+    pytest.importorskip("traci")
+    from psycopg.errors import DeadlockDetected
+    from sumo_link import live
+
+    world = SimpleNamespace(
+        snapshot=lambda: dict(lat=37.476593, lng=126.982543, leg=2, stopped=True, heading=90, meters=0),
+        routes={("lake", "east"): SimpleNamespace(seconds=600, meters=5000)}, left=0, leg=2, time=1200,
+    )
+    room = live.Link(world)
+    room.session, room.shift = "driver", "shift"
+    save = AsyncMock(side_effect=[DeadlockDetected(), True])
+    publish = AsyncMock()
+    monkeypatch.setattr(live.presence, "receive", save)
+    monkeypatch.setattr(live, "r", SimpleNamespace(publish=publish))
+
+    async def park():
+        assert not room.driver()["stopped"]
+        await room.publish()
+        assert not room.driver()["stopped"]
+        publish.assert_not_awaited()
+        await room.publish()
+        assert room.driver()["stopped"]
+        room.published -= 60  # 미터를 입력하는 동안 정차 위치를 재전송하지 않는다.
+        await room.publish()
+        assert save.await_count == 2
+        publish.assert_awaited_once()
+
+    asyncio.run(park())

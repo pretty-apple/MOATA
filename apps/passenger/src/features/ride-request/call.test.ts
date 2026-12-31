@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createApi } from '../../../../packages/shared/src/api.ts';
-import { callBody, createApply, createdCall, createVisit, isRouteConflict, newTicket, recover, recoveryOf, resend, sendTicket } from './call.ts';
+import {
+  callBody, createApply, createdCall, createVisit, isRouteConflict, newTicket, ON_SITE, payableMethod, pickMethod, recover, recoveryOf, resend, sendTicket,
+} from './call.ts';
 import {
   checkRoute, createFlows, forget, heldOf, pendingOf, readRideParty, readStart, reviewOf, setSent, watchFlows, type Review, type RideFlow,
 } from './conditions.ts';
@@ -31,11 +33,34 @@ test('POST /calls 본문은 명세의 칸 이름을 쓰고, 없는 선택값은 
   assert.deepEqual([party.group_id, party.route_plan_id], ['pty_10', 'rtp_8']);
 });
 
-test('혼자 타기는 일반 택시와 카드로만 신청하고, 동승 조건과 일행을 보내지 않는다', () => {
+test('혼자 타기는 일반 택시로 신청하고, 동승 조건과 일행을 보내지 않는다', () => {
   assert.deepEqual(sent(callBody(plan, soloConditions(2, 5), 'pm_1', AT)), {
     mode: 'SOLO', origin: plan.origin, destination: plan.destination, preferred_zone_id: 'zone_b', taxi_type: 'MEDIUM', headcount: 2,
     ready_at: '2026-12-28T13:05:00Z', wait_limit_minutes: 15, payment_type: 'CARD', method_id: 'pm_1',
   });
+});
+
+test('현장 결제는 카드 번호 없이 ON_SITE로 보낸다', () => {
+  const body = sent(callBody(plan, soloConditions(1, 0), ON_SITE, AT));
+  assert.equal(body.payment_type, 'ON_SITE');
+  assert.equal('method_id' in body, false);
+});
+
+test('현장 결제는 지금 출발할 때만 쓸 수 있고, 카드는 언제나 쓸 수 있다', () => {
+  assert.equal(payableMethod(ON_SITE, 0), ON_SITE);
+  for (const ready of [5, 10]) assert.equal(payableMethod(ON_SITE, ready), '');
+  for (const ready of [0, 5, 10]) assert.equal(payableMethod('pm_1', ready), 'pm_1');
+});
+
+test('등록한 카드가 없으면 현장 결제가 기본이고, 카드를 등록하고 돌아오면 기본 카드로 바뀐다', () => {
+  const card = (id: string, isDefault: boolean) => ({ method_id: id, card_company: '국민', last_four: '1234', is_default: isDefault });
+  assert.equal(pickMethod('', []), ON_SITE);
+  assert.equal(pickMethod('', [card('pm_1', false), card('pm_2', true)]), 'pm_2');
+  assert.equal(pickMethod('', [card('pm_1', false)]), 'pm_1');
+  assert.equal(pickMethod('pm_1', [card('pm_1', false), card('pm_2', true)]), 'pm_1');
+  assert.equal(pickMethod('pm_9', [card('pm_1', true)]), 'pm_1');
+  assert.equal(pickMethod(ON_SITE, [card('pm_1', true)]), ON_SITE);
+  assert.equal(pickMethod('', null), '');
 });
 
 test('주소로 넘겨받은 값으로 다시 만들어도 본문이 글자까지 같다. 그래야 재시도가 같은 멱등키를 쓴다', () => {

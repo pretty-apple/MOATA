@@ -1,0 +1,217 @@
+{
+  "computed_at": "2027-01-05T05:00:00Z",
+  "is_replay": true,
+  "sessions": [
+    {
+      "event_session_id": "evs_1",
+      "name": "야구",
+      "expected_end_at": "2027-01-05T05:40:00Z",
+      "reasons": [
+        "10점 차",
+        "9회 진행 중",
+        "약 40분 뒤 종료 예상"
+      ],
+      "buckets": [
+        {
+          "from": "2027-01-05T05:00:00Z",
+          "leaving_people": 183,
+          "taxi_people": 0
+        },
+        {
+          "from": "2027-01-05T05:10:00Z",
+          "leaving_people": 257,
+          "taxi_people": 1
+        },
+        {
+          "from": "2027-01-05T05:20:00Z",
+          "leaving_people": 330,
+          "taxi_people": 3
+        },
+        {
+          "from": "2027-01-05T05:30:00Z",
+          "leaving_people": 403,
+          "taxi_people": 4
+        },
+        {
+          "from": "2027-01-05T05:40:00Z",
+          "leaving_people": 4341,
+          "taxi_people": 37
+        },
+        {
+          "from": "2027-01-05T05:50:00Z",
+          "leaving_people": 3552,
+          "taxi_people": 31
+        }
+      ]
+    },
+    {
+      "event_session_id": "evs_2",
+      "name": "팬미팅",
+      "expected_end_at": "2027-01-05T05:10:00Z",
+      "reasons": [
+        "약 10분 뒤 종료 예상"
+      ],
+      "buckets": [
+        {
+          "from": "2027-01-05T05:00:00Z",
+          "leaving_people": 64,
+          "taxi_people": 0
+        },
+        {
+          "from": "2027-01-05T05:10:00Z",
+          "leaving_people": 4502,
+          "taxi_people": 18
+        },
+        {
+          "from": "2027-01-05T05:20:00Z",
+          "leaving_people": 3216,
+          "taxi_people": 28
+        },
+        {
+          "from": "2027-01-05T05:30:00Z",
+          "leaving_people": 1929,
+          "taxi_people": 17
+        },
+        {
+          "from": "2027-01-05T05:40:00Z",
+          "leaving_people": 643,
+          "taxi_people": 6
+        },
+        {
+          "from": "2027-01-05T05:50:00Z",
+          "leaving_people": 0,
+          "taxi_people": 0
+        }
+      ]
+    },
+    {
+      "event_session_id": "evs_3",
+      "name": "콘서트",
+      "expected_end_at": "2027-01-05T05:15:00Z",
+      "reasons": [
+        "약 15분 뒤 종료 예상"
+      ],
+      "buckets": [
+        {
+          "from": "2027-01-05T05:00:00Z",
+          "leaving_people": 16,
+          "taxi_people": 0
+        },
+        {
+          "from": "2027-01-05T05:10:00Z",
+          "leaving_people": 671,
+          "taxi_people": 6
+        },
+        {
+          "from": "2027-01-05T05:20:00Z",
+          "leaving_people": 1059,
+          "taxi_people": 9
+        },
+        {
+          "from": "2027-01-05T05:30:00Z",
+          "leaving_people": 705,
+          "taxi_people": 6
+        },
+        {
+          "from": "2027-01-05T05:40:00Z",
+          "leaving_people": 353,
+          "taxi_people": 3
+        },
+        {
+          "from": "2027-01-05T05:50:00Z",
+          "leaving_people": 44,
+          "taxi_people": 1
+        }
+      ]
+    }
+  ],
+  "zones": [
+    {
+      "pickup_zone_id": "zone_jamsil_east",
+      "buckets": [
+        {
+          "from": "2027-01-05T05:00:00Z",
+          "taxi_people": 0
+        },
+        {
+          "from": "2027-01-05T05:10:00Z",
+          "taxi_people": 9
+        },
+        {
+          "from": "2027-01-05T05:20:00Z",
+          "taxi_people": 14
+        },
+        {
+          "from": "2027-01-05T05:30:00Z",
+          "taxi_people": 10
+        },
+        {
+          "from": "2027-01-05T05:40:00Z",
+          "taxi_people": 16
+        },
+        {
+          "from": "2027-01-05T05:50:00Z",
+          "taxi_people": 12
+        }
+      ]
+    },
+    {
+      "pickup_zone_id": "zone_jamsil_arena",
+      "buckets": [
+        {
+          "from": "2027-01-05T05:00:00Z",
+          "taxi_people": 0
+        },
+        {
+          "from": "2027-01-05T05:10:00Z",
+          "taxi_people": 8
+        },
+        {
+          "from": "2027-01-05T05:20:00Z",
+          "taxi_people": 13
+        },
+        {
+          "from": "2027-01-05T05:30:00Z",
+          "taxi_people": 9
+        },
+        {
+          "from": "2027-01-05T05:40:00Z",
+          "taxi_people": 15
+        },
+        {
+          "from": "2027-01-05T05:50:00Z",
+          "taxi_people": 10
+        }
+      ]
+    },
+    {
+      "pickup_zone_id": "zone_jamsil_station",
+      "buckets": [
+        {
+          "from": "2027-01-05T05:00:00Z",
+          "taxi_people": 0
+        },
+        {
+          "from": "2027-01-05T05:10:00Z",
+          "taxi_people": 8
+        },
+        {
+          "from": "2027-01-05T05:20:00Z",
+          "taxi_people": 13
+        },
+        {
+          "from": "2027-01-05T05:30:00Z",
+          "taxi_people": 8
+        },
+        {
+          "from": "2027-01-05T05:40:00Z",
+          "taxi_people": 15
+        },
+        {
+          "from": "2027-01-05T05:50:00Z",
+          "taxi_people": 10
+        }
+      ]
+    }
+  ]
+}

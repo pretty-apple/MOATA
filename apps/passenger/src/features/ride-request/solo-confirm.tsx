@@ -7,7 +7,7 @@ import { api } from '../auth/api';
 import { MainBar } from '../entry/main-bar';
 import { READY_MINUTES } from '../party/readiness';
 import { createCall, getRouteEstimate, inSession, listCards, listZoneEstimates, type Card, type RouteEstimate } from './api';
-import { createApply, createdCall } from './call';
+import { createApply, createdCall, ON_SITE, payableMethod, pickMethod } from './call';
 import { minutes, won } from './format';
 import { matchingHref, PATHS, SOLO_HEADCOUNTS, soloConditions, type RideConditions, type RidePlan } from './handoff';
 import { openOnly } from './restart';
@@ -32,14 +32,10 @@ export function SoloConfirm({ session, plan, conditions: given }: { session: num
   const [send] = useState(() => inSession(session));
   const [post] = useState(() => createApply((body) => createCall(body, keyOf(body), send), now));
   const { origin, destination, pickupZone } = plan;
+  const chosen = payableMethod(pickMethod(methodId, cards), conditions.readyInMinutes);
 
   const loadEstimate = () => estimating.run(async () => setPath(await getRouteEstimate(plan)));
-  const loadCards = () =>
-    loadingCards.run(async () => {
-      const mine = await listCards(send);
-      setCards(mine);
-      setMethodId((old) => (mine.find((card) => card.method_id === old) ?? mine.find((card) => card.is_default) ?? mine[0])?.method_id ?? '');
-    });
+  const loadCards = () => loadingCards.run(async () => setCards(await listCards(send)));
   const loadWalk = async () => {
     const found = pickupZone && (await listZoneEstimates(origin, send).catch(() => null))?.items.find((one) => one.pickup_zone_id === pickupZone.pickupZoneId);
     setWalkSeconds(found ? found.walk_seconds : null);
@@ -52,7 +48,7 @@ export function SoloConfirm({ session, plan, conditions: given }: { session: num
     }, []),
   );
 
-  const apply = () => applying.run(async () => openOnly(router, matchingHref(createdCall(await post(plan, conditions, methodId)))));
+  const apply = () => applying.run(async () => openOnly(router, matchingHref(createdCall(await post(plan, conditions, chosen)))));
   const goBack = () => (router.canGoBack() ? router.back() : router.replace(PATHS.route));
 
   const fare = won(path?.options.find((one) => one.taxi_type === conditions.taxiType)?.fare_estimate_krw);
@@ -64,7 +60,7 @@ export function SoloConfirm({ session, plan, conditions: given }: { session: num
         <>
           <Failure>{applying.error}</Failure>
           <Button kind="plain" title="승차장 변경" disabled={applying.busy} onPress={goBack} />
-          <Button title="신청하기" busy={applying.busy} disabled={!methodId} onPress={apply} />
+          <Button title="신청하기" busy={applying.busy} disabled={!chosen} onPress={apply} />
         </>
       }>
       <Amount label="예상 요금" value={fare.replace(/원$/, '')} unit={fare.endsWith('원') ? '원' : ''} />
@@ -105,24 +101,29 @@ export function SoloConfirm({ session, plan, conditions: given }: { session: num
           <Button kind="soft" title="예상 다시 보기" onPress={loadEstimate} />
         </>
       ) : null}
-      <Heading title="결제할 카드" />
+      <Heading title="결제 방법" />
       <View>
+        <Check
+          label="현장 결제 (내릴 때 기사님께 내기)" checked={chosen === ON_SITE} disabled={applying.busy || conditions.readyInMinutes > 0}
+          onChange={() => setMethodId(ON_SITE)}
+        />
         {cards?.map((card) => (
           <Check
-            key={card.method_id} label={`${card.card_company} ${card.last_four}`} checked={methodId === card.method_id} disabled={applying.busy}
+            key={card.method_id} label={`${card.card_company} ${card.last_four}`} checked={chosen === card.method_id} disabled={applying.busy}
             onChange={() => setMethodId(card.method_id)}
           />
         ))}
       </View>
+      {conditions.readyInMinutes ? <Note title="현장 결제는 지금 출발할 때만 쓸 수 있어요." /> : null}
       {cards?.length === 0 ? (
         <>
-          <Note title="등록한 카드가 없어요.">카드를 등록해야 신청할 수 있어요.</Note>
+          <Note title="등록한 카드가 없어요.">카드로 내려면 카드를 등록해 주세요.</Note>
           <Button kind="soft" title="카드 등록하기" onPress={() => router.push('/me/pay')} />
         </>
       ) : null}
       {loadingCards.error ? (
         <>
-          <Failure>{`카드를 불러오지 못해 아직 신청할 수 없어요. ${loadingCards.error}`}</Failure>
+          <Failure>{`카드를 불러오지 못했어요. ${loadingCards.error}`}</Failure>
           <Button kind="soft" title="카드 다시 불러오기" onPress={loadCards} />
         </>
       ) : loadingCards.busy && !cards ? (

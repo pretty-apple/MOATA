@@ -100,10 +100,11 @@ def test_boarding_shows_everyone_in_the_car(api, x):
     api.sql("update trips set boarding_deadline_at = now() + interval '3 minutes' where trip_id = %s", x.id)
     data = read(api, x.ours, x.b, "boarding")
     nobody = {"seat": None, "status": "WAITING", "arrived_at": None, "boarded_at": None}
-    assert data == {"call_id": x.ours.id, "trip_id": x.id, "is_pin_checked": False, "boarding_deadline_at": None, "boarded_count": 0, "total_count": 3,
-                    "passengers": [{"participant_id": x.a.participant, "display_name": "김윤서", **nobody, "seat": "REAR_RIGHT"},
-                                   {"participant_id": x.b.participant, "display_name": "박서준", **nobody},
-                                   {"participant_id": x.c.participant, "display_name": "지*", **nobody}]}
+    assert data == {"call_id": x.ours.id, "trip_id": x.id, "call_status": "CONFIRMED", "state_version": 0, "is_pin_checked": False,
+                    "boarding_deadline_at": None, "boarded_count": 0, "total_count": 3,
+                    "passengers": [{"participant_id": x.a.participant, "display_name": "김윤서", "is_my_party": True, **nobody, "seat": "REAR_RIGHT"},
+                                   {"participant_id": x.b.participant, "display_name": "박서준", "is_my_party": True, **nobody},
+                                   {"participant_id": x.c.participant, "display_name": "지*", "is_my_party": False, **nobody}]}
     other = read(api, x.theirs, x.c, "boarding")
     assert [p["display_name"] for p in other["passengers"]] == ["지민호", "김*", "박*"]
 

@@ -1,5 +1,5 @@
 import { Amount, Button, Check, Failure, Heading, Note, Rows, Screen, useSecondsLeft } from '@moata/shared';
-import { Fragment, useEffect, useSyncExternalStore } from 'react';
+import { Fragment, useEffect, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import { api } from '../auth/api';
@@ -157,6 +157,8 @@ function ComparisonView({ value, left, disabled, onPick }: ComparisonProps) {
 }
 
 function MatchingStatus({ callId, onChange, conversion }: Props) {
+  const compact = process.env.EXPO_PUBLIC_SUMO === '1';
+  const [expanded, setExpanded] = useState(!compact);
   const now = useNow();
   const live = useMatching(callId, onChange, conversion.suspend); // 다시 조회하거나 저장하기 시작하면 보던 금액과 동의를 바로 거둔다
   const { seen, failure, busy, isReady, isOutdated, draft, edit, save, isSaving, error, notify, refresh } = live;
@@ -179,7 +181,7 @@ function MatchingStatus({ callId, onChange, conversion }: Props) {
   const isAnswerable = !isOver && matching?.proposal?.status === 'REP_PENDING';
 
   return (
-    <Screen title={seen ? title : '동승 매칭'} subtitle={seen ? detail : undefined} footer={hasSave ? <Button title="조건 바꾸기" busy={isSaving} disabled={!canSave} onPress={save} /> : null}>
+    <Screen title={seen ? title : '동승 매칭'} subtitle={seen ? detail : undefined} footer={hasSave && expanded ? <Button title={compact ? '변경 적용' : '조건 바꾸기'} busy={isSaving} disabled={!canSave} onPress={save} /> : null}>
       <LoadFailure failure={failure} busy={busy} onRetry={refresh} />
       {seen ? (
         <>
@@ -191,8 +193,11 @@ function MatchingStatus({ callId, onChange, conversion }: Props) {
             </>
           )}
           {canEdit && draft.isDropped ? <Note title="조건을 다시 골라 주세요">그사이 호출 상태가 바뀌어 고른 조건을 지웠어요.</Note> : null}
-          {matching ? <Heading title="탑승 조건" /> : null}
-          {!matching ? null : canEdit ? (
+          {compact && matching ? (
+            <Button kind="soft" title={expanded ? '조건 접기' : canEdit ? '조건 바꾸기' : '탑승 조건 보기'}
+              disabled={isSaving} onPress={() => setExpanded(value => !value)} />
+          ) : matching ? <Heading title="탑승 조건" /> : null}
+          {!matching || !expanded ? null : canEdit ? (
             <LimitControls
               saved={matching.preferences} draft={draft.changes} disabled={isSaving || !isReady} onChange={edit}
               isOpen={(name, value) => name !== 'wait_limit_minutes' || isWaitOpen(value, waited)}

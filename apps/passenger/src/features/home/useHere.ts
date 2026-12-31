@@ -15,6 +15,10 @@ export function useHere(canAsk: boolean) {
   const turn = useRef(0);
 
   const find = useCallback(async (isPressed: boolean) => {
+    if (process.env.EXPO_PUBLIC_SUMO === '1') {
+      setHere({ state: 'FOUND', district: '잠실' });
+      return;
+    }
     const mine = ++turn.current;
     const show = (next: Here) => {
       if (mine === turn.current) setHere(next);

@@ -68,8 +68,10 @@ def run(driver, customers):
     driver("shifts", dict(lat=car["lat"], lng=car["lng"], accuracy_meters=3))
     driver("sumo/guide", {})
     assert len(driver("sumo/route")) > 2
-    for rider in customers:
-        call = rider("sumo")["call"]
+    for rider, mine, other in zip(customers, ("강남역", "사당역"), ("사당역", "강남역"), strict=True):
+        info = rider("sumo")
+        call = info["call"]
+        assert info["stations"] == {"mine": mine, "other": other} and call["destination"]["name"] == mine
         src, dst = call["origin"], call["destination"]
         price = rider(f"pool-estimates?origin_lat={src['lat']}&origin_lng={src['lng']}&dest_lat={dst['lat']}&dest_lng={dst['lng']}&passenger_count={call['headcount']}")
         print(dst["name"], "단독 예상", price["solo_fare_estimate_krw"], "동승", [o["min_fare_estimate_krw"] for o in price["options"]])

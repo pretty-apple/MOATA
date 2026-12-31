@@ -2,6 +2,7 @@ import { Button, Failure, Note, Plate, Rows, Screen, Stops, Text, color, size } 
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, StyleSheet } from 'react-native';
 
+import { isSumo, useJamsil } from '../ride-request/sumo';
 import type { Decision } from './api';
 import { LoadFailure } from './controls';
 import { CallSession, acceptFor, pool, useLive, useNow, useRecheck, useReloadAt, useTop } from './session';
@@ -45,6 +46,7 @@ export function ProposalScreen({ callId, proposalId, onChange, writer }: Props) 
 }
 
 function ProposalStatus({ callId, proposalId, onChange, writer }: Props) {
+  const stations = useJamsil()?.stations;
   const entry: Entry = { callId, proposalId };
   const now = useNow();
   // 조회에 실패하면 앞의 제안을 버린다. 끝난 제안인지는 알 수 없으므로 실패만 알린다
@@ -98,7 +100,7 @@ function ProposalStatus({ callId, proposalId, onChange, writer }: Props) {
       footer={
         phase === 'respond' ? (
           <>
-            <Button title={process.env.EXPO_PUBLIC_SUMO === '1' ? '같이 탈게요' : '함께 탈게요'} busy={answering.busy} disabled={!isReady} onPress={() => answer('ACCEPTED')} />
+            <Button title={isSumo ? '같이 탈게요' : '함께 탈게요'} busy={answering.busy} disabled={!isReady} onPress={() => answer('ACCEPTED')} />
             <Button kind="plain" title="거절할게요" disabled={answering.busy || !isReady} onPress={() => answer('DECLINED')} />
             {reload}
           </>
@@ -117,16 +119,23 @@ function ProposalStatus({ callId, proposalId, onChange, writer }: Props) {
       ) : null}
       {proposal ? (
         <Stops
-          items={stopRows(proposal).map((stop) => ({
+          items={stopRows(proposal, isSumo ? stations : undefined).map((stop) => ({
             ...stop, right: stop.key === 'pickup' ? <Text style={styles.hint}>예상 승차</Text> : stop.isMine && hasOneStop && typeof myFare === 'number' ? <Text style={styles.fare}>{won(myFare)}</Text> : null,
           }))}
         />
       ) : null}
-      {proposal ? (
+      {proposal && isSumo ? (
+        <Rows items={[
+          ['함께 타는 상대 인원', `${proposal.companion_count}명`],
+          ['일반 승차 예상', won(proposal.solo_fare_est)],
+          ['내 일행 예상 요금', won(proposal.pooled_fare_est)],
+          ['내 예상 부담금', typeof myFare === 'number' ? won(myFare) : '확인 중'],
+          ['따로 탈 때보다 절약', savingText(proposal.solo_fare_est, proposal.pooled_fare_est)],
+        ]} />
+      ) : proposal ? (
         <Rows
           items={[
             ['함께 타는 상대 인원', `${proposal.companion_count}명`],
-            ...(process.env.EXPO_PUBLIC_SUMO === '1' ? [['일반 승차 예상', won(proposal.solo_fare_est)] as [string, string]] : []),
             ['내 일행 예상 요금', won(proposal.pooled_fare_est)],
             ...(myFare === null || myFare === 'failed' ? [] : [['내 예상 분담금', myFare === 'loading' ? '확인 중' : won(myFare)] as [string, string]]),
             ['따로 탈 때보다 절약', savingText(proposal.solo_fare_est, proposal.pooled_fare_est)],

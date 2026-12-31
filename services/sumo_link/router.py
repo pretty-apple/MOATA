@@ -59,7 +59,9 @@ async def passenger(request: Request, user: Customer):
             and a.status='CONFIRMED' order by p.created_at desc limit 1""", user)
     if group:
         call.update(group)
-    return ok(request, {"call": call, "ready": room.near() and not room.trip and room.online(DRIVER),
+    # 두 연습 계정의 사전 지정된 역 이름만 쓴다. 일반 매칭 API의 목적지 비공개 정책은 유지한다.
+    stations = {"mine": GOALS[user]["name"], "other": GOALS[TEAM if user == SOLO else SOLO]["name"]}
+    return ok(request, {"call": call, "stations": stations, "ready": room.near() and not room.trip and room.online(DRIVER),
                         "walker": room.walker(user), "car": {k: room.payload[k] for k in ("lat","lng")} if room.trip else None,
                         "meters": room.payload["meters"], "guided": room.world.leg >= 0},
               "잠실 최근 목적지")

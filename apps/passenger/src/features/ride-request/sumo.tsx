@@ -9,6 +9,7 @@ export const isSumo = process.env.EXPO_PUBLIC_SUMO === '1';
 type Point = { lat: number; lng: number };
 type Live = {
   call: RideRoute & { headcount: number; group_id?: string; route_plan_id?: string };
+  stations: { mine: string; other: string };
   ready: boolean; guided: boolean; meters: number; walker: Point; car: Point | null;
 };
 let live: Live | null = null;

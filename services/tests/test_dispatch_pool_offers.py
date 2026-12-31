@@ -9,7 +9,7 @@ from test_dispatch_store import dsn  # noqa: F401
 from test_dispatch_worker import run_worker
 
 import worker_dispatch
-from dispatch import pipeline
+from dispatch import pipeline, recovery
 from dispatch.pool_offers import _targets, venue_offers
 from matching import first_offer, proposals
 from navigation import walking
@@ -228,7 +228,7 @@ def test_a_lone_partner_is_looked_at_again_right_after_a_brief_failure(w, connec
 
 
 @needs_db
-def test_the_search_moves_on_even_when_rounds_are_slower_than_the_retry(w, connect):  # noqa: F811
+def test_the_search_moves_on_even_when_rounds_are_slower_than_the_retry(w, connect, monkeypatch):  # noqa: F811
     w.sql("update calls set status = 'CANCELED' where call_id = %s", IDS[1])
     for n in range(10):  # 먼저 접수했고 어느 승차 지점에도 걸어갈 수 없다
         w.call(f"C-200{n}", f"PA-F{n}", w.at(f"13:00:0{n}"), w.at("13:18:00"), [(f"P2-far{n}", 0)])
@@ -240,12 +240,14 @@ def test_the_search_moves_on_even_when_rounds_are_slower_than_the_retry(w, conne
         if here["lng"] != home:
             return {"status": "NO_ROUTE", "walk_seconds": None, "polyline": None}
         return await walk(here, pickup)
+    asked = pairs_asked(monkeypatch)
     run = venue_offers(connect, "VENUE-1", w.j["request"]["route_cost_version"], find=find, calculate=Roads().calculate, current=no_traffic)
     for clock in ("13:04:02", "13:04:33", "13:05:04", "13:05:35"):  # 회차 사이가 30초를 넘는다
         w.set(clock)
         w.seen("V1", clock)
         step(run)
     assert w.sql("select call_id from offer_parties order by call_id") == [(IDS[0],), (NEW,)]
+    assert asked == [[IDS[0], NEW]]
 
 
 @needs_db
@@ -262,6 +264,62 @@ def test_exactly_five_partners_are_read_again_without_waiting_after_a_brief_fail
     step(run)  # 다 본 것을 확인하고 처음으로 돌아간다
     step(run)
     assert w.count("proposals") >= 1
+
+
+def pairs_asked(monkeypatch, failing=(), error=None):
+    """첫 제안 계산에 넘긴 짝을 모은다. failing의 호출이 든 짝은 후보 없음으로 끝나고, error가 있으면 예외로 끝난다."""
+    save, asked = first_offer.offer_guarded, []
+
+    async def offer(connect, call_ids, *args, **kw):  # noqa: F811
+        asked.append(call_ids)
+        if set(failing) & set(call_ids):
+            if error:
+                raise error
+            return {"data": None, "error": "NO_CANDIDATE"}
+        return await save(connect, call_ids, *args, **kw)
+    monkeypatch.setattr(first_offer, "offer_guarded", offer)
+    return asked
+
+
+def only_the_first_call_searches(monkeypatch):
+    """상대 쪽 차례에서 같은 짝이 잡히면 첫 호출이 뒤의 상대를 보는지 알 수 없다."""
+    each = recovery.each
+
+    async def first(after, limit):
+        return [IDS[0]]
+    monkeypatch.setattr(recovery, "each", lambda fetch, *args: each(first, *args))
+
+
+def later_rounds(w, run, *clocks):  # noqa: F811
+    for clock in clocks:  # 회차 사이가 30초를 넘어 쉬던 짝이 매번 풀린다
+        w.set(clock)
+        w.seen("V1", clock)
+        step(run)
+
+
+@needs_db
+@pytest.mark.parametrize("error", [None, RuntimeError("route")], ids=["후보 없음", "계산 예외"])
+def test_the_next_partner_is_tried_after_a_pair_that_keeps_failing(w, connect, monkeypatch, error):  # noqa: F811
+    newcomer(w)
+    only_the_first_call_searches(monkeypatch)
+    asked = pairs_asked(monkeypatch, [IDS[1]], error)
+    later_rounds(w, offers(w, connect), "13:04:02", "13:04:33")
+    assert asked == [IDS, [IDS[0], NEW]]
+    assert w.sql("select call_id from offer_parties order by call_id") == [(IDS[0],), (NEW,)]
+
+
+@needs_db
+def test_partners_are_looked_at_from_the_start_once_all_have_failed(w, connect, monkeypatch):  # noqa: F811
+    newcomer(w)
+    only_the_first_call_searches(monkeypatch)
+    failing = [IDS[1], NEW]
+    asked = pairs_asked(monkeypatch, failing)
+    run = offers(w, connect)
+    later_rounds(w, run, "13:04:02", "13:04:33", "13:05:04")  # B, C, 더 볼 상대 없음
+    assert asked == [IDS, [IDS[0], NEW]]
+    failing.remove(IDS[1])
+    later_rounds(w, run, "13:05:35")
+    assert w.sql("select call_id from offer_parties order by call_id") == [(i,) for i in IDS]
 
 
 @pytest.mark.parametrize("venue, version, is_on", [(None, "MAP-2", False), (" ", "MAP-2", False), ("VENUE-1", " ", False), ("VENUE-1", "MAP-2", True)])

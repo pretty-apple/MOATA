@@ -19,7 +19,7 @@ from navigation import service as navigation
 from navigation import walking
 
 log = logging.getLogger("uvicorn.error")
-RETRY = timedelta(seconds=30)  # 제안하지 못한 짝을 다시 볼 때까지. 한 번에 작업 5초를 쓰므로 그동안 다른 상대 MAX_PARTNERS명을 먼저 본다
+RETRY = timedelta(seconds=30)  # 제안하지 못한 짝을 다시 계산하기까지. 계산 한 번에 작업 5초를 써서 잦은 반복을 막는다
 # 해제 기록이 남은 호출과 운행이 끝나 다시 찾는 호출은 재등록 회차가 맡는다
 TARGETS = """
     select c.call_id from calls c where c.call_id = any(%s)
@@ -33,7 +33,7 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
     """부를 때마다 기다리는 호출을 한 바퀴 돌고 {호출: 결과}를 준다. 상대가 없는 호출은 결과에 없고 다음 회차에 다시 본다."""
     walks = walker(find)
     tried: dict[tuple[str, ...], datetime] = {}  # {제안하지 못한 짝: 다시 볼 시각}. 잃어도 한 번 더 계산할 뿐이다
-    seen: dict[str, set[str]] = {}  # {대상: 함께 탈 지점이 없어 지나온 상대}. 끝까지 보면 비운다. 회차가 길어져도 만료되지 않는다
+    seen: dict[str, set[str]] = {}  # {대상: 어디까지 봤는지}. 지점이 없었거나 계산까지 간 상대다. 더 볼 상대가 없으면 비운다. 만료되지 않는다
 
     async def cost_version() -> str:
         return version
@@ -62,6 +62,7 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
                 seen.pop(target, None)  # 끝까지 봤다. 다음 회차는 처음부터 본다
             return None
         pair = tuple(sorted(places))
+        seen.setdefault(target, set()).update(set(places) - {target})  # 계산이 어떻게 끝나든 다음 방문은 뒤의 상대를 본다
 
         async def clock() -> datetime:
             """배차 잠금 안에서도 불려 연결을 쓰지 않는다. 저장 직전의 기한은 pipeline이 DB 시각으로 따로 본다."""

@@ -62,7 +62,7 @@ export function RidingScreen({ ride, drive, now, failure, report, onBack, onBoar
   const notice = carNotice(route, now);
   const lines = stopLines(drive, ride.stops, now);
   return (
-    <MapPage title={routeTitle(drive, ride.stops)} subtitle={ridingNote(drive, ride)} map={<RideMap line={polyline} pins={pins} car={route?.vehicle_location ?? null} fit={fit} />} onBack={onBack}>
+    <MapPage title={routeTitle(drive, ride.stops)} subtitle={ridingNote(drive, ride)} map={(height) => <RideMap line={polyline} pins={pins} car={route?.vehicle_location ?? null} fit={fit} height={height} />} onBack={onBack}>
       {failure}
       {isFailed ? <Note title="새 위치를 불러오지 못했어요. 잠시 후 다시 확인할게요" /> : null}
       {notice ? <Note title={notice} /> : null}

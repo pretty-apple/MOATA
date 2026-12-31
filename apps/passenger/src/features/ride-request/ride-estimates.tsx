@@ -1,5 +1,5 @@
 import { ApiError, Button, color, Failure, Heading, Icon, size, useTask, Text, type IconName } from '@moata/shared';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { getPoolEstimate, getRouteEstimate, type PoolEstimate, type RouteEstimate } from './api';
@@ -9,27 +9,38 @@ import type { RideRoute } from './handoff';
 const timeText = (waitSeconds?: number | null, rideSeconds?: number | null) =>
   [waitSeconds == null ? '' : `대기 ${minutes(waitSeconds)}분`, rideSeconds == null ? '' : `이동 ${minutes(rideSeconds)}분`].filter(Boolean).join(' · ') || '시간 확인 중';
 
-type Props = { route: RideRoute; isSolo: boolean; onChoose: (isSolo: boolean) => void; onRefuse: (reason: string) => void };
+type Props = { route: RideRoute; isSolo: boolean; onChoose: (isSolo: boolean) => void; onRefuse: (reason: string) => void; onPath: (polyline: string) => void };
 
 /** 예상을 견주어 호출 방식을 고른다. 예상을 못 받아도 고르고 계속할 수 있고, 갈 수 없는 경로(422)일 때만 onRefuse로 알린다. */
-export function RideEstimates({ route, isSolo, onChoose, onRefuse }: Props) {
+export function RideEstimates({ route, isSolo, onChoose, onRefuse, onPath }: Props) {
   const [path, setPath] = useState<RouteEstimate | null>(null);
   const [pool, setPool] = useState<PoolEstimate | null>(null);
   const pathTask = useTask();
   const poolTask = useTask();
 
+  const isShown = useRef(false);
+
   const load = () => {
     void pathTask.run(async () => {
       try {
-        setPath(await getRouteEstimate(route));
+        const found = await getRouteEstimate(route);
+        if (!isShown.current) return;
+        setPath(found);
+        onPath(found.polyline);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 422)) throw e;
-        onRefuse(e.message);
+        if (isShown.current) onRefuse(e.message);
       }
     });
     void poolTask.run(async () => setPool(await getPoolEstimate(route, 1)));
   };
-  useEffect(load, []);
+  useEffect(() => {
+    isShown.current = true;
+    load();
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
 
   const solo = path?.options.find((one) => one.mode === 'SOLO' && one.taxi_type === 'MEDIUM');
   const shared = pool?.options.find((one) => one.mode === 'EXTERNAL_POOL');

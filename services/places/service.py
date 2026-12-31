@@ -18,6 +18,9 @@ log = logging.getLogger("uvicorn.error")
 KAKAO_LOCAL_URL = "https://dapi.kakao.com/v2/local/"
 # 동 이름이나 길 이름만으로는 차를 부를 지점을 정할 수 없어, 번지까지 있는 주소만 쓴다
 FULL_ADDRESS_TYPES = {"ROAD_ADDR", "REGION_ADDR"}
+EXIT_CATEGORIES = ("지하철출구", "기차역출구")
+AT_EXIT_METERS = 40
+NEAR_EXIT_METERS = 100
 transport: httpx.AsyncBaseTransport | None = None  # 테스트에서 바꾼다
 
 
@@ -75,8 +78,55 @@ async def _find_by_point(
     client: httpx.AsyncClient, lat: float, lng: float
 ) -> list[dict]:
     """핀이 놓인 곳의 주소. 좌표는 핀 그대로 준다. 바다나 국외면 빈 목록이다."""
-    found = await _fetch(client, "geo/coord2address.json", x=lng, y=lat)
-    return [_to_place(*_name_and_address(address), lat, lng) for address in found]
+    found, nearest = await asyncio.gather(
+        _fetch(client, "geo/coord2address.json", x=lng, y=lat),
+        _find_exit(client, lat, lng),
+    )
+    return [
+        _to_place(*_name_at_pin(*_name_and_address(address), nearest), lat, lng)
+        for address in found
+    ]
+
+
+async def _find_exit(
+    client: httpx.AsyncClient, lat: float, lng: float
+) -> tuple[str, int] | None:
+    try:
+        found = await _fetch(
+            client,
+            "search/keyword.json",
+            query="출구",
+            x=lng,
+            y=lat,
+            radius=NEAR_EXIT_METERS,
+            sort="distance",
+        )
+        exits = [
+            (place["place_name"], int(place["distance"]))
+            for place in found
+            if place["place_name"]
+            and place["category_name"].endswith(EXIT_CATEGORIES)
+        ]
+    except (httpx.HTTPError, AttributeError, KeyError, TypeError, ValueError) as e:
+        log.warning("출구 검색 실패: %s", type(e).__name__)
+        return None
+    return min(exits, key=lambda one: one[1], default=None)
+
+
+def _is_station(name: str, exit_name: str) -> bool:
+    station = exit_name.partition(" ")[0]
+    line = name.replace(" ", "").removeprefix(station)
+    return name.startswith(station) and (not line or line.endswith("선"))
+
+
+def _name_at_pin(
+    name: str, address: str, nearest: tuple[str, int] | None
+) -> tuple[str, str]:
+    if nearest and nearest[1] <= AT_EXIT_METERS:
+        return nearest[0], address
+    if nearest and (name == address or _is_station(name, nearest[0])):
+        return f"{nearest[0]} 근처", address
+    return name, address
 
 
 async def _fetch(client: httpx.AsyncClient, path: str, **params) -> list[dict]:

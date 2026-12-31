@@ -1,10 +1,10 @@
 import { BackButton, Icon, Logo, Plate, Screen, color, size, Text } from '@moata/shared';
 import { useFocusEffect } from 'expo-router';
-import { useCallback, type ComponentProps, type ReactNode } from 'react';
-import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { Animated, BackHandler, Keyboard, KeyboardAvoidingView, PanResponder, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { SHEET_OVERLAP } from './map-props';
+import { BAR_HEIGHT, mapHeight, SHEET_OVERLAP } from './map-props';
 import type { Vehicle } from './ride';
 
 const TAXI: Record<string, string> = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
@@ -26,31 +26,72 @@ export function Page({ onBack, ...screen }: ComponentProps<typeof Screen> & { on
   return <Screen {...screen} onBack={onBack} />;
 }
 
-type MapPageProps = { title: string; subtitle?: string; map: ReactNode; isMapScrolling?: boolean; onBack: () => void; children: ReactNode };
+type MapPageProps = { title: string; subtitle?: string; footer?: ReactNode; isMapSmall?: boolean; map: ((height: number) => ReactNode) | null; onBack: () => void; children: ReactNode };
 
-export function MapPage({ title, subtitle, map, isMapScrolling, onBack, children }: MapPageProps) {
-  const overlap = map ? styles.overlap : null;
+export function MapPage({ title, subtitle, footer, isMapSmall, map, onBack, children }: MapPageProps) {
+  const { top } = useSafeAreaInsets();
+  const [area, setArea] = useState(useWindowDimensions().height);
+  const [wanted, setWanted] = useState<number | null>(null);
+  const [isTyping, setTyping] = useState(false);
+  const height = mapHeight(wanted, area);
+  const shown = isTyping ? top + BAR_HEIGHT + SHEET_OVERLAP : height;
+  const [live] = useState(() => new Animated.Value(height));
+  const isBig = height >= mapHeight(null, area);
+  useEffect(() => {
+    const listeners = [Keyboard.addListener('keyboardDidShow', () => setTyping(true)), Keyboard.addListener('keyboardDidHide', () => setTyping(false))];
+    return () => listeners.forEach((listener) => listener.remove());
+  }, []);
+  useEffect(() => setWanted(isMapSmall ? 0 : null), [isMapSmall]);
+  useEffect(() => live.setValue(shown), [shown, live]);
+  const toggle = () => {
+    const next = mapHeight(isBig ? 0 : null, area);
+    Animated.timing(live, { toValue: next, duration: 200, useNativeDriver: false }).start(() => setWanted(next));
+  };
+  const drag = useMemo(() => {
+    let from = 0;
+    const at = (y: number) => mapHeight(height + y - from, area);
+    return PanResponder.create({
+      onStartShouldSetPanResponderCapture: ({ nativeEvent }) => {
+        from = nativeEvent.pageY;
+        return false;
+      },
+      onMoveShouldSetPanResponderCapture: (_, { dy }) => Math.abs(dy) > 4,
+      onPanResponderMove: (_, { moveY }) => live.setValue(at(moveY)),
+      onPanResponderRelease: ({ nativeEvent }) => setWanted(at(nativeEvent.pageY)),
+      onPanResponderTerminate: () => live.setValue(height),
+      onPanResponderTerminationRequest: () => false,
+    });
+  }, [height, area, live]);
+  const canDrag = !!map && !isTyping;
   return (
-    <SafeAreaView style={styles.page}>
-      <View style={styles.bar}>
-        <BackButton onPress={onBack} />
-        <Logo />
-      </View>
-      {isMapScrolling ? null : map}
-      <KeyboardAvoidingView style={[styles.sheet, isMapScrolling ? null : overlap]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView keyboardShouldPersistTaps="handled">
-          {isMapScrolling ? map : null}
-          <View style={[styles.content, isMapScrolling ? overlap : null]}>
-            <View style={styles.body}>
-              <View>
-                <Text accessibilityRole="header" style={styles.title}>{title}</Text>
-                {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
-              </View>
+    <SafeAreaView style={styles.page} edges={map ? ['left', 'right', 'bottom'] : undefined}>
+      {map ? null : (
+        <View style={styles.bar}>
+          <BackButton onPress={onBack} />
+          <Logo />
+        </View>
+      )}
+      <KeyboardAvoidingView style={styles.sheet} behavior={Platform.OS === 'ios' ? 'padding' : undefined} onLayout={({ nativeEvent: { layout } }) => setArea(layout.height)}>
+        {map ? <Animated.View style={{ height: live }}>{map(height)}</Animated.View> : null}
+        <View style={[styles.sheet, map ? styles.overlap : null]}>
+          <View {...(canDrag ? drag.panHandlers : null)} style={styles.head}>
+            {canDrag ? (
+              <Pressable onPress={toggle} accessibilityRole="button" accessibilityLabel={isBig ? '지도 작게 보기' : '지도 크게 보기'} style={styles.grip}>
+                <View style={styles.gripLine} />
+              </Pressable>
+            ) : <View style={styles.grip} />}
+            <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+          </View>
+          <ScrollView keyboardShouldPersistTaps="handled">
+            <View style={[styles.body, styles.under]}>
+              {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
               {children}
             </View>
-          </View>
-        </ScrollView>
+          </ScrollView>
+          {footer ? <View style={styles.footer}>{footer}</View> : null}
+        </View>
       </KeyboardAvoidingView>
+      {map ? <View style={[styles.float, { top: top + 4 }]}><BackButton onPress={onBack} /></View> : null}
     </SafeAreaView>
   );
 }
@@ -70,13 +111,18 @@ export function DangerLink({ title, onPress }: { title: string; onPress: () => v
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: color.white },
-  bar: { minHeight: 48, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  bar: { minHeight: BAR_HEIGHT, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
   sheet: { flex: 1, backgroundColor: color.white },
-  content: { backgroundColor: color.white },
+  float: { position: 'absolute', left: 16, width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: color.white, shadowColor: color.ink, shadowOpacity: 0.16, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 4 },
+  footer: { width: '100%', maxWidth: 480, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 8, paddingBottom: 12 },
   overlap: { overflow: 'hidden', marginTop: -SHEET_OVERLAP, borderTopLeftRadius: SHEET_OVERLAP, borderTopRightRadius: SHEET_OVERLAP },
   body: { padding: 20, gap: 20, width: '100%', maxWidth: 480, alignSelf: 'center' },
   title: { fontSize: size.title, fontWeight: '800', letterSpacing: -0.4, color: color.ink },
-  subtitle: { marginTop: 6, fontSize: size.text, lineHeight: 20, color: color.sub },
+  head: { width: '100%', maxWidth: 480, alignSelf: 'center', paddingHorizontal: 20, paddingBottom: 6 },
+  grip: { minHeight: 32, alignItems: 'center', justifyContent: 'center' },
+  gripLine: { width: 40, height: 5, borderRadius: 3, backgroundColor: color.border },
+  under: { paddingTop: 0 },
+  subtitle: { fontSize: size.text, lineHeight: 20, color: color.sub },
   danger: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   dangerText: { fontSize: size.item, fontWeight: '700', color: color.bad },
 });

@@ -11,6 +11,7 @@ export type FoundPlace = Place & { is_in_service_area: boolean };
 export type RouteEstimate = {
   distance_meters: number;
   duration_seconds: number;
+  polyline: string;
   options: { mode: 'SOLO'; taxi_type: 'MEDIUM' | 'LARGE' | 'DELUXE'; fare_estimate_krw: number | null; wait_seconds: number | null }[];
 };
 export type PoolEstimate = {

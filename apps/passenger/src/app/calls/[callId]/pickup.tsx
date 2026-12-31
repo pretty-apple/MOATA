@@ -133,9 +133,9 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   ) : null;
 
   return (
-    <MapPage isMapScrolling
+    <MapPage
       title="승차 안내" subtitle={isHeld ? undefined : isBlocked ? '지금은 이동하지 마세요.' : '차량 번호를 확인하고 타세요.'}
-      map={walk && !isBlocked ? <RideMap {...walk} car={null} fit={hasLine ? 1 : 0} /> : null} onBack={goBack}>
+      map={walk && !isBlocked ? (height) => <RideMap {...walk} car={null} fit={hasLine ? 1 : 0} height={height} /> : null} onBack={goBack}>
       {failure}
       {isBlocked && !isHeld && !isPending(change.data) ? <Note title="승차 지점이 막혔어요">배차는 그대로예요. 지금은 승차 지점으로 이동하지 말고 기다려 주세요. 풀리면 다시 안내할게요.</Note> : null}
       {!isHeld && !failure ? <Alternatives {...change} isBlocked={isBlocked} session={session} reload={changes.load} /> : null}

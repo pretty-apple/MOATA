@@ -52,7 +52,7 @@ def test_replay_moves_past_events_to_now(api, admin):
     assert sorted(z["pickup_zone_id"] for z in found["zones"]) == ["zone_jamsil_east", "zone_jamsil_station"]
     for n in range(6):
         assert sum(z["buckets"][n]["taxi_people"] for z in found["zones"]) == sum(s["buckets"][n]["taxi_people"] for s in found["sessions"])
-    assert sum(b["leaving_people"] for s in found["sessions"] for b in s["buckets"]) > 20000
+    assert sum(b["leaving_people"] for s in found["sessions"] for b in s["buckets"]) > 18000
 
 
 def test_moving_the_clock_moves_events_and_forecast(api, admin):

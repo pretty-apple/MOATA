@@ -7,6 +7,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { BAR_HEIGHT, mapHeight, SHEET_OVERLAP } from './map-props';
 import type { Vehicle } from './ride';
 
+const PANEL_SHARE = 0.4;
 const TAXI: Record<string, string> = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
 
 export function useBack(onBack: () => void) {
@@ -96,6 +97,31 @@ export function MapPage({ title, subtitle, footer, isMapSmall, map, onBack, chil
   );
 }
 
+type RideMapPageProps = { title: string; subtitle: string; map: (height: number) => ReactNode; onBack: () => void; children: ReactNode };
+
+export function RideMapPage({ title, subtitle, map, onBack, children }: RideMapPageProps) {
+  const { top } = useSafeAreaInsets();
+  const { height: screen } = useWindowDimensions();
+  const [height, setHeight] = useState(0);
+  return (
+    <SafeAreaView style={styles.page} edges={['left', 'right', 'bottom']}>
+      <View style={styles.big} onLayout={({ nativeEvent: { layout } }) => setHeight(layout.height)}>{height ? map(height) : null}</View>
+      <View style={[styles.overlap, styles.panel, { maxHeight: screen * PANEL_SHARE }]}>
+        <ScrollView>
+          <View style={[styles.body, styles.tight]}>
+            <View style={styles.titles}>
+              <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+              <Text style={styles.subtitle}>{subtitle}</Text>
+            </View>
+            {children}
+          </View>
+        </ScrollView>
+      </View>
+      <View style={[styles.float, { top: top + 4 }]}><BackButton onPress={onBack} /></View>
+    </SafeAreaView>
+  );
+}
+
 export function VehicleCard({ vehicle }: { vehicle: Vehicle }) {
   return <Plate number={vehicle.plate_number} about={[[vehicle.color, vehicle.model].filter(Boolean).join(' '), TAXI[vehicle.taxi_type ?? '']].filter(Boolean).join(' · ')} />;
 }
@@ -117,6 +143,10 @@ const styles = StyleSheet.create({
   footer: { width: '100%', maxWidth: 480, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 8, paddingBottom: 12 },
   overlap: { overflow: 'hidden', marginTop: -SHEET_OVERLAP, borderTopLeftRadius: SHEET_OVERLAP, borderTopRightRadius: SHEET_OVERLAP },
   body: { padding: 20, gap: 20, width: '100%', maxWidth: 480, alignSelf: 'center' },
+  big: { flex: 1 },
+  panel: { backgroundColor: color.white },
+  tight: { gap: 12, paddingBottom: 12 },
+  titles: { gap: 4 },
   title: { fontSize: size.title, fontWeight: '800', letterSpacing: -0.4, color: color.ink },
   head: { width: '100%', maxWidth: 480, alignSelf: 'center', paddingHorizontal: 20, paddingBottom: 6 },
   grip: { minHeight: 32, alignItems: 'center', justifyContent: 'center' },

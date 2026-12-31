@@ -12,11 +12,12 @@ export type Route = {
   my_dropoff: { sequence: number; remaining_distance_meters: number | null; remaining_seconds: number | null };
   polyline: LatLng[];
 };
-export type RouteState = { route: Route | null; isFailed: boolean; isStale: boolean; isDenied: boolean; fit: number };
+export type RouteState = { route: Route | null; isFailed: boolean; isStale: boolean; isDenied: boolean; fit: number; trail: LatLng[][] };
 type Shown = Pick<RouteState, 'route' | 'isStale'>;
 
 const EVERY_MS = 10_000;
 const FRESH_MS = 60_000;
+const GAP_MS = 45_000;
 const OWNER = { ME: '내 하차지 · ', PARTY: '우리 일행 · ', OTHER: '' };
 const DENIED = [403, 404, 409];
 
@@ -24,7 +25,7 @@ type Options = { request: Api['request']; getTripId: () => string | null; rechec
 
 export function createRoute({ request, getTripId, recheck, tick }: Options) {
   const listeners = new Set<() => void>();
-  let state: RouteState = { route: null, isFailed: false, isStale: false, isDenied: false, fit: 0 };
+  let state: RouteState = { route: null, isFailed: false, isStale: false, isDenied: false, fit: 0, trail: [] };
   let tripId: string | null = null;
   let isShown = false;
   let turn = 0;
@@ -33,6 +34,7 @@ export function createRoute({ request, getTripId, recheck, tick }: Options) {
   let blockedUntil = -Infinity;
   let denials = 0;
   let readAt = { tick: 0, date: 0 };
+  let trailedAt = -Infinity;
   let fitted = { places: '', hasLine: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let staleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -55,7 +57,17 @@ export function createRoute({ request, getTripId, recheck, tick }: Options) {
   function clear(isDenied = false) {
     clearTimeout(staleTimer);
     fitted = { places: '', hasLine: false };
-    if (state.route || state.isFailed || state.isStale || state.isDenied !== isDenied) set({ route: null, isFailed: false, isStale: false, isDenied });
+    trailedAt = -Infinity;
+    if (state.route || state.isFailed || state.isStale || state.isDenied !== isDenied) set({ route: null, isFailed: false, isStale: false, isDenied, trail: [] });
+  }
+
+  function follow(car: Route['vehicle_location']): LatLng[][] {
+    const at = car ? Date.parse(car.recorded_at) : NaN;
+    if (!car || !(at > trailedAt)) return state.trail;
+    const isJoined = at - trailedAt <= GAP_MS;
+    trailedAt = at;
+    const point = { lat: car.lat, lng: car.lng };
+    return isJoined ? [...state.trail.slice(0, -1), [...state.trail[state.trail.length - 1], point]] : [...state.trail, [point]];
   }
 
   function apply(route: Route) {
@@ -66,7 +78,7 @@ export function createRoute({ request, getTripId, recheck, tick }: Options) {
     fitted = { places, hasLine: hasLine || (isSamePlaces && fitted.hasLine) };
     readAt = { tick: tick(), date: Date.now() };
     expire(FRESH_MS);
-    set({ route, isFailed: false, isStale: false, isDenied: false, fit: state.fit + (needsFit ? 1 : 0) });
+    set({ route, isFailed: false, isStale: false, isDenied: false, fit: state.fit + (needsFit ? 1 : 0), trail: follow(route.vehicle_location) });
   }
 
   async function read(isUrgent: boolean): Promise<void> {
@@ -158,7 +170,7 @@ export function routeTitle({ route, isDenied }: Pick<RouteState, 'route' | 'isDe
   return ridingTitle(mine?.name ? [{ sequence: mine.sequence, name: mine.name, eta: null }] : isDenied ? [] : stops);
 }
 
-export function stopLines({ route, isStale, isDenied }: Omit<RouteState, 'isFailed' | 'fit'>, stops: Stop[], now: number) {
+export function stopLines({ route, isStale, isDenied }: Omit<RouteState, 'isFailed' | 'fit' | 'trail'>, stops: Stop[], now: number) {
   if (!route) return (isDenied ? [] : stops).map((stop, i) => ({ key: stop.sequence, mark: `${i + 1}`, title: stop.name, sub: stopTime(stop.eta, now), time: arrivalOf(stop.eta, now), isMine: false }));
   return route.stops.map(({ sequence, owner, name, arrive_at }, i) => ({
     key: sequence, mark: `${i + 1}`, title: owner === 'OTHER' ? '다른 일행 하차' : (name ?? '하차지'), sub: `${OWNER[owner]}${stopTime(isStale ? null : arrive_at, now)}`,

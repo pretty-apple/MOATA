@@ -1,11 +1,11 @@
-import { Badge, Button, Heading, Icon, LinkRow, Note, Person, Rows, Stops, Text, color, size } from '@moata/shared';
+import { Badge, Button, Heading, Icon, Note, Person, Rows, Stops, Text, color, size } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useMemo, type ReactNode } from 'react';
 import { StyleSheet, View as Box } from 'react-native';
 
 import { MainBar } from '../entry/main-bar';
 import { RideMap } from './map';
-import { DangerLink, MapPage, Page, VehicleCard, useBack } from './parts';
+import { DangerLink, Page, RideMapPage, VehicleCard, useBack } from './parts';
 import { boardedCount, boardingTitle, seatOf, type Over, type Passenger, type Ride, type View } from './ride';
 import { carNotice, pinsOf, ridingNote, routeTitle, stopLines, type RouteState } from './route';
 
@@ -20,7 +20,7 @@ const OVER: Record<Over, { title: string; note: string }> = {
 
 type Common = { failure: ReactNode; report: ReactNode; onBack: () => void };
 
-export function BoardingScreen({ ride, failure, takeover, report, onBack }: Common & { ride: Ride; takeover: ReactNode }) {
+export function BoardingScreen({ ride, failure, takeover, stops, report, onBack }: Common & { ride: Ride; takeover: ReactNode; stops?: ReactNode }) {
   const title = boardingTitle(ride);
   return (
     <Page title={title} subtitle={ride.isBoarded ? '도착과 탑승을 개인별로 확인했어요.' : '차량 번호를 확인하고 타세요.'} onBack={onBack} bar={<MainBar active="택시 호출" />}>
@@ -45,6 +45,7 @@ export function BoardingScreen({ ride, failure, takeover, report, onBack }: Comm
         />
       ))}
       <Rows items={[['탑승 확인', `${ride.passengers.length}명 중 ${boardedCount(ride)}명`, 'people'], ['일행 PIN', ride.isPinChecked ? '확인 완료' : '확인 전', 'shield']]} />
+      {stops}
       {ride.isBoarded && !ride.hasDeparted ? <Note title="타지 않았다면 기사님께 바로 알려 주세요." /> : null}
       {report}
     </Page>
@@ -55,25 +56,43 @@ type RidingProps = Common & { ride: Ride; drive: RouteState; now: number; onBoar
 
 const NO_ROUTE = { polyline: [], pins: [] };
 
+export function StopList({ ride, drive, now }: Pick<RidingProps, 'ride' | 'drive' | 'now'>) {
+  const lines = stopLines(drive, ride.stops, now);
+  return lines.length ? (
+    <>
+      <Heading title="내리는 순서" />
+      <Stops items={lines.map(({ key, mark, title, sub, time, isMine }) => ({ key: `${key}`, time: time || '-', title: `${mark}. ${title}`, sub: time ? sub.replace(`${time} `, '') : sub, isMine }))} />
+    </>
+  ) : null;
+}
+
 export function RidingScreen({ ride, drive, now, failure, report, onBack, onBoarding, onShare, onEmergency }: RidingProps) {
   useBack(onBack);
-  const { route, isFailed, fit } = drive;
+  const { route, isFailed, fit, trail } = drive;
   const { polyline, pins } = useMemo(() => (route ? { polyline: route.polyline, pins: pinsOf(route) } : NO_ROUTE), [route]);
-  const notice = carNotice(route, now);
-  const lines = stopLines(drive, ride.stops, now);
+  const notice = isFailed ? '새 위치를 불러오지 못했어요. 잠시 후 다시 확인할게요' : carNotice(route, now);
   return (
-    <MapPage title={routeTitle(drive, ride.stops)} subtitle={ridingNote(drive, ride)} map={(height) => <RideMap line={polyline} pins={pins} car={route?.vehicle_location ?? null} fit={fit} height={height} />} onBack={onBack}>
+    <RideMapPage
+      title={routeTitle(drive, ride.stops)} subtitle={ridingNote(drive, ride)} onBack={onBack}
+      map={(height) => <RideMap line={polyline} trail={trail} pins={pins} car={route?.vehicle_location ?? null} fit={fit} height={height} />}>
       {failure}
-      {isFailed ? <Note title="새 위치를 불러오지 못했어요. 잠시 후 다시 확인할게요" /> : null}
       {notice ? <Note title={notice} /> : null}
-      {route && lines.length ? <Heading title={`다음 정차 · ${lines[0].title}`} /> : null}
-      <Stops items={lines.map(({ key, mark, title, sub, time, isMine }) => ({ key: `${key}`, time: time || '-', title: `${mark}. ${title}`, sub: time ? sub.replace(`${time} `, '') : sub, isMine }))} />
-      <LinkRow icon="share" title="안심 귀가 공유" sub="보호자에게 탑승 중인 택시 위치와 차량만 공유해요." onPress={onShare} />
-      <LinkRow icon="car" title="탑승 확인 보기" sub={ride.vehicle.plate_number} onPress={onBoarding} />
+      <Box style={styles.legend}>
+        <Legend tint={color.faint} text="지나온 길" />
+        <Legend tint={color.primary} text="내 하차지까지 남은 길" />
+      </Box>
+      <Box style={styles.actions}>
+        <Box style={styles.action}><Button small kind="soft" title="운행 정보" onPress={onBoarding} /></Box>
+        <Box style={styles.action}><Button small kind="soft" title="안심 귀가 공유" onPress={onShare} /></Box>
+      </Box>
       {report}
       <DangerLink title="긴급 도움 및 신고" onPress={onEmergency} />
-    </MapPage>
+    </RideMapPage>
   );
+}
+
+function Legend({ tint, text }: { tint: string; text: string }) {
+  return <Box style={styles.boarded}><Box style={[styles.road, { backgroundColor: tint }]} /><Text style={styles.legendText}>{text}</Text></Box>;
 }
 
 export function OverScreen({ view: { over, tripId, shareId }, report, onBack }: { view: Extract<View, { stage: 'OVER' }>; report: ReactNode; onBack: () => void }) {
@@ -90,6 +109,11 @@ export function OverScreen({ view: { over, tripId, shareId }, report, onBack }: 
 }
 
 const styles = StyleSheet.create({
+  legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 16 },
+  legendText: { fontSize: size.note, color: color.sub },
+  road: { width: 18, height: 5, borderRadius: 3 },
+  actions: { flexDirection: 'row', gap: 8 },
+  action: { flex: 1 },
   boarded: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   boardedText: { fontSize: size.text, fontWeight: '700', color: color.primaryText },
 });

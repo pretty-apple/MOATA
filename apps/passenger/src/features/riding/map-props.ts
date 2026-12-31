@@ -1,6 +1,6 @@
 export type LatLng = { lat: number; lng: number };
 export type Pin = LatLng & { name: string; order: number; isMine: boolean };
-export type MapProps = { line: LatLng[]; pins: Pin[]; car: LatLng | null; fit: number; height: number };
+export type MapProps = { line: LatLng[]; trail?: LatLng[][]; pins: Pin[]; car: LatLng | null; fit: number; height: number };
 export type PinMapProps = { center: LatLng; onLift: () => void; onMove: (at: LatLng) => void };
 
 const LOWEST = 204;

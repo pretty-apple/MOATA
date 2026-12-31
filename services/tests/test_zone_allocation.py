@@ -193,3 +193,8 @@ def test_a_blank_id_holds_the_plan(known, vehicles):
 def test_iterators_give_the_same_plan_as_lists():
     given, known, vehicles = forecast(27, 12, 9), zones(), fleet(7, A=2)
     assert allocate(given, NEXT, iter(known), iter(vehicles), 3) == allocate(given, NEXT, known, vehicles, 3)
+
+
+def test_short_supply_goes_to_the_zone_without_taxis_of_its_own():
+    result = plan([27, 27], fleet(2, A=8))
+    assert (column(result, "new_count"), result["unallocated_count"]) == ([0, 2], 0)

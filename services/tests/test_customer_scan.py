@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from itertools import count
 from types import SimpleNamespace
@@ -205,16 +206,11 @@ def test_who_can_scan(api):
 
 def test_a_stranger_does_not_wait_for_the_lock(api):
     x = make(api)
-    with psycopg.connect(api.conn.info.dsn, password=api.conn.info.password) as holder:
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(api.conn.info.dsn, password=api.conn.info.password) as holder:
         holder.execute("select pg_advisory_xact_lock(2, 1)")
-        api.sql("set lock_timeout = '3s'")
-        try:
-            for call, who, status, error in ((x.calls[0], x.calls[1].people[0], 403, "NOT_CALL_MEMBER"),
-                                             (SimpleNamespace(id="call_none"), x.people[0], 404, "CALL_NOT_FOUND")):
-                scan(api, x, call, who, status, error)
-        finally:
-            api.sql("reset lock_timeout")
-            holder.rollback()
+        for call, who, status, error in ((x.calls[0], x.calls[1].people[0], 403, "NOT_CALL_MEMBER"),
+                                         (SimpleNamespace(id="call_none"), x.people[0], 404, "CALL_NOT_FOUND")):
+            pool.submit(scan, api, x, call, who, status, error).result(timeout=5)
 
 
 def test_an_old_assignment_is_refused(api):

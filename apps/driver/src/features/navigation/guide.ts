@@ -39,6 +39,11 @@ function offset(from: LatLng, to: LatLng) {
   return { x: (to.lng - from.lng) * scale, y: (to.lat - from.lat) * METERS_PER_DEGREE };
 }
 
+export function metersBetween(from: LatLng, to: LatLng) {
+  const { x, y } = offset(from, to);
+  return Math.hypot(x, y);
+}
+
 function segments(route: Route) {
   let start = 0;
   const points = route.polyline.length === 1 ? [route.polyline[0], route.polyline[0]] : route.polyline;

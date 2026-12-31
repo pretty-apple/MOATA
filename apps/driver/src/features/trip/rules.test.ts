@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, follow, goalsOf, headcount, isDone, isOutdated, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, pickupKey, screenOf, viewOf, waitsForVia, type Trip,
+  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, follow, goalsOf, headcount, isDone, isNearPickup, isOutdated, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, pickupKey, screenOf, viewOf, waitsForVia, type Trip,
 } from './rules.ts';
 import { riding, trip } from './fixture.ts';
 
@@ -236,4 +236,15 @@ test('승차장이 바뀌었을 때만 앞의 안내를 버린다', () => {
   assert.equal(pickupKey(waiting), pickupKey(placed(waiting, 's2', { name: '새 하차지', lat: 37.6 })));
   assert.notEqual(pickupKey(waiting), pickupKey(placed(waiting, 's1', { name: '새 승차장', lat: 37.6 })));
   assert.equal(pickupKey({ ...waiting, stops: [] }), '');
+});
+
+test('승차장 100m 안에서 정확한 새 위치일 때만 도착을 물어본다', () => {
+  const now = trip([['a', 'c1', 'WAITING', 2]], { boarding_deadline_at: null });
+  const pickup = now.stops.find((s) => s.kind === 'PICKUP')!;
+  const at = (north: number, accuracy = 5, time = 1000) => ({ lat: pickup.lat + north / 111_195, lng: pickup.lng, accuracy, heading: null, time });
+  assert.equal(isNearPickup(now, at(90), 1000), true);
+  assert.equal(isNearPickup(now, at(110), 1000), false);
+  assert.equal(isNearPickup(now, at(0, 60), 1000), false);
+  assert.equal(isNearPickup(now, at(0), 10_000), false);
+  assert.equal(isNearPickup(now, null, 1000), false);
 });

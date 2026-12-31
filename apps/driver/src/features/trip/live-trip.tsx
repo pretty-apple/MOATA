@@ -59,7 +59,7 @@ function Steps({ trip, active, load, loadError, save, busy, error, onLeave }: Li
   const openParty = ({ callId, members }: Party) =>
     router.push({ pathname: '/calls/[callId]', params: { callId, tripId: trip.trip_id, participantIds: members.map((p) => p.participant_id).join(',') } });
 
-  if (screen === 'ARRIVE') return <ArriveScreen {...common} guidance={guidance} onArrive={(position) => save({ type: 'arrive' }, () => arrive(trip, position))} />;
+  if (screen === 'ARRIVE') return <ArriveScreen {...common} active={active} guidance={guidance} onArrive={(position) => save({ type: 'arrive' }, () => arrive(trip, position))} />;
   if (screen === 'BOARD') return <BoardScreen {...common} onOpen={openParty} />;
   if (screen === 'EMPTY') return <EmptyScreen {...common} />;
   if (screen === 'DEPART') return <DepartScreen {...common} guidance={guidance} onStart={() => save({ type: 'start' }, () => start(trip))} />;

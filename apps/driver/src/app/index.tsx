@@ -1,4 +1,4 @@
-import { Button, color, Failure, LinkRow, Pair, Screen } from '@moata/shared';
+import { Button, color, Failure, Pair, Screen } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { ActivityIndicator } from 'react-native';
 
@@ -8,10 +8,9 @@ import { ApplicationAction, ApplicationStatus, statusTitle } from '../features/a
 import { useSession } from '../features/auth/api';
 import { useLogOut } from '../features/auth/log-out';
 import { Login } from '../features/auth/login';
-import { MainBar } from '../features/entry/main-bar';
 import { OfferCard } from '../features/offer/card';
-import { DutyAction, DutyCard, STATUS } from '../features/shift/card';
 import { useDuty } from '../features/shift/provider';
+import { WaitingHome } from '../features/zones/waiting-home';
 
 export default function Home() {
   const { tokens, session } = useSession();
@@ -21,7 +20,7 @@ export default function Home() {
 function Account() {
   const router = useRouter();
   const { state, error, load } = useApplication();
-  const { me, current } = useDuty().state;
+  const { me } = useDuty().state;
   const leaving = useLogOut();
   const isDriver = !!(state?.vehicle || me?.vehicle || me?.shift);
   const application = state?.application;
@@ -39,17 +38,7 @@ function Account() {
 
   if (isDriver) {
     const changing = application && !(state.vehicle && application.status === 'APPROVED');
-    return (
-      <Screen
-        label="기사 계정" title={me ? `${me.name} 기사` : '기사님, 반가워요'} badge={current ? STATUS[current.duty_status] : undefined}
-        footer={<DutyAction />} bar={<MainBar active="운행" />}>
-        {failure}
-        <OfferCard />
-        <DutyCard />
-        <LinkRow icon="pin" title="승차장 현황" sub="진입로별 혼잡도를 볼 수 있어요" onPress={() => router.push('/congestion')} />
-        {changing ? <><ApplicationStatus {...state} /><ApplicationAction status={application.status} onRefresh={load} /></> : null}
-      </Screen>
-    );
+    return <WaitingHome news={failure} extra={changing ? <><ApplicationStatus {...state} /><ApplicationAction status={application.status} onRefresh={load} /></> : null} />;
   }
 
   const isWaiting = application?.status === 'SUBMITTED';

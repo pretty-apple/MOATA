@@ -1,4 +1,4 @@
-import type { LatLng, Position } from '../navigation/guide.ts';
+import { metersBetween, type LatLng, type Position } from '../navigation/guide.ts';
 import { MAX_AGE_MS } from '../navigation/trip.ts';
 
 export type Passenger = {
@@ -99,6 +99,13 @@ export function meterProblem(text: string, last: number | null): string {
 
 export const canArrive = (position: Position | null, now: number): position is Position =>
   position !== null && Math.abs(now - position.time) <= MAX_AGE_MS && position.accuracy <= MAX_ACCURACY_METERS;
+
+const ARRIVAL_METERS = 100;
+
+export function isNearPickup(trip: Trip, position: Position | null, now: number) {
+  const pickup = trip.stops.find((s) => s.kind === 'PICKUP');
+  return !!pickup && canArrive(position, now) && metersBetween(position, pickup) <= ARRIVAL_METERS;
+}
 
 export function concerns({ type, data }: { type: string; data: any }, trip: Trip): boolean {
   if (type === 'auth.ok') return true;

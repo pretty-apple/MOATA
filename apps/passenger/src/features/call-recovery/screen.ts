@@ -1,6 +1,7 @@
 import type { Watch } from '@moata/shared/src/deadline.ts';
 import { koreaTime } from '@moata/shared/src/format.ts';
 
+import { PATHS } from '../ride-request/handoff.ts';
 import type { State, View } from './recovery.ts';
 
 type Text = { title: string; note?: string };
@@ -60,6 +61,14 @@ export function textOf(state: Shown, now: number | null): Text {
   if (view.stage !== 'FAILED') return TEXT[view.stage];
   const seen = view.checkedAt === null ? '' : ` 마지막으로 확인한 시각은 ${koreaTime(new Date(view.checkedAt).toISOString())}이에요.`;
   return { title: '호출 상태를 불러오지 못했어요', note: `인터넷 연결을 확인해 주세요.${seen}` };
+}
+
+type Ongoing = { call: { call_id: string }; my_ride: { status: string } | null };
+
+export function callTabHref(current: Ongoing | null) {
+  if (!current) return PATHS.route;
+  const isLeft = current.my_ride?.status === 'ALIGHTED' || current.my_ride?.status === 'NO_SHOW';
+  return { pathname: isLeft ? '/calls/[callId]/ride' : '/calls/[callId]', params: { callId: current.call.call_id } } as const;
 }
 
 let opened: number | null = null;

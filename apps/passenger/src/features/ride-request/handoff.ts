@@ -62,6 +62,7 @@ const filled = (values: Record<string, string | number | undefined>) =>
 export const rideHref = (kind: RideKind, route?: RideRoute | null, headcount?: number): Href => ({
   pathname: PATHS.route, params: { ...(route ? routeParams(route) : null), ...filled({ kind, headcount }) },
 });
+export const destinationHref = (destination: Place): Href => ({ pathname: PATHS.route, params: placeParams('destination', destination) });
 /** 끝난 예약 → 시트의 예약. 경유지, 차종, 인원과 그 호출의 번호도 넘긴다. */
 export const rebookHref = ({ via, taxi_type, headcount, call_id, ...route }: RideRoute & { via: Place | null; taxi_type: string; headcount: number; call_id: string }): Href => {
   const { pathname, params } = rideHref('RESERVATION', route, headcount);
@@ -112,6 +113,7 @@ export function readRideRoute(params: Params): RideRoute | null {
 /** 시트의 처음 값. 다시 예약하는 것이 아니면 경유지 없이 일반 택시, 1명이다. */
 export const readRideStart = (params: Params) => ({
   route: readRideRoute(params),
+  destination: readPlace(params, 'destination'),
   kind: oneOf(params, 'kind', ['SOLO', 'PARTY', 'RESERVATION']) ?? 'SOLO',
   via: readPlace(params, 'via'),
   taxiType: oneOf(params, 'taxiType', ['MEDIUM', 'DELUXE']) ?? 'MEDIUM',

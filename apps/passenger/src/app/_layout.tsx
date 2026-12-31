@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 
 import { api, useSession } from '../features/auth/api';
+import { LoginToast } from '../features/auth/login-toast';
 import { SignupProvider } from '../features/auth/signup';
 import { claimFirstOpen } from '../features/call-recovery/screen';
 import { pathOf, pendingPath } from '../features/entry/entry';
@@ -73,6 +74,7 @@ export default function Layout() {
           <Stack.Screen name="signup/done" options={{ gestureEnabled: false }} />
         </Stack.Protected>
       </Stack>
+      <LoginToast />
     </SignupProvider>
   );
 }

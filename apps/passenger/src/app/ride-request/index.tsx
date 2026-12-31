@@ -29,7 +29,7 @@ export default function RideRequest() {
 
 function RideSheet({ session, first }: { session: number; first: ReturnType<typeof readRideStart> }) {
   const router = useRouter();
-  const [ends, setEnds] = useState<Record<End, Place | null>>({ origin: first.route?.origin ?? null, destination: first.route?.destination ?? null });
+  const [ends, setEnds] = useState<Record<End, Place | null>>({ origin: first.route?.origin ?? null, destination: first.destination });
   const [picking, setPicking] = useState<End | null>(first.route ? null : 'origin');
   const [path, setPath] = useState({ route: '', polyline: '' });
   const [refused, setRefused] = useState({ route: '', reason: '' });
@@ -67,7 +67,7 @@ function RideSheet({ session, first }: { session: number; first: ReturnType<type
   if (picking || !route)
     return (
       <PlacePicker
-        key={picking} label={LABEL[picking ?? 'origin']} subtitle={picking === 'destination' && origin ? `출발지 · ${origin.name}` : undefined} start={ends[picking ?? 'origin']} near={origin ?? destination}
+        key={picking} label={LABEL[picking ?? 'origin']} subtitle={picking === 'destination' && origin ? `출발지 · ${origin.name}` : undefined} start={ends[picking ?? 'origin']} near={origin}
         canUseHere={picking === 'origin'} saved={(choose) => <SavedPlaces onChoose={choose} />} onConfirm={(place) => confirm(picking ?? 'origin', place)} onBack={goBack}
       />
     );

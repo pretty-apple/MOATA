@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { readPartyConditions, readPartyPlan } from './conditions.ts';
 import {
-  conditionsHref, confirmHref, matchingHref, partyRouteHref, PATHS, readCreatedCall, readRideConditions, readRideRoute, readRideStart, rebookHref, rideHref, soloConditions,
+  conditionsHref, confirmHref, destinationHref, matchingHref, partyRouteHref, PATHS, readCreatedCall, readRideConditions, readRideRoute, readRideStart, rebookHref, rideHref, soloConditions,
   type RideConditions, type RideRoute,
 } from './handoff.ts';
 
@@ -28,17 +28,18 @@ test('다시 예약하면 시트의 예약이 경유지, 차종, 인원과 원�
   const via = { name: '선릉역', address: '서울 강남구 테헤란로 340', lat: 37.5045, lng: 127.049 };
   const { pathname, params } = rebookHref({ origin, destination, via, taxi_type: 'DELUXE', headcount: 3, call_id: 'call_1' });
   assert.equal(pathname, PATHS.route);
-  assert.deepEqual(readRideStart(params), { route: plan, kind: 'RESERVATION', via, taxiType: 'DELUXE', headcount: 3, parentCallId: 'call_1' });
+  assert.deepEqual(readRideStart(params), { route: plan, destination, kind: 'RESERVATION', via, taxiType: 'DELUXE', headcount: 3, parentCallId: 'call_1' });
 });
 
 test('시트는 고른 방식으로 열리고, 처음이거나 틀린 값이면 일반 호출의 처음 값이다', () => {
-  const fresh = { route: null, kind: 'SOLO', via: null, taxiType: 'MEDIUM', headcount: 1, parentCallId: undefined };
+  const fresh = { route: null, destination: null, kind: 'SOLO', via: null, taxiType: 'MEDIUM', headcount: 1, parentCallId: undefined };
   assert.deepEqual(readRideStart({}), fresh);
   assert.deepEqual(readRideStart({ kind: 'TAXI', taxiType: 'LARGE', headcount: '9' }), fresh);
   for (const kind of ['SOLO', 'PARTY', 'RESERVATION'] as const) {
     assert.deepEqual(readRideStart(rideHref(kind).params), { ...fresh, kind });
-    assert.deepEqual(readRideStart(rideHref(kind, plan, 2).params), { ...fresh, kind, route: plan, headcount: 2 });
+    assert.deepEqual(readRideStart(rideHref(kind, plan, 2).params), { ...fresh, kind, route: plan, destination, headcount: 2 });
   }
+  assert.deepEqual(readRideStart(destinationHref(destination).params), { ...fresh, destination });
 });
 
 test('좌표 0은 값이고, 빠졌거나 숫자가 아닌 좌표는 받지 않는다', () => {

@@ -13,12 +13,15 @@ import { MatchingScreen } from '../../../features/pool/matching';
 import { ProposalScreen } from '../../../features/pool/proposal';
 import { acceptFor, pool, useConversion, useLive, useProposalWrites, useTop } from '../../../features/pool/session';
 import { isBehind } from '../../../features/pool/state';
+import { EndedCall } from '../../../features/ride-request/ended-call';
+import { endingOf, isClosing } from '../../../features/ride-request/ending';
+import { koreanTime } from '../../../features/ride-request/format';
 
 const CHECK_MS = 15_000;
 const WAITING = {
-  MATCHING: { title: '택시를 찾고 있어요', note: '매칭 화면을 준비하고 있어요.' },
+  MATCHING: { title: '택시를 찾고 있어요', note: '승차장은 택시가 정해지면 알려 드려요.' },
   PROPOSAL: { title: '동승 제안이 왔어요', note: '제안 동의 화면을 준비하고 있어요.' },
-  ENDED: { title: '끝난 호출이에요', note: '이 호출은 더 진행되지 않아요.' },
+  CLOSING: { title: '택시를 찾지 못했어요', note: '기다리는 시간이 끝나 호출을 정리하고 있어요. 잠시만 기다려 주세요.' },
 };
 
 export default function CallEntry() {
@@ -49,7 +52,8 @@ function CallStage({ callId }: { callId: string }) {
     onChange: reload,
     onConverted: (next) => router.replace({ pathname: '/calls/[callId]', params: { callId: next } }),
   });
-  const isEnded = seen?.value.dispatch.dispatch_status === 'ENDED';
+  const isLeftOpen = !!seen && seen.value.mode !== 'EXTERNAL_POOL' && isClosing(seen.value.dispatch);
+  const isEnded = seen?.value.dispatch.dispatch_status === 'ENDED' && !isLeftOpen;
   useFocusEffect(
     useCallback(() => {
       if (isEnded) return;
@@ -76,7 +80,7 @@ function CallStage({ callId }: { callId: string }) {
   ) : null;
   const view = viewOf(seen?.value ?? null, top);
   const dispatch = seen?.value.dispatch;
-  const callActions = dispatch && !failure && !isBehind(dispatch, top) && dispatch.dispatch_status !== 'ENDED' ? (
+  const callActions = dispatch && !failure && !isBehind(dispatch, top) && !isEnded ? (
     <CallActions key={dispatch.state_version} callId={callId} unassignedVersion={dispatch.state_version}
       onChange={reload} canNavigate={isActive} />
   ) : null;
@@ -104,13 +108,23 @@ function CallStage({ callId }: { callId: string }) {
         </SafeAreaView>
       </View>
     );
-  const stage = view.type === 'WAITING' ? view.stage : null;
+  const call = seen?.value.detail;
+  if (view.type === 'WAITING' && view.stage === 'ENDED' && !isLeftOpen && call)
+    return (
+      <Screen title={endingOf(call.status, call.end_reason).title} onBack={goBack}>
+        <EndedCall call={call} />
+        {retry}
+      </Screen>
+    );
+  const stage = view.type !== 'WAITING' ? null : view.stage === 'ENDED' ? 'CLOSING' : view.stage;
+  const limit = stage === 'MATCHING' ? call?.wait_limit_at : null;
+  const until = limit && Date.parse(limit) > (api.clock.now() ?? Date.now()) ? `${koreanTime(limit)}까지 찾아요.` : undefined;
   return (
     <Screen title={stage ? WAITING[stage].title : '호출 확인'} onBack={goBack}>
-      {stage ? <Note title={WAITING[stage].note} /> : failure ? null : <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />}
+      {stage ? <Note title={WAITING[stage].note}>{until}</Note> : failure ? null : <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />}
       {retry}
-      {stage && stage !== 'ENDED' ? callActions : null}
-      {stage && stage !== 'ENDED' ? <BenefitsLink callId={callId} /> : null}
+      {stage ? callActions : null}
+      {stage && stage !== 'CLOSING' ? <BenefitsLink callId={callId} /> : null}
     </Screen>
   );
 }

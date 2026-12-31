@@ -6,21 +6,20 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { api, useSession } from '../../features/auth/api';
 import { MainBar } from '../../features/entry/main-bar';
-import { createPartyApi, timeText } from '../../features/party/api';
+import { createPartyApi } from '../../features/party/api';
 import { LoadFailure } from '../../features/pool/controls';
 import { useLive } from '../../features/pool/session';
-import { createCall, getPoolEstimate, inSession, listCards, listZoneEstimates, rideFlow, type Card, type PoolEstimate } from '../../features/ride-request/api';
+import { createCall, getPoolEstimate, inSession, listCards, rideFlow, type Card, type PoolEstimate } from '../../features/ride-request/api';
 import { createVisit, isNotResent, newTicket, recover, resend, sendTicket } from '../../features/ride-request/call';
 import {
-  dropReview, forget, pendingOf, readConfirm, readPartyConditions, readPartyPlan, readyNote, reviewOf, watchFlows,
+  dropReview, forget, pendingOf, readConfirm, readPartyConditions, readPartyPlan, reviewOf, watchFlows,
   type PartyBlock, type PartyCheck, type Review, type RideFlow,
 } from '../../features/ride-request/conditions';
 import { minuteRange, minutes, won } from '../../features/ride-request/format';
-import { matchingHref, PATHS, readIsSolo, readRideConditions, readRidePlan } from '../../features/ride-request/handoff';
+import { matchingHref, PATHS } from '../../features/ride-request/handoff';
 import { openOnly, PartyStop, RestartRide } from '../../features/ride-request/restart';
-import { SoloConfirm } from '../../features/ride-request/solo-confirm';
 
-/** P07 신청 전 지연 안내. 일행끼리 타기는 P06에서 모두가 확인한 경로로만 열리고, 혼자 타기는 P03에서 바로 온다. 주소를 직접 열면 처음부터 다시 고른다. */
+/** P07 신청 전 지연 안내. 일행끼리 타기는 P06에서 모두가 확인한 경로로만 열린다. 주소를 직접 열면 처음부터 다시 고른다. */
 export default function Confirm() {
   const params = useLocalSearchParams();
   const { tokens, session } = useSession();
@@ -35,11 +34,7 @@ function Opened({ session, params }: { session: number; params: Parameters<typeo
   const [shown, setShown] = useState(found);
   if (found && found !== shown) setShown(found);
   const review = found ?? shown;
-  if (!review) {
-    const plan = readIsSolo(params) ? readRidePlan(params) : null;
-    const conditions = plan && readRideConditions(params);
-    return plan && conditions ? <SoloConfirm session={session} plan={plan} conditions={conditions} /> : <RestartRide />;
-  }
+  if (!review) return <RestartRide />;
   return <ConfirmRide key={JSON.stringify([review.plan, review.conditions, review.checked])} session={session} flow={flow} review={review} />;
 }
 
@@ -54,14 +49,13 @@ const skipNotResent = (e: unknown) => {
 
 function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlow; review: Review }) {
   const { plan, conditions } = review;
-  const { origin, destination, pickupZone } = plan;
+  const { origin, destination } = plan;
   const router = useRouter();
   const [send] = useState(() => inSession(session));
   const [party] = useState(() => createPartyApi(api.inSession(session)));
   const sent = useSyncExternalStore(watchFlows, () => flow.sent); // 보낼 때는 이것이 아니라 flow를 본다
   const pending = pendingOf(flow);
   const [estimate, setEstimate] = useState<PoolEstimate | null>(null);
-  const [walkSeconds, setWalkSeconds] = useState<number | null>(null);
   const [methodId, setMethodId] = useState(pending?.body.method_id ?? '');
   const estimating = useTask();
   const applying = useTask();
@@ -98,16 +92,7 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
   );
 
   const loadEstimate = () => estimating.run(async () => setEstimate(await getPoolEstimate(plan, conditions.headcount, conditions.taxiType, send)));
-  const loadWalk = async () => {
-    const found = pickupZone && (await listZoneEstimates(origin, send).catch(() => null))?.items.find((one) => one.pickup_zone_id === pickupZone.pickupZoneId);
-    setWalkSeconds(found ? found.walk_seconds : null);
-  };
-  useFocusEffect(
-    useCallback(() => {
-      void loadEstimate();
-      void loadWalk();
-    }, []),
-  );
+  useFocusEffect(useCallback(() => void loadEstimate(), []));
 
   const { check = null, cards = null } = live.seen?.value ?? {};
   const card = cards?.find((one) => one.method_id === methodId) ?? cards?.find((one) => one.is_default) ?? cards?.[0];
@@ -166,11 +151,9 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
           ) : (
             <>
               {expired ? (
-                <Note title="앞에서 보낸 신청은 접수되지 않았어요">
-                  {`그 신청의 출발 가능 시각은 ${timeText(expired.body.ready_at)}이었어요. 다시 신청하면 출발 가능 시각을 새로 정해요.`}
-                </Note>
+                <Note title="앞에서 보낸 신청은 접수되지 않았어요">다시 신청해 주세요.</Note>
               ) : null}
-              <Button kind="plain" title="승차장·조건 변경" disabled={isSending} onPress={goBack} />
+              <Button kind="plain" title="조건 변경" disabled={isSending} onPress={goBack} />
               <Button
                 title={delay?.is_delayed ? '계속 신청하기' : '신청하기'} busy={isSending} disabled={!live.isReady || check?.kind !== 'READY' || !card} onPress={apply}
               />
@@ -181,20 +164,13 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
       <Amount label="예상 대기" value={waiting.replace(/분$/, '')} unit={waiting.endsWith('분') ? '분' : ''} />
       <Rows
         items={[
-          ['희망 승차장', pickupZone ? pickupZone.pickupZoneName : '정하지 않음', 'pin'],
-          ...(walkSeconds === null ? [] : [['도보', `${minutes(walkSeconds)}분`, 'walk'] as [string, string, 'walk']]),
-        ]}
-      />
-      <Rows
-        items={[
           ['출발지', origin.name],
           ['목적지', destination.name],
-          ['출발 가능 시각', pending ? timeText(pending.body.ready_at) : conditions.readyInMinutes ? `신청하고 ${conditions.readyInMinutes}분 뒤` : '지금'],
           ['탑승 조건', `중형 · 우리 일행 ${conditions.headcount}명만 · 성별 상관없음`],
           ['예상 요금', option?.min_fare_estimate_krw == null ? won(null) : `${won(option.min_fare_estimate_krw)}~`],
         ]}
       />
-      {check?.kind === 'READY' && !pending ? <Text style={styles.sub}>{readyNote(check.party.readyAt, conditions.readyInMinutes)}</Text> : null}
+      <Text style={styles.sub}>신청하면 지금 출발하는 택시를 찾아요. 승차장은 택시가 정해지면 알려 드려요.</Text>
       {delay?.is_delayed ? <Note title="신청은 24시간 가능하지만 매칭이 늦어질 수 있어요." /> : null}
       {estimating.error ? (
         <>

@@ -9,11 +9,11 @@ import {
   type DetailState, type GroupBody, type GroupState, type Membership, type PartyApi, type PartyState, type Plan,
   type PlanState, type Readiness, type Request, type ResponseState, type Viewer,
 } from './api.ts';
-import { canReview, nextConditions, readyConditions, parseReadyMinutes, type NextConditions } from './readiness.ts';
+import { canReview, nextConditions, type NextConditions } from './readiness.ts';
 import {
-  checkRoute, choiceOf, conditionsOf, isSameRide, readConfirm, readParty, readRideParty, readSaved, readyNote, type Party, type Review,
+  checkRoute, choiceOf, conditionsOf, isSameRide, readConfirm, readParty, readRideParty, readSaved, type Party, type Review,
 } from '../ride-request/conditions.ts';
-import type { RidePlan } from '../ride-request/handoff.ts';
+import type { RideRoute } from '../ride-request/handoff.ts';
 
 type Sent = { method: string; path: string; body: any; key?: string };
 
@@ -2385,43 +2385,24 @@ test('저장 후 조회 실패는 저장 성공과 구분하고 옛 경로 노�
 });
 
 
-test('P04와 409 복귀는 분 선택을 그대로 보존하고 시각과 지난 경로를 버린다', () => {
-  for (const value of [0, 5, 10]) {
-    const picked = readyConditions({ groupId: 'g1', walkLimit: 8 }, value);
-    assert.deepEqual(picked, { groupId: 'g1', walkLimit: 8, readyInMinutes: value });
-    const old = { ...picked, routePlanId: 'old', route_plan_id: 'old', readyAt: 'old', ready_at: 'old' };
-    assert.deepEqual(readyConditions(old, String(value)), picked);
-  }
-  for (const wrong of [null, undefined, '', '05', ' 5 ', 1, 11, false, ['0']]) {
-    assert.equal(parseReadyMinutes(wrong), undefined);
-    assert.throws(() => readyConditions({}, wrong));
-  }
-});
-
 const confirmedPlan = (version: number) => latest(version, { status: 'CONFIRMED', confirmed_count: 2, route_plan_id: 'r' + version });
 
-test('P06에서 전원이 확인한 현재 경로와 선택한 분을 대표에게만 전달한다', async () => {
-  for (const value of [0, 5, 10]) {
-    const {session, state} = planScreen(latest(), confirmedPlan(4), confirmedPlan(4));
-    await session.load();
-    assert.equal(canReview(state(), EDITOR, value), false);
-    await session.load();
-    const shown = state().plan!;
-    assert.equal(canReview(state(), EDITOR, value), true);
-    for (const invalid of [undefined, null, '', 3, '0.0', false]) {
-      assert.equal(canReview(state(), EDITOR, invalid), false);
-      assert.equal(nextConditions(shown, state(), EDITOR, invalid), null);
-    }
-    for (const viewer of [{}, {...EDITOR, isBeforeRequest:false}, {...EDITOR, isRepresentative:false}]) {
-      assert.equal(nextConditions(shown, state(), viewer, value), null);
-    }
-    const opened: NextConditions[] = [];
-    await session.review(shown, current => {
-      const next = nextConditions(shown, current, EDITOR, value);
-      if (next) opened.push(next);
-    });
-    assert.deepEqual(opened, [{readyInMinutes:value, routePlanId:'r4'}]);
+test('P06에서 전원이 확인한 현재 경로를 대표에게만 전달한다', async () => {
+  const {session, state} = planScreen(latest(), confirmedPlan(4), confirmedPlan(4));
+  await session.load();
+  assert.equal(canReview(state(), EDITOR), false);
+  await session.load();
+  const shown = state().plan!;
+  assert.equal(canReview(state(), EDITOR), true);
+  for (const viewer of [{}, {...EDITOR, isBeforeRequest:false}, {...EDITOR, isRepresentative:false}]) {
+    assert.equal(nextConditions(shown, state(), viewer), null);
   }
+  const opened: NextConditions[] = [];
+  await session.review(shown, current => {
+    const next = nextConditions(shown, current, EDITOR);
+    if (next) opened.push(next);
+  });
+  assert.deepEqual(opened, [{routePlanId:'r4'}]);
 });
 
 test('재조회 중에 버전이나 ID가 달라지거나 확인이 풀리거나 조회가 실패하면 자동으로 이동하지 않는다', async () => {
@@ -2429,7 +2410,7 @@ test('재조회 중에 버전이나 ID가 달라지거나 확인이 풀리거나
     const {session, state} = planScreen(confirmedPlan(4), answer);
     await session.load();
     const shown = state().plan!;
-    await session.review(shown, current => assert.equal(nextConditions(shown, current, EDITOR, 5), null));
+    await session.review(shown, current => assert.equal(nextConditions(shown, current, EDITOR), null));
     await session.review(shown, () => assert.fail('지난 화면'));
   }
 });
@@ -2845,13 +2826,13 @@ test('순서를 바꿀 수 있어도 신청 확인으로 넘어가는 조건은 
   const { session, state } = routeScreen(editable(3, { status: 'CONFIRMED', confirmed_count: 2 }));
   await session.load();
   assert.equal(canChangePlan(state().plan!, {}), true);
-  assert.equal(canReview(state(), {}, 5), false);
+  assert.equal(canReview(state(), {}), false);
 });
 
 // ---- P04 · P06 · P07: 지금 일행으로 신청할 수 있는지
 
 const START = { name: '가역', address: '서울 가로 1', lat: 37.51, lng: 127.07 };
-const RIDE: RidePlan = { origin: START, destination: PLACE, pickupZone: null };
+const RIDE: RideRoute = { origin: START, destination: PLACE };
 const SAVED = { taxi_type: 'MEDIUM', gender_rule: 'SAME_GENDER', walk_limit_minutes: 8, wait_limit_minutes: 10, detour_limit_minutes: 10, max_size: 3 };
 const LATEST = '/customer/groups/g1/route-plan';
 const ofRide = (changes = {}, mine: Membership = MINE) => rawCurrent(mine, { origin: START, ...changes });
@@ -2930,13 +2911,13 @@ test('대표의 두 위치는 위도와 경도가 각각 1e-6도 안에서 같�
 
 test('이번에 고른 값이 저장된 값보다 먼저고, 저장된 값이 빠지거나 틀리면 기본값으로 채우지 않는다', async () => {
   const saved = readSaved(SAVED);
-  assert.deepEqual(choiceOf(saved, {}), { readyInMinutes: 0, walkLimitMinutes: 8, waitLimitMinutes: 10, detourLimitMinutes: 10 });
+  assert.deepEqual(choiceOf(saved, {}), { walkLimitMinutes: 8, waitLimitMinutes: 10, detourLimitMinutes: 10 });
   const party = await partyOf(ofRide());
-  assert.deepEqual(conditionsOf(party, choiceOf(saved, { readyInMinutes: 5, detourLimitMinutes: 3 })), {
-    mode: 'PARTY_ONLY', taxiType: 'MEDIUM', headcount: 2, groupId: 'g1', readyInMinutes: 5, walkLimitMinutes: 8, waitLimitMinutes: 10, detourLimitMinutes: 3,
+  assert.deepEqual(conditionsOf(party, choiceOf(saved, { detourLimitMinutes: 3 })), {
+    mode: 'PARTY_ONLY', taxiType: 'MEDIUM', headcount: 2, groupId: 'g1', walkLimitMinutes: 8, waitLimitMinutes: 10, detourLimitMinutes: 3,
   });
-  for (const [ready, wait, isRight] of [[0, 5, true], [5, 5, false], [5, 10, true], [10, 10, false], [10, 15, true]] as const) {
-    assert.equal(conditionsOf(party, choiceOf(saved, { readyInMinutes: ready, waitLimitMinutes: wait })) !== null, isRight, `${ready} ${wait}`);
+  for (const [wait, isRight] of [[5, true], [10, true], [15, true], [20, true], [7, false]] as const) {
+    assert.equal(conditionsOf(party, choiceOf(saved, { waitLimitMinutes: wait })) !== null, isRight, `${wait}`);
   }
   for (const name of ['walk_limit_minutes', 'wait_limit_minutes', 'detour_limit_minutes', 'max_size']) {
     for (const value of [null, undefined, 4, '8']) assert.throws(() => readSaved({ ...SAVED, [name]: value } as typeof SAVED), /확인할 수 없어요/, `${name} ${value}`);
@@ -2945,7 +2926,7 @@ test('이번에 고른 값이 저장된 값보다 먼저고, 저장된 값이 �
 
 test('P06은 일행, 인원, 위치가 넘겨받은 조건과 다르면 경로를 열지 않는다', async () => {
   const conditions = conditionsOf(await partyOf(ofRide()), choiceOf(readSaved(SAVED), {}))!;
-  const kindOf = async (plan: RidePlan, changes = {}) => (await readRideParty(asking(ofRide()).api, plan, { ...conditions, ...changes })).kind;
+  const kindOf = async (plan: RideRoute, changes = {}) => (await readRideParty(asking(ofRide()).api, plan, { ...conditions, ...changes })).kind;
   assert.equal(await kindOf(RIDE), 'READY');
   assert.equal(await kindOf(RIDE, { groupId: 'g2' }), 'CHANGED');
   assert.equal(await kindOf(RIDE, { headcount: 3 }), 'CHANGED');
@@ -2969,11 +2950,6 @@ test('P07은 일행 모두가 확인한 그 경로의 그 버전일 때만 신�
   await assert.rejects(read(network())); // 읽지 못한 것은 바뀐 것이 아니다
   assert.equal((await read(null, null)).kind, 'NONE');
   assert.equal((await read(null, ofRide(), rawRoster(rawMember(1, { dropoff: PLACE }), rawMember(2), rawMember(3)))).kind, 'CHANGED');
-});
-
-test('초대에 적은 시각과 신청할 때 정하는 시각을 나눠 알린다', () => {
-  assert.match(readyNote('2026-12-31T09:30:00Z', 5), /초대에 적은 출발 시각은 2026\. 12\. 31\..*신청하고 5분 뒤/);
-  assert.match(readyNote(null, 0), /^신청하면 .*신청한 때/);
 });
 
 test('중복 탭과 닫힌 화면의 늦은 재조회 결과는 무시한다', async () => {

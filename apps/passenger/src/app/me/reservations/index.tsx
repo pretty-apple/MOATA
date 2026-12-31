@@ -18,7 +18,7 @@ import {
     STATUS,
     UPCOMING,
 } from '../../../features/reservation/reservation';
-import { PATHS } from '../../../features/ride-request/handoff';
+import { rideHref } from '../../../features/ride-request/handoff';
 
 async function listUpcoming(): Promise<Reservation[]> {
     const found = await Promise.all(UPCOMING.map(listByStatus));
@@ -66,7 +66,7 @@ export default function ReservationsScreen() {
             footer={
                 <Button
                     title="새로 예약하기"
-                    onPress={() => router.push(PATHS.route)}
+                    onPress={() => router.push(rideHref('RESERVATION'))}
                 />
             }
         >

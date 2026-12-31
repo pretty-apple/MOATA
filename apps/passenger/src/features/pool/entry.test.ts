@@ -6,7 +6,9 @@ import { readEntry, viewOf, type CallDetail, type CallEntry } from './entry.ts';
 import { createLive, createVersions, type Live } from './state.ts';
 
 const failed = (status: number) => Object.assign(new Error('안내'), { status, code: 'X' });
-const detail = (state_version = 4, change: Partial<CallDetail> = {}): CallDetail => ({ call_id: 'call_1', mode: 'EXTERNAL_POOL', state_version, ...change });
+const detail = (state_version = 4, change: Partial<CallDetail> = {}): CallDetail => ({
+  call_id: 'call_1', mode: 'EXTERNAL_POOL', state_version, status: 'PROVISIONAL', end_reason: null, wait_limit_at: null, origin: null, destination: null, headcount: 1, ...change,
+});
 const dispatch = (state_version = 4, change: Partial<Dispatch> = {}): Dispatch => ({
   call_id: 'call_1', call_status: 'PROVISIONAL', dispatch_status: 'WAITING_REPRESENTATIVES', trip: null, state_version,
   proposal: { proposal_id: 'prop_1', status: 'REP_PENDING', expires_at: '2026-12-29T10:00:30Z', decision: null, close_reason: null }, ...change,
@@ -305,4 +307,11 @@ test('로그인이 바뀐 뒤에 온 답은 쓰지 않고, 다른 로그인이 �
   await load();
   assert.equal(reads.length, 1);
   assert.equal(versions.top('ses_2', 'call_1'), 0);
+});
+
+test('끝난 이유를 보일 수 있게 배차와 맞춘 상세를 함께 돌려준다', async () => {
+  const ended = detail(4, { mode: 'SOLO', status: 'UNMATCHED', end_reason: 'WAIT_EXPIRED' });
+  const read = { dispatch: async () => dispatch(4, { call_status: 'UNMATCHED', dispatch_status: 'ENDED', proposal: null }), detail: async () => ended };
+  const found = await readEntry(read, createVersions()('ses_1', 'call_1'), { isCurrent: () => true, discard: () => {} });
+  assert.equal(found.detail, ended);
 });

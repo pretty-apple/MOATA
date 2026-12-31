@@ -6,19 +6,17 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { api, useSession } from '../../features/auth/api';
 import { MainBar } from '../../features/entry/main-bar';
 import { createPartyApi } from '../../features/party/api';
-import { READY_MINUTES } from '../../features/party/readiness';
 import { createPoolApi } from '../../features/pool/api';
 import { LoadFailure } from '../../features/pool/controls';
 import { useLive } from '../../features/pool/session';
 import { LABELS, OPTIONS, limitText } from '../../features/pool/state';
 import { rideFlow } from '../../features/ride-request/api';
-import { choiceOf, conditionsOf, heldOf, isSameRide, readPartyPlan, readStart, readyNote, watchFlows, type Choice } from '../../features/ride-request/conditions';
-import { confirmHref, partyRouteHref, PATHS, pickupZoneHref, type RideConditions, type RidePlan, type RideRoute } from '../../features/ride-request/handoff';
+import { choiceOf, conditionsOf, heldOf, isSameRide, readPartyPlan, readStart, watchFlows, type Choice } from '../../features/ride-request/conditions';
+import { conditionsHref, confirmHref, partyRouteHref, PATHS, type RideConditions, type RideRoute } from '../../features/ride-request/handoff';
 import { openParty, PartyStop, RestartRide } from '../../features/ride-request/restart';
 
 const MODES: [RideConditions['mode'], string][] = [['PARTY_ONLY', '우리 일행끼리만 타기'], ['EXTERNAL_POOL', '다른 일행과 함께 타기']];
 const TAXIS = [['MEDIUM', '중형'], ['LARGE', '대형 (준비 중)']] as const;
-const READY = READY_MINUTES.map((value) => [value, value ? `${value}분 뒤` : '지금'] as const);
 const LIMITS = [
   ['walkLimitMinutes', 'walk_limit_minutes'], ['waitLimitMinutes', 'wait_limit_minutes'], ['detourLimitMinutes', 'detour_limit_minutes'],
 ] as const;
@@ -31,7 +29,7 @@ export default function Conditions() {
   return plan ? <ConditionsForm key={JSON.stringify([session, plan])} session={session} plan={plan} /> : <RestartRide />;
 }
 
-function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) {
+function ConditionsForm({ session, plan }: { session: number; plan: RideRoute }) {
   const router = useRouter();
   const flow = rideFlow(session);
   const [party] = useState(() => createPartyApi(api.inSession(session)));
@@ -79,15 +77,15 @@ function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) 
     // 다시 조회하고 있거나 화면을 떠났으면 누른 버튼은 옛 일행의 것이다
     if (conditions && live.current() === live.seen) router.push(partyRouteHref(plan, conditions));
   };
-  // 서버가 아는 두 위치로 되돌리고 승차장부터 다시 고른다. 앞의 승차장과 예상은 다른 여정의 것이다
+  // 서버가 아는 두 위치로 이 화면을 새로 연다. 앞에서 확인한 경로는 다른 여정의 것이다
   const restore = (route: RideRoute) => {
     flow.review = null;
-    router.dismissTo(pickupZoneHref(route));
+    router.replace(conditionsHref(route));
   };
 
   return (
     <Screen
-      title="같이 타기 설정" subtitle={`${plan.origin.name}에서 ${plan.destination.name}까지 · ${plan.pickupZone?.pickupZoneName ?? '승차장 정하지 않음'}`} onBack={goBack} bar={<MainBar active="택시 호출" />}
+      title="같이 타기 설정" subtitle={`${plan.origin.name}에서 ${plan.destination.name}까지`} onBack={goBack} bar={<MainBar active="택시 호출" />}
       footer={<Button title="일행 경로 확인하기" busy={live.busy} disabled={!conditions || isLocked} onPress={next} />}>
       <Choices pill label="방식" items={MODES} value={mode} disabled={isLocked} onChange={setMode} />
       {isPool ? (
@@ -109,23 +107,15 @@ function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) 
         <Note title="조건은 대표가 정해요">경로를 보고 본인 확인을 할 수 있어요. 경로 만들기와 순서 변경, 신청은 대표만 할 수 있어요.</Note>
       ) : (
         <>
-          <Section title="출발 가능 시각">
-            <Choices
-              pill label="출발 가능 시각" items={READY} value={choice.readyInMinutes} disabled={isLocked}
-              onChange={(value) => setPicked({ ...picked, readyInMinutes: value })}
-            />
-            {team ? <Text style={styles.sub}>{readyNote(team.readyAt, choice.readyInMinutes)}</Text> : null}
-          </Section>
           {LIMITS.map(([name, field]) => (
             <Section key={name} title={LABELS[field]}>
               <Choices
                 label={LABELS[field]} items={OPTIONS[field].map((value) => [value, limitText(field, value)] as const)} value={choice[name]} disabled={isLocked}
-                isOff={(value) => name === 'waitLimitMinutes' && value <= choice.readyInMinutes} onChange={(value) => setPicked({ ...picked, [name]: value })}
+                onChange={(value) => setPicked({ ...picked, [name]: value })}
               />
             </Section>
           ))}
           <Text style={styles.sub}>돌아가는 시간은 경로를 새로 만들 때 먼저 골라 둘 값이에요. 이미 만든 경로가 있으면 그 경로의 한도가 적용돼요.</Text>
-          {choice.waitLimitMinutes <= choice.readyInMinutes ? <Note title="기다리는 시간을 다시 골라 주세요">출발 가능 시각보다 길어야 해요.</Note> : null}
         </>
       )}
       <Section title="일행 확인">
@@ -133,7 +123,7 @@ function ConditionsForm({ session, plan }: { session: number; plan: RidePlan }) 
         {elsewhere ? (
           <>
             <Note title="지금 고른 위치가 일행의 위치와 달라요">
-              {`일행은 ${elsewhere.origin.name}에서 출발하고 내 하차지는 ${elsewhere.destination.name}이에요. 이 위치로 바꾸면 승차장부터 다시 골라요.`}
+              {`일행은 ${elsewhere.origin.name}에서 출발하고 내 하차지는 ${elsewhere.destination.name}이에요. 이 위치로 바꾸면 조건을 처음부터 다시 골라요.`}
             </Note>
             <Button title="일행의 위치로 바꾸기" disabled={isLocked} onPress={() => restore(elsewhere)} />
           </>

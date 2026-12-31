@@ -37,7 +37,6 @@ export default function Layout() {
           <Stack.Screen name="me/notification-settings" />
           <Stack.Screen name="me/pay" />
           <Stack.Screen name="me/reservations/index" />
-          <Stack.Screen name="me/reservations/new" />
           <Stack.Screen name="me/reservations/[reservationId]" />
           <Stack.Screen name="me/places" />
           <Stack.Screen name="me/benefits/index" />
@@ -60,7 +59,6 @@ export default function Layout() {
           <Stack.Screen name="calls/[callId]/matching" />
           <Stack.Screen name="calls/[callId]/benefits" />
           <Stack.Screen name="ride-request/index" />
-          <Stack.Screen name="ride-request/pickup-zone" />
           <Stack.Screen name="ride-request/conditions" />
           <Stack.Screen name="ride-request/party-route" />
           <Stack.Screen name="ride-request/confirm" />

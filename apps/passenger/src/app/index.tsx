@@ -41,7 +41,7 @@ function Main({ session }: { session: number }) {
       {knownId ? <Button title="호출 보기" onPress={() => open(knownId)} /> : null}
       {isUnknown ? <Button kind="soft" title="다시 불러오기" busy={isLoading} onPress={reload} /> : null}
       {/* 진행 중인 호출이 있는지 모를 때도 신청은 막지 않는다. 있으면 서버가 거절한다 */}
-      {view.stage === 'NONE' || (isUnknown && !knownId) ? <Button title="동승 신청 시작하기" onPress={() => router.push(PATHS.route)} /> : null}
+      {view.stage === 'NONE' || (isUnknown && !knownId) ? <Button title="택시 부르기" onPress={() => router.push(PATHS.route)} /> : null}
     </Screen>
   );
 }

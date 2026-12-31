@@ -23,7 +23,7 @@ const clock = (time: string | null | undefined) => (time ? koreaTime(time) : NOT
 
 // 계정, 일행, 경로, 내 참여자 ID가 바뀌면 화면을 새로 만들어 앞의 내용이 남지 않게 한다
 export function RoutesScreen(props: Props) {
-  return <Routes key={JSON.stringify([props.accountId, props.groupId, props.routePlanId, props.myParticipantId, props.ride?.readyInMinutes, !!props.ride, props.isRepresentative, props.isGroupOnly, props.isBeforeRequest])} {...props} />;
+  return <Routes key={JSON.stringify([props.accountId, props.groupId, props.routePlanId, props.myParticipantId, !!props.ride, props.isRepresentative, props.isGroupOnly, props.isBeforeRequest])} {...props} />;
 }
 
 function Routes({ api, groupId, ride, routePlanId: initialId, myParticipantId, isRepresentative, isGroupOnly, isBeforeRequest, onBack }: Props) {
@@ -61,9 +61,9 @@ function Routes({ api, groupId, ride, routePlanId: initialId, myParticipantId, i
       {confirmation && !confirmation.mine && isBeforeRequest !== false ? (
         <Button title="이 경로로 갈게요" busy={state.isSending} disabled={state.isLoading} onPress={() => void session.confirm()} />
       ) : null}
-      {plan && ride && canReview(state, viewer, ride.readyInMinutes) ? (
+      {plan && ride && canReview(state, viewer) ? (
         <Button title="신청 내용 확인하기" onPress={() => void session.review(plan, current => {
-          const next = nextConditions(plan, current, viewer, ride.readyInMinutes);
+          const next = nextConditions(plan, current, viewer);
           return !!next && !!current.plan && ride.openReview(next, current.plan) !== false;
         })} />
       ) : null}

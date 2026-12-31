@@ -23,8 +23,14 @@ import { focusOf, nearestZone, type Zone } from './rules';
 import { useRecommendation } from './watch';
 
 const NO_LINE: LatLng[] = [];
-const watchSlowly: Parameters<typeof useGps>[3] = (onLocation, onError) =>
+const watchSlowly: NonNullable<Parameters<typeof useGps>[3]> = (onLocation, onError) =>
   Location.watchPositionAsync({ accuracy: Location.Accuracy.Balanced, timeInterval: 5000, distanceInterval: 10, mayShowUserSettingsDialog: false }, onLocation, onError);
+
+// 영업을 쉬는 동안에는 따라다니지 않고 한 번만 읽는다
+const readOnce: typeof watchSlowly = async (onLocation) => {
+  onLocation(await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }));
+  return { remove: () => {} };
+};
 
 function useToday() {
   const [today, setToday] = useState<{ count: number; fare: number } | null>(null);
@@ -55,6 +61,11 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
   const { me, current, error, locationProblem } = useDuty().state;
   const { current: advice } = useRecommendation();
   const [open, setOpen] = useState(false);
+  const [fit, setFit] = useState(0);
+  const unfold = () => {
+    setOpen(true);
+    setFit((n) => n + 1);
+  };
   const [height, setHeight] = useState<number>();
   const [position, setPosition] = useState<Position | null>(null);
   const [first, setFirst] = useState<LatLng | null>(null);
@@ -63,10 +74,14 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
   const foreground = useForeground();
   const zones = useZones();
   const today = useToday();
-  const gps = useGps(focused && foreground, (next) => {
+  const place = (next: Position) => {
     setPosition(next);
     setFirst((kept) => kept ?? next);
-  }, true, watchSlowly);
+  };
+  const isOn = !!me?.shift;
+  const moving = useGps(focused && foreground && isOn, place, true, watchSlowly);
+  const still = useGps(focused && foreground && !isOn, place, true, readOnce);
+  const gps = isOn ? moving : still;
 
   const accepted = advice?.status === 'ACCEPTED' ? advice : null;
   const active = (advice?.pickup_zone ?? nearestZone(zones, first))?.pickup_zone_id;
@@ -80,14 +95,14 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
   const hasTrip = !!current?.trip;
   const hasNews = !!news || !!error || !!locationProblem || blocked;
   useEffect(() => {
-    if (hasNews || hasTrip) setOpen(true);
+    if (hasNews || hasTrip) unfold();
   }, [hasNews, hasTrip]);
 
   const [leaving, setLeaving] = useState(false);
   const back = () => (router.canGoBack() ? router.back() : setLeaving(true));
   const locate = () => {
     if (position) setCenter({ lat: position.lat, lng: position.lng });
-    else gps.retry();
+    if (!position || !isOn) gps.retry();
   };
   return (
     <SafeAreaView edges={['bottom']} style={styles.screen}>
@@ -99,7 +114,7 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
           <Round label="메뉴" onPress={() => router.push('/me')}>
             <View style={styles.menu}><View style={styles.line} /><View style={styles.line} /><View style={styles.line} /></View>
           </Round>
-          <Round label={hasNews ? '알림, 확인할 것이 있어요' : '알림'} onPress={() => setOpen(true)}>
+          <Round label={hasNews ? '알림, 확인할 것이 있어요' : '알림'} onPress={unfold}>
             <Icon name="bell" size={22} tint={color.ink} />
             {hasNews ? <View style={styles.dot} /> : null}
           </Round>
@@ -110,37 +125,38 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
           </Round>
         </View>
       </View>
-      <Sheet guiding wide={!open} onWide={(wide) => setOpen(!wide)} footer={<DutyAction />}>
-        <View>
-          <View style={styles.row}>
-            <Text style={styles.label}>기사용</Text>
-            {current ? <Badge text={STATUS[current.duty_status]} /> : null}
-          </View>
-          <Text accessibilityRole="header" style={styles.name}>{me ? `${me.name} 기사` : '기사님, 반가워요'}</Text>
-        </View>
-        <Pressable onPress={() => router.push('/history')} accessibilityRole="button" accessibilityLabel={`오늘 운행 ${today ? `${today.count}건, 누적 운임 ${won(today.fare)}` : '확인 중'}, 내역 보기`}>
-          <View style={styles.row}>
-            <Text style={styles.stat}>오늘 운행</Text>
-            <Text maxFontSizeMultiplier={1.2} style={styles.count}>{today?.count ?? '-'}<Text maxFontSizeMultiplier={1.2} style={styles.unit}> 건</Text></Text>
-          </View>
-          <View style={styles.row}>
-            <Text style={styles.stat}>누적 운임</Text>
-            <Text maxFontSizeMultiplier={1.3} style={styles.fare}>{today ? won(today.fare) : '-'}</Text>
-          </View>
-        </Pressable>
-        {news}
-        <OfferCard />
-        {accepted && !hasTrip ? (
-          <LinkRow icon="pin" title={`${accepted.pickup_zone.name} 길 안내`} sub="수락한 추천 승차장으로 안내해요" onPress={() => router.push('/zone')} />
-        ) : null}
-        {gps.problem && !locationProblem ? <Note title="지도에 내 위치를 표시하지 못했어요">{gps.problem}</Note> : null}
-        {open ? (
+      <Sheet
+        compact={!open} fit={fit} footer={<DutyAction />}
+        summary={(
           <>
-            <DutyCard />
-            <LinkRow icon="pin" title="승차장 현황" sub="진입로별 혼잡도를 볼 수 있어요" onPress={() => router.push('/congestion')} />
-            {extra}
+            <View>
+              <View style={styles.row}>
+                <Text style={styles.label}>기사용</Text>
+                {current ? <Badge text={STATUS[current.duty_status]} /> : null}
+              </View>
+              <Text accessibilityRole="header" style={styles.name}>{me ? `${me.name} 기사` : '기사님, 반가워요'}</Text>
+            </View>
+            <Pressable onPress={() => router.push('/history')} accessibilityRole="button" accessibilityLabel={`오늘 운행 ${today ? `${today.count}건, 누적 운임 ${won(today.fare)}` : '확인 중'}, 내역 보기`}>
+              <View style={styles.row}>
+                <Text style={styles.stat}>오늘 운행</Text>
+                <Text maxFontSizeMultiplier={1.2} style={styles.count}>{today?.count ?? '-'}<Text maxFontSizeMultiplier={1.2} style={styles.unit}> 건</Text></Text>
+              </View>
+              <View style={styles.row}>
+                <Text style={styles.stat}>누적 운임</Text>
+                <Text maxFontSizeMultiplier={1.3} style={styles.fare}>{today ? won(today.fare) : '-'}</Text>
+              </View>
+            </Pressable>
+            {news}
+            <OfferCard />
+            {accepted && !hasTrip ? (
+              <LinkRow icon="pin" title={`${accepted.pickup_zone.name} 길 안내`} sub="수락한 추천 승차장으로 안내해요" onPress={() => router.push('/zone')} />
+            ) : null}
+            {gps.problem && !locationProblem ? <Note title="지도에 내 위치를 표시하지 못했어요">{gps.problem}</Note> : null}
           </>
-        ) : null}
+        )}>
+        <DutyCard />
+        <LinkRow icon="pin" title="승차장 현황" sub="진입로별 혼잡도를 볼 수 있어요" onPress={() => router.push('/congestion')} />
+        {extra}
       </Sheet>
       <LeaveApp visible={leaving && focused} isOnline={!!me?.shift} onClose={() => setLeaving(false)} />
     </SafeAreaView>

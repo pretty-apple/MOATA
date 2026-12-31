@@ -18,7 +18,6 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
     pickup: `${trip.pickup.name} ${trip.pickup.bay_name}`, ...Object.fromEntries(trip.stops.map((stop) => [stop.stop_id, stop.name])),
   }));
   const [guiding, setGuiding] = useState(false);
-  const [wide, setWide] = useState(false);
   const [speed, setSpeed] = useState<number | null>(null);
   const [, refreshClock] = useReducer((count: number) => count + 1, 0);
   const { route, stage, guide, position, confirmedAt, say, stray, searching } = state;
@@ -52,14 +51,11 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
     return () => clearInterval(timer);
   }, [finished, foreground]);
 
-  useEffect(() => {
-    if (stage) setWide(!arrived);
-  }, [stage, arrived]);
-
-  const line = useMemo(() => tripLine(state), [route, stage > 0]);
+  const line = useMemo(() => tripLine(state), [route, stage > 0, guide.along]);
   const pins = useMemo(() => (stage
     ? stops.map((stop, i) => ({ lat: stop.lat, lng: stop.lng, name: stop.name, order: stop.sequence, active: i === stage - 1 }))
     : [{ lat: pickup.lat, lng: pickup.lng, name: `${pickup.name} ${pickup.bay_name}`, active: true }]), [stops, pickup, stage]);
+  const focus = useMemo(() => [...line, ...pins], [route, pins]);
 
   if (finished) return <Finished trip={trip} confirmedAt={confirmedAt} onLeave={onLeave} />;
 
@@ -75,18 +71,16 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
     setGuiding(true);
     dispatch({ type: 'confirm', leg: stage, at: Date.now() });
   };
-  const begin = () => {
-    setGuiding(true);
-    setWide(true);
-  };
+  const begin = () => setGuiding(true);
 
   return (
     <SafeAreaView edges={['bottom']} style={styles.screen}>
-      <GuideMap line={line} stops={pins} car={car} follow={guiding && wide} moveMs={speed ? 1000 / speed : 1000} onBack={onLeave}>
-        {guiding && next && (wide || !arrived) ? <Banner next={next} searching={searching} arrivedAt={arrived ? place : null} /> : null}
+      <GuideMap line={line} stops={pins} car={car} focus={focus} follow={guiding} moveMs={speed ? 1000 / speed : 1000} onBack={onLeave}>
+        {guiding && next ? <Banner next={next} searching={searching} arrivedAt={arrived ? place : null} /> : null}
       </GuideMap>
       <Sheet
-        guiding={guiding} wide={wide} onWide={setWide}
+        compact={guiding && !arrived}
+        summary={guiding ? <Stats items={[['목적지', place], ['도착 예정', eta()], ['남은 거리', distanceText(left)]]} /> : null}
         footer={(
           <>
             {gps.problem ? (
@@ -95,12 +89,12 @@ export function Drive({ trip, route: firstRoute, onLeave }: { trip: Trip; route:
                 <Button small kind="soft" title="다시 시도" onPress={gps.retry} />
               </View>
             ) : null}
-            {stop ? <Button title={`${passenger} 하차 확인`} onPress={confirm} /> : wide ? <Button title="승차장 도착" onPress={confirm} /> : (
+            {stop ? <Button title={`${passenger} 하차 확인`} onPress={confirm} /> : guiding ? <Button title="승차장 도착" onPress={confirm} /> : (
               <Pair even left={<Button kind="outline" title="승차장 도착" onPress={confirm} />}><Button title="길 안내 시작" onPress={begin} /></Pair>
             )}
           </>
         )}>
-        {wide ? <Stats items={[['목적지', place], ['도착 예정', eta()], ['남은 거리', distanceText(left)]]} /> : stop ? (
+        {stop ? (
           <>
             <Heading label="운행 중" title={arrived ? `${stop.name}에 도착했어요` : `${stop.name}으로 이동하고 있어요`} subtitle={`${passenger} 님이 내리면 하차를 확인하세요.`} />
             <StopCard passenger={passenger!} code={stop.passengers[0].call_id} name={stop.name} count={stop.passengers.length} order={stage} />

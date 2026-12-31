@@ -65,6 +65,8 @@ test('승차장까지는 그 구간만, 출발한 뒤에는 남은 구간을 모
   const length = (line: { lng: number }[]) => Math.round((line.at(-1)!.lng - line[0].lng) * METERS * Math.cos((37.5 * Math.PI) / 180));
   assert.equal(length(routeLine(now, true)), 1000);
   assert.equal(length(routeLine(guidanceReducer(now, { type: 'goal', goal: 's2' })!, false)), 2000);
+  const moved = [100, 200, 300, 400].reduce<Guidance | null>((state, east) => guidanceReducer(state, { type: 'move', position: { ...here(east), time: east * 100 }, now: east * 100 }), now)!;
+  assert.equal(length(routeLine(moved, true)), 600); // 지나온 길은 빠진다
 });
 
 test('길 안내를 시작하기 전에 나온 말은 버리고 다시 안내한다', () => {

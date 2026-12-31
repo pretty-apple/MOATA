@@ -170,7 +170,9 @@ async def arrive(driver_id: str, trip_id: str, body: ArrivalIn) -> dict:
             raise ApiError(409, "WRONG_PICKUP_BAY", "배정된 정차 칸이 아닙니다.")
         if await repo.row(conn, "select 1 from reservations where bay_id = %s and status = 'OCCUPIED' limit 1", body.bay_id):
             raise ApiError(409, "WRONG_PICKUP_BAY", "다른 차량이 사용 중인 정차 칸입니다.")
-        if body.accuracy_meters > ACCURACY_METERS or stop["meters"] > ARRIVAL_METERS:
+        # 직접 누른 도착은 위치를 모를 때만 받는다. 정확한 위치가 멀면 누구도 도착할 수 없다
+        is_known = body.accuracy_meters is not None and body.accuracy_meters <= ACCURACY_METERS
+        if stop["meters"] > ARRIVAL_METERS if is_known else not body.is_manual:
             raise ApiError(422, "TOO_FAR_FROM_PICKUP", "승차 지점에 더 가까이 이동해 주세요.")
 
         now = await repo.clock(conn)
@@ -179,7 +181,7 @@ async def arrive(driver_id: str, trip_id: str, body: ArrivalIn) -> dict:
         await conn.execute("update trip_stops set arrived_at = %s, status = 'ARRIVED' where stop_id = %s", (now, stop["stop_id"]))
         await conn.execute("update trips set boarding_deadline_at = %s where trip_id = %s", (deadline, trip_id))
         await conn.execute("update reservations set status = 'OCCUPIED' where proposal_id = %s", (trip["final_proposal_id"],))
-        await _note(conn, trip_id, "ARRIVED", now)
+        await _note(conn, trip_id, "ARRIVED", now, reason=None if is_known else "MANUAL")
         data = {"trip_id": trip_id, "arrived_at": utc_z(now), "boarding_deadline_at": utc_z(deadline)}
         for call_id in trip["calls"]:
             await repo.emit(conn, "driver.arrived", "CALL", call_id, data, trip_id, trip["final_proposal_id"])  # 승차장이 바뀌면 다시 알린다

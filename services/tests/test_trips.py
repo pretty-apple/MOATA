@@ -137,6 +137,30 @@ def test_arrival_needs_the_right_place(api):
     arrive(api, x, accuracy_meters=50, **place(api, 99))
 
 
+NO_PLACE = {"lat": None, "lng": None, "accuracy_meters": None}
+
+
+@pytest.mark.parametrize("where, reason", [(NO_PLACE, "MANUAL"), ({"accuracy_meters": 900}, "MANUAL"), ({}, None)])
+def test_driver_confirms_arrival_without_gps(api, where, reason):
+    x = make_trip(api, [2])
+    data = arrive(api, x, is_manual=True, **where)
+    assert api.sql("select reason from trip_events where trip_id = %s and event_type = 'ARRIVED'", x.id) == [(reason,)]
+    assert arrive(api, x, is_manual=True, **where) == data
+    board(api, x, x.calls[0])
+
+
+def test_manual_arrival_does_not_skip_other_checks(api):
+    x, other = make_trip(api, [2]), make_trip(api, [2])
+    before = snapshot(api, x)
+    arrive(api, x, 422, "TOO_FAR_FROM_PICKUP", is_manual=True, **place(api, 101))
+    arrive(api, x, 409, "WRONG_PICKUP_BAY", is_manual=True, **NO_PLACE | {"bay_id": other.bay})
+    arrive(api, x, 409, "STATE_VERSION_CONFLICT", is_manual=True, **NO_PLACE | {"state_version": VERSION - 1})
+    arrive(api, x, 403, "NOT_ASSIGNED_DRIVER", token=other.driver.token, is_manual=True, **NO_PLACE)
+    arrive(api, x, 400, "INVALID_REQUEST", **NO_PLACE)
+    arrive(api, x, 400, "INVALID_REQUEST", is_manual=True, lat=None)
+    assert snapshot(api, x) == before
+
+
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "-1", '"가"'])
 def test_arrival_refuses_bad_accuracy(api, bad):
     refuse_raw(api, f'"lat": 37.5154, "lng": 127.0731, "accuracy_meters": {bad}')

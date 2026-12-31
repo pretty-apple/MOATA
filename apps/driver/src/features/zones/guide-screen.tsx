@@ -1,6 +1,6 @@
 import { Badge, Button, Note } from '@moata/shared';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 
 import type { Position } from '../navigation/guide';
 import { Heading, Stats } from '../navigation/parts';
@@ -38,29 +38,21 @@ function Guide({ zone, active, onLeave }: { zone: Zone; active: boolean; onLeave
   const trip = useMemo(() => tripTo({ pickup_zone_id: id, name, lat, lng }), [id, name, lat, lng]);
   const read = useCallback((position: Position) => readZoneRoute(id, position), [id]);
   const guidance = useGuidance(trip, active && foreground, read);
-  const [wide, setWide] = useState(true);
   const isReady = guidance.state !== null;
   const arrived = isAtStop(guidance);
   useEffect(() => {
     if (isReady) guidance.begin();
   }, [isReady]);
-  useEffect(() => {
-    if (arrived) setWide(false);
-  }, [arrived]);
   const pins = useMemo(() => [{ lat, lng, name, active: true }], [lat, lng, name]);
   return (
     <MapPage
-      guidance={guidance} onLeave={onLeave} pins={pins} place={name} onlyThisLeg wide={wide} onWide={setWide}
+      guidance={guidance} onLeave={onLeave} pins={pins} place={name} onlyThisLeg compact={!arrived}
       notice={guidance.position ? undefined : 'GPS 신호를 찾는 중'} error=""
-      footer={<Button kind={arrived ? 'primary' : 'outline'} title={arrived ? '홈에서 배차 기다리기' : '홈으로'} onPress={onLeave} />}>
-      {wide ? null : (
-        <>
-          <Heading label="추천 승차장" title={arrived ? `${name}에 도착했어요` : name} subtitle="배차 요청이 오면 바로 알려 드려요." />
-          <Badge text="배차 대기 중" />
-          {arrived ? <Note title="안전한 곳에 세우고 배차를 기다려 주세요." /> : null}
-        </>
-      )}
-      <Stats items={[['목적지', name], ['도착 예정', etaOf(guidance, id)], ['남은 거리', leftOf(guidance)]]} />
+      footer={<Button kind={arrived ? 'primary' : 'outline'} title={arrived ? '홈에서 배차 기다리기' : '홈으로'} onPress={onLeave} />}
+      summary={<Stats items={[['목적지', name], ['도착 예정', etaOf(guidance, id)], ['남은 거리', leftOf(guidance)]]} />}>
+      <Heading label="추천 승차장" title={arrived ? `${name}에 도착했어요` : name} subtitle="배차 요청이 오면 바로 알려 드려요." />
+      <Badge text="배차 대기 중" />
+      {arrived ? <Note title="안전한 곳에 세우고 배차를 기다려 주세요." /> : null}
     </MapPage>
   );
 }

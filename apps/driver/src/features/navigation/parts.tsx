@@ -3,10 +3,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { PanResponder, Platform, ScrollView, StyleSheet, View, type PanResponderCallbacks, type ViewStyle } from 'react-native';
 
 import { SHEET_OVERLAP } from './map-props';
-import { heightOf, wideAt, type Drag } from './sheet';
+import { heightOf, type Drag } from './sheet';
 
 const HANDLE = 36;
 const STEP = 90;
+const BODY_BOTTOM = 12;
 const TAP = 5;
 const KOREA_MS = 9 * 3600_000;
 export const clock = (ms: number) => new Date(ms + KOREA_MS).toISOString().slice(11, 16);
@@ -68,35 +69,30 @@ export function Progress({ value }: { value: number }) {
   return <View style={styles.track}><View style={[styles.done, { width: `${value * 100}%` }]} /></View>;
 }
 
-type SheetProps = { guiding: boolean; wide: boolean; onWide: (wide: boolean) => void; children: ReactNode; footer: ReactNode };
+type SheetProps = { summary?: ReactNode; compact?: boolean; fit?: number; children?: ReactNode; footer: ReactNode };
 
-/** 시트 어디를 잡고 끌어도 손을 따라오고, 놓은 높이에 그대로 멈춘다. 누르기만 하면 크기가 바뀌지 않는다. */
-export function Sheet({ guiding, wide, onWide, children, footer }: SheetProps) {
+/**
+ * 시트 어디를 잡고 끌어도 손을 따라오고, 놓은 높이에 그대로 멈춘다. 크기를 바꿔도 내용은 바뀌지 않는다.
+ * 끌기 전에는 `compact`면 `summary`까지만, 아니면 전부 보인다. `fit`이 바뀌면 끌어 둔 높이를 버린다.
+ */
+export function Sheet({ summary, compact = false, fit = 0, children, footer }: SheetProps) {
   const [height, setHeight] = useState<number | null>(null);
-  const seen = useRef({ sheet: 0, body: 0, footer: 0, scrolled: 0, wide, onWide });
-  seen.current.wide = wide;
-  seen.current.onWide = onWide;
-  const byDrag = useRef(false);
-  useEffect(() => {
-    if (!byDrag.current && !wide) setHeight(null); // 알림처럼 화면이 스스로 펼칠 때는 내용이 다 보이게 한다
-    byDrag.current = false;
-  }, [wide]);
+  const [sizes, setSizes] = useState({ summary: 0, footer: 0 });
+  const seen = useRef({ sheet: 0, body: 0, footer: 0, scrolled: 0 });
+  const resize = (part: keyof typeof sizes, tall: number) => setSizes((old) => (old[part] === tall ? old : { ...old, [part]: tall }));
+  useEffect(() => setHeight(null), [fit]);
+  const short = compact && sizes.summary && sizes.footer ? HANDLE + sizes.summary + BODY_BOTTOM + sizes.footer : null;
+  const fixed = height ?? short;
   const [{ handle, body, step }] = useState(() => {
     let drag: Drag | null = null;
     let missed = 0; // 끌기로 알아채기 전에 움직인 거리
     const begin = () => {
       const { sheet, footer: bottom } = seen.current;
-      drag = { from: sheet, least: HANDLE + bottom, natural: sheet };
+      drag = { from: sheet, least: HANDLE + bottom };
     };
     const move = (dy: number) => {
       if (!drag) return;
-      const next = heightOf(drag, dy);
-      setHeight(next);
-      const now = seen.current;
-      const to = wideAt(next, { ...drag, natural: HANDLE + now.body + now.footer }, now.wide);
-      if (to === now.wide) return;
-      byDrag.current = true;
-      now.onWide(to);
+      setHeight(heightOf(drag, dy));
     };
     const end = (dy: number) => {
       drag = null;
@@ -139,23 +135,29 @@ export function Sheet({ guiding, wide, onWide, children, footer }: SheetProps) {
     };
   });
   return (
-    <View onLayout={({ nativeEvent }) => void (seen.current.sheet = nativeEvent.layout.height)} style={[styles.sheet, height === null ? null : { height }]}>
-      {guiding ? (
-        <View
-          {...handle.panHandlers} accessible accessibilityRole="adjustable" accessibilityLabel="시트 크기" accessibilityHint="위아래로 끌어 크기를 바꿀 수 있어요"
-          accessibilityActions={[{ name: 'increment', label: '늘리기' }, { name: 'decrement', label: '줄이기' }]}
-          onAccessibilityAction={({ nativeEvent }) => step(nativeEvent.actionName === 'increment' ? -STEP : STEP)} style={styles.handleArea}>
-          <View style={styles.handle} />
-        </View>
-      ) : <View style={styles.gap} />}
-      <View {...(guiding ? body.panHandlers : null)} style={height === null ? styles.scroll : styles.stretch}>
+    <View onLayout={({ nativeEvent }) => void (seen.current.sheet = nativeEvent.layout.height)} style={[styles.sheet, fixed === null ? null : { height: fixed }]}>
+      <View
+        {...handle.panHandlers} accessible accessibilityRole="adjustable" accessibilityLabel="시트 크기" accessibilityHint="위아래로 끌어 크기를 바꿀 수 있어요"
+        accessibilityActions={[{ name: 'increment', label: '늘리기' }, { name: 'decrement', label: '줄이기' }]}
+        onAccessibilityAction={({ nativeEvent }) => step(nativeEvent.actionName === 'increment' ? -STEP : STEP)} style={styles.handleArea}>
+        <View style={styles.handle} />
+      </View>
+      <View {...body.panHandlers} style={fixed === null ? styles.scroll : styles.stretch}>
         <ScrollView
           bounces={false} overScrollMode="never" scrollEventThrottle={16} onScroll={({ nativeEvent }) => void (seen.current.scrolled = nativeEvent.contentOffset.y)}
-          style={height === null ? styles.scroll : styles.stretch} contentContainerStyle={styles.body} onContentSizeChange={(_, content) => void (seen.current.body = content)}>
+          style={fixed === null ? styles.scroll : styles.stretch} contentContainerStyle={styles.body} onContentSizeChange={(_, content) => void (seen.current.body = content)}>
+          {summary ? <View onLayout={({ nativeEvent }) => resize('summary', nativeEvent.layout.height)} style={styles.summary}>{summary}</View> : null}
           {children}
         </ScrollView>
       </View>
-      <View onLayout={({ nativeEvent }) => void (seen.current.footer = nativeEvent.layout.height)} style={styles.footer}>{footer}</View>
+      <View
+        onLayout={({ nativeEvent }) => {
+          seen.current.footer = nativeEvent.layout.height;
+          resize('footer', nativeEvent.layout.height);
+        }}
+        style={styles.footer}>
+        {footer}
+      </View>
     </View>
   );
 }
@@ -195,9 +197,9 @@ const styles = StyleSheet.create({
   sheet: { flexShrink: 1, marginTop: -SHEET_OVERLAP, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: color.white, userSelect: 'none' } as ViewStyle,
   scroll: { flexGrow: 0, flexShrink: 1 },
   stretch: { flex: 1 },
-  body: { paddingHorizontal: 20, paddingBottom: 12, gap: 14 },
+  body: { paddingHorizontal: 20, paddingBottom: BODY_BOTTOM, gap: 14 },
+  summary: { gap: 14 },
   footer: { paddingHorizontal: 16, paddingBottom: 12, gap: 8 },
-  gap: { height: SHEET_OVERLAP },
   handleArea: { height: HANDLE, alignItems: 'center', justifyContent: 'center', touchAction: 'none', cursor: 'pointer' } as ViewStyle,
   handle: { width: 44, height: 5, borderRadius: 2, backgroundColor: color.border },
 });

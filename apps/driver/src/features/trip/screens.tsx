@@ -48,23 +48,25 @@ export function etaOf({ state }: Guided['guidance'], stopId: string) {
 
 type MapPageProps = Guided & {
   onLeave: () => void; pins: MapStop[]; place: string; onlyThisLeg: boolean;
-  wide: boolean; onWide: (wide: boolean) => void; notice?: string; error: string; children: ReactNode; footer: ReactNode;
+  summary?: ReactNode; compact?: boolean; notice?: string; error: string; children?: ReactNode; footer: ReactNode;
 };
 
-export function MapPage({ guidance, onLeave, pins, place, onlyThisLeg, wide, onWide, notice, error, children, footer }: MapPageProps) {
+export function MapPage({ guidance, onLeave, pins, place, onlyThisLeg, summary, compact, notice, error, children, footer }: MapPageProps) {
   const { state, position, guiding, gps, routeProblem } = guidance;
-  const line = useMemo(() => (state ? routeLine(state, onlyThisLeg) : []), [state?.route, state?.guide.legIndex, onlyThisLeg]);
+  const line = useMemo(() => (state ? routeLine(state, onlyThisLeg) : []), [state?.route, state?.guide.legIndex, state?.guide.along, onlyThisLeg]);
+  // 길이 줄어들 때마다 지도가 다시 맞춰지지 않게, 한눈에 볼 범위는 처음 길로 정한다
+  const focus = useMemo(() => [...line, ...pins], [state?.route, state?.guide.legIndex, onlyThisLeg, pins]);
   const next = state && nextManeuver(state.route.maneuvers, state.guide.along, state.guide.legIndex);
   const arrived = isAtStop(guidance);
   const car = state ? carAt(state.route, state.guide.along, state.position) : position && { ...position, heading: position.heading ?? 0 };
   const problem = gps.problem || notice || routeProblem;
   return (
     <SafeAreaView edges={['bottom']} style={styles.screen}>
-      <GuideMap line={line} stops={pins} car={car} follow={guiding && wide} moveMs={1000} onBack={onLeave}>
-        {guiding && next && (wide || !arrived) ? <Banner next={next} searching={state.searching} arrivedAt={arrived ? place : null} /> : null}
+      <GuideMap line={line} stops={pins} car={car} focus={focus.length ? focus : undefined} follow={guiding} moveMs={1000} onBack={onLeave}>
+        {guiding && next ? <Banner next={next} searching={state.searching} arrivedAt={arrived ? place : null} /> : null}
       </GuideMap>
       <Sheet
-        guiding={guiding} wide={wide} onWide={onWide}
+        summary={summary} compact={compact}
         footer={(
           <>
             {problem ? (
@@ -111,12 +113,14 @@ export function leftOf({ state }: Guided['guidance']) {
   return state ? distanceText(Math.max(0, legEnd(state.route.maneuvers, state.guide.legIndex) - state.guide.along)) : UNKNOWN;
 }
 
-export function ArriveScreen({ trip, active, busy, error, onLeave, guidance, onArrive }: Common & Guided & { active: boolean; onArrive: (position: Position) => void }) {
-  const [wide, setWide] = useState(guidance.guiding);
+export function ArriveScreen({ trip, active, busy, error, onLeave, guidance, onArrive }: Common & Guided & { active: boolean; onArrive: (position: Position | null) => void }) {
+  const { guiding } = guidance;
   const place = pickupName(trip);
   const pickup = trip.stops.find((s) => s.kind === 'PICKUP');
   const { position } = guidance;
   const ready = canArrive(position, Date.now());
+  const [asking, setAsking] = useState(false);
+  const [isSent, setSent] = useState(false); // 창을 열기 전의 오류는 창에 보이지 않는다
   const stay = useRef<Stay>(null);
   const arrived = useRef(false);
   useEffect(() => {
@@ -130,39 +134,49 @@ export function ArriveScreen({ trip, active, busy, error, onLeave, guidance, onA
   const count = headcount(trip, people(trip));
   const eta = pickup ? etaOf(guidance, pickup.stop_id) : UNKNOWN;
   const pins = useMemo(() => (pickup ? [{ lat: pickup.lat, lng: pickup.lng, name: place, active: true }] : []), [pickup?.lat, pickup?.lng, place]);
+  const ask = () => {
+    setSent(false);
+    setAsking(true);
+  };
+  const confirm = () => {
+    setSent(true);
+    onArrive(canArrive(position, Date.now()) ? position : null);
+  };
   const arriveButton = (kind: 'primary' | 'outline') => (
-    <Button kind={kind} title={busy ? '도착 확인 중' : '승차장 도착'} disabled={!ready || busy} onPress={() => canArrive(position, Date.now()) && onArrive(position)} />
+    <Button kind={kind} title={busy ? '도착 확인 중' : '승차장 도착'} disabled={busy} onPress={() => (canArrive(position, Date.now()) ? onArrive(position) : ask())} />
   );
+  const closeAsk = () => {
+    if (!busy) setAsking(false);
+  };
   return (
     <>
       <MapPage
         guidance={guidance} onLeave={onLeave} place={place} onlyThisLeg pins={pins}
-        wide={wide} onWide={setWide} notice={ready ? undefined : 'GPS 신호를 찾는 중'} error={error}
-        footer={wide ? arriveButton('primary') : (
-          <Pair even left={arriveButton('outline')}>
-            <Button
-              title={guidance.guiding ? '길 안내 보기' : '길 안내 시작'} disabled={!guidance.state}
-              onPress={() => {
-                if (!guidance.guiding) guidance.begin();
-                setWide(true);
-              }}
-            />
-          </Pair>
-        )}>
-        {wide ? <Stats items={[['목적지', trip.pickup?.bay_name ?? place], ['도착 예정', eta], ['남은 거리', leftOf(guidance)]]} /> : (
+        notice={ready ? undefined : 'GPS 신호를 찾는 중'} error={asking ? '' : error} compact={guiding}
+        footer={guiding ? arriveButton('primary') : <Pair even left={arriveButton('outline')}><Button title="길 안내 시작" disabled={!guidance.state} onPress={guidance.begin} /></Pair>}
+        summary={guiding ? <Stats items={[['목적지', trip.pickup?.bay_name ?? place], ['도착 예정', eta], ['남은 거리', leftOf(guidance)]]} /> : (
           <>
             <View style={styles.goal}>
               <View style={styles.place}><Heading label="승차장으로 이동" title={place} subtitle={trip.entrance_name ? `${trip.entrance_name}\n남은 거리` : '남은 거리'} /></View>
               <View style={styles.far}><View><Badge text="배차 확정" /></View>{guidance.state ? <Distance text={leftOf(guidance)} /> : <Text style={styles.side}>찾는 중</Text>}</View>
             </View>
             <Stats items={[['승차 시각', at(trip.pickup_at)], ['도착 예정', eta]]} />
-            <LinkRow
-              icon="people" title={`일행 ${groups.length}팀`} right={`총 ${count}명`}
-              sub={groups.map(({ order, members }) => `일행 ${order}(${headcount(trip, members)}명)`).join(' · ')}
-            />
           </>
-        )}
+        )}>
+        {guiding ? <Rows items={[['승차장', place, 'pin'], ['승차 시각', at(trip.pickup_at), 'clock']]} /> : null}
+        <LinkRow
+          icon="people" title={`일행 ${groups.length}팀`} right={`총 ${count}명`}
+          sub={groups.map(({ order, members }) => `일행 ${order}(${headcount(trip, members)}명)`).join(' · ')}
+        />
       </MapPage>
+      <Popup visible={active && asking} onClose={closeAsk}>
+        <Heading label="직접 도착 확인" title="승차장에 도착했나요?" subtitle="GPS로 위치를 확인하지 못했어요. 승차장이 맞는지 직접 보고 눌러 주세요." />
+        <Rows items={[['승차장', place, 'pin'], ['승차 시각', at(trip.pickup_at), 'clock']]} />
+        <Failure>{isSent ? error : ''}</Failure>
+        <Pair even left={<Button kind="outline" title="아니요" disabled={busy} onPress={closeAsk} />}>
+          <Button title="네, 도착했어요" busy={busy} onPress={confirm} />
+        </Pair>
+      </Popup>
     </>
   );
 }
@@ -313,9 +327,13 @@ type DropProps = Common & Guided & { stop: Stop; party: Party; onAlight: (stop: 
 
 export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, onAlight, onInterrupt, onVia }: DropProps) {
   const arrived = isAtStop(guidance);
-  const [wide, setWide] = useState(!arrived);
+  const turn = `${stop.stop_id}/${party.callId}`;
+  const [askedTurn, setAskedTurn] = useState('');
   const [early, setEarly] = useState(false);
-  useEffect(() => setWide(!arrived), [arrived]);
+  const asking = askedTurn === turn; // 다음 일행이나 하차지로 넘어가면 저절로 닫힌다
+  const closeAsk = () => {
+    if (!busy) setAskedTurn('');
+  };
   const stops = dropoffs(trip);
   const who = names(party.members);
   const pins = useMemo(
@@ -330,7 +348,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
     [...new Set(one.passengers.filter(isBoarded).map((p) => p.call_id))]
       .filter((callId) => one !== stop || callId !== party.callId)
       .map((callId) => ({ stop: one, order: groupOf(callId).order, members: one.passengers.filter((p) => isBoarded(p) && p.call_id === callId) })));
-  const button = <Button title={`${who} 님 하차 완료`} busy={busy} onPress={() => onAlight(stop, party)} />;
+  const button = <Button title={`${who} 님 하차 완료`} busy={busy} onPress={() => setAskedTurn(turn)} />;
   const links = (
     <View style={styles.links}>
       {exitsOf(trip).length ? <LinkText title="다른 승객이 먼저 내려요" disabled={busy} onPress={() => setEarly(true)} /> : null}
@@ -340,30 +358,33 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
   return (
     <>
       <MapPage
-        guidance={guidance} onLeave={onLeave} pins={pins} place={stop.name} onlyThisLeg={false} wide={wide} onWide={setWide} error={early ? '' : error}
-        footer={<>{button}{links}</>}>
-        {wide ? (
-          <>
-            <Stats items={[['목적지', stop.name], ['도착 예정', etaOf(guidance, stop.stop_id)], ['남은 거리', leftOf(guidance)]]} />
-            <ViaCheck via={trip.via} busy={busy} onVia={onVia} />
-          </>
-        ) : (
-          <>
-            <Heading label="운행 중" title={arrived ? `${stop.name}에 도착했어요` : `${stop.name}으로 이동하고 있어요`} subtitle={`${who} 님이 내린 것을 보고 눌러 주세요.`} />
-            <StopCard passenger={who} code={`일행 ${party.order}`} name={stop.name} count={party.members.length} order={stops.indexOf(stop) + 1} />
-            <ViaCheck via={trip.via} busy={busy} onVia={onVia} />
-            {later.length ? <Text accessibilityRole="header" style={styles.section}>다음 하차</Text> : null}
-            {later.length ? (
-              <Stops
-                items={later.map((one) => ({
-                  key: `${one.stop.stop_id}/${one.order}`, time: one.stop === stop ? '같은 곳' : etaOf(guidance, one.stop.stop_id), title: one.stop.name,
-                  right: <Text style={styles.side}>일행 {one.order} · {names(one.members)}</Text>,
-                }))}
-              />
-            ) : null}
-          </>
-        )}
+        guidance={guidance} onLeave={onLeave} pins={pins} place={stop.name} onlyThisLeg={false} compact={!arrived} error={early || asking ? '' : error}
+        footer={<>{button}{links}</>}
+        summary={<Stats items={[['목적지', stop.name], ['도착 예정', etaOf(guidance, stop.stop_id)], ['남은 거리', leftOf(guidance)]]} />}>
+        <ViaCheck via={trip.via} busy={busy} onVia={onVia} />
+        <Heading label="운행 중" title={arrived ? `${stop.name}에 도착했어요` : `${stop.name}으로 이동하고 있어요`} subtitle={`${who} 님이 내린 것을 보고 눌러 주세요.`} />
+        <StopCard passenger={who} code={`일행 ${party.order}`} name={stop.name} count={party.members.length} order={stops.indexOf(stop) + 1} />
+        {later.length ? <Text accessibilityRole="header" style={styles.section}>다음 하차</Text> : null}
+        {later.length ? (
+          <Stops
+            items={later.map((one) => ({
+              key: `${one.stop.stop_id}/${one.order}`, time: one.stop === stop ? '같은 곳' : etaOf(guidance, one.stop.stop_id), title: one.stop.name,
+              right: <Text style={styles.side}>일행 {one.order} · {names(one.members)}</Text>,
+            }))}
+          />
+        ) : null}
       </MapPage>
+      <Popup visible={asking} onClose={closeAsk}>
+        <Heading
+          label={`일행 ${party.order} · ${headcount(trip, party.members)}명`} title={`${who} 님이 내렸나요?`}
+          subtitle={arrived ? '확인하면 되돌릴 수 없어요.' : `아직 하차지에 도착하지 않았어요. 남은 거리 ${leftOf(guidance)}. 확인하면 되돌릴 수 없어요.`}
+        />
+        <Rows items={[['내리는 곳', stop.name, 'pin'], ['승객', who, 'people']]} />
+        <Failure>{error}</Failure>
+        <Pair even left={<Button kind="outline" title="아니요" disabled={busy} onPress={closeAsk} />}>
+          <Button title="네, 내렸어요" busy={busy} onPress={() => onAlight(stop, party)} />
+        </Pair>
+      </Popup>
       {early ? <EarlyForm trip={trip} busy={busy} error={error} onClose={() => setEarly(false)} onSend={onAlight} /> : null}
     </>
   );

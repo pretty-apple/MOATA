@@ -15,8 +15,11 @@ export async function readRoute(tripId: string, { lat, lng, heading }: Position)
   return route;
 }
 
-export const arrive = ({ trip_id, state_version, pickup }: Trip, { lat, lng, accuracy }: Position) =>
-  api.request('POST', `/driver/trips/${trip_id}/arrivals`, { body: { state_version, bay_id: pickup?.bay_id, lat, lng, accuracy_meters: accuracy } });
+/** 위치가 없으면 기사가 확인 창에서 직접 누른 도착이다. */
+export const arrive = ({ trip_id, state_version, pickup }: Trip, position: Position | null) =>
+  api.request('POST', `/driver/trips/${trip_id}/arrivals`, {
+    body: { state_version, bay_id: pickup?.bay_id, ...(position ? { lat: position.lat, lng: position.lng, accuracy_meters: position.accuracy } : { is_manual: true }) },
+  });
 
 const idsOf = (party: Party) => waiting(party).map((p) => p.participant_id);
 

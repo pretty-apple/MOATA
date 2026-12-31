@@ -72,7 +72,7 @@ def test_a_replay_saves_one_row_per_zone_once(jamsil, connect):  # noqa: F811
     people = {z["pickup_zone_id"]: next(b["taxi_people"] for b in z["buckets"] if b["from"] == BUCKET)
               for z in run(jamsil, forecast)["zones"]}
 
-    assert refresh(connect) and refresh(connect)
+    assert refresh(connect) is True and refresh(connect) is False  # 같은 초의 예측은 다시 저장하지 않는다
 
     rows = jamsil.sql(SAVED)
     assert [r[0] for r in rows] == ZONES and sum(people.values()) > 0
@@ -194,6 +194,78 @@ def test_the_operator_reads_the_latest_plan_and_changes_nothing(client, jamsil, 
     jamsil.set("13:04:03")
     change(jamsil, replays._end, replay_id)
     assert get(client, token, QUERY) is None
+
+
+def assert_adds_up(plan, total):
+    assert plan["total_taxi_count"] == total == sum(z["assigned_taxi_count"] for z in plan["zones"]) + plan["unassigned_taxi_count"]
+
+
+def test_supply_read_earlier_but_saved_later_is_not_the_latest(client, jamsil, connect, monkeypatch):  # noqa: F811
+    start(jamsil)
+    load, stalled = zone_supply.load, []
+
+    async def stall_first(*args):
+        found = await load(*args)
+        if not stalled:  # A가 읽은 뒤 통제되고, B가 읽어 저장한 다음에야 A가 저장한다
+            stalled.append(True)
+            jamsil.sql("update zones set status = 'CLOSED' where zone_id = 'zone_jamsil_east'")
+            jamsil.set("13:04:03")
+            assert await zone_allocations.refresh(connect, VENUE)
+            jamsil.set("13:04:04")
+        return found
+    monkeypatch.setattr(zone_supply, "load", stall_first)
+    assert refresh(connect) and count(jamsil) == 6
+
+    found = get(client, operator(jamsil), QUERY)
+
+    assert found["zones"][1]["capacity"] == 0 and found["computed_at"] == jamsil.z("13:04:03")
+
+
+def test_a_recomputation_in_the_same_second_does_not_mix_into_the_saved_plan(client, jamsil, connect):  # noqa: F811
+    jamsil.sql("update zones set event_venue_id = 'VENUE-1' where zone_id = 'zone_jamsil_station'")
+    start(jamsil)
+    token = operator(jamsil)
+    assert refresh(connect)
+    jamsil.sql("update zones set event_venue_id = %s where zone_id = 'zone_jamsil_station'", VENUE)
+    jamsil.driver("V3")
+
+    assert refresh(connect) is False and count(jamsil) == 2
+    assert_adds_up(get(client, token, QUERY), 30)
+
+    jamsil.set("13:04:03")
+    assert refresh(connect) is True and count(jamsil) == 5
+    found = get(client, token, QUERY)
+    assert [z["pickup_zone_id"] for z in found["zones"]] == ZONES
+    assert_adds_up(found, 31)
+
+
+def test_a_clock_moved_in_the_same_second_is_saved_in_the_next_one(jamsil, connect):  # noqa: F811
+    replay_id = start(jamsil)
+    step = zone_allocations.rounds(connect)
+    asyncio.run(step())
+    move_clock(jamsil, replay_id, minutes=1)
+    asyncio.run(step())
+    assert count(jamsil) == 3
+    jamsil.set("13:04:03")
+    asyncio.run(step())
+    assert count(jamsil) == 6
+
+
+def test_a_plan_is_read_whole_or_not_at_all_as_its_bucket_ends(client, jamsil, connect):  # noqa: F811
+    start(jamsil)
+    token = operator(jamsil)
+    refresh(connect)
+    jamsil.sql("create sequence fake.ticks")
+    # 시각을 물을 때마다 1초씩 흐른다. 첫 번째 답은 구간이 끝나기 2초 전이다
+    jamsil.sql("create or replace function fake.clock_timestamp() returns timestamptz language sql volatile"
+               " as $$ select '2026-12-24T13:19:57Z'::timestamptz + nextval('fake.ticks') * interval '1 second' $$")
+    try:
+        found = get(client, token, QUERY)
+    finally:
+        jamsil.sql("create or replace function fake.clock_timestamp() returns timestamptz language sql volatile"
+                   " as $$ select coalesce((select at from fake.clock), pg_catalog.clock_timestamp()) $$")
+        jamsil.sql("drop sequence fake.ticks")
+    assert found is None or [z["pickup_zone_id"] for z in found["zones"]] == ZONES
 
 
 def test_reading_needs_permission(client, jamsil, monkeypatch):  # noqa: F811

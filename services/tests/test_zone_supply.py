@@ -13,7 +13,7 @@ needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres ì—
 
 
 def read(w, extra=0, max_count=10):  # noqa: F811
-    return run(w, lambda c: load(c, "VENUE-1", BUCKET, max_count, extra))
+    return run(w, lambda c: load(c, "VENUE-1", BUCKET, max_count, extra))[:2]
 
 
 def unchecked(w, query, *args):  # noqa: F811
@@ -55,6 +55,11 @@ def test_waiting_and_arriving_taxis_count_at_their_zone_and_nearby_ones_can_be_s
 def test_a_taxi_that_cannot_take_a_request_is_left_out(w, change):  # noqa: F811
     unchecked(w, change)
     assert read(w)[1] == []
+
+
+@needs_db
+def test_the_time_the_supply_was_read_comes_with_it(w):  # noqa: F811
+    assert run(w, lambda c: load(c, "VENUE-1", BUCKET, 10, 0))[2] == w.at("13:04:02")
 
 
 @needs_db

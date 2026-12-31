@@ -22,8 +22,8 @@ def next_bucket(computed_at: str) -> str:
     return utc_z(at.replace(minute=at.minute - at.minute % 10, second=0, microsecond=0) + BUCKET)
 
 
-async def load(conn: AsyncConnection, event_venue_id: str, bucket_from: str, max_count: int, extra: int) -> tuple[list[Zone], list[Vehicle]]:
-    """allocate에 넘길 (승차장, 차량). 승객을 태우러 가거나 태운 차, 요청에 답하는 중인 차는 넣지 않는다.
+async def load(conn: AsyncConnection, event_venue_id: str, bucket_from: str, max_count: int, extra: int) -> tuple[list[Zone], list[Vehicle], datetime]:
+    """allocate에 넘길 (승차장, 차량)과 읽은 시점의 DB 시각. 승객을 태우러 가거나 태운 차, 요청에 답하는 중인 차는 넣지 않는다.
 
     extra는 모의 차량 수다. 근무로 저장하지 않고 알림 대상도 아니다.
     승차장과 차량은 한 시점의 것이다. 격리 수준을 여기서 정하므로 트랜잭션 밖에서 부른다.
@@ -39,4 +39,4 @@ async def load(conn: AsyncConnection, event_venue_id: str, bucket_from: str, max
     # NEARBY는 어느 승차장에도 확인되지 않은 차라 새로 보낼 수 있다
     vehicles = [Vehicle(d["vehicle_id"], None if d["phase"] == "NEARBY" else d["zone_id"])
                 for d in drivers if rules.check_driver(NEED, d, now) is None and d["zone_id"] in here]
-    return zones, vehicles + [Vehicle(f"extra-{n}", None) for n in range(1, extra + 1)]
+    return zones, vehicles + [Vehicle(f"extra-{n}", None) for n in range(1, extra + 1)], now

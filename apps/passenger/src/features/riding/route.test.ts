@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 
 import { ApiError } from '../../../../packages/shared/src/api.ts';
-import { overviewCamera } from './map-props.ts';
+import { mapHeight, mapStart, overviewCamera } from './map-props.ts';
 import { createRide, tripOf } from './ride.ts';
 import { carNotice, createRoute, isRouteVisible, pinsOf, remainingText, ridingNote, routeTitle, stopLines, type Route } from './route.ts';
 
@@ -378,12 +378,12 @@ test('택시 위치가 없거나 60초가 넘었으면 알린다', () => {
 test('점이 하나이거나 모두 같거나 없어도 지도가 깨지지 않는다', () => {
   const one = { lat: 37.5, lng: 127 };
   for (const points of [[one], [one, one, one]]) {
-    const camera = overviewCamera(points, 390)!;
+    const camera = overviewCamera(points, 390, 204)!;
     assert.ok(Object.values(camera).every(Number.isFinite));
     assert.ok(camera.zoom > 12 && camera.zoom < 18);
   }
-  assert.equal(overviewCamera([], 390), null);
-  assert.ok(overviewCamera([one, { lat: 37.4, lng: 127.2 }], 390)!.zoom < overviewCamera([one], 390)!.zoom);
+  assert.equal(overviewCamera([], 390, 204), null);
+  assert.ok(overviewCamera([one, { lat: 37.4, lng: 127.2 }], 390, 204)!.zoom < overviewCamera([one], 390, 204)!.zoom);
 });
 
 test('화면을 숨기면 만료 타이머도 멈춰서 숨은 동안 상태를 바꾸지 않는다', async () => {
@@ -422,4 +422,23 @@ test('숨은 동안 상태 확인이 끝나면, 돌아와서 경로를 못 읽�
   route.show(true);
   await settle();
   assert.deepEqual([route.get().isDenied, route.get().isFailed], [false, true]);
+});
+
+test('지도는 처음에 화면의 58%쯤이고, 끌면 가장 작은 높이와 시트가 조금 남는 높이 사이에서만 바뀐다', () => {
+  assert.equal(Math.round(mapHeight(null, 844)), 492);
+  assert.deepEqual([100, 204, 350, 900].map((height) => mapHeight(height, 700)), [204, 204, 350, 540]);
+  assert.equal(mapHeight(350, 0), 204);
+});
+
+test('장소를 고르기 전 지도는 지금 위치를 보여 주고, 위치를 모르거나 지도가 없는 나라면 잠실종합운동장을 보여 준다', () => {
+  const here = { lat: 35.1796, lng: 129.0756 };
+  assert.deepEqual(mapStart(here), here);
+  const stadium = mapStart(null);
+  assert.deepEqual([stadium.lat.toFixed(2), stadium.lng.toFixed(2)], ['37.52', '127.07']);
+  assert.deepEqual(mapStart({ lat: 37.7858, lng: -122.4064 }), stadium);
+});
+
+test('지도가 높으면 같은 경로를 더 크게 보여 준다', () => {
+  const points = [{ lat: 37.5, lng: 127.05 }, { lat: 37.55, lng: 127.051 }];
+  assert.ok(overviewCamera(points, 390, 500)!.zoom > overviewCamera(points, 390, 204)!.zoom);
 });

@@ -9,10 +9,10 @@ import type { RideRoute } from './handoff';
 const timeText = (waitSeconds?: number | null, rideSeconds?: number | null) =>
   [waitSeconds == null ? '' : `대기 ${minutes(waitSeconds)}분`, rideSeconds == null ? '' : `이동 ${minutes(rideSeconds)}분`].filter(Boolean).join(' · ') || '시간 확인 중';
 
-type Props = { route: RideRoute; isSolo: boolean; onChoose: (isSolo: boolean) => void; onRefuse: (reason: string) => void };
+type Props = { route: RideRoute; isSolo: boolean; onChoose: (isSolo: boolean) => void; onRefuse: (reason: string) => void; onPath: (polyline: string) => void };
 
 /** 예상을 견주어 호출 방식을 고른다. 예상을 못 받아도 고르고 계속할 수 있고, 갈 수 없는 경로(422)일 때만 onRefuse로 알린다. */
-export function RideEstimates({ route, isSolo, onChoose, onRefuse }: Props) {
+export function RideEstimates({ route, isSolo, onChoose, onRefuse, onPath }: Props) {
   const [path, setPath] = useState<RouteEstimate | null>(null);
   const [pool, setPool] = useState<PoolEstimate | null>(null);
   const pathTask = useTask();
@@ -21,7 +21,9 @@ export function RideEstimates({ route, isSolo, onChoose, onRefuse }: Props) {
   const load = () => {
     void pathTask.run(async () => {
       try {
-        setPath(await getRouteEstimate(route));
+        const found = await getRouteEstimate(route);
+        setPath(found);
+        onPath(found.polyline);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 422)) throw e;
         onRefuse(e.message);

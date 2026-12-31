@@ -86,9 +86,9 @@ test('답을 받지 못하면 같은 본문을 다시 보내 같은 멱등키를
         () => now,
     );
     const make = (at: string) => buildCallNow(failed, 'pm_1', at);
-    await assert.rejects(send(0, make));
+    await assert.rejects(send(make));
     now += 60_000;
-    assert.equal(await send(0, make), answer);
+    assert.equal(await send(make), answer);
     assert.equal(sent.length, 2);
     assert.equal(sent[0], sent[1]);
 });

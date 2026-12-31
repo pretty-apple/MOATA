@@ -11,7 +11,7 @@ import { LoadFailure } from '../../features/pool/controls';
 import { useLive } from '../../features/pool/session';
 import { rideFlow } from '../../features/ride-request/api';
 import { checkRoute, readPartyConditions, readPartyPlan, readRideParty } from '../../features/ride-request/conditions';
-import { confirmHref, PATHS, type RideConditions, type RidePlan } from '../../features/ride-request/handoff';
+import { confirmHref, PATHS, type RideConditions, type RideRoute } from '../../features/ride-request/handoff';
 import { PartyStop, RestartRide } from '../../features/ride-request/restart';
 
 /**
@@ -30,7 +30,7 @@ export default function PartyRoute() {
   return <Routes key={JSON.stringify([session, plan, conditions])} session={session} plan={plan} conditions={conditions} groupId={conditions.groupId} />;
 }
 
-function Routes({ session, plan, conditions, groupId }: { session: number; plan: RidePlan; conditions: RideConditions; groupId: string }) {
+function Routes({ session, plan, conditions, groupId }: { session: number; plan: RideRoute; conditions: RideConditions; groupId: string }) {
   const router = useRouter();
   // 계정이 바뀌면 앞 계정의 요청을 새 계정으로 보내지 않고, 늦게 온 답도 버린다
   const [partyApi] = useState(() => createPartyApi(api.inSession(session)));
@@ -59,7 +59,7 @@ function Routes({ session, plan, conditions, groupId }: { session: number; plan:
     );
   }
 
-  const openReview: Ride['openReview'] = ({ readyInMinutes, routePlanId }, route) => {
+  const openReview: Ride['openReview'] = ({ routePlanId }, route) => {
     const now = live.current()?.value;
     if (!now) return false; // 일행을 다시 읽고 있다. 끝난 뒤 다시 누르면 된다
     const checked = now.kind === 'READY' ? checkRoute(now.party, route) : null;
@@ -67,7 +67,7 @@ function Routes({ session, plan, conditions, groupId }: { session: number; plan:
       setStale(true);
       return false;
     }
-    const next = { ...conditions, readyInMinutes, routePlanId };
+    const next = { ...conditions, routePlanId };
     rideFlow(session).review = { plan, conditions: next, checked };
     router.push(confirmHref(plan, next));
     return true;
@@ -77,7 +77,7 @@ function Routes({ session, plan, conditions, groupId }: { session: number; plan:
     <RoutesScreen
       api={partyApi} accountId={String(session)} groupId={groupId} myParticipantId={participantId}
       isRepresentative={isRepresentative} isGroupOnly isBeforeRequest onBack={goBack}
-      ride={{ readyInMinutes: conditions.readyInMinutes, detourLimitMinutes: conditions.detourLimitMinutes, openReview }}
+      ride={{ detourLimitMinutes: conditions.detourLimitMinutes, openReview }}
     />
   );
 }

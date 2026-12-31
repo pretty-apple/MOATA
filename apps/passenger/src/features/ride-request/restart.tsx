@@ -4,7 +4,7 @@ import { useRouter } from 'expo-router';
 import { api } from '../auth/api';
 import { rideFlow } from './api';
 import { STOP_TEXT, type PartyBlock } from './conditions';
-import { conditionsHref, partyRouteHref, PATHS, type RideConditions, type RidePlan, type RideRoute } from './handoff';
+import { conditionsHref, partyRouteHref, PATHS, type RideConditions, type RideRoute } from './handoff';
 
 type Router = ReturnType<typeof useRouter>;
 
@@ -22,7 +22,7 @@ export function openParty(router: Router, { origin, destination }: RideRoute) {
 }
 
 /** 지금 일행으로 이어 갈 수 없는 이유와 고칠 화면. 진행 중인 호출이 있으면 그 호출로 보낸다. */
-export function PartyStop({ block, plan, conditions }: { block: PartyBlock; plan: RidePlan; conditions?: RideConditions }) {
+export function PartyStop({ block, plan, conditions }: { block: PartyBlock; plan: RideRoute; conditions?: RideConditions }) {
   const router = useRouter();
   if (block.kind === 'CALL') {
     return (

@@ -1,15 +1,14 @@
 // P04 → P06 → P07의 "우리 일행끼리 타기". 화면 없이 시험할 수 있는 판단만 둔다.
 // 지금 일행과 경로는 화면을 열 때마다 서버에서 다시 읽고, 주소의 값은 그것과 맞는지 볼 때만 쓴다.
-import { timeText, type Current, type PartyApi, type Plan, type Roster } from '../party/api.ts';
-import { READY_MINUTES } from '../party/readiness.ts';
+import type { Current, PartyApi, Plan, Roster } from '../party/api.ts';
 import type { Preferences } from '../pool/api';
 import { LIMITS, OPTIONS } from '../pool/state.ts';
 import type { callBody, Recovery } from './call';
 import {
-  confirmHref, readRideConditions, readRidePlan, type CreatedCall, type Place, type RideConditions, type RidePlan, type RideRoute,
+  confirmHref, readRideConditions, readRideRoute, type CreatedCall, type Place, type RideConditions, type RideRoute,
 } from './handoff.ts';
 
-type Params = Parameters<typeof readRidePlan>[0];
+type Params = Parameters<typeof readRideRoute>[0];
 
 const SEATS = 3; // 나를 포함해 일행끼리 탈 수 있는 인원
 const SAME_POINT = 1e-6; // 도 단위. 서버가 신청을 받을 때 쓰는 기준과 같다
@@ -26,17 +25,15 @@ const isPlace = ({ name, address, lat, lng }: Place) =>
 
 const isSamePoint = (one: Place, other: Place) => Math.abs(one.lat - other.lat) < SAME_POINT && Math.abs(one.lng - other.lng) < SAME_POINT;
 
-export function readPartyPlan(params: Params): RidePlan | null {
-  const plan = isRepeated(params) ? null : readRidePlan(params);
-  if (!plan || !isPlace(plan.origin) || !isPlace(plan.destination) || isSamePoint(plan.origin, plan.destination)) return null;
-  const isZoneGiven = params.pickupZoneId !== undefined || params.pickupZoneName !== undefined;
-  return isZoneGiven === !!plan.pickupZone?.pickupZoneName ? plan : null;
+export function readPartyPlan(params: Params): RideRoute | null {
+  const plan = isRepeated(params) ? null : readRideRoute(params);
+  return plan && isPlace(plan.origin) && isPlace(plan.destination) && !isSamePoint(plan.origin, plan.destination) ? plan : null;
 }
 
-export type Choice = Required<Pick<RideConditions, 'readyInMinutes' | 'walkLimitMinutes' | 'waitLimitMinutes' | 'detourLimitMinutes'>>;
+export type Choice = Required<Pick<RideConditions, 'walkLimitMinutes' | 'waitLimitMinutes' | 'detourLimitMinutes'>>;
 
-const isChoice = ({ readyInMinutes: ready, walkLimitMinutes: walk, waitLimitMinutes: wait, detourLimitMinutes: detour }: Pick<RideConditions, keyof Choice>) =>
-  READY_MINUTES.includes(ready) && ready < wait && OPTIONS.wait_limit_minutes.includes(wait)
+const isChoice = ({ walkLimitMinutes: walk, waitLimitMinutes: wait, detourLimitMinutes: detour }: Pick<RideConditions, keyof Choice>) =>
+  OPTIONS.wait_limit_minutes.includes(wait)
   && walk !== undefined && OPTIONS.walk_limit_minutes.includes(walk) && detour !== undefined && OPTIONS.detour_limit_minutes.includes(detour);
 
 export function readPartyConditions(params: Params): RideConditions | null {
@@ -48,7 +45,7 @@ export function readPartyConditions(params: Params): RideConditions | null {
 
 // ---- 이번에 고른 조건
 
-export type Saved = Omit<Choice, 'readyInMinutes'> & { maxSize: number };
+export type Saved = Choice & { maxSize: number };
 
 /** 저장한 적이 없으면 서버가 기본값을 채워 준다. 빠지거나 모르는 값은 앱이 대신 정하지 않고 막는다. */
 export function readSaved(raw: Preferences): Saved {
@@ -58,13 +55,10 @@ export function readSaved(raw: Preferences): Saved {
   };
 }
 
-export const choiceOf = ({ maxSize: _, ...saved }: Saved, picked: Partial<Choice>): Choice => ({ readyInMinutes: 0, ...saved, ...picked });
+export const choiceOf = ({ maxSize: _, ...saved }: Saved, picked: Partial<Choice>): Choice => ({ ...saved, ...picked });
 
 export const conditionsOf = (party: Party, choice: Choice): RideConditions | null =>
   isChoice(choice) ? { mode: 'PARTY_ONLY', taxiType: 'MEDIUM', headcount: party.acceptedIds.length, groupId: party.groupId, ...choice } : null;
-
-export const readyNote = (invitedAt: string | null, minutes: number) =>
-  `${invitedAt ? `초대에 적은 출발 시각은 ${timeText(invitedAt)}이에요. ` : ''}신청하면 출발 가능 시각이 ${minutes ? `신청하고 ${minutes}분 뒤` : '신청한 때'}로 정해져요. 예상 시간과 요금은 조회한 때 기준이라 달라질 수 있어요.`;
 
 // ---- 지금 일행
 
@@ -137,7 +131,7 @@ export const isSameRide = ({ isRepresentative, route }: Party, plan: RideRoute) 
   !isRepresentative || (!!route && isSamePoint(route.origin, plan.origin) && isSamePoint(route.destination, plan.destination));
 
 /** P06, P07. 넘겨받은 조건이 지금 일행의 것인지도 본다. */
-export async function readRideParty(api: Reads, plan: RidePlan, conditions: RideConditions): Promise<PartyCheck> {
+export async function readRideParty(api: Reads, plan: RideRoute, conditions: RideConditions): Promise<PartyCheck> {
   const found = await readParty(api);
   if (found.kind !== 'READY') return found;
   const { party } = found;
@@ -159,7 +153,7 @@ export function checkRoute({ groupId, participantId, acceptedIds, isRepresentati
     ? { groupId, participantId, participantIds, routePlanId: route.routePlanId, version: route.version } : null;
 }
 
-export type Review = { plan: RidePlan; conditions: RideConditions; checked: Checked };
+export type Review = { plan: RideRoute; conditions: RideConditions; checked: Checked };
 
 const isRouteGone = (e: unknown) => e instanceof Error && 'code' in e && (e.code === 'ROUTE_PLAN_NOT_FOUND' || e.code === 'ROUTE_VERSION_CONFLICT');
 
@@ -267,8 +261,8 @@ export function createFlows(current: () => number) {
   };
 }
 
-const nameOf = (plan: RidePlan, conditions: RideConditions) => JSON.stringify(Object.entries(confirmHref(plan, conditions).params).sort());
+const nameOf = (plan: RideRoute, conditions: RideConditions) => JSON.stringify(Object.entries(confirmHref(plan, conditions).params).sort());
 
 /** 주소의 여정과 조건이 P06에서 확인한 것과 같을 때만 준다. */
-export const reviewOf = ({ review }: RideFlow, plan: RidePlan | null, conditions: RideConditions | null): Review | null =>
+export const reviewOf = ({ review }: RideFlow, plan: RideRoute | null, conditions: RideConditions | null): Review | null =>
   review && plan && conditions && nameOf(review.plan, review.conditions) === nameOf(plan, conditions) ? review : null;

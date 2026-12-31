@@ -1,9 +1,13 @@
 import { stageOf } from '../entry/entry.ts';
+import type { Place } from '../ride-request/handoff';
 import type { Dispatch } from './api';
 import { isBehind, routeId, type Accept, type Turn } from './state.ts';
 
-export type CallDetail = { call_id: string; mode: string; state_version: number };
-export type CallEntry = { mode: string | null; dispatch: Dispatch }; // 배정된 호출은 상세를 읽지 않아 mode가 null이다
+export type CallDetail = {
+  call_id: string; mode: string; state_version: number; status: string; end_reason: string | null; wait_limit_at: string | null;
+  origin: Place | null; destination: Place | null; headcount: number;
+};
+export type CallEntry = { mode: string | null; dispatch: Dispatch; detail?: CallDetail }; // 배정된 호출은 상세를 읽지 않아 mode가 null이다
 export type EntryView =
   | { type: 'CHECKING' }
   | { type: 'PICKUP' }
@@ -35,7 +39,7 @@ export async function readEntry(read: EntryReads, accept: Accept, { isCurrent, d
         if (!isSameSearch(shown as CallEntry | null | undefined, dispatch) || !accept(dispatch)) discard();
         throw e;
       });
-      if (accept(detail, dispatch)) return { mode: detail.mode, dispatch };
+      if (accept(detail, dispatch)) return { mode: detail.mode, dispatch, detail };
     }
     if (retries === 0 || !isCurrent()) throw new Error('최신 호출 상태가 아니다');
   }

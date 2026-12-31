@@ -3,53 +3,46 @@ import { test } from 'node:test';
 
 import { createApi } from '../../../../packages/shared/src/api.ts';
 import {
-  callBody, createApply, createdCall, createVisit, isRouteConflict, newTicket, ON_SITE, payableMethod, pickMethod, recover, recoveryOf, resend, sendTicket,
+  callBody, createApply, createdCall, createVisit, isRouteConflict, newTicket, ON_SITE, pickMethod, recover, recoveryOf, resend, sendTicket,
 } from './call.ts';
 import {
   checkRoute, createFlows, forget, heldOf, pendingOf, readRideParty, readStart, reviewOf, setSent, watchFlows, type Review, type RideFlow,
 } from './conditions.ts';
-import { confirmHref, readRideConditions, readRidePlan, soloConditions, type RideConditions, type RidePlan } from './handoff.ts';
+import { confirmHref, readRideConditions, readRideRoute, soloConditions, type RideConditions, type RideRoute } from './handoff.ts';
 
-const plan: RidePlan = {
+const plan: RideRoute = {
   origin: { name: '잠실종합운동장', address: '서울 송파구 올림픽로 25', lat: 37.5154, lng: 127.0731 },
   destination: { name: '강남역 11번 출구', address: '서울 강남구 강남대로 지하396', lat: 37.4979, lng: 127.0276 },
-  pickupZone: { pickupZoneId: 'zone_b', pickupZoneName: 'B구역 · 동문' },
 };
 const conditions: RideConditions = {
-  mode: 'EXTERNAL_POOL', taxiType: 'MEDIUM', headcount: 1, readyInMinutes: 5, waitLimitMinutes: 15,
+  mode: 'EXTERNAL_POOL', taxiType: 'MEDIUM', headcount: 1, waitLimitMinutes: 15,
   walkLimitMinutes: 8, detourLimitMinutes: 10, maxSize: 3, genderRule: 'SAME_GENDER',
 };
-const AT = '2026-12-28T13:05:00Z';
+const AT = '2026-12-28T13:00:00Z';
 const sent = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 test('POST /calls 본문은 명세의 칸 이름을 쓰고, 없는 선택값은 보내지 않는다', () => {
   assert.deepEqual(sent(callBody(plan, conditions, 'pm_1', AT)), {
-    mode: 'EXTERNAL_POOL', origin: plan.origin, destination: plan.destination, preferred_zone_id: 'zone_b', taxi_type: 'MEDIUM', headcount: 1,
-    ready_at: '2026-12-28T13:05:00Z', gender_rule: 'SAME_GENDER', walk_limit_minutes: 8, wait_limit_minutes: 15, detour_limit_minutes: 10, max_size: 3,
+    mode: 'EXTERNAL_POOL', origin: plan.origin, destination: plan.destination, taxi_type: 'MEDIUM', headcount: 1,
+    ready_at: '2026-12-28T13:00:00Z', gender_rule: 'SAME_GENDER', walk_limit_minutes: 8, wait_limit_minutes: 15, detour_limit_minutes: 10, max_size: 3,
     payment_type: 'CARD', method_id: 'pm_1',
   });
-  const party = sent(callBody({ ...plan, pickupZone: null }, { ...conditions, mode: 'PARTY_ONLY', headcount: 2, groupId: 'pty_10', routePlanId: 'rtp_8' }, 'pm_1', AT));
-  assert.equal('preferred_zone_id' in party, false);
+  const party = sent(callBody(plan, { ...conditions, mode: 'PARTY_ONLY', headcount: 2, groupId: 'pty_10', routePlanId: 'rtp_8' }, 'pm_1', AT));
+  for (const body of [party, sent(callBody(plan, soloConditions(1), 'pm_1', AT))]) assert.equal('preferred_zone_id' in body, false);
   assert.deepEqual([party.group_id, party.route_plan_id], ['pty_10', 'rtp_8']);
 });
 
 test('혼자 타기는 일반 택시로 신청하고, 동승 조건과 일행을 보내지 않는다', () => {
-  assert.deepEqual(sent(callBody(plan, soloConditions(2, 5), 'pm_1', AT)), {
-    mode: 'SOLO', origin: plan.origin, destination: plan.destination, preferred_zone_id: 'zone_b', taxi_type: 'MEDIUM', headcount: 2,
-    ready_at: '2026-12-28T13:05:00Z', wait_limit_minutes: 15, payment_type: 'CARD', method_id: 'pm_1',
+  assert.deepEqual(sent(callBody(plan, soloConditions(2), 'pm_1', AT)), {
+    mode: 'SOLO', origin: plan.origin, destination: plan.destination, taxi_type: 'MEDIUM', headcount: 2,
+    ready_at: '2026-12-28T13:00:00Z', wait_limit_minutes: 10, payment_type: 'CARD', method_id: 'pm_1',
   });
 });
 
 test('현장 결제는 카드 번호 없이 ON_SITE로 보낸다', () => {
-  const body = sent(callBody(plan, soloConditions(1, 0), ON_SITE, AT));
+  const body = sent(callBody(plan, soloConditions(1), ON_SITE, AT));
   assert.equal(body.payment_type, 'ON_SITE');
   assert.equal('method_id' in body, false);
-});
-
-test('현장 결제는 지금 출발할 때만 쓸 수 있고, 카드는 언제나 쓸 수 있다', () => {
-  assert.equal(payableMethod(ON_SITE, 0), ON_SITE);
-  for (const ready of [5, 10]) assert.equal(payableMethod(ON_SITE, ready), '');
-  for (const ready of [0, 5, 10]) assert.equal(payableMethod('pm_1', ready), 'pm_1');
 });
 
 test('등록한 카드가 없으면 현장 결제가 기본이고, 카드를 등록하고 돌아오면 기본 카드로 바뀐다', () => {
@@ -66,7 +59,7 @@ test('등록한 카드가 없으면 현장 결제가 기본이고, 카드를 등
 test('주소로 넘겨받은 값으로 다시 만들어도 본문이 글자까지 같다. 그래야 재시도가 같은 멱등키를 쓴다', () => {
   const first = JSON.stringify(callBody(plan, conditions, 'pm_1', AT));
   const { params } = confirmHref(plan, conditions);
-  assert.equal(JSON.stringify(callBody(readRidePlan(params)!, readRideConditions(params)!, 'pm_1', AT)), first);
+  assert.equal(JSON.stringify(callBody(readRideRoute(params)!, readRideConditions(params)!, 'pm_1', AT)), first);
   assert.notEqual(JSON.stringify(callBody(plan, conditions, 'pm_2', AT)), first);
 });
 
@@ -98,7 +91,7 @@ test('준비 시각은 신청을 누를 때 정하고, 거절된 뒤에 다시 �
   await assert.rejects(apply());
   clock.now += 60_000;
   assert.equal(await apply(), 'call_1');
-  assert.deepEqual(times, ['13:05:00Z', '13:06:00Z']);
+  assert.deepEqual(times, ['13:00:00Z', '13:01:00Z']);
 });
 
 test('답을 받지 못한 신청은 시간이 지나도 같은 준비 시각으로 다시 보낸다', async () => {
@@ -108,7 +101,7 @@ test('답을 받지 못한 신청은 시간이 지나도 같은 준비 시각으
     clock.now += 60_000;
     await assert.rejects(apply());
     assert.equal(await apply(), 'call_1');
-    assert.deepEqual(times, ['13:05:00Z', '13:05:00Z', '13:05:00Z']);
+    assert.deepEqual(times, ['13:00:00Z', '13:00:00Z', '13:00:00Z']);
   }
 });
 
@@ -117,7 +110,7 @@ test('다시 보낸 신청이 400이면 접수되지 않은 것이라 새 시각
   await assert.rejects(late.apply());
   late.clock.now += 60_000;
   assert.equal(await late.apply(), 'call_1');
-  assert.deepEqual(late.times, ['13:05:00Z', '13:05:00Z', '13:06:00Z']);
+  assert.deepEqual(late.times, ['13:00:00Z', '13:00:00Z', '13:01:00Z']);
 
   const refused = phone(0, 400, 400);
   await assert.rejects(refused.apply());
@@ -140,7 +133,7 @@ test('답을 받지 못했어도 카드를 바꾸면 새 신청이다', async ()
   await assert.rejects(apply());
   clock.now += 60_000;
   await apply('pm_2');
-  assert.deepEqual(times, ['13:05:00Z', '13:06:00Z']);
+  assert.deepEqual(times, ['13:00:00Z', '13:01:00Z']);
 });
 
 // ---- P07 일행끼리 타기: 확인한 경로로만 신청하고, 결과를 모르면 같은 신청만 다시 보낸다
@@ -148,7 +141,7 @@ test('답을 받지 못했어도 카드를 바꾸면 새 신청이다', async ()
 const review: Review = {
   plan,
   conditions: {
-    mode: 'PARTY_ONLY', taxiType: 'MEDIUM', headcount: 2, readyInMinutes: 5, waitLimitMinutes: 15, walkLimitMinutes: 8, detourLimitMinutes: 10,
+    mode: 'PARTY_ONLY', taxiType: 'MEDIUM', headcount: 2, waitLimitMinutes: 15, walkLimitMinutes: 8, detourLimitMinutes: 10,
     groupId: 'pty_10', routePlanId: 'rtp_8',
   },
   checked: { groupId: 'pty_10', participantId: 'ptc_1', participantIds: ['ptc_1', 'ptc_2'], routePlanId: 'rtp_8', version: 4 },
@@ -171,7 +164,7 @@ function sender(...answers: unknown[]) {
 test('일행끼리만 타면 우회, 성별, 최대 인원을 보내지 않는다. 경로에 저장된 우회 한도가 쓰인다', () => {
   const body = sent(callBody(plan, { ...review.conditions, genderRule: 'ANY', maxSize: 3 }, 'pm_1', AT));
   assert.deepEqual(body, {
-    mode: 'PARTY_ONLY', group_id: 'pty_10', route_plan_id: 'rtp_8', origin: plan.origin, destination: plan.destination, preferred_zone_id: 'zone_b',
+    mode: 'PARTY_ONLY', group_id: 'pty_10', route_plan_id: 'rtp_8', origin: plan.origin, destination: plan.destination,
     taxi_type: 'MEDIUM', headcount: 2, ready_at: AT, walk_limit_minutes: 8, wait_limit_minutes: 15, payment_type: 'CARD', method_id: 'pm_1',
   });
 });
@@ -189,7 +182,7 @@ test('결과를 모르는 신청은 원래 본문과 키를 남겨, 화면을 �
     const ticket = newTicket(review, 'pm_1', 'k1', PRESSED);
     await assert.rejects(sendTicket(flow, ticket, send));
     assert.deepEqual([flow.sent!.kind, pendingOf(flow) === ticket], ['UNKNOWN', true]);
-    assert.deepEqual([ticket.body.ready_at, ticket.body.method_id, ticket.checked.version], ['2026-12-28T13:05:00Z', 'pm_1', 4]);
+    assert.deepEqual([ticket.body.ready_at, ticket.body.method_id, ticket.checked.version], ['2026-12-28T13:00:00Z', 'pm_1', 4]);
 
     // 시간이 지나 다른 카드로 새로 만들어도 앞의 결과를 알기 전에는 보내지 않는다
     await assert.rejects(sendTicket(flow, newTicket(review, 'pm_2', 'k2', PRESSED + 60_000), send));
@@ -239,11 +232,11 @@ test('로그인이 바뀌면 확인한 경로와 미확정 신청을 버리고, 
 test('P07은 P06에서 확인한 바로 그 여정과 조건으로만 열린다', () => {
   const flow = createFlows(() => 1)(1);
   const { params } = confirmHref(plan, review.conditions);
-  const open = (changes = {}) => reviewOf(flow, readRidePlan({ ...params, ...changes }), readRideConditions({ ...params, ...changes }));
+  const open = (changes = {}) => reviewOf(flow, readRideRoute({ ...params, ...changes }), readRideConditions({ ...params, ...changes }));
   assert.equal(open(), null); // 주소를 직접 열었다
   flow.review = review;
   assert.equal(open(), review);
-  for (const changes of [{ routePlanId: 'rtp_9' }, { groupId: 'pty_11' }, { headcount: '3' }, { readyInMinutes: '10' }, { waitLimitMinutes: '20' }, { originLat: '37.6' }, { pickupZoneId: 'zone_c' }]) {
+  for (const changes of [{ routePlanId: 'rtp_9' }, { groupId: 'pty_11' }, { headcount: '3' }, { waitLimitMinutes: '20' }, { originLat: '37.6' }]) {
     assert.equal(open(changes), null, JSON.stringify(changes));
   }
   assert.equal(reviewOf(flow, null, null), null);
@@ -340,18 +333,18 @@ test('첫 답을 기다리는 동안 다시 들어온 화면은 더 보내지 �
     assert.equal(posts.length, 1);
     // 다시 확인하고 누른 새 신청은 새 키로 나간다
     await sendTicket(flow, newTicket(review, 'pm_1', 'k3', PRESSED + 60_000), send);
-    assert.deepEqual([posts.length, posts[1].startsWith('k3 '), posts[1].includes('13:06:00Z')], [2, true, true]);
+    assert.deepEqual([posts.length, posts[1].startsWith('k3 '), posts[1].includes('13:01:00Z')], [2, true, true]);
   }
 });
 
 /** P06의 openReview처럼 지금 일행과 경로를 다시 읽어 확인을 새로 만든다. 값이 같아도 새 객체다 */
-async function confirmAgain(changes: Partial<typeof WAITING> = {}, readyInMinutes = review.conditions.readyInMinutes): Promise<Review> {
+async function confirmAgain(changes: Partial<typeof WAITING> = {}): Promise<Review> {
   const server = serverWith(changes);
   const found = await readRideParty(server, plan, review.conditions);
   assert.ok(found.kind === 'READY');
   const checked = checkRoute(found.party, await server.latestPlan());
   assert.ok(checked);
-  return { plan, conditions: { ...review.conditions, readyInMinutes, routePlanId: checked.routePlanId }, checked };
+  return { plan, conditions: { ...review.conditions, routePlanId: checked.routePlanId }, checked };
 }
 
 test('첫 답을 기다리는 동안 P06에서 다시 확인했어도 같은 경로면 늦은 거절이 적용되고, 거절된 뒤 새로 확인하면 신청할 수 있다', async () => {
@@ -404,8 +397,9 @@ test('첫 답을 기다리는 동안 P06에서 다시 확인했어도 같은 경
     assert.notEqual(sent.ticket.checked, newer.checked);
   }
 
-  // 같은 경로에서 준비 시간만 바꿨으면 경로 충돌은 그대로 해당하고, 앞 조건의 거절은 해당하지 않는다
-  const changed = await confirmAgain({}, 10);
+  // 같은 경로에서 기다리는 시간만 바꿨으면 경로 충돌은 그대로 해당하고, 앞 조건의 거절은 해당하지 않는다
+  const again = await confirmAgain();
+  const changed: Review = { ...again, conditions: { ...again.conditions, waitLimitMinutes: 10 } };
   assert.equal((await rejectedAfter(changed, failure(409, 'ROUTE_VERSION_CONFLICT'))).flow.review, null);
   assert.equal((await rejectedAfter(changed, failure(422, 'INVALID_CALL_CONDITION'))).flow.review, changed);
 });
@@ -438,20 +432,17 @@ test('접수되지 않았는데 경로나 일행이 바뀌었으면 옛 신청�
   assert.deepEqual([posts.length, posts[1].startsWith('k2 ')], [2, true]);
 });
 
-test('접수되지 않은 신청은 처음 고른 준비 시간에 맞을 때만 다시 보낸다. 5분, 10분 뒤에 0분이나 5분으로 접수되지 않는다', async () => {
-  for (const readyInMinutes of [0, 5, 10] as const) {
-    const asked: Review = { ...review, conditions: { ...review.conditions, readyInMinutes } };
-    for (const seconds of [9.2, 60, 295, 300, 305, 600, 605]) {
-      const { flow, posts, send, ticket } = await lostFlow(asked, created);
-      assert.equal(await resend(serverWith(), flow, send, after(seconds)), null);
-      // 원래 시각은 안내할 수 있게 남고, 새로 신청할 수 있게 풀린다
-      assert.deepEqual([posts.length, flow.sent, pendingOf(flow), flow.review === asked], [1, { kind: 'EXPIRED', ticket }, null, true], `${readyInMinutes} ${seconds}`);
-      await assert.rejects(sendTicket(flow, ticket, send));
-    }
-    const { flow, posts, send } = await lostFlow(asked, created);
-    await resend(serverWith(), flow, send, after(9));
-    assert.deepEqual([posts.length, posts[1] === posts[0], flow.sent!.kind], [2, true, 'ACCEPTED']);
+test('접수되지 않은 신청은 서버가 지금으로 받아 줄 때만 다시 보낸다', async () => {
+  for (const seconds of [9.2, 60, 300, 600]) {
+    const { flow, posts, send, ticket } = await lostFlow(review, created);
+    assert.equal(await resend(serverWith(), flow, send, after(seconds)), null);
+    // 새로 신청할 수 있게 풀린다
+    assert.deepEqual([posts.length, flow.sent, pendingOf(flow), flow.review === review], [1, { kind: 'EXPIRED', ticket }, null, true], `${seconds}`);
+    await assert.rejects(sendTicket(flow, ticket, send));
   }
+  const { flow, posts, send } = await lostFlow(review, created);
+  await resend(serverWith(), flow, send, after(9));
+  assert.deepEqual([posts.length, posts[1] === posts[0], flow.sent!.kind], [2, true, 'ACCEPTED']);
 });
 
 test('저장된 뒤 답을 잃었으면 진행 중인 호출부터 찾고, 일행도 호출도 없으면 늦어도 처음 본문과 키로 결과를 받는다', async () => {
@@ -755,7 +746,7 @@ test('P04는 결과를 모르는 신청이 있으면 기본 조건을 읽지 못
       const found = heldOf(flow, check);
       assert.equal(found, ticket);
       const { params } = confirmHref(found!.plan, found!.conditions);
-      assert.deepEqual([readRidePlan(params), readRideConditions(params)?.routePlanId], [plan, 'rtp_8']);
+      assert.deepEqual([readRideRoute(params), readRideConditions(params)?.routePlanId], [plan, 'rtp_8']);
       await assert.rejects(sendTicket(flow, newTicket(review, 'pm_1', 'k2', PRESSED), sender(created).send)); // 새 신청은 여전히 막힌다
     }
     const { flow } = await lostFlow(review);

@@ -5,12 +5,12 @@ import type { buildCallNow } from '../reservation/follow-up';
 import type { callBody } from './call';
 import { createFlows } from './conditions';
 import type { Place, RideConditions, RideRoute } from './handoff';
-import type { Zone, ZoneEstimate } from './zones';
 
 export type FoundPlace = Place & { is_in_service_area: boolean };
 export type RouteEstimate = {
   distance_meters: number;
   duration_seconds: number;
+  polyline: string;
   options: { mode: 'SOLO'; taxi_type: 'MEDIUM' | 'LARGE' | 'DELUXE'; fare_estimate_krw: number | null; wait_seconds: number | null }[];
 };
 export type PoolEstimate = {
@@ -19,9 +19,6 @@ export type PoolEstimate = {
   delay_notice: { is_delayed: boolean; reason: string | null; wait_min_seconds: number; wait_max_seconds: number } | null;
 };
 export type Card = { method_id: string; card_company: string; last_four: string; is_default: boolean };
-
-/** 승차장을 볼 행사장. 앱이 행사장을 찾는 API가 명세에 없어서 빌드할 때 정한다. */
-const EVENT_VENUE_ID = process.env.EXPO_PUBLIC_EVENT_VENUE_ID ?? '';
 
 export const messageOf = (e: unknown) => (e instanceof ApiError ? e.message : '잠시 후 다시 시도해 주세요.');
 
@@ -47,17 +44,7 @@ export const inSession = (session: number): Send => readable(api.inSession(sessi
 const query = (values: Record<string, string | number>) => Object.entries(values).map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join('&');
 const ends = ({ origin, destination }: RideRoute) => ({ origin_lat: origin.lat, origin_lng: origin.lng, dest_lat: destination.lat, dest_lng: destination.lng });
 
-function venue(): string {
-  if (!EVENT_VENUE_ID) throw new ApiError(0, 'NO_EVENT_VENUE', '행사장이 정해지지 않아 승차장을 볼 수 없어요.');
-  return EVENT_VENUE_ID;
-}
-
 export const listPlaces = async (by: { query: string } | { lat: number; lng: number }) => (await request<{ items: FoundPlace[] }>('GET', `/customer/places?${query(by)}`)).items;
-
-export const listPickupZones = async () => request<{ measured_at: string | null; zones: Zone[] }>('GET', `/customer/pickup-zones?${query({ event_venue_id: venue() })}`);
-
-export const listZoneEstimates = async ({ lat, lng }: Place, send = request) =>
-  send<{ recommended_zone_id: string | null; items: ZoneEstimate[] }>('GET', `/customer/pickup-zones/estimates?${query({ event_venue_id: venue(), lat, lng })}`);
 
 export const getRouteEstimate = (route: RideRoute) => request<RouteEstimate>('GET', `/customer/route-estimates?${query(ends(route))}`);
 

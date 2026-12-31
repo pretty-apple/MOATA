@@ -8,9 +8,9 @@ import { api, useSession } from '../../../features/auth/api';
 import { EmergencyScreen, ReportScreen } from '../../../features/riding/help-screens';
 import { createReport, reportText, type Report } from '../../../features/riding/help';
 import { Page } from '../../../features/riding/parts';
-import { canReport, confirmedMe, createRide, tripOf, watchOf } from '../../../features/riding/ride';
+import { canReport, confirmedMe, createRide, fareTripOf, tripOf, watchOf } from '../../../features/riding/ride';
 import { createRoute, isRouteVisible } from '../../../features/riding/route';
-import { BoardingScreen, OverScreen, RidingScreen } from '../../../features/riding/screens';
+import { BoardingScreen, OverScreen, RidingScreen, StopList } from '../../../features/riding/screens';
 import { createShare } from '../../../features/riding/share';
 import { ShareScreen } from '../../../features/riding/share-screen';
 import { shelf } from '../../../features/riding/shelf';
@@ -66,7 +66,7 @@ function Riding({ callId, session }: { callId: string; session: number }) {
     return store.subscribe(route.follow);
   }, [store, route]);
   useEffect(() => {
-    route.show(isRouteVisible(isFocused, appState, panel));
+    route.show(isRouteVisible(isFocused, appState, panel === 'boarding' ? null : panel));
     return () => route.show(false);
   }, [route, isFocused, appState, panel]);
   useEffect(() => {
@@ -89,6 +89,12 @@ function Riding({ callId, session }: { callId: string; session: number }) {
       void share.forget(me?.trip_id === view.tripId ? me : null);
     } else void share.load();
   }, [state]);
+
+  const fareTrip = fareTripOf(view);
+  const canMove = isRouteVisible(isFocused, appState, panel === 'emergency' ? panel : null);
+  useEffect(() => {
+    if (fareTrip && canMove) router.replace({ pathname: '/me/trips/[tripId]', params: { tripId: fareTrip } });
+  }, [router, fareTrip, canMove]);
 
   const goHome = useCallback(() => router.dismissTo('/'), [router]);
   const close = useCallback(() => setPanel(null), []);
@@ -125,10 +131,10 @@ function Riding({ callId, session }: { callId: string; session: number }) {
     return <TakeoverScreen confirm={confirm} isChanged={isChanged} isBusy={isBusy} onSend={() => void takeover.send(confirm)} onBack={takeover.close} />;
   const notice = <TakeoverNotice state={offer} onOpen={takeover.open} onRetry={() => void takeover.retry()} onReload={takeover.reload} />;
   if (view.stage === 'BOARDING' || panel === 'boarding')
-    return <BoardingScreen ride={ride} failure={failure} takeover={notice} report={reporting} onBack={view.stage === 'BOARDING' ? goHome : close} />;
+    return <BoardingScreen ride={ride} failure={failure} takeover={notice} stops={view.stage === 'RIDING' ? <StopList ride={ride} drive={drive} now={now()} /> : null} report={reporting} onBack={view.stage === 'BOARDING' ? goHome : close} />;
   return (
     <RidingScreen
-      ride={ride} drive={drive} now={now()} failure={failure} report={reporting} onBack={goHome}
+      ride={ride} drive={drive} now={now()} failure={failure} report={receipt} onBack={goHome}
       onBoarding={() => setPanel('boarding')} onShare={() => setPanel('share')} onEmergency={() => setPanel('emergency')}
     />
   );

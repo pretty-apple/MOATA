@@ -26,23 +26,38 @@ export function useCards() {
     return { cards, cardId, setCardId, error, load };
 }
 
-type Props = { choice: ReturnType<typeof useCards>; busy: boolean };
+type Props = {
+    choice: ReturnType<typeof useCards>;
+    busy: boolean;
+    onSite?: { isOn: boolean; onChange: (isOn: boolean) => void };
+};
 
-export function CardChoice({ choice, busy }: Props) {
+export function CardChoice({ choice, busy, onSite }: Props) {
     const router = useRouter();
     const { cards, cardId, setCardId, error, load } = choice;
     return (
         <>
             <Text accessibilityRole="header" style={styles.heading}>
-                결제할 카드
+                {onSite ? '결제 방법' : '결제할 카드'}
             </Text>
+            {onSite ? (
+                <Check
+                    label="현장 결제 (내릴 때 기사님께 내기)"
+                    checked={onSite.isOn}
+                    disabled={busy}
+                    onChange={() => onSite.onChange(true)}
+                />
+            ) : null}
             {cards?.map((card) => (
                 <Check
                     key={card.method_id}
                     label={nameCard(card)}
-                    checked={cardId === card.method_id}
+                    checked={!onSite?.isOn && cardId === card.method_id}
                     disabled={busy}
-                    onChange={() => setCardId(card.method_id)}
+                    onChange={() => {
+                        setCardId(card.method_id);
+                        onSite?.onChange(false);
+                    }}
                 />
             ))}
             {error ? (

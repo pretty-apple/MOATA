@@ -1,5 +1,5 @@
 import { ApiError, Button, color, Failure, Heading, Icon, size, useTask, Text, type IconName } from '@moata/shared';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { getPoolEstimate, getRouteEstimate, type PoolEstimate, type RouteEstimate } from './api';
@@ -18,20 +18,29 @@ export function RideEstimates({ route, isSolo, onChoose, onRefuse, onPath }: Pro
   const pathTask = useTask();
   const poolTask = useTask();
 
+  const isShown = useRef(false);
+
   const load = () => {
     void pathTask.run(async () => {
       try {
         const found = await getRouteEstimate(route);
+        if (!isShown.current) return;
         setPath(found);
         onPath(found.polyline);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 422)) throw e;
-        onRefuse(e.message);
+        if (isShown.current) onRefuse(e.message);
       }
     });
     void poolTask.run(async () => setPool(await getPoolEstimate(route, 1)));
   };
-  useEffect(load, []);
+  useEffect(() => {
+    isShown.current = true;
+    load();
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
 
   const solo = path?.options.find((one) => one.mode === 'SOLO' && one.taxi_type === 'MEDIUM');
   const shared = pool?.options.find((one) => one.mode === 'EXTERNAL_POOL');

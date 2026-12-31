@@ -41,7 +41,7 @@ export function PlacePicker({ label, subtitle, start, near, canUseHere, saved, o
   };
   return (
     <MapPage
-      title={`${label} 고르기`} subtitle={subtitle ?? '지도를 움직여 핀을 맞추거나 검색해 주세요.'} isMapSmall={isSearching} map={() => <PinMap center={center} onMove={pin.move} />} onBack={onBack}
+      title={`${label} 고르기`} subtitle={subtitle ?? '지도를 움직여 핀을 맞추거나 검색해 주세요.'} isMapSmall={isSearching} map={() => <PinMap center={center} onLift={pin.lift} onMove={pin.move} />} onBack={onBack}
       footer={<Button title={`${label}로 정하기`} disabled={!place} onPress={() => place && onConfirm(place)} />}>
       <View style={styles.place} accessibilityLiveRegion="polite">
         <Icon name="pin" />

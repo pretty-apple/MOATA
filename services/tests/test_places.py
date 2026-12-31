@@ -163,6 +163,9 @@ EXIT = "강남역 2호선 9번출구"
         ([make_exit(EXIT, 63)], {**ROAD, "building_name": "강남역2호선"}, f"{EXIT} 근처"),
         ([make_exit(EXIT, 63)], {**ROAD, "building_name": "강남역센트럴"}, "강남역센트럴"),
         ([SHOP, GATE], NO_NAME, ROAD["address_name"]),
+        ([make_exit(None, 20)], ROAD, ROAD["building_name"]),
+        ([make_exit(None, 63)], {**ROAD, "building_name": "강남역"}, "강남역"),
+        ([make_exit("", 5), make_exit(EXIT, 20)], ROAD, EXIT),
         ([], None, JIBUN["address_name"]),
     ],
 )

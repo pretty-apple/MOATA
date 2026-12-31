@@ -55,7 +55,7 @@ function Credit({ isReady }: { isReady: boolean }) {
   );
 }
 
-export function PinMap({ center, onMove }: PinMapProps) {
+export function PinMap({ center, onLift, onMove }: PinMapProps) {
   const map = useRef<NaverMapViewRef>(null);
   const [first] = useState(center);
   const { isListening, failure } = useAuthFailure();
@@ -74,7 +74,9 @@ export function PinMap({ center, onMove }: PinMapProps) {
           ref={map} style={styles.map} initialCamera={{ ...coord(first), zoom: PIN_ZOOM }} isUseTextureViewAndroid isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} isShowCompass={false}
           isRotateGesturesEnabled={false} isTiltGesturesEnabled={false} mapPadding={padding}
           onCameraChanged={({ reason }) => {
-            if (reason === 'Gesture') isDragged.current = true;
+            if (reason !== 'Gesture' || isDragged.current) return;
+            isDragged.current = true;
+            onLift();
           }}
           onCameraIdle={({ latitude, longitude }) => {
             if (!isDragged.current) return;

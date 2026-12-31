@@ -33,6 +33,10 @@ export function createPin(start: Place | null, look: (at: LatLng) => Promise<Fou
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
+    lift() {
+      turn++;
+      set({ isBusy: true });
+    },
     move: (at: LatLng) => void move(at),
     choose(place: Place) {
       turn++;

@@ -46,6 +46,19 @@ test('핀을 옮기면 그 자리의 주소로 바뀌고, 찾는 동안에는 �
   assert.deepEqual(pin.get(), { place: { name: '건물 37.6', address: '주소 37.6', lat: 37.6, lng: 127 }, isBusy: false, notice: '', error: '' });
 });
 
+test('지도를 끌기 시작하면 멈춰서 새 주소를 찾을 때까지 앞의 장소로 정할 수 없다', async () => {
+  const { asked, pin } = setup();
+  pin.lift();
+  assert.deepEqual([pin.get().place, pin.get().isBusy, asked.length], [null, true, 0]);
+  pin.move({ lat: 37.6, lng: 127 });
+  pin.lift();
+  await asked[0].done([found(37.6)]);
+  assert.deepEqual([pin.get().place, pin.get().isBusy], [null, true]);
+  pin.move({ lat: 37.61, lng: 127 });
+  await asked[1].done([found(37.61)]);
+  assert.deepEqual([pin.get().place?.lat, pin.get().isBusy], [37.61, false]);
+});
+
 test('늦게 온 앞의 주소나 오류는 마지막 핀을 바꾸지 않는다', async () => {
   const { asked, pin } = setup();
   for (const lat of [37.5, 37.55, 37.6]) pin.move({ lat, lng: 127 });

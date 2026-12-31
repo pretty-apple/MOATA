@@ -104,7 +104,8 @@ async def _find_exit(
         exits = [
             (place["place_name"], int(place["distance"]))
             for place in found
-            if place["category_name"].endswith(EXIT_CATEGORIES)
+            if place["place_name"]
+            and place["category_name"].endswith(EXIT_CATEGORIES)
         ]
     except (httpx.HTTPError, AttributeError, KeyError, TypeError, ValueError) as e:
         log.warning("출구 검색 실패: %s", type(e).__name__)

@@ -428,6 +428,7 @@ test('지도는 처음에 화면의 58%쯤이고, 끌면 가장 작은 높이와
   assert.equal(Math.round(mapHeight(null, 844)), 492);
   assert.deepEqual([100, 204, 350, 900].map((height) => mapHeight(height, 700)), [204, 204, 350, 540]);
   assert.equal(mapHeight(350, 0), 204);
+  assert.deepEqual([null, 0, 900].map((height) => mapHeight(height, 300)), [140, 100, 140]);
 });
 
 test('장소를 고르기 전 지도는 지금 위치를 보여 주고, 위치를 모르거나 지도가 없는 나라면 잠실종합운동장을 보여 준다', () => {

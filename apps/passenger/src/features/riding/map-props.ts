@@ -21,7 +21,7 @@ export function mapHeight(wanted: number | null, area: number) {
 }
 
 export function overviewCamera(points: LatLng[], width: number, height: number) {
-  if (!points.length) return null;
+  if (!points.length || height <= SHEET_OVERLAP) return null;
   const lats = points.map((p) => p.lat);
   const lngs = points.map((p) => p.lng);
   const [south, north, west, east] = [Math.min(...lats), Math.max(...lats), Math.min(...lngs), Math.max(...lngs)];

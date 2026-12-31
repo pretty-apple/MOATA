@@ -439,6 +439,12 @@ test('장소를 고르기 전 지도는 지금 위치를 보여 주고, 위치�
   assert.deepEqual(mapStart({ lat: 37.7858, lng: -122.4064 }), stadium);
 });
 
+test('지도를 그릴 높이가 없으면 경로를 맞추지 않는다', () => {
+  const points = [{ lat: 37.5, lng: 127.05 }, { lat: 37.55, lng: 127.051 }];
+  assert.deepEqual([18, 0, -20].map((height) => overviewCamera(points, 360, height)), [null, null, null]);
+  assert.ok(Number.isFinite(overviewCamera(points, 360, 19)?.zoom));
+});
+
 test('지도가 높으면 같은 경로를 더 크게 보여 준다', () => {
   const points = [{ lat: 37.5, lng: 127.05 }, { lat: 37.55, lng: 127.051 }];
   assert.ok(overviewCamera(points, 390, 500)!.zoom > overviewCamera(points, 390, 204)!.zoom);

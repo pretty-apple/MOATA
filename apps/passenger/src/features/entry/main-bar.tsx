@@ -1,7 +1,7 @@
 import { color, Icon, moveOf, size, Text } from '@moata/shared';
 import { useFocusEffect, usePathname, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, View } from 'react-native';
+import { Alert, Image, Pressable, StyleSheet, View } from 'react-native';
 
 import { api } from '../auth/api';
 import { callTabHref } from '../call-recovery/screen';
@@ -21,11 +21,25 @@ function useCallTaxi() {
   const router = useRouter();
   const path = usePathname();
   const isBusy = useRef(false);
-  return async () => {
+  const visit = useRef(0);
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        visit.current++;
+        isBusy.current = false;
+      },
+      [],
+    ),
+  );
+  return async function callTaxi() {
     if (isBusy.current) return;
     isBusy.current = true;
-    const ongoing = await api.request<Parameters<typeof callTabHref>[0]>('GET', '/customer/calls/current').catch(() => null);
+    const mine = visit.current;
+    const ongoing = await api.request<Parameters<typeof callTabHref>[0]>('GET', '/customer/calls/current').catch(() => undefined);
+    if (mine !== visit.current) return;
     isBusy.current = false;
+    if (ongoing === undefined)
+      return Alert.alert('진행 중인 호출을 확인하지 못했어요', '인터넷 연결을 확인하고 다시 시도해 주세요.', [{ text: '닫기', style: 'cancel' }, { text: '다시 시도', onPress: () => void callTaxi() }]);
     if (ongoing && path.startsWith(`/calls/${ongoing.call.call_id}`)) return;
     if (!ongoing && path.startsWith(PATHS.route)) router.dismissTo(PATHS.route);
     else router.push(callTabHref(ongoing));
@@ -37,7 +51,7 @@ function useUnread() {
   useFocusEffect(
     useCallback(() => {
       let isHere = true;
-      api.request<{ items: { read_at: string | null }[] }>('GET', '/customer/me/notifications?page=1').then(({ items }) => isHere && setUnread(items.some((one) => !one.read_at)), () => {});
+      api.request<{ items: unknown[] }>('GET', '/customer/me/notifications?is_read=false&size=1').then(({ items }) => isHere && setUnread(items.length > 0), () => {});
       return () => {
         isHere = false;
       };

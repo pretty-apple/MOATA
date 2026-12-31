@@ -47,6 +47,9 @@ export function RideEstimates({ route, kind, onRefuse, onPath }: Props) {
   const isSolo = kind === 'SOLO';
   const fare = isSolo ? (solo?.fare_estimate_krw ?? pool?.solo_fare_estimate_krw) : shared?.min_fare_estimate_krw;
   const task = isSolo ? pathTask : poolTask;
+  const poolError = kind === 'PARTY' ? poolTask.error : '';
+  const error = poolError || pathTask.error;
+  const missing = isSolo || poolError ? '예상 요금' : '경로';
   return (
     <>
       {path ? <Text style={styles.sub}>{`${distance(path.distance_meters)} · 약 ${minutes(path.duration_seconds)}분${isSolo && solo?.wait_seconds != null ? ` · 대기 ${minutes(solo.wait_seconds)}분` : ''}`}</Text> : null}
@@ -56,15 +59,15 @@ export function RideEstimates({ route, kind, onRefuse, onPath }: Props) {
           {isSolo ? null : <Text style={styles.sub}>{timeText(shared?.wait_seconds, shared?.duration_seconds)}</Text>}
           {!isSolo && shared?.max_saving_krw ? <Text style={styles.saving}>{`최대 ${won(shared.max_saving_krw)} 절약`}</Text> : null}
           {task.busy ? <ActivityIndicator color={color.primary} accessibilityLabel="예상 요금을 불러오는 중" /> : null}
-          {task.error ? (
-            <>
-              <Failure>{task.error}</Failure>
-              <Text style={styles.sub}>예상 요금 없이도 계속 신청할 수 있어요.</Text>
-              <Button kind="soft" title="예상 요금 다시 보기" onPress={load} />
-            </>
-          ) : null}
         </View>
       )}
+      {error ? (
+        <View style={styles.fare}>
+          <Failure>{error}</Failure>
+          <Text style={styles.sub}>{`${missing} 없이도 계속 신청할 수 있어요.`}</Text>
+          <Button kind="soft" title={`${missing} 다시 보기`} onPress={load} />
+        </View>
+      ) : null}
     </>
   );
 }

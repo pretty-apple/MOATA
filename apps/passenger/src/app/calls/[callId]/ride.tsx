@@ -66,7 +66,7 @@ function Riding({ callId, session }: { callId: string; session: number }) {
     return store.subscribe(route.follow);
   }, [store, route]);
   useEffect(() => {
-    route.show(isRouteVisible(isFocused, appState, panel));
+    route.show(isRouteVisible(isFocused, appState, panel === 'boarding' ? null : panel));
     return () => route.show(false);
   }, [route, isFocused, appState, panel]);
   useEffect(() => {

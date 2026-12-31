@@ -5,14 +5,15 @@ import { useState } from 'react';
 import { api } from '../auth/api';
 import { createPartyApi } from '../party/api';
 import { isRefused, recoveryOf } from './call';
-import type { RideRoute } from './handoff';
+import type { RideKind, RideRoute } from './handoff';
 import { openOnly, openParty } from './restart';
 
 type Problem = { isUnsure: boolean; fix: 'PAY' | 'PARTY' | { callId: string } | null };
 
-export function useApply(session: number) {
+export function useApply(session: number, kind: RideKind) {
   const { busy, error, run } = useTask();
   const [problem, setProblem] = useState<Problem | null>(null);
+  const [sent, setSent] = useState(kind);
   const findFix = async (e: unknown): Promise<Problem['fix']> => {
     const recovery = recoveryOf(e);
     if (recovery === 'CARD' || recovery === 'UNPAID') return 'PAY';
@@ -23,6 +24,7 @@ export function useApply(session: number) {
   const start = (send: () => Promise<void>) =>
     run(async () => {
       setProblem(null);
+      setSent(kind);
       try {
         await send();
       } catch (e) {
@@ -30,7 +32,7 @@ export function useApply(session: number) {
         throw e;
       }
     });
-  return { busy, error, problem, run: start };
+  return { busy, error: sent === kind ? error : '', problem, run: start };
 }
 
 export function ApplyFailure({ applying: { error, problem }, route }: { applying: ReturnType<typeof useApply>; route: RideRoute }) {

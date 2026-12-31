@@ -47,7 +47,7 @@ function RideSheet({ session, first }: { session: number; first: ReturnType<type
   const isRebooking = !!first.parentCallId;
   const canAsk = !picking && !isSamePlace;
   const choice = useCards();
-  const applying = useApply(session);
+  const applying = useApply(session, kind);
   const solo = useSoloCall({ session, route, headcount, choice, applying });
   const booking = useBooking({ first, route: canAsk && kind === 'RESERVATION' ? route : null, headcount, choice, applying });
 

@@ -9,6 +9,7 @@ import { ActivityIndicator, View } from 'react-native';
 
 import { api, useSession } from '../../../features/auth/api';
 import { BenefitsLink } from '../../../features/benefits/BenefitsLink';
+import { isSumo, useJamsil, walkingPoint } from '../../../features/ride-request/sumo';
 import { AiCall } from '../../../features/pickup/ai-call';
 import { arrivalInbox } from '../../../features/pickup/arrival-received';
 import { createAssignment, watchOf, type Assigned } from '../../../features/pickup/assignment';
@@ -28,6 +29,7 @@ const GUIDE_WATCH = { every: 10_000, deadline: null };
 
 /** 권한은 AiCall이 묻고 위치도 계속 받는다. 여기서는 이미 받은 위치만 쓴다. */
 async function locate() {
+  if (isSumo) return walkingPoint();
   if (!(await Location.getForegroundPermissionsAsync()).granted) return null;
   const found = await Location.getLastKnownPositionAsync({ maxAge: 30_000, requiredAccuracy: 100 });
   return found && { lat: found.coords.latitude, lng: found.coords.longitude };
@@ -111,6 +113,7 @@ function Assignment({ callId, session }: { callId: string; session: number }) {
 
 function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; session: number; recheck: () => Promise<void>; failure: ReactNode }) {
   const { call_id: callId, vehicle } = trip;
+  const sumo = useJamsil();
   const ride = JSON.stringify([session, callId, trip.trip_id, vehicle.plate_number]);
   const store = useMemo(() => createGuide({ request: api.inSession(session), assignment: trip, onDoubt: () => void recheck(), locate }), []); // 배정이 바뀌면 key가 달라져 새로 만든다
   const { guide, isHeld, error } = useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -137,7 +140,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   return (
     <MapPage
       title="승차 안내" subtitle={isHeld ? undefined : isBlocked ? '지금은 이동하지 마세요.' : '차량 번호를 확인하고 타세요.'}
-      map={walk && !isBlocked ? (height) => <RideMap {...walk} car={null} fit={hasLine ? 1 : 0} height={height} /> : null} onBack={goBack}
+      map={walk && !isBlocked ? (height) => <RideMap {...walk} car={sumo?.car ?? null} fit={hasLine ? 1 : 0} height={height} /> : null} onBack={goBack}
       quick={guide ? { label: 'AI 차량 찾기', image: AI_CALL, findY: () => aiCallY.current } : undefined}>
       {failure}
       {isBlocked && !isHeld && !isPending(change.data) ? <Note title="승차 지점이 막혔어요">배차는 그대로예요. 지금은 승차 지점으로 이동하지 말고 기다려 주세요. 풀리면 다시 안내할게요.</Note> : null}
@@ -155,7 +158,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
         </>
       ) : null}
       {!isHeld && !failure ? <DriverMessages key={ride} callId={callId} session={session} tripId={trip.trip_id} driver={driver} /> : driver(null)}
-      {!isHeld && !failure && !isBlocked && guide ? <ArrivalPanel session={session} callId={callId} proposalId={trip.proposal_id} recheck={recheck} /> : null}
+      {!isHeld && !failure && !isBlocked && !isSumo && guide ? <ArrivalPanel session={session} callId={callId} proposalId={trip.proposal_id} recheck={recheck} /> : null}
       {isHeld || isBlocked ? null : (
         <Rows
           items={[
@@ -168,13 +171,13 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
           ]}
         />
       )}
-      {trip.party_pin && !isHeld && !isBlocked ? <Note title={`일행 PIN ${trip.party_pin}`}>기사님이 물어보면 이 번호를 알려 주세요.</Note> : null}
+      {!isSumo && trip.party_pin && !isHeld && !isBlocked ? <Note title={`일행 PIN ${trip.party_pin}`}>기사님이 물어보면 이 번호를 알려 주세요.</Note> : null}
       {guide ? (
         <>
           <View style={{ gap: 20 }} onLayout={({ nativeEvent: { layout } }) => (aiCallY.current = layout.y)}>
             <AiCall key={ride} callId={encodeURIComponent(callId)} ride={ride} />
           </View>
-          <ShareLocation callId={encodeURIComponent(callId)} />
+          {!isSumo && <ShareLocation callId={encodeURIComponent(callId)} />}
           <BenefitsLink callId={callId} />
         </>
       ) : isHeld ? null : error ? (

@@ -1,4 +1,4 @@
-import { Button, Failure, Field, PICTURES, Screen, color, deviceName, size, useTask, type Tokens, Text } from '@moata/shared';
+import { SumoHost, Button, Failure, Field, PICTURES, Screen, color, deviceName, size, useTask, type Tokens, Text } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
@@ -26,6 +26,7 @@ export function Login() {
         <Text accessibilityRole="header" style={styles.title}>모아타에 로그인</Text>
         <Text style={styles.small}>아이디 또는 연결한 카카오 계정으로 로그인하세요.</Text>
       </View>
+      <SumoHost />
       <Field label="아이디" value={loginId} onChangeText={setLoginId} autoComplete="username" />
       <Field label="비밀번호" value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" onSubmitEditing={() => loginId.trim() && password && logIn()} />
       <Failure>{error}</Failure>

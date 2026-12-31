@@ -1,0 +1,24 @@
+# 로컬 전용. 운영 DB와 개발 중인 기본 Compose의 포트/볼륨을 공유하지 않는다.
+name: moata-sumo
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: nmm
+      POSTGRES_DB: moata_sumo
+      POSTGRES_PASSWORD: ${SUMO_POSTGRES_PASSWORD:?}
+    ports: ["127.0.0.1:15541:5432"]
+    volumes: ["data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U nmm -d moata_sumo"]
+      interval: 2s
+      retries: 40
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:16541:6379"]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 2s
+      retries: 20
+volumes:
+  data:

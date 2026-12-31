@@ -62,7 +62,11 @@ async def lifespan(app):
     await db.open()  # 테이블은 배포 전에 마이그레이션(alembic upgrade head)이 만든다
     try:
         await navigation.prepare()
-        async with dispatch_process():
+        link = nullcontext()
+        if os.getenv("MOATA_SUMO") == "1":
+            from sumo_link.live import connect
+            link = connect()
+        async with dispatch_process(), link:
             yield
     finally:
         await traffic.stop()
@@ -71,6 +75,12 @@ async def lifespan(app):
 
 app = FastAPI(title="nmm api", lifespan=lifespan)
 http.install(app)
+if os.getenv("MOATA_SUMO") == "1":
+    from sumo_link.router import router as sumo_router
+    from sumo_link.presentation import display, download
+    app.include_router(sumo_router)
+    app.include_router(display)
+    app.include_router(download)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
 app.include_router(rides_router)
 app.include_router(accounts_router)

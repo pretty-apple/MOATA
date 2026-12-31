@@ -21,6 +21,7 @@ type Common = { failure: ReactNode; report: ReactNode; onBack: () => void };
 
 export function BoardingScreen({ ride, failure, takeover, stops, report, onBack }: Common & { ride: Ride; takeover: ReactNode; stops?: ReactNode }) {
   const title = boardingTitle(ride);
+  const sumo = process.env.EXPO_PUBLIC_SUMO === '1';
   return (
     <Page title={title} subtitle={ride.isBoarded ? '도착과 탑승을 개인별로 확인했어요.' : '차량 번호를 확인하고 타세요.'} onBack={onBack} bar={<MainBar active="택시 호출" />}>
       {failure}
@@ -31,7 +32,7 @@ export function BoardingScreen({ ride, failure, takeover, stops, report, onBack 
           items={[
             ['승차 지점', `${ride.pickup.name} ${ride.pickup.bay_name}`, 'pin'],
             ...(ride.pickup.entrance_name ? [['출입구', ride.pickup.entrance_name, 'walk'] as [string, string, 'walk']] : []),
-            ['일행 PIN', ride.pin, 'shield'],
+            ...(sumo ? [] : [['일행 PIN', ride.pin, 'shield'] as [string, string, 'shield']]),
           ]}
         />
       )}
@@ -43,7 +44,7 @@ export function BoardingScreen({ ride, failure, takeover, stops, report, onBack 
           }
         />
       ))}
-      <Rows items={[['탑승 확인', `${ride.passengers.length}명 중 ${boardedCount(ride)}명`, 'people'], ['일행 PIN', ride.isPinChecked ? '확인 완료' : '확인 전', 'shield']]} />
+      <Rows items={[['탑승 확인', `${ride.passengers.length}명 중 ${boardedCount(ride)}명`, 'people'], ...(sumo ? [] : [['일행 PIN', ride.isPinChecked ? '확인 완료' : '확인 전', 'shield'] as [string, string, 'shield']])]} />
       {stops}
       {ride.isBoarded && !ride.hasDeparted ? <Note title="타지 않았다면 기사님께 바로 알려 주세요." /> : null}
       {report}

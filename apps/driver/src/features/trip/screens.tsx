@@ -163,7 +163,7 @@ const STATES: Record<Passenger['status'], ComponentProps<typeof Badge>> = {
   ALIGHTED: { text: '하차 완료', tone: 'plain' },
 };
 
-export function BoardScreen({ trip, error, onLeave, onOpen }: Common & { onOpen: (party: Party) => void }) {
+export function BoardScreen({ trip, error, busy, onLeave, onOpen }: Common & { onOpen: (party: Party) => void }) {
   const all = people(trip);
   const total = headcount(trip, all);
   const boarded = headcount(trip, all.filter(isBoarded));
@@ -173,12 +173,12 @@ export function BoardScreen({ trip, error, onLeave, onOpen }: Common & { onOpen:
     <Page title="탑승 확인" onLeave={onLeave} error={error} footer={<View style={styles.waiting}><Text style={styles.waitingText}>승객 확인 중</Text></View>}>
       <Hero title="탑승 완료" sub={'차에 오른 승객만\n탑승을 확인해 주세요.'} value={`${boarded}`} unit={`/ ${total}명`} label={`탑승 완료 ${total}명 중 ${boarded}명`} />
       <Progress value={boarded / total} />
-      <Heading title="한 명씩 확인해 주세요" subtitle={`${pickupName(trip)} · ${at(trip.pickup_at)} 출발 예정`} />
+      <Heading title={process.env.EXPO_PUBLIC_SUMO === '1' ? '일행별로 탑승을 확인해 주세요' : '한 명씩 확인해 주세요'} subtitle={`${pickupName(trip)} · ${at(trip.pickup_at)} 출발 예정`} />
       {parties(trip).map((party) => {
         const isDone = party.members.every(isBoarded);
         return (
           <Pressable
-            key={party.callId} onPress={() => onOpen(party)} accessibilityRole="button" accessibilityLabel={`일행 ${party.order} ${headcount(trip, party.members)}명 탑승 확인`}
+            key={party.callId} disabled={busy || (process.env.EXPO_PUBLIC_SUMO === '1' && isDone)} onPress={() => onOpen(party)} accessibilityRole="button" accessibilityLabel={`일행 ${party.order} ${headcount(trip, party.members)}명 탑승 확인`}
             style={({ pressed }) => [styles.party, pressed ? { opacity: 0.7 } : null]}>
             <View style={styles.partyRow}>
               <Text style={styles.partyName}>일행 {party.order} <Text style={styles.partyCount}>{headcount(trip, party.members)}명</Text></Text>
@@ -209,7 +209,7 @@ export function DepartScreen({ trip, busy, error, onLeave, guidance, onStart }: 
   const stops = dropoffs(trip);
   const seconds = secondsTo(guidance.state, stops.at(-1)?.stop_id);
   return (
-    <Page title="출발 확인" onLeave={onLeave} error={error} footer={<Button title="운행 시작" busy={busy} onPress={onStart} />}>
+    <Page title="출발 확인" onLeave={onLeave} error={error} footer={<Button title={process.env.EXPO_PUBLIC_SUMO === '1' ? '출발하기' : '운행 시작'} busy={busy} onPress={onStart} />}>
       <Hero title="모두 탑승했어요" sub={pickupName(trip)} value={`${count}`} unit={`/ ${count}명`} label={`탑승 ${count}명 중 ${count}명`} />
       <Progress value={1} />
       <Stats items={[['하차 지점', `${stops.length}곳`], ['예상 시간', seconds === null ? UNKNOWN : `${Math.max(1, Math.round(seconds / 60))}분`]]} />

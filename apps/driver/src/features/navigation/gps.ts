@@ -1,6 +1,7 @@
 import * as Location from 'expo-location';
 import { useEffect, useRef, useState } from 'react';
 
+import { isSumo, watchSumo } from '../location/sumo';
 import { toPosition, type Position } from './guide';
 
 const DENIED = '휴대폰 설정에서 위치 사용을 허용해 주세요.';
@@ -25,6 +26,7 @@ export function useGps(on: boolean, onMove: (position: Position) => void, coarse
 
   useEffect(() => {
     if (!on) return;
+    if (isSumo) return watchSumo(onMove, setProblem);
     let ended = false;
     let stop = () => {};
 

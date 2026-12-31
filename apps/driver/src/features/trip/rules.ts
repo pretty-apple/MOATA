@@ -14,7 +14,7 @@ export type Trip = {
   outdated?: boolean; moved?: { count: number; name: string }; // 서버 값이 아니라 앱이 붙인다
 };
 export type Party = { callId: string; order: number; members: Passenger[] };
-export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' | 'via' } | { type: 'alight'; ids: string[] };
+export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' | 'via' } | { type: 'board' | 'alight'; ids: string[] };
 
 const MAX_ACCURACY_METERS = 50;
 const MAX_METER = 2 ** 31 - 1;
@@ -132,6 +132,7 @@ export const isOver = (trip: Trip) => trip.status !== 'ASSIGNED' && trip.status 
 export const isOutdated = (trip: Trip, needed: number) => !isOver(trip) && trip.state_version < needed;
 
 export function isDone(saving: Saving, trip: Trip): boolean {
+  if (saving.type === 'board') return saving.ids.every((id) => people(trip).some((p) => p.participant_id === id && isBoarded(p)));
   if (saving.type === 'alight') return saving.ids.every((id) => people(trip).some((p) => p.participant_id === id && isAlighted(p)));
   if (saving.type === 'via') return trip.via?.is_passed === true;
   if (saving.type === 'complete') return trip.status === 'COMPLETED';

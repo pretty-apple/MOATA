@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>모아타 · 잠실 SUMO</title>
+  <link rel="stylesheet" href="/sumo/assets/style.css">
+  <script type="module" src="/sumo/assets/view.js"></script>
+</head>
+<body>
+  <header>
+    <strong>모아타</strong><span class="title">잠실 · SUMO</span>
+    <span id="traffic">도로 정보 확인 중</span>
+    <nav aria-label="폰 화면 공유">
+      <button data-role="0">기사</button><button data-role="1">강남</button><button data-role="2">사당</button>
+      <button id="all">세 화면 보기</button>
+    </nav>
+    <button id="start">발표 시작</button>
+  </header>
+  <main>
+    <canvas id="map" aria-label="SUMO 도로와 차량 위치"></canvas>
+    <aside id="panel"></aside>
+    <div id="phones"></div>
+    <div id="notice" role="status" hidden></div>
+    <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
+  </main>
+  <footer><b id="clock">20:45</b><span id="explain">잠실 도로와 차량 정보를 불러오고 있어요.</span><small>2024. 8. 3. 행사 재현</small></footer>
+</body>
+</html>

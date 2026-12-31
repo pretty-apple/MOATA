@@ -8,6 +8,7 @@ import { Login } from '../features/auth/login';
 import { claimFirstOpen, claimUnpaidLookup, endUnpaidLookup, isWaitOver, ongoingId, textOf } from '../features/call-recovery/screen';
 import { useRecovery } from '../features/call-recovery/useRecovery';
 import { MainBar } from '../features/entry/main-bar';
+import { isSumo, SumoRecent } from '../features/ride-request/sumo';
 import { HomeScreen } from '../features/home/home-screen';
 import { findUnpaidTrip } from '../features/pay/unpaid';
 
@@ -53,9 +54,9 @@ function Main({ session }: { session: number }) {
   const canCall = isFree || (isUnknown && !knownId);
   return (
     <HomeScreen
-      canCall={canCall} canAskLocation={isFree} bar={<MainBar active="홈" />}
+      canCall={canCall} canAskLocation={isFree && !isSumo} bar={<MainBar active="홈" />}
       status={
-        isFree ? null : (
+        isFree ? (isSumo ? <SumoRecent open={open} /> : null) : (
           <>
             {isChecking ? <ActivityIndicator color={color.primary} accessibilityLabel="진행 중인 호출을 확인하는 중" /> : <Note title={title}>{note}</Note>}
             {knownId ? <Button title="호출 보기" onPress={() => open(knownId)} /> : null}

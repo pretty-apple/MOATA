@@ -1,4 +1,4 @@
-import { Button, color, Failure, Field, Screen, deviceName, digits, phoneInput, size, Text, useTask, type Tokens } from '@moata/shared';
+import { SumoHost, Button, color, Failure, Field, Screen, deviceName, digits, phoneInput, size, Text, useTask, type Tokens } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet } from 'react-native';
@@ -29,6 +29,7 @@ export function Login() {
           <Button kind="outline" title="기사 회원가입" onPress={() => router.push('/signup')} />
         </>
       }>
+      <SumoHost />
       <Field label="휴대폰 번호" icon="phone" value={phone} onChangeText={(text) => setPhone(phoneInput(text))} keyboardType="phone-pad" autoComplete="username" />
       <Field label="비밀번호" icon="lock" value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" onSubmitEditing={() => number && password && logIn()} />
       <Failure>{error}</Failure>

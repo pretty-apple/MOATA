@@ -5,6 +5,8 @@ AWS 계정 없이 할 수 있는 단계까지만. 각 서비스는 일부러 최
 
 ## 실행
 
+실제 Android 폰 세 대와 잠실 SUMO를 연결하는 방법은 [무선 시연 안내](docs/sumo-live.md)에서 확인하세요.
+
 ```powershell
 docker compose up --build -d                              # 서버 전체
 docker compose --profile sim run --rm simulator           # 가상 승객 12명이 한 바퀴

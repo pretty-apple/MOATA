@@ -2,6 +2,7 @@ import { restartStream, useLive, useStream } from '@moata/shared';
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 
 import { api } from '../auth/api';
+import { isSumo, useSumoFeed } from '../location/sumo';
 import { useLocationReport } from '../location/report';
 import { createDuty, watchOf, type Duty } from './duty';
 
@@ -25,13 +26,14 @@ export function useDuty() {
 
 function Watch({ duty }: { duty: Duty }) {
   const { state } = useDuty();
+  useSumoFeed();
   useLive(duty, api.clock, watchOf(state));
   const send = useStream('driver', api, duty.onEvent);
   const shiftId = state.me?.shift?.shift_id;
   useEffect(() => {
     if (shiftId) restartStream('driver', api);
   }, [shiftId]);
-  const problem = useLocationReport({ duty, shiftId, send, now: api.clock.past });
+  const problem = useLocationReport({ duty, shiftId: isSumo ? undefined : shiftId, send, now: api.clock.past });
 
   useEffect(() => duty.set({ locationProblem: problem }), [duty, problem]);
   return null;

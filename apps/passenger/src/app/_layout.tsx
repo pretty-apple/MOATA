@@ -3,6 +3,7 @@ import { Stack, usePathname, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 
+import { useSumoSession } from '../features/ride-request/sumo';
 import { api, useSession } from '../features/auth/api';
 import { LoginToast } from '../features/auth/login-toast';
 import { SignupProvider } from '../features/auth/signup';
@@ -14,6 +15,7 @@ export default function Layout() {
   const pathname = usePathname();
   const { ready, tokens, session } = useSession();
   const loggedIn = !!tokens;
+  useSumoSession(loggedIn, session);
   usePushToken('customer', api, loggedIn);
   usePushTap(ready, (target) => router.push(pathOf(target) ?? '/me/notifications'));
   useEffect(() => {

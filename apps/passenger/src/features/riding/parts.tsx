@@ -138,7 +138,7 @@ export function RideMapPage({ title, subtitle, map, onBack, children }: RideMapP
 }
 
 export function VehicleCard({ vehicle }: { vehicle: Vehicle }) {
-  return <Plate number={vehicle.plate_number} about={[[vehicle.color, vehicle.model].filter(Boolean).join(' '), TAXI[vehicle.taxi_type ?? '']].filter(Boolean).join(' · ')} />;
+  return <Plate large={process.env.EXPO_PUBLIC_SUMO === '1'} number={vehicle.plate_number} about={[[vehicle.color, vehicle.model].filter(Boolean).join(' '), TAXI[vehicle.taxi_type ?? '']].filter(Boolean).join(' · ')} />;
 }
 
 export function DangerLink({ title, onPress }: { title: string; onPress: () => void }) {

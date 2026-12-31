@@ -4,10 +4,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { api } from '../auth/api';
+import { isSumo, walkingPoint } from '../ride-request/sumo';
+import { StreetView } from './street-view';
 import { placeOf } from './place';
 
 const PURPOSES = {
-  FIND_VEHICLE: ['차량을 못 찾겠어요', '승차 지점에 도착했는데 차량이 보이지 않아요. 어디에 계신가요?'],
+  FIND_VEHICLE: [isSumo ? '차를 못 찾겠어요' : '차량을 못 찾겠어요', '승차 지점에 도착했는데 차량이 보이지 않아요. 어디에 계신가요?'],
   ASK_TO_WAIT: ['조금만 기다려 주세요', '승차 지점으로 가고 있어요. 조금만 기다려 주실 수 있나요?'],
   ROAD_BLOCKED: ['길이 막혔어요', '가는 길이 막혀서 돌아가고 있어요. 차량이 계신 곳을 알려 주세요.'],
 } as const;
@@ -78,6 +80,7 @@ export function AiCall({ callId, ride }: { callId: string; ride: string }) {
   });
 
   useEffect(() => {
+    if (isSumo) return;
     let watching: Location.LocationSubscription | undefined;
     let ended = false;
     const watch = async () => {
@@ -93,6 +96,7 @@ export function AiCall({ callId, ride }: { callId: string; ride: string }) {
   }, []);
 
   const findPlace = async () => {
+    if (isSumo) return walkingPoint();
     const ready = placeOf(fix.current, Date.now());
     if (ready || !(await Location.getForegroundPermissionsAsync()).granted) return ready;
     const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), PLACE_MS));
@@ -161,6 +165,7 @@ export function AiCall({ callId, ride }: { callId: string; ride: string }) {
           <Note title={RESULT[contact.status]}>{contact.result?.summary ? `${contact.result.summary}\nAI가 옮긴 말이라 틀릴 수 있어요.` : undefined}</Note>
         </View>
       ) : null}
+      {isSumo && contact?.result?.summary && <StreetView words={contact.result.summary} />}
       {contact && isPlaceless ? <Note title="위치는 함께 보내지 못했어요">아래에서 내 위치를 따로 보낼 수 있어요.</Note> : null}
       {isWriting ? (
         <>

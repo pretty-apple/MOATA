@@ -3,10 +3,12 @@ import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
+import { api } from '../auth/api';
+import { isSumo, useTaxi } from '../location/sumo';
 import { useDuty } from '../shift/provider';
 import { alight, arrive, complete, interrupt, passVia, start } from './api';
 import { InterruptScreen } from './interrupt-screen';
-import { currentStop, nextParty, pickupKey, screenOf, viewOf, type Party, type Trip } from './rules';
+import { currentStop, dropoffs, nextParty, pickupKey, screenOf, viewOf, type Party, type Trip } from './rules';
 import { ArriveScreen, BoardScreen, DepartScreen, DropScreen, EmptyScreen, FinishScreen } from './screens';
 import { useGuidance } from './use-guidance';
 import { useTrip } from './use-trip';
@@ -51,13 +53,25 @@ function Steps({ trip, active, load, loadError, save, busy, error, onLeave }: Li
   const interruptKey = useIdempotencyKey();
   const [interrupting, setInterrupting] = useState(false);
   const guidance = useGuidance(trip, active);
-  const common = { trip, busy, error, onLeave };
+  const taxi = useTaxi();
   const screen = screenOf(trip);
   const stop = currentStop(trip);
   const party = nextParty(trip);
 
-  const openParty = ({ callId, members }: Party) =>
+  const waiting = isSumo && (screen === 'ARRIVE' || screen === 'DROP') &&
+    (!taxi?.stopped || taxi.leg !== (screen === 'ARRIVE' ? 0 : dropoffs(trip).indexOf(stop!) + 1));
+  const common = { trip, busy: busy || waiting, error: error || (waiting ? 'SUMO 차량이 도착하면 확인할 수 있어요.' : ''), onLeave };
+
+  const openParty = ({ callId, members }: Party) => {
+    if (isSumo) {
+      if (busy || members.every(p => p.status === 'BOARDED')) return;
+      const ids = members.map(p => p.participant_id);
+      return save({ type: 'board', ids }, () => api.request('POST', `/driver/sumo/calls/${callId}/boarding`, {
+        body: { trip_id: trip.trip_id, participant_ids: ids },
+      }));
+    }
     router.push({ pathname: '/calls/[callId]', params: { callId, tripId: trip.trip_id, participantIds: members.map((p) => p.participant_id).join(',') } });
+  };
 
   if (screen === 'ARRIVE') return <ArriveScreen {...common} guidance={guidance} onArrive={(position) => save({ type: 'arrive' }, () => arrive(trip, position))} />;
   if (screen === 'BOARD') return <BoardScreen {...common} onOpen={openParty} />;

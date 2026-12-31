@@ -14,3 +14,5 @@ export * from './session';
 export * from './stream';
 export * from './theme';
 export * from './ui';
+
+export { SumoHost } from './sumo-host';

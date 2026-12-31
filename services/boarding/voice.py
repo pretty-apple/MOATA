@@ -10,6 +10,7 @@ from xml.sax.saxutils import escape
 
 from pydantic import BaseModel
 
+from boarding.landmarks import ASK_LANDMARK, landmark, needs_landmark
 from boarding.privacy import has_contact
 from core.http import ApiError, text
 
@@ -126,6 +127,13 @@ async def hear(pieces: AsyncIterator[bytes] | Ear, sample_rate: int) -> str:
 
 
 async def summarize(heard: str, purpose: str, message: str, follow_up: str | None, before: list[dict]) -> Answer:
+    if (os.getenv("MOATA_SUMO") == "1" and purpose == "FIND_VEHICLE" and not follow_up
+            and not has_contact(heard) and needs_landmark(heard)):
+        return Answer(heard=heard, is_clear=False, follow_up_question=ASK_LANDMARK)
+    if FAKE and os.getenv("MOATA_SUMO") == "1" and purpose == "FIND_VEHICLE":
+        if not has_contact(heard) and landmark(heard):
+            return Answer(heard=heard, is_clear=True, summary=heard)
+        return Answer(heard=heard, is_clear=False, follow_up_question=ASK_LANDMARK)
     if FAKE:
         return _fake(heard, purpose, follow_up)
     if not heard or has_contact(heard):

@@ -527,6 +527,7 @@ function mountPickup(screen: Screen) {
     'react-native': { StyleSheet: { create: (styles: object) => styles } }, 'expo-location': {},
     'expo-router': { useRouter: () => ({}), useLocalSearchParams: () => ({ callId: 'C1' }) },
     '../../../features/auth/api': { api: { clock: {}, inSession: () => request }, useSession: () => ({ session: screen.server.session }) },
+    '../../../features/ride-request/sumo': { isSumo: false, useJamsil: () => null },
     '../../../features/pickup/call-actions': { CallActions: 'CallActions', rematchOf: screen.rematchOf }, '../../../features/pickup/assignment': assignment,
     '../../../features/pickup/arrival-received': { arrivalInbox: { end() {}, keepTrip() {} } },
     ...Object.fromEntries(['arrival', 'alternatives', 'ai-call', 'car-panel', 'driver-messages', 'changes', 'guide', 'share-location', 'walk'].map((name) => [`../../../features/pickup/${name}`, {}])),

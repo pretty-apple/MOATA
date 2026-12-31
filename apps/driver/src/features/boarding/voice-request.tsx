@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { isSumo } from '../location/sumo';
+import { SumoSpeech } from './sumo-speech';
 import { api } from '../auth/api';
 import { LOOK_MS, type Purpose, type Question, ask, tell } from './asking';
 import { forgetHandsFree, isHandsFree } from './hands-free';
@@ -302,6 +304,7 @@ export function VoiceRequest() {
     if (!next || !isWanted()) return;
     setOpen(false);
     setTold('');
+    if (isSumo && next.purpose === 'FIND_VEHICLE') return;
     const voice = getVoice(next.request_id);
     voice.catch(() => {});
     const isAuto = await isHandsFree();
@@ -350,7 +353,7 @@ export function VoiceRequest() {
     };
     gone.current = false;
     quietly();
-    const polling = setInterval(quietly, CHECK_MS);
+    const polling = setInterval(quietly, isSumo ? 2200 : CHECK_MS);
     const away = AppState.addEventListener('change', (state) => {
       if (state === 'active') return quietly();
       drop();
@@ -426,6 +429,15 @@ export function VoiceRequest() {
 
   if (!question && !told) return null;
   const isSending = busy || stage === 'sending';
+  if (isSumo && question?.purpose === 'FIND_VEHICLE') return (
+    <SafeAreaView edges={['bottom']} style={styles.card}>
+      <SumoSpeech key={idOf(question)} question={question} busy={isSending}
+        beep={() => { void beep.seekTo(0).then(() => beep.play()).catch(() => {}); }}
+        send={heard => run(() => send(question, false, () => api.request<Answered>('POST',
+          `/driver/sumo/contact-requests/${question.request_id}/answers`, { body: { turn: question.turn, heard } })))} />
+      <Failure>{error}</Failure>
+    </SafeAreaView>
+  );
   return (
     <SafeAreaView edges={['bottom']} style={styles.card}>
       {question ? (

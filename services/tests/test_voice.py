@@ -622,6 +622,17 @@ def understand(purpose="FIND_VEHICLE", follow_up=None, before=()):
     return asyncio.run(run())
 
 
+def test_ask_landmark_only_for_first_vague_location(aws, monkeypatch):
+    monkeypatch.setenv("MOATA_SUMO", "1")
+    from boarding import voice
+
+    bedrock = aws()
+    answer = asyncio.run(voice.summarize("승차장에 있어요.", "FIND_VEHICLE", "어디세요?", None, []))
+    assert not answer.is_clear and answer.follow_up_question == "앞에 무엇이 보이나요?"
+    assert not bedrock.asked
+    assert understand(follow_up=answer.follow_up_question).is_clear
+
+
 def test_ai_summary(aws):
     bedrock = aws()
     done = understand(follow_up="한 번만 더 말씀해 주세요.")

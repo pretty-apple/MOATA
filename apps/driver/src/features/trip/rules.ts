@@ -14,7 +14,7 @@ export type Trip = {
   outdated?: boolean; moved?: { count: number; name: string }; // 서버 값이 아니라 앱이 붙인다
 };
 export type Party = { callId: string; order: number; members: Passenger[] };
-export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' | 'via' } | { type: 'alight'; ids: string[] };
+export type Saving = { type: 'arrive' | 'start' | 'complete' | 'interrupt' | 'via' } | { type: 'alight' | 'board' | 'no-show'; ids: string[] };
 
 const MAX_ACCURACY_METERS = 50;
 const MAX_METER = 2 ** 31 - 1;
@@ -89,8 +89,6 @@ export const alightings = (trip: Trip) => dropoffs(trip).flatMap((stop) => {
   });
 });
 
-export const closedMeter = (trip: Trip) => (currentStop(trip)?.passengers.some(isAlighted) ? trip.meter_total_krw : null);
-
 export function meterProblem(text: string, last: number | null): string {
   if (!text) return '미터 금액을 입력해 주세요.';
   if (Number(text) < (last ?? 0)) return '앞에서 입력한 금액보다 작을 수 없어요.';
@@ -105,6 +103,34 @@ const ARRIVAL_METERS = 100;
 export function isNearPickup(trip: Trip, position: Position | null, now: number) {
   const pickup = trip.stops.find((s) => s.kind === 'PICKUP');
   return !!pickup && canArrive(position, now) && metersBetween(position, pickup) <= ARRIVAL_METERS;
+}
+
+// 지나가기만 하는 차를 거른다. GPS가 튀는 만큼은 멈춘 것으로 본다
+const STILL_METERS = 15;
+const STAY_MS = 5000;
+export type Stay = { at: LatLng; since: number } | null;
+
+/** 승차장 근처에서 멈춘 자리와 때. 근처를 벗어나거나 움직이면 처음부터 다시 잰다. */
+export function stayNear(old: Stay, trip: Trip, position: Position | null, now: number): Stay {
+  if (!position || !isNearPickup(trip, position, now)) return null;
+  return old && metersBetween(old.at, position) <= STILL_METERS ? old : { at: { lat: position.lat, lng: position.lng }, since: position.time };
+}
+
+export const hasStayed = (stay: Stay, position: Position | null) => !!stay && !!position && position.time - stay.since >= STAY_MS;
+
+export const isLate = (trip: Trip, now: number | null) => now !== null && trip.boarding_deadline_at !== null && Date.parse(trip.boarding_deadline_at) <= now;
+export const waiting = ({ members }: Party) => members.filter((p) => !isBoarded(p));
+
+/** 물어볼 일행. 고른 일행이 먼저고, '미탑승'으로 답한 일행은 승차 마감이 지나야 다시 묻는다. */
+export function askedParty(trip: Trip, { chosen, absent }: { chosen: string | null; absent: string[] }, late: boolean): Party | undefined {
+  if (screenOf(trip) !== 'BOARD') return undefined;
+  const left = parties(trip).filter((party) => waiting(party).length);
+  return left.find((party) => party.callId === chosen) ?? left.find((party) => !absent.includes(late ? `${party.callId}/late` : party.callId));
+}
+
+export function whoAsked(trip: Trip, party: Party): string {
+  const [first] = waiting(party);
+  return `${first.display_name} 님${headcount(trip, party.members) > 1 ? ' 일행이' : '이'}`;
 }
 
 export function concerns({ type, data }: { type: string; data: any }, trip: Trip): boolean {
@@ -140,6 +166,8 @@ export const isOutdated = (trip: Trip, needed: number) => !isOver(trip) && trip.
 
 export function isDone(saving: Saving, trip: Trip): boolean {
   if (saving.type === 'alight') return saving.ids.every((id) => people(trip).some((p) => p.participant_id === id && isAlighted(p)));
+  if (saving.type === 'board') return saving.ids.every((id) => people(trip).some((p) => p.participant_id === id && isBoarded(p)));
+  if (saving.type === 'no-show') return !people(trip).some((p) => saving.ids.includes(p.participant_id));
   if (saving.type === 'via') return trip.via?.is_passed === true;
   if (saving.type === 'complete') return trip.status === 'COMPLETED';
   if (saving.type === 'interrupt') return trip.status === 'INTERRUPTED';

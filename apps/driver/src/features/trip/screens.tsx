@@ -1,8 +1,9 @@
-import { Badge, Button, color, Done, Failure, Hero, LinkRow, Note, Pair, Person, Rows, size, Stops, Text } from '@moata/shared';
-import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
-import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Badge, Button, Check, color, Done, Failure, gradient, Hero, LinkRow, Note, Pair, Person, Rows, size, Stops, Text, useSecondsLeft } from '@moata/shared';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { api } from '../auth/api';
 import { MainBar } from '../entry/main-bar';
 import { carAt, distanceText, hasArrived, legEnd, nextManeuver, type Position } from '../navigation/guide';
 import { Banner, GuideMap } from '../navigation/guide-map';
@@ -13,7 +14,7 @@ import { exitsOf } from './early';
 import { EarlyForm } from './early-form';
 import { routeLine, secondsTo } from './guidance';
 import { MeterField } from './inputs';
-import { alightings, canArrive, closedMeter, dropoffs, headcount, isBoarded, isNearPickup, lastAlightedAt, meterProblem, names, parties, people, type Party, type Passenger, type Stop, type Trip } from './rules';
+import { alightings, askedParty, canArrive, dropoffs, hasStayed, headcount, isBoarded, isLate, lastAlightedAt, meterProblem, names, parties, people, stayNear, waiting, whoAsked, type Party, type Passenger, type Stay, type Stop, type Trip } from './rules';
 import type { useGuidance } from './use-guidance';
 
 const UNKNOWN = '-';
@@ -116,11 +117,15 @@ export function ArriveScreen({ trip, active, busy, error, onLeave, guidance, onA
   const pickup = trip.stops.find((s) => s.kind === 'PICKUP');
   const { position } = guidance;
   const ready = canArrive(position, Date.now());
-  const near = isNearPickup(trip, position, Date.now());
-  const [later, setLater] = useState(false);
+  const stay = useRef<Stay>(null);
+  const arrived = useRef(false);
   useEffect(() => {
-    if (ready && !near) setLater(false);
-  }, [ready, near]);
+    stay.current = active ? stayNear(stay.current, trip, position, Date.now()) : null;
+    if (!stay.current) arrived.current = false;
+    if (arrived.current || busy || !position || !hasStayed(stay.current, position)) return;
+    arrived.current = true; // 실패하면 '승차장 도착' 버튼으로 직접 누른다
+    onArrive(position);
+  }, [active, position, busy]);
   const groups = parties(trip);
   const count = headcount(trip, people(trip));
   const eta = pickup ? etaOf(guidance, pickup.stop_id) : UNKNOWN;
@@ -158,14 +163,6 @@ export function ArriveScreen({ trip, active, busy, error, onLeave, guidance, onA
           </>
         )}
       </MapPage>
-      <Popup visible={active && near && !later} onClose={() => setLater(true)}>
-        <Heading label="승차장 근처예요" title={`${place}에 도착했나요?`} subtitle="도착을 확인하면 일행별로 탑승을 확인할 수 있어요." />
-        <Rows items={[['일행', `${groups.length}팀 · ${count}명`, 'people'], ['승차 시각', at(trip.pickup_at), 'clock']]} />
-        <Failure>{error}</Failure>
-        <Pair left={<Button kind="outline" title="아직이에요" disabled={busy} onPress={() => setLater(true)} />}>
-          <Button title="도착했어요" busy={busy} disabled={!ready} onPress={() => canArrive(position, Date.now()) && onArrive(position)} />
-        </Pair>
-      </Popup>
     </>
   );
 }
@@ -173,13 +170,25 @@ export function ArriveScreen({ trip, active, busy, error, onLeave, guidance, onA
 const STATES: Record<Passenger['status'], ComponentProps<typeof Badge>> = {
   WAITING: { text: '이동 중', tone: 'plain' },
   CHECKED_IN: { text: '체크인' },
-  PIN_VERIFIED: { text: 'PIN 확인' },
+  PIN_VERIFIED: { text: '확인됨' },
   RECHECK: { text: '다시 확인', tone: 'bad' },
   BOARDED: { text: '탑승 완료' },
   ALIGHTED: { text: '하차 완료', tone: 'plain' },
 };
 
-export function BoardScreen({ trip, error, onLeave, onOpen }: Common & { onOpen: (party: Party) => void }) {
+type BoardProps = Common & { active: boolean; onOpen: (party: Party) => void; onBoard: (party: Party) => void; onAbsent: (party: Party, isContacted: boolean) => void };
+
+export function BoardScreen({ trip, active, busy, error, onLeave, onOpen, onBoard, onAbsent }: BoardProps) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [absent, setAbsent] = useState<string[]>([]);
+  const left = useSecondsLeft(api.clock, trip.boarding_deadline_at);
+  const late = isLate(trip, api.clock.now());
+  const asked = askedParty(trip, { chosen, absent }, late);
+  const wait = left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : null;
+  const later = (party: Party) => {
+    setChosen(null);
+    setAbsent((old) => [...old, party.callId, ...(late ? [`${party.callId}/late`] : [])]);
+  };
   const all = people(trip);
   const total = headcount(trip, all);
   const boarded = headcount(trip, all.filter(isBoarded));
@@ -192,22 +201,83 @@ export function BoardScreen({ trip, error, onLeave, onOpen }: Common & { onOpen:
       <Heading title="한 명씩 확인해 주세요" subtitle={`${pickupName(trip)} · ${at(trip.pickup_at)} 출발 예정`} />
       {parties(trip).map((party) => {
         const isDone = party.members.every(isBoarded);
+        const isAbsent = !isDone && absent.includes(party.callId);
         return (
-          <Pressable
-            key={party.callId} onPress={() => onOpen(party)} accessibilityRole="button" accessibilityLabel={`일행 ${party.order} ${headcount(trip, party.members)}명 탑승 확인`}
-            style={({ pressed }) => [styles.party, pressed ? { opacity: 0.7 } : null]}>
+          <View key={party.callId} style={styles.party}>
             <View style={styles.partyRow}>
               <Text style={styles.partyName}>일행 {party.order} <Text style={styles.partyCount}>{headcount(trip, party.members)}명</Text></Text>
-              {isDone ? <Done text="확인 완료" /> : <Text style={styles.open}>탑승 확인</Text>}
+              {isDone ? <Done text="확인 완료" /> : (
+                <Pressable
+                  onPress={() => setChosen(party.callId)} accessibilityRole="button" accessibilityLabel={`일행 ${party.order} ${headcount(trip, party.members)}명 탑승 확인`}
+                  style={({ pressed }) => (pressed ? { opacity: 0.7 } : null)}>
+                  <Text style={styles.open}>탑승 확인</Text>
+                </Pressable>
+              )}
             </View>
+            {isAbsent ? <Text accessibilityLiveRegion="polite" style={styles.notice}>{late ? '승차 마감이 지났어요' : `아직 안 탔어요${wait ? ` · 마감까지 ${wait}` : ''}`}</Text> : null}
             {party.members.map((p) => (
               <Person key={p.participant_id} mark={[...p.display_name][0]} title={p.display_name} sub={goingTo(p)} isMe={p.status === 'CHECKED_IN' || p.status === 'PIN_VERIFIED'} right={<Badge {...STATES[p.status]} />} />
             ))}
-          </Pressable>
+            {isDone ? null : <LinkText title="승객별로 확인하거나 연락하기" disabled={busy} onPress={() => onOpen(party)} />}
+          </View>
         );
       })}
       <Note title="체크인은 승차장 도착을 뜻해요." />
+      {asked ? (
+        <AskBoarding
+          key={`${asked.callId}/${late}`} trip={trip} party={asked} visible={active} late={late} wait={wait} busy={busy} error={error}
+          onBoard={() => onBoard(asked)} onLater={() => later(asked)} onAbsent={(isContacted) => onAbsent(asked, isContacted)}
+        />
+      ) : null}
     </Page>
+  );
+}
+
+type AskProps = {
+  trip: Trip; party: Party; visible: boolean; late: boolean; wait: string | null; busy: boolean; error: string;
+  onBoard: () => void; onLater: () => void; onAbsent: (isContacted: boolean) => void;
+};
+
+/** GPS는 이 창을 띄우기만 한다. 탔는지는 기사가 눌러 정한다. */
+function AskBoarding({ trip, party, visible, late, wait, busy, error, onBoard, onLater, onAbsent }: AskProps) {
+  const [checking, setChecking] = useState(false);
+  const [contacted, setContacted] = useState(false);
+  const left = waiting(party);
+  const who = whoAsked(trip, party);
+  const close = () => {
+    if (!busy) onLater();
+  };
+  return (
+    <Popup visible={visible} onClose={close}>
+      <Heading
+        label={`일행 ${party.order} · ${headcount(trip, party.members)}명`} title={checking ? `${who} 타지 않았나요?` : `${who} 탑승하셨나요?`}
+        subtitle={checking ? '노쇼로 처리하면 되돌릴 수 없어요.' : `${pickupName(trip)}에서 차에 오른 것을 직접 보고 눌러 주세요.`}
+      />
+      <Rows items={[['승객', names(left), 'people'], ['승차 시각', at(trip.pickup_at), 'clock']]} />
+      {checking ? <Check label="승객에게 연락해 봤어요" checked={contacted} disabled={busy} onChange={setContacted} /> : null}
+      <Failure>{error}</Failure>
+      {checking ? (
+        <Pair even left={<Button kind="outline" title="돌아가기" disabled={busy} onPress={() => setChecking(false)} />}>
+          <Button kind="danger" title="노쇼 처리" busy={busy} onPress={() => onAbsent(contacted)} />
+        </Pair>
+      ) : (
+        <View style={styles.answers}>
+          <Answer title="탑승 완료" busy={busy} onPress={onBoard} />
+          <Answer outline title="미탑승" busy={busy} onPress={() => (late ? setChecking(true) : onLater())} />
+        </View>
+      )}
+      {checking ? null : <Text style={styles.waitText}>{late ? '승차 마감이 지났어요. 미탑승을 누르면 노쇼로 처리할 수 있어요.' : `미탑승을 눌러도 ${wait ? `마감까지 ${wait} 동안 ` : ''}기다렸다가 다시 물어봐요.`}</Text>}
+    </Popup>
+  );
+}
+
+function Answer({ title, outline, busy, onPress }: { title: string; outline?: boolean; busy: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress} disabled={busy} accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ busy, disabled: busy }}
+      style={({ pressed }) => [styles.answer, outline ? styles.answerOutline : styles.answerMain, busy ? { opacity: 0.45 } : pressed ? { opacity: 0.8 } : null]}>
+      <Text maxFontSizeMultiplier={1.2} style={[styles.answerText, outline ? { color: color.ink } : null]}>{title}</Text>
+    </Pressable>
   );
 }
 
@@ -239,18 +309,13 @@ export function DepartScreen({ trip, busy, error, onLeave, guidance, onStart }: 
   );
 }
 
-type DropProps = Common & Guided & { stop: Stop; party: Party; onAlight: (stop: Stop, party: Party, meter: number) => void; onInterrupt: () => void; onVia: () => void };
+type DropProps = Common & Guided & { stop: Stop; party: Party; onAlight: (stop: Stop, party: Party) => void; onInterrupt: () => void; onVia: () => void };
 
 export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, onAlight, onInterrupt, onVia }: DropProps) {
   const arrived = isAtStop(guidance);
   const [wide, setWide] = useState(!arrived);
-  const turn = `${stop.stop_id}/${party.callId}`;
-  const [askedTurn, setAskedTurn] = useState('');
-  const asking = askedTurn === turn;
   const [early, setEarly] = useState(false);
-  const send = (meter: number) => onAlight(stop, party, meter);
   useEffect(() => setWide(!arrived), [arrived]);
-  const closed = closedMeter(trip);
   const stops = dropoffs(trip);
   const who = names(party.members);
   const pins = useMemo(
@@ -265,7 +330,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
     [...new Set(one.passengers.filter(isBoarded).map((p) => p.call_id))]
       .filter((callId) => one !== stop || callId !== party.callId)
       .map((callId) => ({ stop: one, order: groupOf(callId).order, members: one.passengers.filter((p) => isBoarded(p) && p.call_id === callId) })));
-  const button = <Button title="하차 확인" busy={busy} onPress={() => (closed === null ? setAskedTurn(turn) : send(closed))} />;
+  const button = <Button title={`${who} 님 하차 완료`} busy={busy} onPress={() => onAlight(stop, party)} />;
   const links = (
     <View style={styles.links}>
       {exitsOf(trip).length ? <LinkText title="다른 승객이 먼저 내려요" disabled={busy} onPress={() => setEarly(true)} /> : null}
@@ -275,7 +340,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
   return (
     <>
       <MapPage
-        guidance={guidance} onLeave={onLeave} pins={pins} place={stop.name} onlyThisLeg={false} wide={wide} onWide={setWide} error={asking || early ? '' : error}
+        guidance={guidance} onLeave={onLeave} pins={pins} place={stop.name} onlyThisLeg={false} wide={wide} onWide={setWide} error={early ? '' : error}
         footer={<>{button}{links}</>}>
         {wide ? (
           <>
@@ -284,7 +349,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
           </>
         ) : (
           <>
-            <Heading label="운행 중" title={arrived ? `${stop.name}에 도착했어요` : `${stop.name}으로 이동하고 있어요`} subtitle={`${who} 님이 내리면 하차를 확인하세요.`} />
+            <Heading label="운행 중" title={arrived ? `${stop.name}에 도착했어요` : `${stop.name}으로 이동하고 있어요`} subtitle={`${who} 님이 내린 것을 보고 눌러 주세요.`} />
             <StopCard passenger={who} code={`일행 ${party.order}`} name={stop.name} count={party.members.length} order={stops.indexOf(stop) + 1} />
             <ViaCheck via={trip.via} busy={busy} onVia={onVia} />
             {later.length ? <Text accessibilityRole="header" style={styles.section}>다음 하차</Text> : null}
@@ -299,10 +364,6 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
           </>
         )}
       </MapPage>
-      <MeterForm
-        key={turn} visible={asking} last={trip.meter_total_krw} who={`일행 ${party.order} · ${who}`} busy={busy} error={error}
-        onClose={() => setAskedTurn('')} onSend={send}
-      />
       {early ? <EarlyForm trip={trip} busy={busy} error={error} onClose={() => setEarly(false)} onSend={onAlight} /> : null}
     </>
   );
@@ -316,31 +377,9 @@ function LinkText({ title, danger, disabled, onPress }: { title: string; danger?
   );
 }
 
-type MeterProps = { visible: boolean; last: number | null; who: string; busy: boolean; error: string; onClose: () => void; onSend: (meter: number) => void };
-
-function MeterForm({ visible, last, who, busy, error, onClose, onSend }: MeterProps) {
+export function FinishScreen({ trip, busy, error, onLeave, onComplete }: Common & { onComplete: (meter: number) => void }) {
   const [text, setText] = useState('');
-  const problem = meterProblem(text, last);
-  const close = () => {
-    if (!busy) onClose();
-  };
-  return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={close}>
-      <KeyboardAvoidingView behavior="padding" style={styles.dim}>
-        <View accessibilityViewIsModal style={styles.form}>
-          <Heading title="미터 금액을 입력해 주세요" subtitle={`${who} 하차`} />
-          <MeterField text={text} onChange={setText} last={last} disabled={busy} autoFocus />
-          {error ? <Failure>{error}</Failure> : null}
-          <Pair left={<Button kind="outline" title="닫기" disabled={busy} onPress={close} />}>
-            <Button title="하차 확인" busy={busy} disabled={!!problem} onPress={() => onSend(Number(text))} />
-          </Pair>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
-  );
-}
-
-export function FinishScreen({ trip, busy, error, onLeave, onComplete }: Common & { onComplete: () => void }) {
+  const problem = meterProblem(text, trip.meter_total_krw) || (Number(text) ? '' : '미터 금액을 확인해 주세요.');
   const count = headcount(trip, people(trip));
   const stops = dropoffs(trip);
   const started = Date.parse(trip.started_at ?? '');
@@ -348,8 +387,9 @@ export function FinishScreen({ trip, busy, error, onLeave, onComplete }: Common 
   const minutes = ended === null || Number.isNaN(started) ? UNKNOWN : `${Math.round((ended - started) / 60_000)}`;
   const last = stops[stops.length - 1]?.name;
   return (
-    <Page title="운행 종료" onLeave={onLeave} error={error} footer={<Button title="운행 종료" busy={busy} onPress={onComplete} />}>
+    <Page title="운행 종료" onLeave={onLeave} error={error} footer={<Button title="운행 종료" busy={busy} disabled={!!problem} onPress={() => onComplete(Number(text))} />}>
       <Hero title="모든 승객이 내렸어요" sub="실제 운행" value={minutes} unit="분" label={`실제 운행 ${minutes}분`} />
+      <MeterField text={text} onChange={setText} last={trip.meter_total_krw} disabled={busy} />
       <View style={styles.part}>
         <Stops
           items={[
@@ -361,7 +401,7 @@ export function FinishScreen({ trip, busy, error, onLeave, onComplete }: Common 
         />
       </View>
       <Rows items={[['하차 완료', `${count} / ${count}명`, 'checked'], ['일행', `${parties(trip).length}팀`, 'people'], ['마지막 하차 시각', ended === null ? UNKNOWN : clock(ended), 'clock']]} />
-      <Note title="운행을 마치면 요금을 정산해요." />
+      <Note title="운행을 마치면 일행마다 탄 거리만큼 나눠 정산해요." />
     </Page>
   );
 }
@@ -389,6 +429,10 @@ const styles = StyleSheet.create({
   open: { overflow: 'hidden', paddingHorizontal: 16, paddingVertical: 11, borderRadius: 13, fontSize: size.body, fontWeight: '800', color: color.white, backgroundColor: color.primary },
   waiting: { minHeight: 62, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: color.line },
   waitingText: { fontSize: size.title, fontWeight: '800', color: color.sub },
-  dim: { flex: 1, justifyContent: 'center', padding: 20, backgroundColor: color.dim },
-  form: { padding: 20, gap: 18, borderRadius: 20, backgroundColor: color.white },
+  answers: { gap: 10 },
+  answer: { minHeight: 76, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  answerMain: { backgroundColor: color.primary, backgroundImage: gradient },
+  answerOutline: { borderWidth: 1, borderColor: color.border, backgroundColor: color.white },
+  answerText: { fontSize: size.title, fontWeight: '800', color: color.white },
+  waitText: { textAlign: 'center', fontSize: size.text, color: color.sub },
 });

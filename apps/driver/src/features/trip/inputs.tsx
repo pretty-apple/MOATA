@@ -10,9 +10,9 @@ export function MeterField({ text, onChange, last, disabled, autoFocus }: MeterF
   const problem = text ? meterProblem(text, last) : '';
   return (
     <Field
-      label="지금까지의 총액 (원)" value={text} onChangeText={(value) => onChange(digits(value))} keyboardType="number-pad" maxLength={10} autoFocus={autoFocus}
+      label="최종 미터 금액 (원)" value={text} onChangeText={(value) => onChange(digits(value))} keyboardType="number-pad" maxLength={10} autoFocus={autoFocus}
       editable={!disabled} ok={!problem}
-      hint={problem || (last === null ? '미터기에 나온 금액을 그대로 적어 주세요.' : `앞에서 입력한 금액은 ${last.toLocaleString('ko-KR')}원이에요.`)}
+      hint={problem || (text ? `${Number(text).toLocaleString('ko-KR')}원` : last === null ? '미터기에 나온 금액을 그대로 적어 주세요.' : `앞에서 입력한 금액은 ${last.toLocaleString('ko-KR')}원이에요.`)}
     />
   );
 }

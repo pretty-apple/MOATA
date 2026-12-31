@@ -24,7 +24,7 @@ class AlightingIn(BaseModel):
     trip_id: text(50)
     stop_sequence: int
     participant_ids: ParticipantIds
-    meter_total_krw: Meter
+    meter_total_krw: Meter | None = None  # 비우면 운행을 끝낼 때 받은 금액을 구간 거리로 나눈다
 
 
 class CompletionIn(BaseModel):

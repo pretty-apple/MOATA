@@ -5,7 +5,7 @@ import type { Position } from '../navigation/guide';
 import type { Directions } from './guidance';
 import { isFresh } from './interrupt';
 import type { Interruption } from './interrupt-screen';
-import type { Party, Stop, Trip } from './rules';
+import { waiting, type Party, type Stop, type Trip } from './rules';
 
 export const readTrip = (tripId: string) => api.request<Trip>('GET', `/driver/trips/${tripId}`);
 
@@ -18,21 +18,29 @@ export async function readRoute(tripId: string, { lat, lng, heading }: Position)
 export const arrive = ({ trip_id, state_version, pickup }: Trip, { lat, lng, accuracy }: Position) =>
   api.request('POST', `/driver/trips/${trip_id}/arrivals`, { body: { state_version, bay_id: pickup?.bay_id, lat, lng, accuracy_meters: accuracy } });
 
+const idsOf = (party: Party) => waiting(party).map((p) => p.participant_id);
+
+export const board = ({ trip_id }: Trip, party: Party) =>
+  api.request('POST', `/driver/calls/${party.callId}/boarding`, { body: { trip_id, participant_ids: idsOf(party) } });
+
+export const markAbsent = ({ trip_id }: Trip, party: Party, isContacted: boolean) =>
+  api.request('POST', `/driver/calls/${party.callId}/no-show`, { body: { trip_id, participant_ids: idsOf(party), is_contact_attempted: isContacted } });
+
 export const start = ({ trip_id, state_version }: Trip) => api.request('POST', `/driver/trips/${trip_id}/start`, { body: { state_version } });
 
 export const passVia = ({ trip_id }: Trip) => api.request('POST', `/driver/trips/${trip_id}/via-pass`);
 
 type KeyOf = (value: unknown) => string;
 
-export function alight({ trip_id }: Trip, { sequence }: Stop, { callId, members }: Party, meter: number, keyOf: KeyOf) {
+export function alight({ trip_id }: Trip, { sequence }: Stop, { callId, members }: Party, keyOf: KeyOf) {
   const path = `/driver/calls/${callId}/alighting`;
-  const body = { trip_id, stop_sequence: sequence, participant_ids: members.map((p) => p.participant_id), meter_total_krw: meter };
+  const body = { trip_id, stop_sequence: sequence, participant_ids: members.map((p) => p.participant_id) };
   return api.request('POST', path, { body, idempotencyKey: keyOf([path, body]) });
 }
 
-export function complete({ trip_id, state_version, meter_total_krw }: Trip, keyOf: KeyOf) {
+export function complete({ trip_id, state_version }: Trip, meter: number, keyOf: KeyOf) {
   const path = `/driver/trips/${trip_id}/completion`;
-  const body = { state_version, meter_total_krw };
+  const body = { state_version, meter_total_krw: meter };
   return api.request('POST', path, { body, idempotencyKey: keyOf([path, body]) });
 }
 

@@ -50,7 +50,7 @@ export function GuideMap({ onBack, children, ...map }: MapProps & { onBack: () =
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  map: { flex: 1, minHeight: 280 },
+  map: { flex: 1, minHeight: 160 },
   top: { position: 'absolute', left: 16, right: 16, gap: 8 },
   back: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: color.white, boxShadow: `0px 2px 10px ${color.ink}26` },
   banner: { minHeight: 72, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 16, backgroundColor: color.primary, backgroundImage: gradient, flexDirection: 'row', alignItems: 'center', gap: 14 },

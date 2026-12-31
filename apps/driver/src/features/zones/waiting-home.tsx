@@ -1,8 +1,8 @@
-import { Badge, color, Icon, LinkRow, Note, PICTURES, size, Text } from '@moata/shared';
+import { Badge, Button, color, Icon, LinkRow, Note, Pair, PICTURES, size, Text } from '@moata/shared';
 import * as Location from 'expo-location';
 import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Image, Pressable, StyleSheet, View } from 'react-native';
+import { BackHandler, Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { listTrips, won } from '../history/api';
@@ -11,7 +11,8 @@ import { useGps } from '../navigation/gps';
 import type { LatLng, Position } from '../navigation/guide';
 import { NavigationMap } from '../navigation/map';
 import { SHEET_OVERLAP } from '../navigation/map-props';
-import { Sheet } from '../navigation/parts';
+import { Heading, Sheet } from '../navigation/parts';
+import { Popup } from '../navigation/popup';
 import { useForeground } from '../navigation/voice';
 import { OfferCard } from '../offer/card';
 import { DutyAction, DutyCard, STATUS } from '../shift/card';
@@ -82,8 +83,8 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
     if (hasNews || hasTrip) setOpen(true);
   }, [hasNews, hasTrip]);
 
-  const canGoBack = open || router.canGoBack();
-  const back = () => (open ? setOpen(false) : router.back());
+  const [leaving, setLeaving] = useState(false);
+  const back = () => (router.canGoBack() ? router.back() : setLeaving(true));
   const locate = () => {
     if (position) setCenter({ lat: position.lat, lng: position.lng });
     else gps.retry();
@@ -93,9 +94,7 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
       <View style={styles.map} onLayout={({ nativeEvent }) => setHeight(nativeEvent.layout.height)}>
         <NavigationMap line={NO_LINE} stops={pins} car={car} follow={false} moveMs={300} height={height} focus={focus} center={center} />
         <View pointerEvents="box-none" style={[styles.top, { top: top + 8 }]}>
-          {canGoBack ? (
-            <Round label="뒤로" onPress={back}><Image source={PICTURES.back} style={{ width: 10, height: 17 }} /></Round>
-          ) : null}
+          <Round label="뒤로" onPress={back}><Image source={PICTURES.back} style={{ width: 10, height: 17 }} /></Round>
           <View pointerEvents="none" style={styles.fill} />
           <Round label="메뉴" onPress={() => router.push('/me')}>
             <View style={styles.menu}><View style={styles.line} /><View style={styles.line} /><View style={styles.line} /></View>
@@ -143,7 +142,30 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
           </>
         ) : null}
       </Sheet>
+      <LeaveApp visible={leaving && focused} isOnline={!!me?.shift} onClose={() => setLeaving(false)} />
     </SafeAreaView>
+  );
+}
+
+const canExit = Platform.OS === 'android';
+
+function LeaveApp({ visible, isOnline, onClose }: { visible: boolean; isOnline: boolean; onClose: () => void }) {
+  const stay = <Button kind={canExit ? 'outline' : 'primary'} title="계속 있기" onPress={onClose} />;
+  return (
+    <Popup visible={visible} onClose={onClose}>
+      <Heading title="앱을 나갈까요?" subtitle={`${isOnline ? '나가도 영업은 끝나지 않아요.' : '이전 화면이 없어요.'}${canExit ? '' : ' 휴대폰 홈으로 가면 나갈 수 있어요.'}`} />
+      {canExit ? (
+        <Pair left={stay}>
+          <Button
+            title="나가기"
+            onPress={() => {
+              onClose();
+              BackHandler.exitApp();
+            }}
+          />
+        </Pair>
+      ) : stay}
+    </Popup>
   );
 }
 
@@ -158,7 +180,7 @@ function Round({ label, onPress, children }: { label: string; onPress: () => voi
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.white },
   fill: { flex: 1 },
-  map: { flex: 1, minHeight: 240 },
+  map: { flex: 1, minHeight: 160 },
   top: { position: 'absolute', left: 16, right: 16, flexDirection: 'row', gap: 10 },
   round: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: color.white, boxShadow: `0px 2px 10px ${color.ink}26` },
   menu: { gap: 4 },

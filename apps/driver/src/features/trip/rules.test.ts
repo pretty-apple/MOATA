@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  alightings, canArrive, closedMeter, concerns, currentStop, dropoffs, follow, goalsOf, headcount, isDone, isNearPickup, isOutdated, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, pickupKey, screenOf, viewOf, waitsForVia, type Trip,
+  alightings, askedParty, canArrive, concerns, currentStop, dropoffs, follow, goalsOf, hasStayed, headcount, isDone, isNearPickup, isOutdated, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, pickupKey, stayNear, whoAsked, screenOf, viewOf, waitsForVia, type Stay, type Trip,
 } from './rules.ts';
 import { riding, trip } from './fixture.ts';
 
@@ -63,13 +63,6 @@ test('도착 전에는 승차 지점, 출발 확인부터는 첫 하차지로 �
 
 test('승객이 있는 하차지를 순서대로 보여 준다', () => {
   assert.deepEqual(dropoffs(trip([['a', 'c1', 'BOARDED', 4], ['b', 'c1', 'BOARDED', 2]])).map((s) => s.sequence), [2, 4]);
-});
-
-test('그곳에서 이미 내린 승객이 있으면 앞 금액을 그대로 쓴다', () => {
-  const first = { ...riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'BOARDED', 2]), meter_total_krw: 9000 };
-  assert.equal(closedMeter(first), 9000);
-  assert.equal(closedMeter({ ...riding(['a', 'c1', 'ALIGHTED', 2], ['b', 'c2', 'BOARDED', 3]), meter_total_krw: 9000 }), null);
-  assert.equal(closedMeter(riding(['a', 'c1', 'BOARDED', 2])), null);
 });
 
 test('미터 금액은 비었거나 앞 금액보다 작으면 보내지 않는다', () => {
@@ -247,4 +240,43 @@ test('승차장 100m 안에서 정확한 새 위치일 때만 도착을 물어�
   assert.equal(isNearPickup(now, at(0, 60), 1000), false);
   assert.equal(isNearPickup(now, at(0), 10_000), false);
   assert.equal(isNearPickup(now, null, 1000), false);
+});
+
+test('승차장 근처에서 5초 멈춰야 도착으로 보고, 지나가는 차는 거른다', () => {
+  const now = trip([['a', 'c1', 'WAITING', 2]], { boarding_deadline_at: null });
+  const pickup = now.stops.find((s) => s.kind === 'PICKUP')!;
+  const at = (north: number, time: number) => ({ lat: pickup.lat + north / 111_195, lng: pickup.lng, accuracy: 5, heading: null, time });
+  const run = (places: [north: number, time: number][]) => {
+    let stay: Stay = null;
+    return places.map(([north, time]) => {
+      const position = at(north, time);
+      stay = stayNear(stay, now, position, time);
+      return hasStayed(stay, position);
+    });
+  };
+  assert.deepEqual(run([[80, 0], [78, 2500], [84, 5000]]), [false, false, true]);
+  assert.deepEqual(run([[90, 0], [50, 3000], [10, 6000], [-30, 9000], [-70, 12_000]]), [false, false, false, false, false]);
+  assert.deepEqual(run([[95, 0], [105, 3000], [95, 5000], [95, 9000], [95, 10_000]]), [false, false, false, false, true]);
+});
+
+test('일행을 차례로 묻고, 미탑승으로 답한 일행은 마감 뒤에 한 번 더 묻는다', () => {
+  const now = trip([['a', 'c1', 'WAITING', 2], ['b', 'c1', 'BOARDED', 2], ['c', 'c2', 'CHECKED_IN', 3]]);
+  const ask = (chosen: string | null, absent: string[], late = false) => askedParty(now, { chosen, absent }, late)?.callId;
+  assert.equal(ask(null, []), 'c1');
+  assert.equal(ask(null, ['c1']), 'c2');
+  assert.equal(ask(null, ['c1', 'c2']), undefined);
+  assert.equal(ask('c1', ['c1', 'c2']), 'c1');
+  assert.equal(ask(null, ['c1', 'c2'], true), 'c1');
+  assert.equal(ask(null, ['c1', 'c2', 'c1/late', 'c2/late'], true), undefined);
+  assert.equal(askedParty(trip([['a', 'c1', 'BOARDED', 2]]), { chosen: 'c1', absent: [] }, false), undefined);
+  assert.equal(whoAsked(now, parties(now)[0]), 'a* 님 일행이');
+  assert.equal(whoAsked(now, parties(now)[1]), 'c* 님이');
+});
+
+test('탑승과 노쇼는 저장됐는지 명단으로 확인한다', () => {
+  const now = trip([['a', 'c1', 'BOARDED', 2], ['b', 'c2', 'WAITING', 2]]);
+  assert.equal(isDone({ type: 'board', ids: ['a'] }, now), true);
+  assert.equal(isDone({ type: 'board', ids: ['b'] }, now), false);
+  assert.equal(isDone({ type: 'no-show', ids: ['b'] }, now), false);
+  assert.equal(isDone({ type: 'no-show', ids: ['x'] }, now), true);
 });

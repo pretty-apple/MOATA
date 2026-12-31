@@ -1,9 +1,13 @@
 import { BackButton, Badge, color, Logo, size, Text } from '@moata/shared';
-import type { ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { PanResponder, Platform, ScrollView, StyleSheet, View, type PanResponderCallbacks, type ViewStyle } from 'react-native';
 
 import { SHEET_OVERLAP } from './map-props';
+import { heightOf, wideAt, type Drag } from './sheet';
 
+const HANDLE = 36;
+const STEP = 90;
+const TAP = 5;
 const KOREA_MS = 9 * 3600_000;
 export const clock = (ms: number) => new Date(ms + KOREA_MS).toISOString().slice(11, 16);
 
@@ -64,18 +68,107 @@ export function Progress({ value }: { value: number }) {
   return <View style={styles.track}><View style={[styles.done, { width: `${value * 100}%` }]} /></View>;
 }
 
-export function Sheet({ guiding, wide, onWide, children, footer }: { guiding: boolean; wide: boolean; onWide: (wide: boolean) => void; children: ReactNode; footer: ReactNode }) {
+type SheetProps = { guiding: boolean; wide: boolean; onWide: (wide: boolean) => void; children: ReactNode; footer: ReactNode };
+
+/** 시트 어디를 잡고 끌어도 손을 따라오고, 놓은 높이에 그대로 멈춘다. 누르기만 하면 크기가 바뀌지 않는다. */
+export function Sheet({ guiding, wide, onWide, children, footer }: SheetProps) {
+  const [height, setHeight] = useState<number | null>(null);
+  const seen = useRef({ sheet: 0, body: 0, footer: 0, scrolled: 0, wide, onWide });
+  seen.current.wide = wide;
+  seen.current.onWide = onWide;
+  const byDrag = useRef(false);
+  useEffect(() => {
+    if (!byDrag.current && !wide) setHeight(null); // 알림처럼 화면이 스스로 펼칠 때는 내용이 다 보이게 한다
+    byDrag.current = false;
+  }, [wide]);
+  const [{ handle, body, step }] = useState(() => {
+    let drag: Drag | null = null;
+    let missed = 0; // 끌기로 알아채기 전에 움직인 거리
+    const begin = () => {
+      const { sheet, footer: bottom } = seen.current;
+      drag = { from: sheet, least: HANDLE + bottom, natural: sheet };
+    };
+    const move = (dy: number) => {
+      if (!drag) return;
+      const next = heightOf(drag, dy);
+      setHeight(next);
+      const now = seen.current;
+      const to = wideAt(next, { ...drag, natural: HANDLE + now.body + now.footer }, now.wide);
+      if (to === now.wide) return;
+      byDrag.current = true;
+      now.onWide(to);
+    };
+    const end = (dy: number) => {
+      drag = null;
+      setHeight((kept) => (kept === null ? null : seen.current.sheet));
+      if (Math.abs(dy) > TAP) skipClick();
+    };
+    const responder = (config: PanResponderCallbacks) => PanResponder.create({
+      ...config,
+      onPanResponderGrant: () => {
+        begin();
+        if (missed) move(missed);
+      },
+      onPanResponderMove: (_, { dy }) => move(missed + dy),
+      onPanResponderRelease: (_, { dy }) => end(missed + dy),
+      onPanResponderTerminate: (_, { dy }) => end(missed + dy),
+      onPanResponderTerminationRequest: () => false,
+    });
+    return {
+      handle: responder({
+        onStartShouldSetPanResponderCapture: () => {
+          missed = 0;
+          return true;
+        },
+      }),
+      body: responder({
+        // 내용이 다 안 보이면 위로 끌 때는 스크롤하고, 맨 위에서 아래로 끌 때만 시트를 줄인다
+        onMoveShouldSetPanResponderCapture: (_, { dx, dy }) => {
+          const { sheet, body: content, footer: bottom, scrolled } = seen.current;
+          if (Math.abs(dy) <= TAP || Math.abs(dy) < Math.abs(dx)) return false;
+          if (Platform.OS !== 'web' && (dy > 0 ? scrolled > 0 : content > sheet - HANDLE - bottom + 1)) return false;
+          missed = dy;
+          return true;
+        },
+      }),
+      step: (dy: number) => {
+        begin();
+        move(dy);
+        end(0);
+      },
+    };
+  });
   return (
-    <View style={styles.sheet}>
+    <View onLayout={({ nativeEvent }) => void (seen.current.sheet = nativeEvent.layout.height)} style={[styles.sheet, height === null ? null : { height }]}>
       {guiding ? (
-        <Pressable onPress={() => onWide(!wide)} accessibilityRole="button" accessibilityLabel={wide ? '운행 정보 보기' : '지도 크게 보기'} hitSlop={10} style={styles.handleArea}>
+        <View
+          {...handle.panHandlers} accessible accessibilityRole="adjustable" accessibilityLabel="시트 크기" accessibilityHint="위아래로 끌어 크기를 바꿀 수 있어요"
+          accessibilityActions={[{ name: 'increment', label: '늘리기' }, { name: 'decrement', label: '줄이기' }]}
+          onAccessibilityAction={({ nativeEvent }) => step(nativeEvent.actionName === 'increment' ? -STEP : STEP)} style={styles.handleArea}>
           <View style={styles.handle} />
-        </Pressable>
+        </View>
       ) : <View style={styles.gap} />}
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>{children}</ScrollView>
-      <View style={styles.footer}>{footer}</View>
+      <View {...(guiding ? body.panHandlers : null)} style={height === null ? styles.scroll : styles.stretch}>
+        <ScrollView
+          bounces={false} overScrollMode="never" scrollEventThrottle={16} onScroll={({ nativeEvent }) => void (seen.current.scrolled = nativeEvent.contentOffset.y)}
+          style={height === null ? styles.scroll : styles.stretch} contentContainerStyle={styles.body} onContentSizeChange={(_, content) => void (seen.current.body = content)}>
+          {children}
+        </ScrollView>
+      </View>
+      <View onLayout={({ nativeEvent }) => void (seen.current.footer = nativeEvent.layout.height)} style={styles.footer}>{footer}</View>
     </View>
   );
+}
+
+/** 웹은 끌고 손을 떼도 그 자리의 버튼을 누른 것으로 본다. 그 한 번을 버린다. */
+function skipClick() {
+  if (Platform.OS !== 'web') return;
+  const stop = (event: Event) => {
+    event.stopPropagation();
+    event.preventDefault();
+  };
+  window.addEventListener('click', stop, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 50);
 }
 
 const styles = StyleSheet.create({
@@ -99,11 +192,12 @@ const styles = StyleSheet.create({
   cardRight: { fontSize: size.heading, fontWeight: '800', color: color.primaryText },
   track: { height: 8, borderRadius: 4, overflow: 'hidden', backgroundColor: color.tint },
   done: { height: 8, borderRadius: 4, backgroundColor: color.primary },
-  sheet: { flexShrink: 1, marginTop: -SHEET_OVERLAP, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: color.white },
+  sheet: { flexShrink: 1, marginTop: -SHEET_OVERLAP, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: color.white, userSelect: 'none' } as ViewStyle,
   scroll: { flexGrow: 0, flexShrink: 1 },
+  stretch: { flex: 1 },
   body: { paddingHorizontal: 20, paddingBottom: 12, gap: 14 },
   footer: { paddingHorizontal: 16, paddingBottom: 12, gap: 8 },
   gap: { height: SHEET_OVERLAP },
-  handleArea: { height: 26, alignItems: 'center', justifyContent: 'center' },
-  handle: { width: 33, height: 4, borderRadius: 2, backgroundColor: color.border },
+  handleArea: { height: HANDLE, alignItems: 'center', justifyContent: 'center', touchAction: 'none', cursor: 'pointer' } as ViewStyle,
+  handle: { width: 44, height: 5, borderRadius: 2, backgroundColor: color.border },
 });

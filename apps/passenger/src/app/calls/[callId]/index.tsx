@@ -1,4 +1,4 @@
-import { Button, Failure, Note, Screen, color, useStream } from '@moata/shared';
+import { Button, Failure, Note, color, useStream } from '@moata/shared';
 import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
@@ -16,6 +16,8 @@ import { isBehind } from '../../../features/pool/state';
 import { EndedCall } from '../../../features/ride-request/ended-call';
 import { endingOf, isClosing } from '../../../features/ride-request/ending';
 import { koreanTime } from '../../../features/ride-request/format';
+import { RouteMap } from '../../../features/ride-request/route-map';
+import { MapPage } from '../../../features/riding/parts';
 
 const CHECK_MS = 15_000;
 const WAITING = {
@@ -109,23 +111,25 @@ function CallStage({ callId }: { callId: string }) {
       </View>
     );
   const call = seen?.value.detail;
+  const { origin, destination } = call ?? {};
+  const map = origin && destination ? (height: number) => <RouteMap origin={origin} destination={destination} height={height} /> : null;
   if (view.type === 'WAITING' && view.stage === 'ENDED' && !isLeftOpen && call)
     return (
-      <Screen title={endingOf(call.status, call.end_reason).title} onBack={goBack}>
+      <MapPage title={endingOf(call.status, call.end_reason).title} map={map} onBack={goBack}>
         <EndedCall call={call} />
         {retry}
-      </Screen>
+      </MapPage>
     );
   const stage = view.type !== 'WAITING' ? null : view.stage === 'ENDED' ? 'CLOSING' : view.stage;
   const limit = stage === 'MATCHING' ? call?.wait_limit_at : null;
   const until = limit && Date.parse(limit) > (api.clock.now() ?? Date.now()) ? `${koreanTime(limit)}까지 찾아요.` : undefined;
   return (
-    <Screen title={stage ? WAITING[stage].title : '호출 확인'} onBack={goBack}>
+    <MapPage title={stage ? WAITING[stage].title : '호출 확인'} map={map} onBack={goBack}>
       {stage ? <Note title={WAITING[stage].note}>{until}</Note> : failure ? null : <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />}
       {retry}
       {stage ? callActions : null}
       {stage && stage !== 'CLOSING' ? <BenefitsLink callId={callId} /> : null}
-    </Screen>
+    </MapPage>
   );
 }
 

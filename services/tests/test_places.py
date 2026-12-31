@@ -122,7 +122,10 @@ def test_pin_gives_its_address(api, me, kakao):
             "is_in_service_area": True,
         }
     ]
-    assert kakao["asked"] == [("coord2address", {"x": "127.07301", "y": "37.51531"})]
+    assert sorted(kakao["asked"]) == [
+        ("coord2address", {"x": "127.07301", "y": "37.51531"}),
+        ("keyword", {"query": "출구", "x": "127.07301", "y": "37.51531", "radius": "100", "sort": "distance"}),
+    ]
 
     road = {**ROAD, "building_name": ""}
     kakao["coord2address"] = [{"road_address": road, "address": JIBUN}]
@@ -134,6 +137,71 @@ def test_pin_gives_its_address(api, me, kakao):
 
     kakao["coord2address"] = []  # 바다
     assert search(api, me, lat=0, lng=0) == []
+
+
+def make_exit(name, distance, category="교통,수송 > 지하철,전철 > 지하철출구"):
+    return {"place_name": name, "category_name": category, "distance": str(distance)}
+
+
+NO_NAME = {**ROAD, "building_name": ""}
+SHOP = make_exit("강남역2번출구약국", 5, "의료,건강 > 약국")
+GATE = make_exit("외야3루출입구", 5, "교통,수송 > 입출구")
+EXIT = "강남역 2호선 9번출구"
+
+
+@pytest.mark.parametrize(
+    "exits, road, name",
+    [
+        ([make_exit(EXIT, 0)], ROAD, EXIT),
+        ([make_exit(EXIT, 40), make_exit("강남역 2호선 10번출구", 60)], NO_NAME, EXIT),
+        ([make_exit("서울역 3번출구", 12, "교통,수송 > 기차,철도 > 기차역출구")], None, "서울역 3번출구"),
+        ([SHOP, GATE, make_exit(EXIT, 20)], ROAD, EXIT),
+        ([make_exit(EXIT, 41)], ROAD, ROAD["building_name"]),
+        ([make_exit(EXIT, 41)], NO_NAME, f"{EXIT} 근처"),
+        ([make_exit(EXIT, 100)], None, f"{EXIT} 근처"),
+        ([make_exit(EXIT, 63)], {**ROAD, "building_name": "강남역"}, f"{EXIT} 근처"),
+        ([make_exit(EXIT, 63)], {**ROAD, "building_name": "강남역2호선"}, f"{EXIT} 근처"),
+        ([make_exit(EXIT, 63)], {**ROAD, "building_name": "강남역센트럴"}, "강남역센트럴"),
+        ([SHOP, GATE], NO_NAME, ROAD["address_name"]),
+        ([], None, JIBUN["address_name"]),
+    ],
+)
+def test_pin_near_a_station_gives_the_exit(api, me, kakao, exits, road, name):
+    kakao["coord2address"] = [{"road_address": road, "address": JIBUN}]
+    kakao["keyword"] = exits
+    [found] = search(api, me, lat=37.498, lng=127.0276)
+    assert found == {
+        "name": name,
+        "address": (road or JIBUN)["address_name"],
+        "lat": 37.498,
+        "lng": 127.0276,
+        "is_in_service_area": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        httpx.Response(429),
+        httpx.Response(200, text="<html>"),
+        httpx.Response(200, json={"documents": [{}]}),
+        httpx.Response(200, json={"documents": [make_exit(EXIT, "")]}),
+    ],
+)
+def test_pin_keeps_its_address_when_exits_fail(api, me, kakao, monkeypatch, caplog, broken):
+    from places import service
+
+    def answer(request):
+        if request.url.path.endswith("keyword.json"):
+            return broken
+        return httpx.Response(200, json={"documents": [{"road_address": ROAD, "address": JIBUN}]})
+
+    monkeypatch.setattr(service, "transport", httpx.MockTransport(answer))
+    monkeypatch.setattr(service.log, "propagate", True)
+    [found] = search(api, me, lat=37.51531, lng=127.07301)
+    assert found["name"] == ROAD["building_name"]
+    assert "출구 검색 실패" in caplog.text
+    assert not [w for w in ("37.51531", KEY) if w in caplog.text]
 
 
 @pytest.mark.parametrize(

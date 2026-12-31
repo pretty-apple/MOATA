@@ -26,8 +26,9 @@ def predict_event_taxi(data: Path, tables: Path, rides_file: Path, day: str):
         rides, weekday_x, set(events.date[events.kind == "baseball"])
     )
     rest = weekday_x, rates.taxi_rides_per_100
+    # 야구 날에 더할 건수(per_game)는 음수로도 구해질 수 있어, 뺀 값은 0에서 막는다
     _, everyone = hourly.convert_to_taxi(test, level, per_game, *rest)
     _, usual = hourly.convert_to_taxi(test, level, 0, *rest)
     return test[["hour", "quiet", "car_people", "predicted"]].assign(
-        usual_taxi=usual, event_taxi=everyone - usual
+        usual_taxi=usual, event_taxi=(everyone - usual).clip(lower=0)
     )

@@ -42,3 +42,8 @@ footer { gap:1.4vw; background:#102445; color:white; font-size:clamp(15px,1.44vw
 footer b { color:#86edcf; font-size:1.38em }
 footer small { margin-left:auto; color:#c1cee2; white-space:nowrap }
 @media(max-width:930px){.title,footer small{display:none}aside{margin-left:1vw}header{padding:10px}#traffic{max-width:15vw}#phones{max-width:50%}}
+
+/* 세 개의 실제 세로 창을 띄울 때에도 지도와 정차 지점이 보이는 공간을 확보한다. */
+main:has(figure:nth-child(3)) aside { width:22vw; margin-left:1.2vw; padding:1.2vw; font-size:clamp(13px,1vw,20px) }
+main:has(figure:nth-child(3)) figure { width:min(16vw,32vh) }
+main:has(figure:nth-child(3)) video { height:min(62vh,34vw) }

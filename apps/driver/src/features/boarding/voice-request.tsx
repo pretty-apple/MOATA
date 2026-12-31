@@ -7,7 +7,6 @@ import { AppState, Platform, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { isSumo } from '../location/sumo';
-import { SumoSpeech } from './sumo-speech';
 import { api } from '../auth/api';
 import { LOOK_MS, type Purpose, type Question, ask, tell } from './asking';
 import { forgetHandsFree, isHandsFree } from './hands-free';
@@ -27,6 +26,8 @@ const CHOICES: Record<Purpose, string[][]> = {
 };
 const [CHECK_MS, BEEP_MS, LISTEN_MS, TELL_MS, SHOW_MS, VOICE_MS] = [20_000, 300, 25_000, 10_000, 10_000, 5_000];
 const ANDROID = Platform.OS === 'android';
+// 기존 개발 클라이언트에는 Android 음성 인식 모듈이 없을 수 있다.
+const SumoSpeech = isSumo ? (require('./sumo-speech') as typeof import('./sumo-speech')).SumoSpeech : null;
 const folder = Platform.OS === 'web' ? null : new Directory(Paths.cache, 'voice');
 if (folder?.exists) folder.delete();
 
@@ -429,7 +430,7 @@ export function VoiceRequest() {
 
   if (!question && !told) return null;
   const isSending = busy || stage === 'sending';
-  if (isSumo && question?.purpose === 'FIND_VEHICLE') return (
+  if (SumoSpeech && question?.purpose === 'FIND_VEHICLE') return (
     <SafeAreaView edges={['bottom']} style={styles.card}>
       <SumoSpeech key={idOf(question)} question={question} busy={isSending}
         beep={() => { void beep.seekTo(0).then(() => beep.play()).catch(() => {}); }}

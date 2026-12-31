@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 
 from sumo_link import live
 from sumo_link.seed import DRIVER, SOLO, TEAM
-from sumo_link.simulation import ROOT
+from sumo_link.simulation import PAIRS, ROOT
 
 STATIC = Path(__file__).with_name("static")
 
@@ -82,7 +82,7 @@ async def state(response: Response):
     response.headers["Cache-Control"] = "no-store"
     taxi, world = room.payload, room.world
     mode = phase(room)
-    progress = max(0, min(1, 1 - world.left / max(world.routes["lake", "east"].meters, 1)))
+    progress = max(0, min(1, 1 - world.left / max(world.routes[PAIRS[max(0, world.leg)]].meters, 1)))
     if mode == "receipt" and room.finished and len(world.picked) == 30:
         elapsed = max(0, time.monotonic() - room.finished - 12)
         if elapsed:

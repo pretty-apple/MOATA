@@ -32,7 +32,7 @@ def forecast(gap=10, fan_min=10):
         [b["leaving_people"] for b in a["buckets"] + b["buckets"][:2]]
         for a, b in zip(first["sessions"], last["sessions"])
     ]
-    # 퇴장 직전부터 네 구간을 순차로 본다. 앞 구간에 보낸 차는 뒤 구간의 보유 대수다.
+    # 퇴장 직전부터 최대 다섯 구간을 순차로 본다. 앞 구간에 보낸 차는 뒤 구간의 보유 대수다.
     zones = [Zone(k, 10, False) for k in "ABC"]
     assigned = []
     waves = []

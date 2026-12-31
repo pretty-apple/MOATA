@@ -1,8 +1,18 @@
 import { failureOf } from '../pool/state.ts';
+import type { Card } from './api';
 import {
   dropReview, forget, isClosed, pendingOf, readConfirm, rejectReview, setSent, type PartyCheck, type Review, type RideFlow, type Sent, type Ticket,
 } from './conditions.ts';
 import type { CreatedCall, RideConditions, RidePlan } from './handoff';
+
+export const ON_SITE = 'ON_SITE';
+
+export function pickMethod(picked: string, cards: Card[] | null): string {
+  if (picked === ON_SITE || !cards) return picked;
+  return (cards.find((card) => card.method_id === picked) ?? cards.find((card) => card.is_default) ?? cards[0])?.method_id ?? ON_SITE;
+}
+
+export const payableMethod = (methodId: string, readyInMinutes: number) => (methodId === ON_SITE && readyInMinutes ? '' : methodId);
 
 /**
  * POST /customer/calls의 본문. 같은 신청이면 글자까지 같아야 같은 Idempotency-Key를 다시 쓴다. 없는 선택값은 JSON에서 빠진다.
@@ -25,8 +35,8 @@ export function callBody({ origin, destination, pickupZone }: RidePlan, conditio
     wait_limit_minutes: conditions.waitLimitMinutes,
     detour_limit_minutes: isPartyOnly ? undefined : conditions.detourLimitMinutes,
     max_size: isPartyOnly ? undefined : conditions.maxSize,
-    payment_type: 'CARD' as const,
-    method_id: methodId,
+    payment_type: methodId === ON_SITE ? ('ON_SITE' as const) : ('CARD' as const),
+    method_id: methodId === ON_SITE ? undefined : methodId,
   };
 }
 

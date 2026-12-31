@@ -1,27 +1,40 @@
-import { Button, color, Failure, size, Text } from '@moata/shared';
-import { useRouter } from 'expo-router';
+import { Button, Choices, color, Failure, size, Text } from '@moata/shared';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
+import { useSession } from '../../features/auth/api';
 import { decodePolyline } from '../../features/pickup/walk';
 import { SavedPlaces } from '../../features/places/SavedPlaces';
-import { pickupZoneHref, reservationHref, type Place, type RideRoute } from '../../features/ride-request/handoff';
+import { BookingPane, BookingTime, useBooking } from '../../features/reservation/booking';
+import { useCards } from '../../features/reservation/CardChoice';
+import { ApplyFailure, useApply } from '../../features/ride-request/apply';
+import { conditionsHref, readRideStart, type Place, type RideKind, type RideRoute } from '../../features/ride-request/handoff';
 import { PlacePicker } from '../../features/ride-request/place-picker';
 import { RideEstimates } from '../../features/ride-request/ride-estimates';
+import { HeadcountChoice, SoloPane, useSoloCall } from '../../features/ride-request/solo-call';
 import { RideMap } from '../../features/riding/map';
 import { MapPage, useBack } from '../../features/riding/parts';
 
 const LABEL = { origin: '출발지', destination: '목적지' };
 type End = keyof typeof LABEL;
+const KINDS = [['SOLO', '일반'], ['PARTY', '동승'], ['RESERVATION', '예약']] as const satisfies [RideKind, string][];
 
-/** P02 출발지와 목적지 */
+/** P02 출발지와 목적지를 고르고, 지도 위 시트에서 일반·동승·예약을 신청한다. */
 export default function RideRequest() {
+  const first = readRideStart(useLocalSearchParams());
+  const { tokens, session } = useSession();
+  return tokens ? <RideSheet key={JSON.stringify([session, first])} session={session} first={first} /> : null;
+}
+
+function RideSheet({ session, first }: { session: number; first: ReturnType<typeof readRideStart> }) {
   const router = useRouter();
-  const [ends, setEnds] = useState<Record<End, Place | null>>({ origin: null, destination: null });
-  const [picking, setPicking] = useState<End | null>('origin');
+  const [ends, setEnds] = useState<Record<End, Place | null>>({ origin: first.route?.origin ?? null, destination: first.destination });
+  const [picking, setPicking] = useState<End | null>(first.route ? null : 'origin');
   const [path, setPath] = useState({ route: '', polyline: '' });
   const [refused, setRefused] = useState({ route: '', reason: '' });
-  const [isSolo, setIsSolo] = useState(false);
+  const [kind, setKind] = useState<RideKind>(first.kind);
+  const [headcount, setHeadcount] = useState<number>(first.headcount);
 
   const { origin, destination } = ends;
   const route: RideRoute | null = origin && destination ? { origin, destination } : null;
@@ -30,6 +43,13 @@ export default function RideRequest() {
   const refusal = isSamePlace ? '출발지와 목적지가 같아요. 다른 곳을 골라 주세요.' : refused.route === routeKey ? refused.reason : '';
 
   const line = useMemo(() => (path.route === routeKey ? decodePolyline(path.polyline) : []), [path, routeKey]);
+
+  const isRebooking = !!first.parentCallId;
+  const canAsk = !picking && !isSamePlace;
+  const choice = useCards();
+  const applying = useApply(session, kind);
+  const solo = useSoloCall({ session, route, headcount, choice, applying });
+  const booking = useBooking({ first, route: canAsk && kind === 'RESERVATION' ? route : null, headcount, choice, applying });
 
   const confirm = (end: End, place: Place) => {
     const next = { ...ends, [end]: place };
@@ -47,7 +67,7 @@ export default function RideRequest() {
   if (picking || !route)
     return (
       <PlacePicker
-        key={picking} label={LABEL[picking ?? 'origin']} subtitle={picking === 'destination' && origin ? `출발지 · ${origin.name}` : undefined} start={ends[picking ?? 'origin']} near={origin ?? destination}
+        key={picking} label={LABEL[picking ?? 'origin']} subtitle={picking === 'destination' && origin ? `출발지 · ${origin.name}` : undefined} start={ends[picking ?? 'origin']} near={origin}
         canUseHere={picking === 'origin'} saved={(choose) => <SavedPlaces onChoose={choose} />} onConfirm={(place) => confirm(picking ?? 'origin', place)} onBack={goBack}
       />
     );
@@ -55,12 +75,22 @@ export default function RideRequest() {
   const pins = [{ ...route.origin, order: 1, isMine: false }, { ...route.destination, order: 2, isMine: true }];
   return (
     <MapPage
-      title="어디로 갈까요?" map={(height) => <RideMap key={routeKey} line={line} pins={pins} car={null} fit={line.length ? 1 : 0} height={height} />} onBack={goBack}
-      footer={<Button title={isSolo ? '일반 호출 시작하기' : '같이 타기 시작하기'} disabled={!!refusal} onPress={() => router.push(pickupZoneHref(route, isSolo))} />}>
+      title={isRebooking ? '다시 예약하기' : '어디로 갈까요?'} map={(height) => <RideMap key={routeKey} line={line} pins={pins} car={null} fit={line.length ? 1 : 0} height={height} />} onBack={goBack}
+      footer={
+        <>
+          <ApplyFailure applying={applying} route={route} />
+          {kind === 'SOLO' ? <Button title="일반 호출 신청하기" busy={applying.busy} disabled={!!refusal || !solo.methodId} onPress={solo.apply} /> : null}
+          {kind === 'PARTY' ? <Button title="같이 타기 설정하기" disabled={!!refusal || applying.busy} onPress={() => router.push(conditionsHref(route))} /> : null}
+          {kind === 'RESERVATION' ? <Button title="예약하기" busy={applying.busy} disabled={!!refusal || !booking.isReady} onPress={booking.apply} /> : null}
+        </>
+      }>
+      {isRebooking ? null : <Choices label="호출 방식" items={KINDS} value={kind} disabled={applying.busy} onChange={setKind} />}
+      {isSamePlace ? null : <RideEstimates key={routeKey} route={route} kind={kind} onRefuse={(reason) => setRefused({ route: routeKey, reason })} onPath={(polyline) => setPath({ route: routeKey, polyline })} />}
+      {kind === 'RESERVATION' ? <BookingTime booking={booking} busy={applying.busy} /> : null}
       <View style={styles.ends}>
         {(['origin', 'destination'] as const).map((end) => (
           <Pressable
-            key={end} onPress={() => setPicking(end)} accessibilityRole="button" accessibilityLabel={`${LABEL[end]} ${route[end].name}`}
+            key={end} disabled={applying.busy || isRebooking} onPress={() => setPicking(end)} accessibilityRole="button" accessibilityLabel={`${LABEL[end]} ${route[end].name}`}
             style={[styles.end, end === 'destination' ? styles.second : null]}>
             <View style={[styles.dot, end === 'destination' ? styles.square : null]} />
             <View style={styles.place}>
@@ -71,10 +101,15 @@ export default function RideRequest() {
           </Pressable>
         ))}
       </View>
-      <Button small kind="plain" title="출발지와 목적지 바꾸기" onPress={() => setEnds({ origin: destination, destination: origin })} />
       <Failure>{refusal}</Failure>
-      {isSamePlace ? null : <RideEstimates key={routeKey} route={route} isSolo={isSolo} onChoose={setIsSolo} onRefuse={(reason) => setRefused({ route: routeKey, reason })} onPath={(polyline) => setPath({ route: routeKey, polyline })} />}
-      <Button kind="outline" title="오늘 탈 시각 예약하기" disabled={!!refusal} onPress={() => router.push(reservationHref(route))} />
+      {isRebooking ? null : <Button small kind="plain" title="출발지와 목적지 바꾸기" disabled={applying.busy} onPress={() => setEnds({ origin: destination, destination: origin })} />}
+      {kind === 'PARTY' ? (
+        <Text style={styles.address}>초대한 일행과 함께 타요. 다음 화면에서 일행과 조건을 확인한 뒤 신청해요.</Text>
+      ) : (
+        <HeadcountChoice value={headcount} busy={applying.busy} onChange={setHeadcount} />
+      )}
+      {kind === 'SOLO' ? <SoloPane solo={solo} choice={choice} busy={applying.busy} /> : null}
+      {kind === 'RESERVATION' ? <BookingPane booking={booking} choice={choice} busy={applying.busy} /> : null}
     </MapPage>
   );
 }

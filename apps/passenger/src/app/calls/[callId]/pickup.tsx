@@ -4,8 +4,8 @@ import { Alternatives } from '../../../features/pickup/alternatives';
 import { Button, Failure, Note, Person, Plate, Rows, Screen, color, fileUrl, koreaTime, useLive, useStream, type IconName } from '@moata/shared';
 import * as Location from 'expo-location';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { ActivityIndicator } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { ActivityIndicator, View } from 'react-native';
 
 import { api, useSession } from '../../../features/auth/api';
 import { BenefitsLink } from '../../../features/benefits/BenefitsLink';
@@ -23,6 +23,7 @@ import { MapPage } from '../../../features/riding/parts';
 
 type Row = [string, string, IconName];
 const TAXI = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
+const AI_CALL = require('../../../../assets/home/find.png');
 const GUIDE_WATCH = { every: 10_000, deadline: null };
 
 /** 권한은 AiCall이 묻고 위치도 계속 받는다. 여기서는 이미 받은 위치만 쓴다. */
@@ -124,6 +125,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   useLive(changes, api.clock, watchChanges(change.data, isBlocked));
   useStream('customer', api, changes.onEvent);
   const goBack = useGoBack();
+  const aiCallY = useRef(0);
   const photo = guide?.driver?.photo_url;
   const driver = (right: ReactNode) => guide ? (
     <Person
@@ -135,7 +137,8 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   return (
     <MapPage
       title="승차 안내" subtitle={isHeld ? undefined : isBlocked ? '지금은 이동하지 마세요.' : '차량 번호를 확인하고 타세요.'}
-      map={walk && !isBlocked ? (height) => <RideMap {...walk} car={null} fit={hasLine ? 1 : 0} height={height} /> : null} onBack={goBack}>
+      map={walk && !isBlocked ? (height) => <RideMap {...walk} car={null} fit={hasLine ? 1 : 0} height={height} /> : null} onBack={goBack}
+      quick={guide ? { label: 'AI 차량 찾기', image: AI_CALL, findY: () => aiCallY.current } : undefined}>
       {failure}
       {isBlocked && !isHeld && !isPending(change.data) ? <Note title="승차 지점이 막혔어요">배차는 그대로예요. 지금은 승차 지점으로 이동하지 말고 기다려 주세요. 풀리면 다시 안내할게요.</Note> : null}
       {!isHeld && !failure ? <Alternatives {...change} isBlocked={isBlocked} session={session} reload={changes.load} /> : null}
@@ -168,7 +171,9 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       {trip.party_pin && !isHeld && !isBlocked ? <Note title={`일행 PIN ${trip.party_pin}`}>기사님이 물어보면 이 번호를 알려 주세요.</Note> : null}
       {guide ? (
         <>
-          <AiCall key={ride} callId={encodeURIComponent(callId)} ride={ride} />
+          <View style={{ gap: 20 }} onLayout={({ nativeEvent: { layout } }) => (aiCallY.current = layout.y)}>
+            <AiCall key={ride} callId={encodeURIComponent(callId)} ride={ride} />
+          </View>
           <ShareLocation callId={encodeURIComponent(callId)} />
           <BenefitsLink callId={callId} />
         </>

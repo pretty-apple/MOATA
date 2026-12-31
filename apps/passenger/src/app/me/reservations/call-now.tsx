@@ -73,7 +73,7 @@ function CallNow({ id }: { id: string }) {
     const handleSend = () =>
         sending.run(async () => {
             if (!old) return;
-            const found = await send(0, (readyAt) =>
+            const found = await send((readyAt) =>
                 buildCallNow(old, choice.cardId, readyAt),
             );
             // 기다리다 다른 화면으로 갔으면 그 화면을 바꾸지 않는다

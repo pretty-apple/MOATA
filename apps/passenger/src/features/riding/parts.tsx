@@ -1,12 +1,14 @@
 import { BackButton, Icon, Logo, Plate, Screen, color, size, Text } from '@moata/shared';
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
-import { Animated, BackHandler, Keyboard, KeyboardAvoidingView, PanResponder, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode } from 'react';
+import { Animated, BackHandler, Image, type ImageSourcePropType, Keyboard, KeyboardAvoidingView, PanResponder, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BAR_HEIGHT, mapHeight, SHEET_OVERLAP } from './map-props';
 import type { Vehicle } from './ride';
 
+const PANEL_SHARE = 0.4;
+const [QUICK_SIZE, QUICK_GAP] = [52, 30];
 const TAXI: Record<string, string> = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
 
 export function useBack(onBack: () => void) {
@@ -26,9 +28,10 @@ export function Page({ onBack, ...screen }: ComponentProps<typeof Screen> & { on
   return <Screen {...screen} onBack={onBack} />;
 }
 
-type MapPageProps = { title: string; subtitle?: string; footer?: ReactNode; isMapSmall?: boolean; map: ((height: number) => ReactNode) | null; onBack: () => void; children: ReactNode };
+type Quick = { label: string; image: ImageSourcePropType; findY: () => number };
+type MapPageProps = { quick?: Quick; title: string; subtitle?: string; footer?: ReactNode; isMapSmall?: boolean; map: ((height: number) => ReactNode) | null; onBack: () => void; children: ReactNode };
 
-export function MapPage({ title, subtitle, footer, isMapSmall, map, onBack, children }: MapPageProps) {
+export function MapPage({ title, subtitle, footer, quick, isMapSmall, map, onBack, children }: MapPageProps) {
   const { top } = useSafeAreaInsets();
   const [area, setArea] = useState(useWindowDimensions().height);
   const [wanted, setWanted] = useState<number | null>(null);
@@ -43,8 +46,9 @@ export function MapPage({ title, subtitle, footer, isMapSmall, map, onBack, chil
   }, []);
   useEffect(() => setWanted(isMapSmall ? 0 : null), [isMapSmall]);
   useEffect(() => live.setValue(shown), [shown, live]);
-  const toggle = () => {
-    const next = mapHeight(isBig ? 0 : null, area);
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const resize = (to: number | null) => {
+    const next = mapHeight(to, area);
     Animated.timing(live, { toValue: next, duration: 200, useNativeDriver: false }).start(() => setWanted(next));
   };
   const drag = useMemo(() => {
@@ -76,13 +80,13 @@ export function MapPage({ title, subtitle, footer, isMapSmall, map, onBack, chil
         <View style={[styles.sheet, map ? styles.overlap : null]}>
           <View {...(canDrag ? drag.panHandlers : null)} style={styles.head}>
             {canDrag ? (
-              <Pressable onPress={toggle} accessibilityRole="button" accessibilityLabel={isBig ? '지도 작게 보기' : '지도 크게 보기'} style={styles.grip}>
+              <Pressable onPress={() => resize(isBig ? 0 : null)} accessibilityRole="button" accessibilityLabel={isBig ? '지도 작게 보기' : '지도 크게 보기'} style={styles.grip}>
                 <View style={styles.gripLine} />
               </Pressable>
             ) : <View style={styles.grip} />}
             <Text accessibilityRole="header" style={styles.title}>{title}</Text>
           </View>
-          <ScrollView keyboardShouldPersistTaps="handled">
+          <ScrollView ref={scroll} keyboardShouldPersistTaps="handled">
             <View style={[styles.body, styles.under]}>
               {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
               {children}
@@ -90,8 +94,45 @@ export function MapPage({ title, subtitle, footer, isMapSmall, map, onBack, chil
           </ScrollView>
           {footer ? <View style={styles.footer}>{footer}</View> : null}
         </View>
+        {quick && canDrag ? (
+          <Animated.View style={[styles.quickPlace, { top: Animated.subtract(live, SHEET_OVERLAP + QUICK_GAP + QUICK_SIZE) }]}>
+            <Pressable
+              accessibilityRole="button" accessibilityLabel={quick.label} style={({ pressed }) => [styles.quick, pressed ? { opacity: 0.7 } : null]}
+              onPress={() => {
+                resize(0);
+                scroll.current?.scrollTo({ y: quick.findY() });
+              }}>
+              <Image source={quick.image} accessible={false} style={styles.quickImage} />
+            </Pressable>
+          </Animated.View>
+        ) : null}
       </KeyboardAvoidingView>
       {map ? <View style={[styles.float, { top: top + 4 }]}><BackButton onPress={onBack} /></View> : null}
+    </SafeAreaView>
+  );
+}
+
+type RideMapPageProps = { title: string; subtitle: string; map: (height: number) => ReactNode; onBack: () => void; children: ReactNode };
+
+export function RideMapPage({ title, subtitle, map, onBack, children }: RideMapPageProps) {
+  const { top } = useSafeAreaInsets();
+  const { height: screen } = useWindowDimensions();
+  const [height, setHeight] = useState(0);
+  return (
+    <SafeAreaView style={styles.page} edges={['left', 'right', 'bottom']}>
+      <View style={styles.big} onLayout={({ nativeEvent: { layout } }) => setHeight(layout.height)}>{height ? map(height) : null}</View>
+      <View style={[styles.overlap, styles.panel, { maxHeight: screen * PANEL_SHARE }]}>
+        <ScrollView>
+          <View style={[styles.body, styles.tight]}>
+            <View style={styles.titles}>
+              <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+              <Text style={styles.subtitle}>{subtitle}</Text>
+            </View>
+            {children}
+          </View>
+        </ScrollView>
+      </View>
+      <View style={[styles.float, { top: top + 4 }]}><BackButton onPress={onBack} /></View>
     </SafeAreaView>
   );
 }
@@ -114,9 +155,16 @@ const styles = StyleSheet.create({
   bar: { minHeight: BAR_HEIGHT, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 },
   sheet: { flex: 1, backgroundColor: color.white },
   float: { position: 'absolute', left: 16, width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: color.white, shadowColor: color.ink, shadowOpacity: 0.16, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 4 },
+  quickPlace: { position: 'absolute', right: 16 },
+  quick: { width: QUICK_SIZE, height: QUICK_SIZE, borderRadius: QUICK_SIZE / 2, alignItems: 'center', justifyContent: 'center', backgroundColor: color.white, shadowColor: color.ink, shadowOpacity: 0.16, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 4 },
+  quickImage: { width: 32, height: 30, resizeMode: 'contain' },
   footer: { width: '100%', maxWidth: 480, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 8, paddingBottom: 12 },
   overlap: { overflow: 'hidden', marginTop: -SHEET_OVERLAP, borderTopLeftRadius: SHEET_OVERLAP, borderTopRightRadius: SHEET_OVERLAP },
   body: { padding: 20, gap: 20, width: '100%', maxWidth: 480, alignSelf: 'center' },
+  big: { flex: 1 },
+  panel: { backgroundColor: color.white },
+  tight: { gap: 12, paddingBottom: 12 },
+  titles: { gap: 4 },
   title: { fontSize: size.title, fontWeight: '800', letterSpacing: -0.4, color: color.ink },
   head: { width: '100%', maxWidth: 480, alignSelf: 'center', paddingHorizontal: 20, paddingBottom: 6 },
   grip: { minHeight: 32, alignItems: 'center', justifyContent: 'center' },

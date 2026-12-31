@@ -281,6 +281,52 @@ test('경로만 빈 답이 오면 예전 경로와 시간을 섞지 않는다', 
   assert.equal(remainingText(route.get()), '남은 거리와 시간을 확인하고 있어요');
 });
 
+const carAt = (lng: number, seconds: number) => ({ vehicle_location: { lat: 37.51, lng, recorded_at: new Date(NOW + seconds * 1000).toISOString() } });
+const lngs = (trail: { lng: number }[][]) => trail.map((part) => part.map(({ lng }) => lng));
+
+test('지나온 길은 받은 택시 위치를 순서대로 잇고, 같은 위치나 늦게 온 옛 위치는 잇지 않는다', async () => {
+  const { at, route } = setup();
+  at.reply = () => answer(carAt(127.07, 0));
+  route.follow();
+  route.show(true);
+  await settle();
+  for (const [lng, seconds] of [[127.07, 0], [127.06, 10], [127.08, 5], [127.05, 20]]) {
+    at.reply = () => answer(carAt(lng, seconds));
+    await pass(10_000);
+  }
+  at.reply = () => answer({ vehicle_location: null });
+  await pass(10_000);
+  assert.deepEqual(lngs(route.get().trail), [[127.07, 127.06, 127.05]]);
+});
+
+test('한동안 위치를 못 받았으면 그 사이를 선으로 잇지 않는다', async () => {
+  const { at, route } = setup();
+  at.reply = () => answer(carAt(127.07, 0));
+  route.follow();
+  route.show(true);
+  await settle();
+  for (const [lng, seconds] of [[127.06, 10], [127.03, 100], [127.02, 110]]) {
+    at.reply = () => answer(carAt(lng, seconds));
+    await pass(10_000);
+  }
+  assert.deepEqual(lngs(route.get().trail), [[127.07, 127.06], [127.03, 127.02]]);
+});
+
+test('내리거나 거절되거나 다른 운행이 되면 지나온 길을 지운다', async () => {
+  for (const end of ['ALIGHTED', 'DENIED', 'OTHER_TRIP'] as const) {
+    const { at, route, move, fail } = await opened();
+    assert.equal(route.get().trail.length, 1);
+    if (end === 'DENIED') {
+      at.reply = fail(403);
+      await pass(10_000);
+    } else {
+      at.reply = fail(500);
+      move(end === 'ALIGHTED' ? null : 'T-2');
+    }
+    assert.deepEqual(route.get().trail, [], end);
+  }
+});
+
 test('조회만으로 지도를 다시 맞추지 않고 처음 경로와 하차지가 바뀔 때만 맞춘다', async () => {
   const { at, route } = setup();
   const fits = async (patch: object) => {

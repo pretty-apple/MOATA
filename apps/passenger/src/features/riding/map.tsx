@@ -22,9 +22,14 @@ function useAuthFailure() {
   const [isListening, setListening] = useState(false);
   const [failure, setFailure] = useState<string>();
   useEffect(() => {
-    const subscription = addNaverMapAuthFailureListener(({ code }) => setFailure(code));
+    let subscription: ReturnType<typeof addNaverMapAuthFailureListener> | undefined;
+    try {
+      subscription = addNaverMapAuthFailureListener(({ code }) => setFailure(code));
+    } catch (e) {
+      console.warn(e);
+    }
     setListening(true);
-    return () => subscription.remove();
+    return () => subscription?.remove();
   }, []);
   return { isListening, failure };
 }
@@ -93,7 +98,7 @@ export function PinMap({ center, onLift, onMove }: PinMapProps) {
   );
 }
 
-export function RideMap({ line, pins, car, fit, height }: MapProps) {
+export function RideMap({ line, trail = [], pins, car, fit, height }: MapProps) {
   const map = useRef<NaverMapViewRef>(null);
   const { isListening, failure } = useAuthFailure();
   const [isReady, setReady] = useState(false);
@@ -119,6 +124,7 @@ export function RideMap({ line, pins, car, fit, height }: MapProps) {
           ref={map} style={styles.map} onInitialized={() => setReady(true)}
           isUseTextureViewAndroid isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} isShowCompass={false}
           isRotateGesturesEnabled={false} isTiltGesturesEnabled={false} mapPadding={padding}>
+          {trail.map((part, i) => (part.length > 1 ? <NaverMapPathOverlay key={i} coords={part.map(coord)} width={7} color={color.faint} outlineWidth={1} outlineColor={color.white} /> : null))}
           {coords.length > 1 ? <NaverMapPathOverlay coords={coords} width={7} color={color.primary} outlineWidth={1} outlineColor={color.white} /> : null}
           {pins.map((pin) => {
             const key = `${pin.order}/${pin.name}/${pin.isMine}`;

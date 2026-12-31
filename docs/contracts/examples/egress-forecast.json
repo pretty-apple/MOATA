@@ -127,7 +127,7 @@
   ],
   "zones": [
     {
-      "pickup_zone_id": "zone_east",
+      "pickup_zone_id": "zone_jamsil_east",
       "buckets": [
         {
           "from": "2027-01-05T05:00:00Z",
@@ -156,7 +156,7 @@
       ]
     },
     {
-      "pickup_zone_id": "zone_example_2",
+      "pickup_zone_id": "zone_jamsil_arena",
       "buckets": [
         {
           "from": "2027-01-05T05:00:00Z",
@@ -185,7 +185,7 @@
       ]
     },
     {
-      "pickup_zone_id": "zone_example_3",
+      "pickup_zone_id": "zone_jamsil_station",
       "buckets": [
         {
           "from": "2027-01-05T05:00:00Z",

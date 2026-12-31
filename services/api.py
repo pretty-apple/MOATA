@@ -36,6 +36,7 @@ from navigation.router import router as navigation_router
 from notifications.router import router as notifications_router
 from payments.router import router as payments_router
 from places.router import router as places_router
+from prediction.replays import router as replays_router
 from prediction.router import router as prediction_router
 from reservations.router import router as reservations_router
 from rides.router import router as rides_router
@@ -95,6 +96,7 @@ app.include_router(lost_items_router)
 app.include_router(customer_trips_router)
 app.include_router(payments_router)
 app.include_router(prediction_router)
+app.include_router(replays_router)
 app.include_router(matching_router)
 app.include_router(dispatch_admin_router)
 app.include_router(fare_estimate_router)

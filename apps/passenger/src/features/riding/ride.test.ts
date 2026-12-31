@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { ApiError } from '../../../../packages/shared/src/api.ts';
-import { boardedCount, boardingTitle, canReport, confirmedMe, createRide, fareTripOf, ridingTitle, seatOf, stopTime, watchOf } from './ride.ts';
+import { boardedCount, boardingTitle, canReport, confirmedMe, createRide, fareTripOf, ridingTitle, seatOf, stopTime, waitText, watchOf } from './ride.ts';
 import { createShare, createShelf } from './share.ts';
 
 const CALL = 'C-1';
@@ -235,7 +235,7 @@ test('나만 내리고 일행이 남아도 하차지와 승객을 바로 가린�
     if (path.startsWith('/customer/trips/')) seen = structuredClone(view());
   };
   await store.load();
-  for (const one of [seen, view()]) assert.deepEqual(one, { stage: 'OVER', over: 'ALIGHTED', tripId: 'T-1', shareId: null });
+  for (const one of [seen, view()]) assert.deepEqual(one, { stage: 'OVER', over: 'ALIGHTED', tripId: 'T-1', shareId: null, isPartyRiding: true });
 });
 
 test('내린 뒤에는 확인에 실패해도 안내가 사라지지 않고, 나중에 중단돼도 내린 것이다', async () => {
@@ -400,4 +400,27 @@ test('확인하는 중에 온 공유 답은 쓰지 않고 공유 창도 열지 �
   assert.equal(view().stage, 'CHECKING');
   reply({ share_id: 'L-1', share_url: 'https://share.example/#x', started_at: AT, expires_at: '2026-12-29T16:00:00Z' });
   assert.deepEqual([await starting, saved], ['CHANGED', null]);
+});
+
+test('같은 일행이 아직 타고 있을 때만 동승자를 말하고, 운행이 끝나야 요금을 계산한다고 한다', async () => {
+  const { server, store, view, end } = setup();
+  const says = () => JSON.stringify(waitText(view()));
+  server.current.my_ride.status = 'ALIGHTED';
+  await store.load();
+  assert.match(says(), /동승자 이동 중/);
+  assert.match(says(), /마지막 일행이 내리면/);
+  end({ trip_status: 'IN_PROGRESS', alighted_at: AT });
+  await store.load();
+  assert.equal(view().over, 'ALIGHTED');
+  assert.doesNotMatch(says(), /동승자|일행|계산 중/);
+  end({ trip_status: 'COMPLETED', alighted_at: AT });
+  await store.load();
+  assert.match(says(), /최종 요금 계산 중/);
+  assert.doesNotMatch(says(), /운행이 끝나면/);
+  assert.doesNotMatch(says(), /동승자|일행/);
+  server.trip.share_id = 'S-1';
+  server.receipt.is_billing_held = true;
+  await store.load();
+  assert.match(says(), /아직 내지 않아도 돼요/);
+  assert.doesNotMatch(says(), /계산 중/);
 });

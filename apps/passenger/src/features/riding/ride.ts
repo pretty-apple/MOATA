@@ -19,7 +19,7 @@ export type Over = 'ALIGHTED' | 'NO_SHOW' | 'COMPLETED' | 'INTERRUPTED' | 'CANCE
 export type View =
   | { stage: 'LOADING' | 'CHECKING' | 'PICKUP' | 'CALL' }
   | { stage: 'BOARDING' | 'RIDING'; ride: Ride }
-  | { stage: 'OVER'; over: Over; tripId: string | null; shareId: string | null; fare?: 'READY' | 'HELD' };
+  | { stage: 'OVER'; over: Over; tripId: string | null; shareId: string | null; fare?: 'READY' | 'HELD'; isPartyRiding?: boolean };
 type State = { view: View; me: Me | null; error: string };
 
 type Current = {
@@ -115,7 +115,7 @@ export function createRide({ request, callId }: { request: Api['request']; callI
     const { view, me: before } = store.get();
     if (my_ride.status === 'ALIGHTED' || my_ride.status === 'NO_SHOW') {
       const shareId = view.stage === 'OVER' && view.tripId === trip.trip_id ? view.shareId : null;
-      const over = { stage: 'OVER', over: my_ride.status, tripId: trip.trip_id, shareId } as const;
+      const over = { stage: 'OVER', over: my_ride.status, tripId: trip.trip_id, shareId, ...(my_ride.status === 'ALIGHTED' ? { isPartyRiding: true } : {}) } as const;
       show(over, me);
       const found = shareId ? null : await readTrip(trip.trip_id).catch(() => null);
       return withFare({ ...over, shareId: shareId ?? found?.share_id ?? null });
@@ -154,6 +154,15 @@ export function createRide({ request, callId }: { request: Api['request']; callI
 }
 
 export const isWaitingFare = ({ over }: { over: Over }) => over === 'ALIGHTED' || over === 'COMPLETED';
+
+export function waitText({ over, fare, isPartyRiding }: Extract<View, { stage: 'OVER' }>) {
+  const alarm = '앱을 닫거나 종료하셔도 알림으로 알려드려요';
+  if (fare === 'HELD') return { note: '요금을 확인하고 있어요. 아직 내지 않아도 돼요', party: null, fare: '요금 확인 중', tips: ['확인이 끝나면 자동으로 결제 화면으로 넘어가요', alarm] };
+  const tips = ['요금이 정해지면 자동으로 결제 화면으로 넘어가요', alarm];
+  if (isPartyRiding) return { note: '동승자가 모두 내리면 최종 요금이 정해져요', party: '동승자 이동 중', fare: '요금 확정 대기 중', tips: ['마지막 일행이 내리면 요금이 확정돼요', ...tips] };
+  if (over === 'COMPLETED') return { note: '운행이 끝나 최종 요금을 계산하고 있어요', party: null, fare: '최종 요금 계산 중', tips };
+  return { note: '운행이 끝나면 최종 요금이 정해져요', party: null, fare: '요금 확정 대기 중', tips };
+}
 
 export const fareTripOf = (view: View): string | null => (view.stage === 'OVER' && view.fare === 'READY' ? view.tripId : null);
 

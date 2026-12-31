@@ -1,19 +1,18 @@
 import { Badge, Button, Heading, Icon, Note, Person, Rows, Stops, Text, color, size } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useMemo, type ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, View as Box } from 'react-native';
+import { StyleSheet, View as Box } from 'react-native';
 
 import { MainBar } from '../entry/main-bar';
+import { FareWait } from './fare-wait';
 import { RideMap } from './map';
 import { DangerLink, Page, RideMapPage, VehicleCard, useBack } from './parts';
-import { boardedCount, boardingTitle, isWaitingFare, seatOf, type Over, type Passenger, type Ride, type View } from './ride';
+import { boardedCount, boardingTitle, seatOf, type Over, type Passenger, type Ride, type View } from './ride';
 import { carNotice, pinsOf, ridingNote, routeTitle, stopLines, type RouteState } from './route';
 
 const STATUS: Record<Passenger['status'], string> = { BOARDED: '탑승 완료', WAITING: '탑승 전', NO_SHOW: '미탑승', ALIGHTED: '하차' };
-const OVER: Record<Over, { title: string; note: string }> = {
-  ALIGHTED: { title: '택시에서 내렸어요', note: '함께 탄 사람이 모두 내리면 요금이 정해져요.' },
+const OVER: Record<Exclude<Over, 'ALIGHTED' | 'COMPLETED'>, { title: string; note: string }> = {
   NO_SHOW: { title: '타지 않은 것으로 처리됐어요', note: '기사님이 타지 않은 것으로 확인했어요.' },
-  COMPLETED: { title: '택시에서 내렸어요', note: '운행이 끝나 요금을 계산하고 있어요.' },
   INTERRUPTED: { title: '운행이 중단됐어요', note: '기사님이 운행을 중간에 끝냈어요.' },
   CANCELED: { title: '배차가 취소됐어요', note: '이 운행은 더 진행되지 않아요.' },
 };
@@ -95,23 +94,11 @@ function Legend({ tint, text }: { tint: string; text: string }) {
   return <Box style={styles.boarded}><Box style={[styles.road, { backgroundColor: tint }]} /><Text style={styles.legendText}>{text}</Text></Box>;
 }
 
-export function OverScreen({ view: { over, tripId, shareId, fare }, report, onBack }: { view: Extract<View, { stage: 'OVER' }>; report: ReactNode; onBack: () => void }) {
+export function OverScreen({ view, report, onBack }: { view: Extract<View, { stage: 'OVER' }>; report: ReactNode; onBack: () => void }) {
   const router = useRouter();
+  const { over, tripId, shareId } = view;
+  if (over === 'ALIGHTED' || over === 'COMPLETED') return <FareWait view={view} report={report} onBack={onBack} />;
   const { title, note } = OVER[over];
-  if (isWaitingFare({ over }))
-    return (
-      <Page title={title} onBack={onBack}>
-        {fare === 'HELD' ? (
-          <Note title="요금을 확인하고 있어요">아직 내지 않아도 돼요. 확인이 끝나면 결제 화면으로 넘어가요.</Note>
-        ) : (
-          <>
-            <ActivityIndicator size="large" color={color.primary} accessibilityLabel="요금을 기다리는 중" />
-            <Note title="잠시만 기다려 주세요">{`요금이 정해지면 결제 화면으로 넘어가요.\n${note}`}</Note>
-          </>
-        )}
-        {report}
-      </Page>
-    );
   return (
     <Page title={title} onBack={onBack} footer={<Button kind={shareId ? 'soft' : 'primary'} title="홈으로" onPress={onBack} />}>
       <Note title={note} />

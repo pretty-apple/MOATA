@@ -55,6 +55,16 @@ async def has_active_call(conn: AsyncConnection, member_id: str) -> bool:
     return (await cur.fetchone())[0]
 
 
+async def call_restricted(conn: AsyncConnection, member_id: str, now: datetime, message: str) -> ApiError:
+    """제한되어 호출할 수 없다는 오류. 신청한 본인이 당일 자진 취소 때문에만 막혔으면 풀리는 시각을 알려 준다. 동행자의 제한은 알리지 않는다."""
+    cur = await conn.execute(
+        "select max(ends_at) from sanctions where member_id = %s and action in ('CALL_LIMIT', 'SUSPENSION') and status = 'ACTIVE' and starts_at <= %s"
+        " and (ends_at is null or ends_at > %s) having bool_and(source_type = 'AUTO' and action = 'CALL_LIMIT' and ends_at is not null)", (member_id, now, now))
+    if found := await cur.fetchone():
+        message = f"오늘 배차된 뒤 취소한 횟수가 많아 {found[0].astimezone(KOREA):%H:%M}까지 새로 호출할 수 없습니다."
+    return ApiError(403, "CALL_RESTRICTED", message)
+
+
 async def unpaid_amount(conn: AsyncConnection, member_id: str) -> int:
     cur = await conn.execute(
         "select coalesce(sum(s.effective_amount), 0) from order_shares s join trip_passengers p using (ride_id)"

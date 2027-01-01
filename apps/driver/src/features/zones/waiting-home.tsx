@@ -1,10 +1,11 @@
-import { Badge, Button, color, Icon, LinkRow, Note, Pair, PICTURES, size, Text } from '@moata/shared';
+import { Badge, Button, color, LinkRow, Note, Pair, size, Text } from '@moata/shared';
 import * as Location from 'expo-location';
 import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { BackHandler, Image, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { BackHandler, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { MapTop, Round } from '../entry/map-top';
 import { listTrips, won } from '../history/api';
 import { koreaToday } from '../history/day';
 import { useGps } from '../navigation/gps';
@@ -115,15 +116,7 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
       <View style={styles.map} onLayout={({ nativeEvent }) => setHeight(nativeEvent.layout.height)}>
         <NavigationMap line={NO_LINE} stops={pins} car={car} follow={false} moveMs={300} height={height} focus={focus} center={center} />
         <View pointerEvents="box-none" style={[styles.top, { top: top + 8 }]}>
-          <Round label="뒤로" onPress={back}><Image source={PICTURES.back} style={{ width: 10, height: 17 }} /></Round>
-          <View pointerEvents="none" style={styles.fill} />
-          <Round label="메뉴" onPress={() => router.push('/me')}>
-            <View style={styles.menu}><View style={styles.line} /><View style={styles.line} /><View style={styles.line} /></View>
-          </Round>
-          <Round label={hasNews ? '알림, 확인할 것이 있어요' : '알림'} onPress={unfold}>
-            <Icon name="bell" size={22} tint={color.ink} />
-            {hasNews ? <View style={styles.dot} /> : null}
-          </Round>
+          <MapTop onBack={back} />
         </View>
         <View style={styles.locate}>
           <Round label="내 위치로 이동" onPress={locate}>
@@ -191,29 +184,16 @@ function LeaveApp({ visible, isOnline, onClose }: { visible: boolean; isOnline: 
   );
 }
 
-function Round({ label, onPress, children }: { label: string; onPress: () => void; children: ReactNode }) {
-  return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} style={({ pressed }) => [styles.round, pressed ? { opacity: 0.8 } : null]}>
-      {children}
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.white },
-  fill: { flex: 1 },
   map: { flex: 1, minHeight: 160 },
-  top: { position: 'absolute', left: 16, right: 16, flexDirection: 'row', gap: 10 },
-  round: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: color.white, boxShadow: `0px 2px 10px ${color.ink}26` },
-  menu: { gap: 4 },
-  line: { width: 18, height: 2, borderRadius: 1, backgroundColor: color.ink },
-  dot: { position: 'absolute', top: 11, right: 12, width: 9, height: 9, borderRadius: 5, borderWidth: 1, borderColor: color.white, backgroundColor: color.primary },
+  top: { position: 'absolute', left: 16, right: 16 },
   locate: { position: 'absolute', right: 16, bottom: SHEET_OVERLAP + 12 },
   ring: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: color.ink, alignItems: 'center', justifyContent: 'center' },
   center: { width: 8, height: 8, borderRadius: 4, backgroundColor: color.primary },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   label: { fontSize: size.body, fontWeight: '800', color: color.primaryText },
-  name: { marginTop: 4, fontSize: size.large, fontWeight: '800', letterSpacing: -0.6, color: color.ink },
+  name: { marginTop: 4, fontSize: size.title, fontWeight: '800', letterSpacing: -0.6, color: color.ink },
   stat: { fontSize: size.lead, fontWeight: '600', color: color.sub },
   count: { fontSize: size.giant, lineHeight: 82, fontWeight: '800', letterSpacing: -2, color: color.primary },
   unit: { fontSize: size.title, letterSpacing: 0, color: color.ink },

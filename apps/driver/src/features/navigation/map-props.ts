@@ -26,7 +26,7 @@ export const FOLLOW = { zoom: 17.2, tilt: 55 };
 export const CAR_3D = 123;
 export const CAR = 72;
 // 길 안내 중에는 전체 보기보다 경로선을 굵게 그린다
-export const ROUTE = { guiding: 24, overview: 12, outline: 4, outlineColor: '#43309A', arrowGap: 64 };
+export const ROUTE = { guiding: 24, overview: 12, outline: 4, outlineColor: '#5B43BE', arrowGap: 64 };
 /** 진행 방향(위)을 보는 세모. 굵기 18인 경로선에 맞춘 크기다. */
 export const ARROW = '0,-7 5.2,6 0,3.2 -5.2,6';
 export const followPadding = (height = OVERVIEW_HEIGHT) => Math.round(height * 0.3);

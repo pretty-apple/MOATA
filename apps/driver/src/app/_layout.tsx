@@ -32,6 +32,7 @@ export default function Layout() {
         <Stack screenOptions={{ headerShown: false, title: '모아타 기사' }}>
           <Stack.Screen name="index" />
           <Stack.Protected guard={!!tokens}>
+            <Stack.Screen name="alerts" />
             <Stack.Screen name="application" />
             <Stack.Screen name="calls/[callId]" />
             <Stack.Screen name="congestion" />

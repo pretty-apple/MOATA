@@ -91,10 +91,10 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   top: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   label: { fontSize: size.body, fontWeight: '800', color: color.primaryText },
-  left: { fontSize: size.large, fontWeight: '800', color: color.primaryText },
+  left: { fontSize: size.title, fontWeight: '800', color: color.primaryText },
   unit: { fontSize: size.lead },
   accept: { minHeight: 88, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: color.primary, backgroundImage: gradient },
-  acceptText: { fontSize: size.large, fontWeight: '800', color: color.white },
+  acceptText: { fontSize: size.title, fontWeight: '800', color: color.white },
   guide: { textAlign: 'center', fontSize: size.text, color: color.sub },
-  title: { fontSize: size.large, fontWeight: '800', color: color.ink },
+  title: { fontSize: size.title, fontWeight: '800', color: color.ink },
 });

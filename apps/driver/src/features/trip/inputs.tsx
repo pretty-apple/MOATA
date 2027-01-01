@@ -63,7 +63,7 @@ const styles = StyleSheet.create({
   group: { gap: 8 },
   label: { fontSize: size.text, fontWeight: '700', color: color.ink },
   select: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, borderWidth: 1, borderColor: color.border, borderRadius: 12, backgroundColor: color.field },
-  selected: { flex: 1, fontSize: size.item, fontWeight: '600', color: color.ink },
+  selected: { flex: 1, fontSize: size.body, fontWeight: '600', color: color.ink },
   option: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderColor: color.border, borderRadius: 12, backgroundColor: color.white },
   chosen: { borderColor: color.primary, backgroundColor: color.tintStrong },
   dot: { width: 18, height: 18, borderRadius: 9, borderWidth: 2, borderColor: color.faint, backgroundColor: color.white },

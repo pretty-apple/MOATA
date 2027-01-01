@@ -191,16 +191,6 @@ def test_settings_cannot_replace_the_snapshot_versions(p):  # noqa: F811
         plan(p, control_version=9)
 
 
-def test_a_forecast_that_edits_the_request_is_refused(p):  # noqa: F811
-    ask = forecast()
-
-    async def edit(request):
-        request["context"]["control_version"] = 9
-        return await ask(request)
-    with pytest.raises(PlanningError, match="FORECAST_MISMATCH"):
-        plan(p, ask=edit)
-
-
 # 실제 호출과 재동의
 
 def asked(p):  # noqa: F811
@@ -305,7 +295,7 @@ def test_a_forecast_hanging_forever_does_not_stop_the_next_plan(p):  # noqa: F81
     import worker_plan
     started, ended = [], []
 
-    async def hang(request):
+    async def hang(*_):
         started.append(1)
         try:
             await asyncio.Event().wait()
@@ -314,7 +304,7 @@ def test_a_forecast_hanging_forever_does_not_stop_the_next_plan(p):  # noqa: F81
 
     async def main():
         stop = asyncio.Event()
-        task = asyncio.create_task(worker_plan.run(connect_to(p), stop, "VENUE-1", [ORIGIN], forecast=hang, estimate=estimate(), walk=walk,
+        task = asyncio.create_task(worker_plan.run(connect_to(p), stop, "VENUE-1", [ORIGIN], read_forecast=hang, estimate=estimate(), walk=walk,
                                                    interval=.02, plan_interval=.02, plan_limit=.2))
         for _ in range(1000):
             if len(started) > 2:

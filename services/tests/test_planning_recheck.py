@@ -267,13 +267,13 @@ def test_an_unknown_route_does_not_withdraw_an_offer_but_ends_it_with_the_plan(p
     async def eta(pickup, cars, depart_at, *, deadline=None):
         return [{"driver_id": c["driver_id"], "vehicle_id": c["vehicle_id"], "status": "TIMEOUT" if c["driver_id"] == driver else "OK",
                  "duration_seconds": 300, "distance_meters": 1000} for c in cars]
-    plan(p, ask=forecast((1, 0), valid_until=p.z("13:04:07")), eta=eta)
+    plan(p, ask=forecast((1, 0), valid_until=p.at("13:04:07")), eta=eta)
     assert [(o[0], o[2]) for o in offers(p)] == [(driver, "OFFERED")] and p.one("select expires_at from zone_recommendations") == p.at("13:04:07")
 
 
 def test_a_kept_offer_does_not_outlive_the_new_plan(p):  # noqa: F811
     plan(p, ask=forecast((1, 0)))
-    plan(p, ask=forecast((1, 0), valid_until=p.z("13:04:07")))
+    plan(p, ask=forecast((1, 0), valid_until=p.at("13:04:07")))
     p.set("13:04:08")
     with pytest.raises(PlanningError, match="EXPIRED"):
         run(p, accept(p))
@@ -504,36 +504,6 @@ def test_a_pair_split_by_the_question_takes_two_cars_at_the_new_place(p):  # noq
         answer(p, 1, "ACCEPT", "C-1043")
 
 
-# 예측이 돌려준 문서
-
-def changing(change, teams=(0, 0)):
-    ask = forecast(teams)
-
-    async def go(request):
-        doc = await ask(request)
-        change(next(q for r in doc["rows"] for q in r["parties"] if q["id"] == "C-1042"), doc)
-        return doc
-    return go
-
-
-def test_a_forecast_cannot_rewrite_a_promise(p):  # noqa: F811
-    waiting(p)
-    control(p, "A")
-    apply_controls(p)
-    zones, _ = plan(p, ask=changing(lambda q, doc: q.update(hold="A", slot=None, size=4)))
-    assert not p.count("planning_call_holds") and zones["rows"][0]["selected"][0]["parties"][0]["size"] == 2
-
-
-@pytest.mark.parametrize("change", [
-    lambda q, doc: q.update(id="C-9999"), lambda q, doc: doc["rows"][0]["parties"].clear(),
-    lambda q, doc: doc["rows"][1]["parties"].append(doc["rows"][0]["parties"].pop()), lambda q, doc: doc["rows"][0]["parties"].append(dict(q)),
-    lambda q, doc: q.update(source="ESTIMATE")], ids=["모르는 호출", "빠진 호출", "다른 구간", "두 번", "예측으로 바꿈"])
-def test_a_forecast_must_return_every_call_once_in_its_place(p, change):  # noqa: F811
-    waiting(p)
-    with pytest.raises(PlanningError, match="FORECAST_CALLS"):
-        plan(p, ask=changing(change))
-
-
 def test_settings_changed_while_planning_change_nothing(p):  # noqa: F811
     settings = {}
 
@@ -573,35 +543,6 @@ def work(p, until, **given):  # noqa: F811
     asyncio.run(main())
 
 
-def test_a_forecast_canceled_by_its_own_source_does_not_end_the_worker(p):  # noqa: F811
-    asks = []
-
-    async def canceled(request):
-        asks.append(1)
-        raise asyncio.CancelledError
-    work(p, lambda: len(asks) > 2, forecast=canceled, plan_interval=.02)
-    assert len(asks) > 2
-
-
-@pytest.mark.parametrize("answers", [True, False])
-def test_a_forecast_that_ignores_cancellation_cannot_save_or_hold_the_worker(p, monkeypatch, answers):  # noqa: F811
-    import worker_plan
-    monkeypatch.setattr(worker_plan, "CANCEL_SECONDS", .1)
-    asks, ask = [], forecast()
-    release = asyncio.Event()
-
-    async def stubborn(request):
-        asks.append(1)
-        try:
-            await asyncio.sleep(60)
-        except asyncio.CancelledError:
-            if not answers:
-                await asyncio.wait_for(release.wait(), 1)
-        return await ask(request)
-    work(p, lambda: len(asks) > 2, forecast=stubborn, plan_interval=.02, plan_limit=.1)
-    assert len(asks) > 2 and not p.count("planning_runs") and not offers(p)
-
-
 def test_a_refusal_brings_the_next_plan_forward(p):  # noqa: F811
     done = []
 
@@ -610,7 +551,7 @@ def test_a_refusal_brings_the_next_plan_forward(p):  # noqa: F811
             done.append(offers(p)[0][0])
             respond(p, done[0], "DECLINED")
         return len(offers(p)) > 1
-    work(p, is_replaced, forecast=forecast((1, 0)), gather_seconds=.2)
+    work(p, is_replaced, read_forecast=forecast((1, 0)), gather_seconds=.2)
     assert [o[2] for o in offers(p)] == ["DECLINED", "OFFERED"]
 
 
@@ -622,7 +563,7 @@ def test_many_changes_are_gathered_into_one_plan(p):  # noqa: F811
         count.append(1)
         return len(count) > 60
     waiting(p)
-    work(p, keep_changing, forecast=forecast((1, 0)), gather_seconds=.5)
+    work(p, keep_changing, read_forecast=forecast((1, 0)), gather_seconds=.5)
     assert 2 <= p.count("planning_runs") <= 8
 
 

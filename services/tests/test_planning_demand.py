@@ -1,0 +1,229 @@
+"""저장된 예측을 실제 호출과 합치는 규칙과, 그 계획을 운영자가 읽는 API. 지금은 13:04:02, 계획 구간은 13:15와 13:20이다."""
+import json
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from planning_world import ORIGIN, add_forecast_tables, connect_to, forecast, offers
+from test_dispatch_admin_api import get, operator
+from test_dispatch_store import dsn, w  # noqa: F401
+from test_planning_ledger import p, plan, read_ledger, respond, waiting  # noqa: F401
+
+from core import auth, http, permissions
+from planning import admin_api, demand
+
+START = datetime.fromisoformat("2026-12-24T13:15:00+00:00")
+AS_OF = datetime.fromisoformat("2026-12-24T13:04:00+00:00")
+MINUTE, SECOND = timedelta(minutes=1), timedelta(seconds=1)
+HERE = 962_300, 1_946_100  # ORIGIN 칸 안. 왼쪽 아래 모서리는 (962250, 1946000)이다
+PATH = "/planning/status?event_venue_id=VENUE-1"
+
+
+def team(name, size=1, pool=False):
+    return {"id": name, "size": size, "pool": pool}
+
+
+def cell(slot, *parties, **changed):
+    return {"start_at": START + 5 * slot * MINUTE, "origin": ORIGIN, "status": "OK", "exits": 7, "parties": list(parties), **changed}
+
+
+def saved(*rows):
+    return {"forecast_id": "f", "model_version": "m", "as_of": AS_OF, "valid_until": AS_OF + 2 * MINUTE, "rows": list(rows)}
+
+
+def call(name="C", requested=AS_OF + SECOND, leaves=START, size=1, pool=False, at=HERE, slot=0, status="WAITING"):
+    return {"call": name, "status": status, "hold_state": "HELD", "origin": 0, "slot": slot, "size": size, "pool": pool,
+            "first_requested_at": requested, "leaves_at": leaves, "grid_point": at}
+
+
+def compose(found, *ledger):
+    return demand.compose(found, START, [ORIGIN], ledger)
+
+
+def estimates(made):
+    return [[q["id"] for q in r["parties"] if q["source"] == "ESTIMATE"] for r in made["rows"]]
+
+
+def calls_in(made):
+    return [q["id"] for r in made["rows"] for q in r["parties"] if q["source"] != "ESTIMATE"]
+
+
+# 합치는 규칙
+
+def test_without_a_forecast_only_calls_are_planned():
+    made = compose(None, call())
+    assert (made["forecast_id"], made["model_version"], made["unknown_cells"]) == (None, None, 2)
+    assert estimates(made) == [[], []] and calls_in(made) == ["C"]
+
+
+@pytest.mark.parametrize("late, left", [(0, ["a"]), (1, [])])
+def test_only_a_call_made_after_the_forecast_takes_a_team_out(late, left):
+    made = compose(saved(cell(0, team("a")), cell(1)), call(requested=AS_OF + late * SECOND))
+    assert estimates(made)[0] == left and calls_in(made) == ["C"]
+
+
+@pytest.mark.parametrize("leaves, left", [
+    (START - SECOND, [["a"], ["b"]]), (START, [[], ["b"]]), (START + 5 * MINUTE - SECOND, [[], ["b"]]), (START + 5 * MINUTE, [["a"], []]),
+    (START + 10 * MINUTE, [["a"], ["b"]])])
+def test_a_team_is_taken_from_the_slot_the_caller_leaves_in(leaves, left):
+    assert estimates(compose(saved(cell(0, team("a")), cell(1, team("b"))), call(leaves=leaves))) == left
+
+
+@pytest.mark.parametrize("at, is_inside", [((962_250, 1_946_000), True), ((962_249.9, 1_946_000), False), ((962_300, 1_946_250), False)])
+def test_a_call_from_another_cell_takes_nothing(at, is_inside):
+    assert estimates(compose(saved(cell(0, team("a")), cell(1)), call(at=at)))[0] == ([] if is_inside else ["a"])
+
+
+@pytest.mark.parametrize("size, pool, gone", [(2, True, "c"), (2, False, "b"), (4, False, "d"), (1, True, "a")])
+def test_the_most_similar_team_is_taken_out(size, pool, gone):
+    teams = team("a"), team("b", 2), team("c", 2, True), team("d", 3)
+    assert estimates(compose(saved(cell(0, *teams), cell(1)), call(size=size, pool=pool)))[0] == [t["id"] for t in teams if t["id"] != gone]
+
+
+def test_more_calls_than_expected_teams_leave_none():
+    made = compose(saved(cell(0, team("a")), cell(1)), call("C"), call("D"))
+    assert estimates(made)[0] == [] and calls_in(made) == ["C", "D"]
+
+
+def test_a_dispatched_call_takes_a_team_out_but_is_not_planned():
+    made = compose(saved(cell(0, team("a")), cell(1)), call(status="ASSIGNED"))
+    assert estimates(made)[0] == [] and calls_in(made) == []
+
+
+def test_an_unknown_cell_is_not_an_empty_one():
+    made = compose(saved(cell(0, status="UNKNOWN", exits=None, parties=None), cell(1)), call())
+    assert made["forecast_id"] == "f" and made["unknown_cells"] == 1 and calls_in(made) == ["C"]
+    assert compose(saved(cell(0), cell(1)))["unknown_cells"] == 0
+
+
+def test_the_last_two_of_three_slots_are_used_after_the_boundary():
+    made = compose(saved(cell(-1, team("old")), cell(0, team("a")), cell(1, team("b"))))
+    assert estimates(made) == [["a"], ["b"]] and [r["start"] for r in made["rows"]] == ["2026-12-24T13:15:00Z", "2026-12-24T13:20:00Z"]
+
+
+@pytest.mark.parametrize("rows", [
+    [cell(0)], [cell(0), cell(0), cell(1)], [cell(0), cell(1), cell(1, origin="다사62504600")], [cell(0, status="?"), cell(1)], [cell(0, exits=None), cell(1)],
+    [cell(0, exits=-1), cell(1)], [cell(0, parties=None), cell(1)], [cell(0, team("a", 5)), cell(1)], [cell(0, team("a", True)), cell(1)],
+    [cell(0, team("a", pool=None)), cell(1)], [cell(0, team("a")), cell(1, team("a"))], [cell(0, team("C")), cell(1)], [cell(0, team(None)), cell(1)],
+    [cell(0, "a"), cell(1)]],
+    ids=["빠진 칸", "겹친 칸", "모르는 격자", "모르는 상태", "인원 없음", "음수", "팀 없음", "5명", "참거짓", "동승 모름", "같은 팀", "호출과 같은 ID", "ID 없음", "글자"])
+def test_a_broken_forecast_is_thrown_away_whole(rows):
+    made = compose(saved(*rows), call())
+    assert made["forecast_id"] is None and estimates(made) == [[], []] and calls_in(made) == ["C"]
+
+
+# 저장된 예측
+
+def store(p, name="f1", issued="13:03:30", until="13:05:30", status="OK", teams=(1, 0)):  # noqa: F811
+    add_forecast_tables(p)
+    p.add("demand_forecasts", forecast_id=name, event_venue_id="VENUE-1", model_version="m", as_of=p.at("13:03:00"), issued_at=p.at(issued),
+          valid_until=p.at(until), status=status, reason=None if status == "OK" else "SOURCE_STALE")
+    for slot, count in enumerate((*teams, 0)):
+        p.add("demand_forecast_rows", forecast_id=name, start_at=START + 5 * slot * MINUTE, origin=ORIGIN, status="OK", exits=0, taxi_people=0,
+              parties=json.dumps([team(f"{name}-{slot}-{n}") for n in range(count)]))
+
+
+def test_a_saved_forecast_is_planned_without_any_replay(p):  # noqa: F811
+    store(p)
+    plan(p, ask=demand.read)
+    assert p.sql("select forecast_id, model_version, unknown_cells, valid_until from planning_runs") == [("f1", "m", 0, p.at("13:05:30"))]
+    assert len(offers(p)) == 1 and p.count("event_replays") == 0
+
+
+@pytest.mark.parametrize("newer, used", [({"status": "UNKNOWN"}, "f1"), ({"until": "13:04:02"}, "f1"), ({}, "f2")], ids=["모름", "만료", "정상"])
+def test_the_newest_usable_forecast_is_read(p, newer, used):  # noqa: F811
+    store(p)
+    store(p, "f2", issued="13:04:00", **{"until": "13:06:00", **newer})
+    plan(p, ask=demand.read)
+    assert p.one("select forecast_id from planning_runs") == used
+
+
+@pytest.mark.parametrize("until", ["13:04:02", "13:04:02.9"])
+def test_waiting_calls_are_planned_when_the_forecast_has_ended(p, until):  # noqa: F811
+    store(p, until=until)
+    waiting(p)
+    plan(p, ask=demand.read)
+    assert p.sql("select forecast_id, model_version, unknown_cells from planning_runs") == [(None, None, 2)]
+    assert p.sql("select sum(team_count) from planning_targets") == [(1,)] and len(offers(p)) == 1
+
+
+def test_a_call_made_again_is_as_old_as_the_first_one(p):  # noqa: F811
+    waiting(p)
+    p.sql("update calls set requested_at = %s where call_id = 'C-1043'", p.at("13:02:00"))
+    p.sql("update calls set requested_at = %s, parent_call_id = 'C-1043' where call_id = 'C-1042'", p.at("13:03:30"))
+    (found,) = read_ledger(p)
+    assert found["first_requested_at"] == p.at("13:02:00") and found["leaves_at"] == START
+    store(p)
+    plan(p, ask=demand.read)
+    assert p.one("select sum(team_count) from planning_targets") == 2
+    p.sql("update calls set requested_at = %s where call_id = 'C-1043'", p.at("13:03:01"))
+    p.sql("update calls set origin = 'SRID=4326;POINT(127.0731 37.5135)'")
+    east, north = read_ledger(p)[0]["grid_point"]
+    assert 962_250 <= east < 962_500 and 1_946_000 <= north < 1_946_250
+    plan(p, ask=demand.read)
+    assert p.one("select sum(team_count) from planning_targets join planning_runs using (plan_id) where is_published") == 1
+
+
+# 운영자 조회
+
+@pytest.fixture
+def client(p, monkeypatch):  # noqa: F811
+    for module in (auth, permissions, admin_api):
+        monkeypatch.setattr(module, "db", SimpleNamespace(connection=connect_to(p)))
+    app = FastAPI()
+    http.install(app)
+    app.include_router(admin_api.router)
+    with TestClient(app, raise_server_exceptions=False) as http_client:
+        yield http_client
+
+
+def test_the_operator_reads_the_counts_the_drivers_were_asked_with(p, client):  # noqa: F811
+    token = operator(p)
+    assert get(client, token, PATH) is None
+    plan(p, ask=forecast((3, 0)))
+    respond(p, offers(p)[0][0], "ACCEPTED")
+    plan(p, ask=forecast((2, 1)))
+    found = get(client, token, PATH)
+    assert (found["basis"], found["computed_at"], found["is_expired"], found["unknown_cell_count"]) == ("FORECAST", "2026-12-24T13:04:02Z", False, 0)
+    keys = "pickup_zone_id", "team_count", "target_count", "capacity", "secured_count", "pending_count"
+    assert sorted(tuple(t[k] for k in keys) for t in found["targets"]) == sorted(p.sql(
+        "select zone_id, team_count, target_count, capacity, secured_count, pending_count from planning_targets join planning_runs using (plan_id)"
+        " where is_published"))
+    assert sum(t["secured_count"] for t in found["targets"]) == 1
+    assert all(t["short_count"] == t["target_count"] - t["secured_count"] - t["pending_count"] for t in found["targets"])
+    assert not {"driver_id", "vehicle_id", "call_id"} & set(found["targets"][0])
+
+
+def test_idle_cars_are_those_nobody_was_asked_to_move(p, client):  # noqa: F811
+    token = operator(p)
+    plan(p, ask=forecast((1, 0)))
+    assert get(client, token, PATH)["idle_taxi_count"] == 2
+    plan(p, ask=forecast((1, 0)))  # 이어 가는 추천의 차도 빈 차로 세지 않는다
+    assert get(client, token, PATH)["idle_taxi_count"] == 2
+
+
+def test_a_plan_is_marked_when_it_ends_and_gone_after_its_last_slot(p, client):  # noqa: F811
+    token = operator(p)
+    plan(p, ask=forecast((0, 0)))
+    assert get(client, token, PATH)["targets"] == []
+    for clock, is_expired in (("13:06:01", False), ("13:06:02", True), ("13:24:59", True)):
+        p.set(clock)
+        assert get(client, token, PATH)["is_expired"] is is_expired
+    p.set("13:25:00")
+    assert get(client, token, PATH) is None
+
+
+def test_plans_made_only_from_calls_say_so(p, client):  # noqa: F811
+    async def nothing(*_):
+        return None
+    plan(p, ask=nothing)
+    found = get(client, operator(p), PATH)
+    assert found["basis"] == "CALLS_ONLY" and found["unknown_cell_count"] == 2
+
+
+def test_only_operators_read_a_known_venue(p, client):  # noqa: F811
+    assert client.get("/api/v1/admin" + PATH).status_code == 401
+    get(client, operator(p), "/planning/status?event_venue_id=none", 404, "EVENT_VENUE_NOT_FOUND")
+    get(client, operator(p, "DRIVER_REVIEWER"), "/planning/status", 400, "INVALID_REQUEST")

@@ -2,7 +2,7 @@
 
 > **초안이며 일부가 지금 코드와 다르다.** 시연 모드(`SIM_ONLY`, `REPLAY`, `SHADOW`)는 없앴고, 표 `planning_sites`는 `planning_places`로 바뀌었다. 다르면 [pickup-planning.md](pickup-planning.md)와 마이그레이션 0021을 따른다.
 
-> **초안, 미구현.** 이 문서의 새 API는 서버에 없다. 팀 합의 전에는 주소와 이름이 바뀔 수 있다.
+> **초안.** `GET /api/v1/admin/planning/status`만 서버에 있고 나머지 새 API는 없다. 팀 합의 전에는 주소와 이름이 바뀔 수 있다.
 
 기사 추천은 이슈 #500의 연동안과 PR #520의 기사 앱이 이미 정한 모양을 따른다. 승객과 운영자 API의 주소와 이름은 이 문서에서 처음 제안한다.
 
@@ -17,7 +17,7 @@
 | 운영자 | `GET /api/v1/admin/planning/places` | 새로 만듦. 제안 |
 | 운영자 | `POST /api/v1/admin/planning/sites` | 새로 만듦. 제안 |
 | 운영자 | `PUT /api/v1/admin/planning/places/{place_id}/permission` | 새로 만듦. 제안 |
-| 운영자 | `GET /api/v1/admin/planning/status` | 새로 만듦. 제안 |
+| 운영자 | `GET /api/v1/admin/planning/status` | **구현함** |
 | 운영자 | `GET /api/v1/admin/pickup-zones` | **이미 있음.** 대기 인원과 빈 칸을 준다. 추천 계획은 들어 있지 않다 |
 
 **추천은 배차가 아니다.** 수락해도 운행이 생기지 않고, 기사는 계속 실제 배차를 받을 수 있다.
@@ -351,42 +351,45 @@
 
 ### 계획 현황 조회
 
-`GET /api/v1/admin/planning/status?event_venue_id=venue_example`
+`GET /api/v1/admin/planning/status?event_venue_id=venue_example` — **구현함** (`planning/admin_api.py`)
 
 - **권한**: `TRIP_READ`. 기사, 차량, 승객 ID는 주지 않는다.
-- **응답**: 지금 공개된 마지막 계획.
+- **응답**: 지금 공개된 마지막 계획. 기사 추천과 같은 대수다.
 
 ```json
 {
-  "plan_id": "p-example",
-  "mode": "REPLAY",
-  "issued_at": "2027-03-01T12:00:00Z",
+  "computed_at": "2027-03-01T12:00:00Z",
   "valid_until": "2027-03-01T12:02:00Z",
-  "is_stale": false,
-  "control_version": 4,
+  "is_expired": false,
+  "basis": "FORECAST",
+  "unknown_cell_count": 0,
+  "idle_taxi_count": 7,
   "unplaced_team_count": 1,
-  "review_team_count": 0,
-  "later_team_count": 2,
   "targets": [
     {
       "slot_at": "2027-03-01T12:10:00Z",
-      "candidate_id": "east-1",
       "pickup_zone_id": "zone_example_east",
+      "name": "동문 앞",
+      "lat": 37.5,
+      "lng": 127.0,
       "team_count": 6,
-      "target_count": 5,
+      "people_count": 11,
       "capacity": 8,
+      "target_count": 6,
       "secured_count": 2,
       "pending_count": 2,
-      "short_count": 1
+      "short_count": 2
     }
   ]
 }
 ```
 
+- `basis`: `FORECAST`는 예측과 실제 호출, `CALLS_ONLY`는 실제 호출만으로 세운 계획이다. `unknown_cell_count`는 예측을 모르는 격자·구간의 수다.
+- `idle_taxi_count`: 지금 부를 수 있고 어느 행사장의 추천도 받지 않은 빈 차. 거리로 거르지 않는다.
 - `short_count` = 목표 − 확보 − 제안 중. 저장된 값이 아니라 계산한다.
-- `secured_count`와 `pending_count`는 **계획을 만든 순간**의 값이다. 그 뒤의 수락과 거절은 들어 있지 않다.
-- `SHADOW`(비교 모드)의 `pending_count`는 추천했을 대수다. 실제로 보낸 추천은 없다.
-- 계획이 없으면 200과 `data: null`.
+- `secured_count`와 `pending_count`는 **계획을 만든 순간**의 값이다. 그 뒤의 수락과 거절은 다음 계획에 들어간다.
+- `targets`에 없는 승차장은 이 계획에서 차가 필요하지 않은 곳이다.
+- 계획이 없거나 마지막 구간이 끝났으면 200과 `data: null`.
 
 | HTTP | `error` | 언제 |
 |---|---|---|
@@ -410,12 +413,12 @@
 
 ### 새로 만들 것
 
-- 이 문서의 API 주소 8개와 입력·출력 모양.
+- 계획 현황 조회를 뺀 이 문서의 API 주소 7개와 입력·출력 모양.
 - 기사 본인의 열린 추천 한 건을 읽는 함수.
 - 추천을 만들고 닫을 때 `zone.recommended`를 남기는 코드.
 - 호출의 변경 내용과 지점 이름을 읽는 함수, 일행과 대표 확인.
 - 승객이 답하지 않았을 때 `EXPIRE`를 실행하는 코드. 지금은 부르는 곳이 없다.
-- 지점 등록, 상태 변경, 목록과 현황을 읽는 함수.
+- 지점 등록, 상태 변경, 목록을 읽는 함수.
 
 ### 만들 때 주의할 것
 

@@ -20,7 +20,6 @@ PROMISED, ASKED, CALLED, EXPECTED = range(4)
 COPIED = ("passenger_point", "driver_point", "approach", "side", "policy_revision")
 OPTIONAL = ("dispatch_zone_id", "heading")
 HIDDEN = ("exit_slot", "walks")  # 계산에만 쓰고 문서에 싣지 않는다
-ROW_COUNTS = ("exits", "taxi_people", "app_people", "background", "new_people")
 
 
 def count_cars(parties: list[dict], pool_success: float, max_seats: int) -> dict:
@@ -176,7 +175,7 @@ def _read_units(rows: list[dict], origins: list[str], starts: list[str], max_sea
         for row in (r for r in rows if r["slot"] == slot):
             if row["start"] != start:
                 raise PlanningError("CLOCK")
-            if not all(is_count(row.get(k)) for k in ROW_COUNTS):
+            if not is_count(row.get("exits")):
                 raise PlanningError("EXITS")
             for p in row["parties"]:
                 if p["id"] in seen or type(p["size"]) is not int or not 1 <= p["size"] <= 4:

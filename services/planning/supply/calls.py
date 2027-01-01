@@ -1,6 +1,6 @@
-"""실제 호출의 지금 상태를 다음 예측에 넘기고, 운행 전 약속이 막혔을 때의 재동의를 저장한다.
+"""실제 호출의 지금 상태를 읽고, 운행 전 약속이 막혔을 때의 재동의를 저장한다.
 
-이미 배차된 승객과 확정된 동승을 예측이 다시 세지 않게 하는 자리다. 호출·제안·운행 표는 읽기만 한다.
+호출·제안·운행 표는 읽기만 한다.
 """
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
@@ -16,10 +16,15 @@ from planning.supply import controls, places
 
 NEAR_METERS = 1_000  # 지점에서 이보다 먼 호출은 이 행사장의 수요가 아니다
 SLOT = timedelta(seconds=SLOT_SECONDS)
+# 호출을 세거나 지도에서 찾을 때만 쓰고 일행에는 싣지 않는 칸
+NOT_IN_PARTY = ("call", "status", "origin", "point", "proposal_id", "first_requested_at", "leaves_at", "grid_point")
 GONE = "-"  # 물을 때 이미 지도에 없던 지점. 같은 이름의 지점이 다시 생겨도 그 약속으로 되돌리지 않는다
 # 호출은 한 행사장에만 속한다. 두 곳이 함께 세면 차를 두 번 부른다. 약속하거나 물은 곳, 희망 구역이 있는 곳, 이미 센 곳, 가장 가까운 곳 순서다
 CALLS = """
     select c.call_id, c.status, c.mode, c.requested_at, k.ready_at, c.scheduled_at, c.wait_limit_at, k.wait_limit, k.headcount, k.taxi_type, k.walk_limit,
+           (with recursive up as (select c.parent_call_id as id, c.requested_at as at
+              union select o.parent_call_id, o.requested_at from up join calls o on o.call_id = up.id) select min(at) from up) as first_requested_at,
+           st_x(st_transform(c.origin::geometry, 5179)) as east, st_y(st_transform(c.origin::geometry, 5179)) as north,
            k.zone_id as only_zone, st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, p.proposal_id, p.version as pool_version, p.pickup_at,
            coalesce(s.place_id, x.zone_id) as agreed_at, (s.place_id is null or z.location::text is distinct from x.snapshot ->> 'location'
              or d.revision::text is distinct from x.snapshot ->> 'policy_revision') as is_agreed_moved,
@@ -42,11 +47,6 @@ CALLS = """
 CLAIM = """
     insert into planning_call_venues (call_id, event_venue_id) select unnest(%s::text[]), %s
     on conflict (call_id) do update set event_venue_id = excluded.event_venue_id where planning_call_venues.event_venue_id <> excluded.event_venue_id"""
-TRIPS = """
-    select t.trip_id, s.driver_id, s.vehicle_id, t.shift_id, array(select call_id from trip_parties y where y.trip_id = t.trip_id and y.left_at is null
-           order by call_id) as calls
-      from trips t join shifts s using (shift_id) join dispatch_context x on x.proposal_id = t.final_proposal_id join zones z on z.zone_id = x.zone_id
-     where t.status in ('ASSIGNED', 'IN_PROGRESS') and z.event_venue_id = %s order by t.trip_id"""
 # 이미 있는 약속의 place_key는 승객이 동의한 때의 것이라 바꾸지 않는다. 지점의 내용이 달라졌거나 지난 질문의 구간이 끝났으면 버전을 올린다.
 # 승객이 본 적 없는 지점이나 이미 늦은 질문에 대한 답을 새 질문의 동의로 받지 않기 위해서다. 구간만 밀린 것은 같은 질문이다
 ASK = """
@@ -81,7 +81,7 @@ SIGNAL = f"select md5(string_agg(concat_ws(' ', call_id, status, proposal_id, ho
 
 
 async def read_ledger(conn: AsyncConnection, venue_id: str, start: datetime, centers: Mapping[str, tuple], found: Mapping) -> list[dict]:
-    """예측 입력의 ledger. found는 site_map.read_places의 지도, origin은 centers의 순번이다.
+    """이 행사장의 실제 호출. found는 site_map.read_places의 지도, origin은 centers의 순번이다.
 
     승차 시각을 이미 약속한 호출(예약, 대표가 모두 동의해 기사를 찾는 제안)은 그 시각의 구간에만 센다. 지난 구간을 다음으로 미루지 않는다.
     나머지는 준비된 때부터 기다리는 마감까지 태울 수 있다.
@@ -111,7 +111,8 @@ async def read_ledger(conn: AsyncConnection, venue_id: str, start: datetime, cen
             "pool_version": c["pool_version"] or 1, "consent": is_pool, "route_ok": is_pool, "zone": hold if is_pool else None,
             "taxi_type": c["taxi_type"], "walk_limit_s": None if c["walk_limit"] is None else c["walk_limit"] * 60, "only_zone": c["only_zone"],
             "last_slot": min(last, SLOT_COUNT - 1), "is_hold_moved": is_moved, "is_overdue": fixed_at is None and c["ready_at"] < start,
-            "point": [c["lng"], c["lat"]], "proposal_id": c["proposal_id"]})
+            "point": [c["lng"], c["lat"]], "proposal_id": c["proposal_id"], "first_requested_at": c["first_requested_at"],
+            "leaves_at": c["scheduled_at"] or c["ready_at"], "grid_point": (c["east"], c["north"])})
     return _split_broken_pools(made)
 
 
@@ -150,33 +151,7 @@ def as_party(c: Mapping) -> dict | None:
     """ledger의 호출을 일행으로 바꾼다. 이미 배차됐거나 제안을 거절한 호출은 세지 않는다."""
     if c["status"] == "ASSIGNED" or c["hold_state"] != "HELD":
         return None
-    return {"id": c["call"], "source": c["status"], **{k: v for k, v in c.items() if k not in ("call", "status", "origin", "point", "proposal_id")}}
-
-
-def hide(ledger: Sequence[Mapping]) -> list[dict]:
-    """예측에 넘길 원장. 승객이 부른 정확한 위치와 제안은 수요를 세는 데 필요하지 않다."""
-    return [{k: v for k, v in c.items() if k not in ("point", "proposal_id")} for c in ledger]
-
-
-def put_back(doc: dict, ledger: Sequence[Mapping]) -> dict:
-    """예측이 돌려준 실제 호출을 원장의 값으로 바꾼다. 예측은 호출을 더하거나 빼거나 약속을 고칠 수 없다."""
-    origins = doc["context"]["origins"]
-    wanted = {c["call"]: (c["slot"], origins[c["origin"]], party) for c in ledger if (party := as_party(c))}
-    rows, seen = [], []
-    for row in doc["rows"]:
-        calls = [p["id"] for p in row["parties"] if p.get("source") != "ESTIMATE"]
-        if any(wanted.get(i, ())[:2] != (row["slot"], row["origin"]) for i in calls):
-            raise PlanningError("FORECAST_CALLS")
-        seen += calls
-        rows.append({**row, "parties": [p if p.get("source") == "ESTIMATE" else wanted[p["id"]][2] for p in row["parties"]]})
-    if sorted(seen) != sorted(wanted):
-        raise PlanningError("FORECAST_CALLS")
-    return {**doc, "rows": rows}
-
-
-async def read_assigned(conn: AsyncConnection, venue_id: str) -> list[dict]:
-    """이 행사장에서 운행이 확정된 차와 그 호출. 예측과 추천에서 함께 뺀다."""
-    return await repo.rows(conn, TRIPS, venue_id)
+    return {"id": c["call"], "source": c["status"], **{k: v for k, v in c.items() if k not in NOT_IN_PARTY}}
 
 
 def proposals_of(ledger: Sequence[Mapping]) -> list[str]:

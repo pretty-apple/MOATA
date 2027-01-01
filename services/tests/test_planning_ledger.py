@@ -301,13 +301,6 @@ def test_a_car_waiting_at_the_site_needs_no_recommendation(p):
     assert len(offers(p)) == 1 and p.sql("select sum(secured_count) from planning_targets") == [(1,)]
 
 
-@pytest.mark.parametrize("changed", [{"control_version": 9}, {"generation": 7}, {"fleet_id": "x"}, {"map_version": "x"}])
-def test_a_forecast_for_another_moment_is_refused(p, changed):
-    with pytest.raises(PlanningError, match="FORECAST_MISMATCH"):
-        plan(p, ask=forecast(**changed))
-    assert not p.count("planning_runs")
-
-
 def test_a_site_whose_policy_changed_is_not_used_until_approved_again(p):
     p.sql("update dispatch_pickup_policy set revision = 2 where zone_id = 'A'")
     assert {s["candidate_id"] for s in plan(p)[0]["rows"][0]["selected"]} == {"B"}

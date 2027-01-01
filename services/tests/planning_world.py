@@ -1,14 +1,12 @@
 """승차 지점 계획 시험의 세계. J17 세계(지금은 13:04:02)에 지점 A·B를 더한다. 계획 구간은 13:15부터 5분씩 두 번이다."""
 import json
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 
 import psycopg
 
-from core.http import utc_z
 from planning import cycle
-from planning.contract import parse, slot_starts
-from planning.spatial.zones import ROW_COUNTS
 
 KIT = Path(__file__).parent / "planning_kit"
 SETTINGS = {"pool_success": .5, "walk_limit_s": 360, "bays": 2, "turn_sec": 60, "shared_limit": 15, "max_pool_seats": 4}
@@ -51,22 +49,25 @@ def control(w, zone, starts="13:00:00", ends=None, status="ACTIVE"):
 
 
 def forecast(teams=(2, 0), size=1, before=None, **changed):
-    """구간마다 teams팀을 예측하는 가짜 예측. 넘겨받은 실제 호출은 그대로 싣는다."""
-    async def ask(request):
+    """구간마다 teams팀을 예측하는 가짜 예측. before는 스냅샷을 읽은 뒤 저장하기 전에 일어난 일이다."""
+    async def read(conn, venue_id, now):
         if before:
             await before()
-        context = {**request["context"], "version": "moata.v4.1", "dispatch_enabled": False, "model_version": "test", "plan_id": "f", "forecast_id": "f",
-                   "valid_until": utc_z(parse(request["context"]["issued_at"]) + cycle.LIFETIME), **changed}
-        rows = []
-        for slot, start in enumerate(slot_starts(context)):
-            for number, origin in enumerate(context["origins"]):
-                parties = [{"id": f"est-{slot}-{n}", "size": size, "pool": False, "hold": None, "source": "ESTIMATE"} for n in range(teams[slot])] if not number else []
-                parties += [{"id": c["call"], "size": c["size"], "source": c["status"], **{k: c[k] for k in (
-                    "hold", "hold_state", "pool", "version", "pool_id", "pool_version", "consent", "route_ok", "zone", "slot")}}
-                    for c in request["ledger"] if (c["slot"], c["origin"]) == (slot, number) and c["status"] != "ASSIGNED" and c["hold_state"] == "HELD"]
-                rows.append({"slot": slot, "start": start, "origin": origin, **dict.fromkeys(ROW_COUNTS, 0), "parties": parties})
-        return {"context": context, "stage": "forecast", "rows": rows}
-    return ask
+        start = cycle.window_start(now)
+        rows = [{"start_at": start + slot * timedelta(minutes=5), "origin": ORIGIN, "status": "OK", "exits": 0,
+                 "parties": [{"id": f"est-{slot}-{n}", "size": size, "pool": False} for n in range(count)]} for slot, count in enumerate(teams)]
+        return {"forecast_id": "f", "model_version": "test", "as_of": now, "valid_until": now + cycle.LIFETIME, "rows": rows, **changed}
+    return read
+
+
+def add_forecast_tables(w):
+    """예측 담당과 맞춘 표. 그 마이그레이션이 dev에 들어오면 이 함수를 지운다."""
+    w.sql("""create table if not exists demand_forecasts (
+               forecast_id text primary key, event_venue_id text not null references event_venues, model_version text not null, as_of timestamptz not null,
+               issued_at timestamptz not null, valid_until timestamptz not null, status text not null, reason text)""")
+    w.sql("""create table if not exists demand_forecast_rows (
+               forecast_id text not null references demand_forecasts on delete cascade, start_at timestamptz not null, origin text not null, status text not null,
+               reason text, exits int, taxi_people int, parties jsonb, primary key (forecast_id, start_at, origin))""")
 
 
 def estimate(seconds=300, status="OK", asked=None):

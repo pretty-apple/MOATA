@@ -213,37 +213,6 @@ def test_losing_every_position_while_planning_saves_nothing(p, teams):  # noqa: 
     assert p.count("planning_runs") == 1 and [o[2] for o in offers(p)] == ["OFFERED"]
 
 
-def test_forecasts_that_never_end_do_not_pile_up(p, monkeypatch):  # noqa: F811
-    import worker_plan
-    monkeypatch.setattr(worker_plan, "CANCEL_SECONDS", .01)
-    asks, rounds = [], []
-
-    async def main():
-        release = asyncio.Event()
-
-        async def stuck(request):
-            asks.append(1)
-            while not release.is_set():
-                try:
-                    await release.wait()
-                except asyncio.CancelledError:
-                    pass
-        monkeypatch.setattr(worker_plan.log, "warning", lambda *args: rounds.append(args))
-        stop = asyncio.Event()
-        task = asyncio.create_task(worker_plan.run(
-            connect_to(p), stop, "VENUE-1", [ORIGIN], forecast=stuck, estimate=estimate(), walk=walk, interval=.02, plan_interval=.02, plan_limit=.1))
-        for _ in range(500):
-            if len([r for r in rounds if "FORECAST_STUCK" in map(str, r)]) > 2:
-                break
-            await asyncio.sleep(.02)
-        stop.set()
-        is_left = await asyncio.wait_for(task, 10)
-        release.set()
-        assert is_left
-    asyncio.run(main())
-    assert len(asks) == worker_plan.MAX_STUCK
-
-
 @pytest.mark.parametrize("change, is_urgent", [("update bays set status = 'OPEN' where zone_id = 'A'", True), ("수락", False)])
 def test_a_reopened_bay_and_an_accepted_offer_wake_the_next_plan(p, change, is_urgent):  # noqa: F811
     plan(p, ask=forecast((1, 0)))
@@ -436,17 +405,6 @@ def test_a_call_walks_from_where_it_was_made_not_from_its_grid(p):  # noqa: F811
     zones = asyncio.run(cycle.run(connect_to(p), "VENUE-1", [ORIGIN], forecast((1, 0)), estimate(), walk=far))[0]
     assert True in steps and zones["rows"][0]["unplaced"] == ["C-1042"] and len(offers(p)) == 1
     assert "walks" not in json.dumps(zones)
-
-
-def test_a_forecast_does_not_see_where_a_call_was_made(p):  # noqa: F811
-    waiting(p)
-    seen, ask = [], forecast((0, 0))
-
-    async def watch(request):
-        seen.append(json.dumps(request["ledger"]))
-        return await ask(request)
-    plan(p, ask=watch)
-    assert "C-1042" in seen[0] and "point" not in seen[0] and "proposal_id" not in seen[0]
 
 
 def test_a_call_already_counted_stays_with_its_venue_when_the_next_one_moves_closer(p):  # noqa: F811
@@ -669,5 +627,3 @@ def test_a_road_without_length_cannot_be_registered(p, wrong):  # noqa: F811
     add_curb(p, curb_line=LINE)
     with pytest.raises(psycopg.errors.CheckViolation):
         p.sql(f"update planning_curbs set {wrong}")
-
-

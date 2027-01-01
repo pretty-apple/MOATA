@@ -158,7 +158,7 @@ def test_the_worker_applies_controls_while_the_forecast_hangs(w):  # noqa: F811
     add_sites(w)
     w.driver("V2")
     w.sql("update calls set status = 'CANCELED'")
-    work(w, forecast=forecast(), estimate=estimate(), until=lambda: w.count("zone_recommendations") > 0)
+    work(w, read_forecast=forecast(), estimate=estimate(), until=lambda: w.count("zone_recommendations") > 0)
     assert {o[2] for o in offers(w)} == {"OFFERED"}
     hanging, seen, controlled = [], [], []
 
@@ -170,13 +170,13 @@ def test_the_worker_applies_controls_while_the_forecast_hangs(w):  # noqa: F811
                 control(w, zone)
         return bool(controlled and hanging) and w.count("zone_recommendations", "closed_at is null") == 0 and not seen.append(1)
 
-    async def hang(request):
+    async def hang(*_):
         hanging.append(1)
         try:
             await asyncio.Event().wait()
         finally:
             hanging.pop()
-    work(w, forecast=hang, estimate=estimate(), until=is_closed)
+    work(w, read_forecast=hang, estimate=estimate(), until=is_closed)
     assert seen and {o[3] for o in offers(w)} == {"STOP_CONTROL"}
 
 
@@ -192,7 +192,7 @@ def test_controls_are_applied_while_a_large_plan_is_being_computed(w, monkeypatc
             control(w, "A")
         return w.one("select max(control_version) from planning_controls") == 2
     applied = []
-    work(w, forecast=forecast(), estimate=estimate(), until=lambda: is_applied() and (applied.append(time.monotonic()) or True))
+    work(w, read_forecast=forecast(), estimate=estimate(), until=lambda: is_applied() and (applied.append(time.monotonic()) or True))
     assert applied[0] - began[0] < .9
 
 
@@ -206,13 +206,12 @@ def test_a_control_change_starts_a_plan_without_waiting_a_minute(w):  # noqa: F8
             changed.append(w.one("select max(control_version) from planning_runs"))
             control(w, "A")
         return bool(changed) and w.one("select max(control_version) from planning_runs") > changed[0]
-    work(w, forecast=forecast(), estimate=estimate(), until=is_replanned)
+    work(w, read_forecast=forecast(), estimate=estimate(), until=is_replanned)
     assert is_replanned()
 
 
-def test_without_a_forecast_the_worker_only_reads_controls(w):  # noqa: F811
+def test_without_arrival_times_the_worker_only_reads_controls(w):  # noqa: F811
     add_sites(w)
-    assert worker_plan.forecast_source() is None
     work(w, until=lambda: w.count("planning_controls") > 0)
     assert w.count("planning_controls") == 1 and w.count("planning_runs") == 0
 
@@ -242,8 +241,8 @@ def test_one_car_and_one_driver_hold_one_open_recommendation(world):  # noqa: F8
     w = world  # noqa: F811
     add_sites(w)
     w.sql("""insert into planning_runs (plan_id, event_venue_id, generation, forecast_id, control_version, map_version, model_version, fleet_id, signature,
-             issued_at, valid_until, bucket_at, unplaced_teams, review_teams, later_teams)
-             values ('p1', 'VENUE-1', 1, 'f', 1, 'm', 'm', 'f', 's', %s, %s, %s, 0, 0, 0)""", w.at("13:04:00"), w.at("13:06:00"), w.at("13:15:00"))
+             issued_at, valid_until, bucket_at, unplaced_teams, review_teams, later_teams, unknown_cells, idle_taxi_count)
+             values ('p1', 'VENUE-1', 1, 'f', 1, 'm', 'm', 'f', 's', %s, %s, %s, 0, 0, 0, 0, 0)""", w.at("13:04:00"), w.at("13:06:00"), w.at("13:15:00"))
     planned = {"allocation_id": None, "plan_id": "p1", "event_venue_id": "VENUE-1", "driver_id": "D-V1", "vehicle_id": "V1", "zone_id": "A", "area_id": "A",
                "candidate_id": "A", "place_key": "k", "slot_at": w.at("13:15:00"),
                "slot_end": w.at("13:25:00"), "control_version": 1, "policy_revision": 1, "seat_count": 1, "is_pool": False, "taxi_type": "MEDIUM"}

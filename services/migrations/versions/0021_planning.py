@@ -149,15 +149,16 @@ def upgrade():
           blocks          jsonb not null check (jsonb_typeof(blocks) = 'array'),
           changed_at      timestamptz not null
         )""")
+    # forecast_id가 비면 실제 호출만으로 세운 계획이다. 예측은 오래되면 지우므로 외래 키로 묶지 않는다
     op.execute("""
         create table planning_runs (
           plan_id         text primary key,
           event_venue_id  text not null references event_venues,
           generation      bigint not null check (generation > 0),
-          forecast_id     text not null,
+          forecast_id     text,
           control_version bigint not null check (control_version > 0),
           map_version     text not null,
-          model_version   text not null,
+          model_version   text,
           fleet_id        text not null,
           signature       text not null,
           issued_at       timestamptz not null,
@@ -166,7 +167,10 @@ def upgrade():
           unplaced_teams  int not null check (unplaced_teams >= 0),
           review_teams    int not null check (review_teams >= 0),
           later_teams     int not null check (later_teams >= 0),
+          unknown_cells   int not null check (unknown_cells >= 0),
+          idle_taxi_count int not null check (idle_taxi_count >= 0),
           is_published    boolean not null default true,
+          check ((forecast_id is null) = (model_version is null)),
           unique (event_venue_id, generation)
         )""")
     op.execute("create unique index planning_runs_current on planning_runs (event_venue_id) where is_published")

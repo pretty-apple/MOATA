@@ -300,9 +300,9 @@ def test_a_predicted_party_cannot_hold_a_place():
 
 
 @pytest.mark.parametrize("change", [
-    *(lambda d, k=k: d["rows"][0].pop(k) for k in ("exits", "taxi_people", "app_people", "background", "new_people")),
+    lambda d: d["rows"][0].pop("exits"),
     *(lambda d, k=k: d["events"][0].pop(k) for k in ("attendance", "leaving_people", "taxi_people")),
-    lambda d: d["rows"][0].update(taxi_people=-1), lambda d: d["rows"][0].update(taxi_people=1.5), lambda d: d["context"].update(plan_id="other"),
+    lambda d: d["rows"][0].update(exits=-1), lambda d: d["rows"][0].update(exits=1.5), lambda d: d["context"].update(plan_id="other"),
     *(lambda d, k=k: [p.pop(k) for r in d["rows"] for p in r["parties"] if p.get("pool_id")] for k in ("slot", "zone"))])
 def test_a_forecast_missing_what_the_handoff_requires_is_refused(change):
     doc = kit("pair_forecast")

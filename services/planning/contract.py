@@ -18,7 +18,7 @@ LIFETIME_SECONDS = 120  # 이보다 오래된 계획으로는 추천하지 않�
 CALL_SOURCES = ("WAITING", "RESERVED")  # 실제 호출. ESTIMATE(예측 일행)는 배차 요청이 될 수 없다
 WAITING_PER_CAR = 4  # 차 한 대를 기다리는 사람 수. 현장에서 잰 값이 아니다
 TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", re.ASCII)
-REQUIRED = ("venue_id", "plan_id", "forecast_id", "generation", "control_version", "fleet_id", "model_version", "map_version",
+REQUIRED = ("venue_id", "generation", "control_version", "fleet_id", "map_version",
             "issued_at", "bucket_at", "valid_until")
 EVENT_COUNTS = ("attendance", "leaving_people", "taxi_people")
 # 현장에서 재기 전의 가정값이다. 도보·회전·동승 성사율은 측정한 뒤 바꾼다
@@ -60,7 +60,10 @@ def check_document(doc, stage: str) -> dict:
         raise PlanningError("CONTEXT")
     if (doc.get("stage"), context.get("version")) != (stage, VERSION) or context.get("dispatch_enabled") is not False:
         raise PlanningError("CONTRACT")
-    if stage == "forecast" and context["plan_id"] != context["forecast_id"]:  # 최종 계획의 ID는 구역 단계가 정한다
+    forecast_id = context.get("forecast_id") or None  # 없으면 실제 호출만으로 세우는 계획이다
+    if (forecast_id is None) != (not context.get("model_version")):
+        raise PlanningError("CONTEXT")
+    if (context.get("plan_id") or None) != forecast_id if stage == "forecast" else not context.get("plan_id"):  # 최종 계획의 ID는 구역 단계가 정한다
         raise PlanningError("CONTEXT")
     issued, until = parse(context["issued_at"]), parse(context["valid_until"])
     if not issued < until <= min(parse(context["bucket_at"]), issued + timedelta(seconds=LIFETIME_SECONDS)):

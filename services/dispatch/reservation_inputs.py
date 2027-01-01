@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from psycopg import AsyncConnection
 
 from core.http import utc_z
-from dispatch import quoting, solo_inputs
+from dispatch import quoting, rules, solo_inputs
 from dispatch import repository as repo
 from dispatch.basis import canonical
 from dispatch.reservation_hold import Facts, decide, stamp
@@ -79,26 +79,31 @@ def _reachable(snap: dict, until: datetime, walked: dict) -> list[dict]:
 def choose(found: Mapping, now: datetime) -> tuple[dict, str] | None:
     """T에 탈 수 있는 가장 가까운 지점과 칸. 걸어서 닿고 확보 마감이 남았으며 T부터 정차할 수 있어야 한다."""
     at, rep = datetime.fromisoformat(found["scheduled_at"]), found["rep_id"]
-    stop_id = found["dropoff_ids"].get(rep)
+    stop_id, via = found["dropoff_ids"].get(rep), found.get("via_id")
     costs = {(x["from"], x["to"]): x for x in found["route_costs"]}
     options = []
+
+    def ways(point: str) -> list[tuple]:
+        return [(point, via), (via, stop_id)] if via else [(point, stop_id)]
     for pickup in found["pickups"]:
         point, walk = pickup["pickup_point_id"], pickup["walk_seconds"]
-        leg, stop = costs.get((point, stop_id)), timedelta(seconds=pickup["stop_seconds"])
-        if not leg or now + timedelta(seconds=walk) > at or now + timedelta(seconds=pickup["cutoff_lead_seconds"]) >= at:
+        path = [costs.get(way) for way in ways(point)]
+        stop = timedelta(seconds=pickup["stop_seconds"])
+        if not all(path) or now + timedelta(seconds=walk) > at or now + timedelta(seconds=pickup["cutoff_lead_seconds"]) >= at:
             continue
-        options += [(walk, leg["duration_seconds"], leg["distance_m"], pickup["zone_id"], point, bay["bay_id"], stop)
+        options += [(walk, *(sum(leg[k] for leg in path) for k in ("duration_seconds", "distance_m")), pickup["zone_id"], point, bay["bay_id"], stop)
                     for bay in pickup["bays"]]
     if not options:
         return None
     walk, duration, distance, zone, point, bay_id, stop = min(options)
+    legs = [{k: costs[way][k] for k in ("from", "to", "duration_seconds", "distance_m")} | {"on_board": [rep]} for way in ways(point)]
     version, route_version, _ = found["expected"]
     name = hashlib.sha256(json.dumps([found["job_id"], found["expected"], found["route_cost_version"], zone, point, bay_id, stamp(at),
-                                      stop_id, duration, distance, walk], ensure_ascii=False).encode()).hexdigest()[:24]
+                                      stop_id, duration, distance, walk, *(legs if via else ())], ensure_ascii=False).encode()).hexdigest()[:24]
     plan = {"pickup_at": stamp(at),
             "stops": [{"sequence": 1, "stop_id": stop_id, "alight": [rep], "eta": stamp(at + timedelta(seconds=duration))}],
             "passenger_times": [{"participant_id": rep, "solo_seconds": duration, "pooled_seconds": duration, "detour_seconds": 0}],
-            "legs": [{"from": point, "to": stop_id, "duration_seconds": duration, "distance_m": distance, "on_board": [rep]}]}
+            "legs": legs}
     return {"candidate_id": f"S-{name}", "route_plan_id": f"SR-{name}", "route_plan_version": 1,
             "calls": [{"call_id": found["call_id"], "version": version, "party_route_version": route_version}], "zone_id": zone,
             "pickup_point_id": point, "boarding_window": {"from": stamp(at), "until": stamp(at + stop)},
@@ -135,7 +140,8 @@ async def _collect(conn, job_id, area, walks, legs, cost_version) -> dict:
         raise solo_inputs._Stop("EMPTY", "NO_PICKUP_AT_SCHEDULED_TIME")
     ids, pairs = solo_inputs._queries(after, reachable)
     costs = solo_inputs._costs([(q["from"], q["to"]) for q in pairs], answers, ids, after["now"], current)
-    routed = {leg["from"] for leg in costs["route_costs"]}
+    via = {"via_id": pairs[-1]["from"]} if after["call"]["via"] else {}
+    routed = solo_inputs._routed(costs, ids, **via)
     reachable = [p for p in reachable if p["pickup_point_id"] in routed]
     if not reachable:
         raise solo_inputs._Stop("EMPTY", "NO_ROUTE")
@@ -144,7 +150,7 @@ async def _collect(conn, job_id, area, walks, legs, cost_version) -> dict:
             "expected": [call["version"], call["route_version"], call["dispatch_generation"]], "now": utc_z(after["now"]),
             "scheduled_at": fixed["scheduled_at"], "party_id": call["party_id"], "rep_id": person["participant_id"],
             "headcount": call["headcount"], "taxi_type": call["taxi_type"], "preferred_zone_id": call["preferred_zone_id"],
-            "pickups": reachable, **costs}
+            "pickups": reachable, **costs, **via}
 
 
 async def _read(conn: AsyncConnection, job_id: str, area: dict) -> tuple[dict | None, dict | None]:
@@ -190,7 +196,7 @@ def _check(job: dict | None, snap: dict | None, area: dict | None) -> None:
         raise stop("CHANGED", "ROUTE_CHANGED")
     if now >= call["scheduled_at"]:
         raise stop("EXCLUDED", "PICKUP_PASSED")
-    if call["via"]:
+    if call["via"] and call["taxi_type"] != rules.TAXI_TYPE:
         raise stop("HOLD", "VIA_UNSUPPORTED")
     until = solo_inputs._until(area)
     if not until or until <= call["scheduled_at"] or not snap["targets"] or len(snap["zones"]) != len(snap["targets"]):

@@ -514,6 +514,7 @@ def test_the_worker_process_opens_and_always_closes_navigation(monkeypatch, fail
 
     async def run_worker(connect, stop, **kw):
         done.append(kw["solo"])
+        assert kw["reservation"] is given  # 예약도 같은 공급자로 확보한다
         if failing:
             raise RuntimeError
 

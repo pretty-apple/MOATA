@@ -50,6 +50,36 @@ class RouteOut(BaseModel):
     traffic_at: str | None = None
 
 
+class TrackLeg(Coordinate):
+    to: str
+    begin: Annotated[float, Field(allow_inf_nan=False)]
+    finish: Annotated[float, Field(allow_inf_nan=False)]
+    states: Annotated[list[int], Field(max_length=10_000)]
+
+
+class Track(BaseModel):
+    map_version: str
+    legs: Annotated[list[TrackLeg], Field(max_length=30)]
+    turns_at_start: bool = False
+
+
+class TrackedRoute(RouteOut):
+    track: Track | None = None
+
+
+class FasterRouteIn(BaseModel):
+    track: Track
+    along_meters: Annotated[float, Field(allow_inf_nan=False)]
+
+
+class FasterRouteOut(BaseModel):
+    status: Literal["FASTER", "SAME", "NO_TRAFFIC", "STALE", "TIMEOUT", "ERROR"]
+    saved_seconds: int | None = None
+    current_legs: list[Leg] = []
+    route: TrackedRoute | None = None
+    traffic_at: str | None = None
+
+
 class Pickup(Coordinate):
     pickup_point_id: str
     heading_degrees: Heading | None = None  # 주면 이 방향으로 들어오는 경로만 찾는다

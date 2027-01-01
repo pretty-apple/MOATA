@@ -176,10 +176,10 @@ def test_the_refusing_driver_is_not_asked_again(ride):  # noqa: F811
     new = w.sql("select proposal_id from proposals where kind = 'INITIAL' and status = 'REP_PENDING'")
     assert len(new) == 1, found
 
-    async def state(conn):  # 그 기사만 닿는 승차장을 먼저 고르지 않게 매칭에도 보이지 않는다
+    async def state(conn):  # 그 기사만 닿는 승차장을 먼저 고르지 않게 매칭에도 누가 거절했는지 알린다
         job_id = w.one("select job_id from dispatch_jobs order by received_at desc limit 1")
         return await match_state.load_state(conn, job_id, await supply.load(conn, ["A", "B"]))
-    assert {v["vehicle_id"] for v in run(w, state)["vehicles"]} == {"V2"}
+    assert {v["vehicle_id"]: v["refused_calls"] for v in run(w, state)["vehicles"]} == {"V1": list(CALLS), "V2": []}
     for rep in ("P2", "P3"):
         asyncio.run(proposals.respond(w.member(rep), new[0][0], "ACCEPTED", 1, uuid.uuid4(), "h"))
     recover(ride.connect)

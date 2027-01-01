@@ -24,11 +24,10 @@ async def load_state(conn: AsyncConnection, job_id: str, supply: dict) -> dict:
         zones = await repo.rows(
             conn, "select zone_id, pickup_point_id, stop_seconds, status from zones join dispatch_pickup_policy using (zone_id)"
             " where pickup_point_id = any(%s) order by zone_id", list(windows))
-        # shortcut: 한 호출이라도 거절한 기사는 이 작업에서 모두 뺀다. 한 작업에 여러 조를 함께 담게 되면(#539) 조마다 나눠 본다
-        refused = await repo.find_refused(conn, [c["call_id"] for c in request["calls"]])
-        drivers = [d for d in await repo.load_drivers(conn) if d["driver_id"] not in refused]
+        drivers = await repo.load_drivers(conn)
+        refusals = await repo.find_refusals(conn, [c["call_id"] for c in request["calls"]])
         stop = max((z["stop_seconds"] for z in zones), default=1)
-        vehicles = _vehicles(zones, drivers, supply, windows, now)
+        vehicles = _vehicles(zones, drivers, supply, windows, now, refusals)
         bays = []
         for zone in zones:
             start = max(now, windows[zone["pickup_point_id"]][0])
@@ -51,7 +50,7 @@ def _windows(request: dict) -> dict[str, tuple[datetime, datetime]]:
     return found
 
 
-def _vehicles(zones: list, drivers: list, supply: dict, windows: dict, now: datetime) -> list[dict]:
+def _vehicles(zones: list, drivers: list, supply: dict, windows: dict, now: datetime, refusals: dict) -> list[dict]:
     """차와 닿을 수 있는 지점마다 한 행. 같은 차를 두 조합에 쓰지 않는 것은 선택(selection.py)이 vehicle_id로 지킨다."""
     found = []
     for zone in zones:
@@ -60,7 +59,7 @@ def _vehicles(zones: list, drivers: list, supply: dict, windows: dict, now: date
         for driver in rules.rank_drivers(need, drivers, supply, set(), now)[0]:
             found.append({"vehicle_id": driver["vehicle_id"], "pickup_point_id": zone["pickup_point_id"], "eligible": True,
                           "taxi_type": driver["taxi_type"], "free_seats": min(driver["capacity"], driver["vehicle_capacity"]),
-                          "eta": _up(rules.eta_of(need, driver, supply, now))})
+                          "eta": _up(rules.eta_of(need, driver, supply, now)), "refused_calls": refusals.get(driver["driver_id"], [])})
     return found
 
 

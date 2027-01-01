@@ -8,7 +8,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 from itertools import pairwise
 
-from psycopg import AsyncConnection, DataError
+from psycopg import AsyncConnection, DataError, Error
 from psycopg.rows import dict_row
 
 from core.http import utc_z
@@ -39,7 +39,9 @@ async def read(conn: AsyncConnection, venue_id: str, now: datetime) -> dict | No
                 return None
             await cur.execute(ROWS, (found["forecast_id"],))
             return {**found, "rows": await cur.fetchall()}
-        except (DataError, ValueError) as e:  # 날짜가 infinity이거나 숫자가 너무 길다
+        except Exception as e:  # 값을 옮기다 나는 오류는 종류가 많아(infinity 날짜, 긴 숫자, 깊은 JSON) 하나씩 세지 않는다
+            if isinstance(e, Error) and not isinstance(e, DataError):
+                raise
             log.warning("예측을 쓰지 않음: %s", type(e).__name__)
             return None
 

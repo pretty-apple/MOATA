@@ -170,10 +170,11 @@ def test_waiting_calls_are_planned_when_the_forecast_has_ended(p, until):  # noq
 @pytest.mark.parametrize("change", [
     "demand_forecast_rows set start_at = 'infinity' where start_at = (select max(start_at) from demand_forecast_rows)",
     "demand_forecast_rows set start_at = '9999-12-31 23:59:59Z' where start_at = (select max(start_at) from demand_forecast_rows)",
-    "demand_forecast_rows set parties = '[{\"id\": \"x\", \"size\": 1e5000, \"pool\": true}]'", "demand_forecasts set as_of = '-infinity'",
+    "demand_forecast_rows set parties = '[{\"id\": \"x\", \"size\": 1e5000, \"pool\": true}]'", "demand_forecast_rows set parties = (repeat('[', 12000) || repeat(']', 12000))::jsonb",
+    "demand_forecasts set as_of = '-infinity'",
     "demand_forecasts set valid_until = 'infinity'", "demand_forecasts set as_of = issued_at + interval '1 second'",
     "demand_forecasts set issued_at = issued_at + interval '1 minute', valid_until = valid_until + interval '1 minute'"],
-    ids=["끝없는 구간", "먼 구간", "긴 숫자", "끝없는 기준", "끝없는 시한", "발행 뒤의 기준", "앞으로 발행"])
+    ids=["끝없는 구간", "먼 구간", "긴 숫자", "깊은 괄호", "끝없는 기준", "끝없는 시한", "발행 뒤의 기준", "앞으로 발행"])
 def test_a_forecast_that_cannot_be_trusted_leaves_the_calls(p, change):  # noqa: F811
     store(p)
     waiting(p)

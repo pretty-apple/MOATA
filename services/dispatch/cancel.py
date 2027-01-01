@@ -208,7 +208,7 @@ async def _count_self_cancels(conn: AsyncConnection, member_id: str, call_id: st
     return past.count(member_id), len(found) - len(past)
 
 
-async def _read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None) -> dict:
+async def read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None) -> dict:
     """당일 자진 취소 횟수와, 지금 취소하면 새 호출이 막히는지. 셀 수 없으면 모두 None이다."""
     now = await repo.clock(conn)
     found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
@@ -220,10 +220,10 @@ async def _read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_
 
 async def _blocked_until(conn: AsyncConnection, member_id: str, found: tuple[int, int], now: datetime) -> datetime | None:
     """이 취소 뒤에 새 호출이 막히는 시각. 횟수에 들지 않는 취소는 새로 막지 않으므로 이미 걸려 있는 제한만 본다."""
-    return cancel_rules.restricted_until(sum(found), now) if found[1] else await _limited_until(conn, member_id, now)
+    return cancel_rules.restricted_until(sum(found), now) if found[1] else await limited_until(conn, member_id, now)
 
 
-async def _limited_until(conn: AsyncConnection, member_id: str, now: datetime) -> datetime | None:
+async def limited_until(conn: AsyncConnection, member_id: str, now: datetime) -> datetime | None:
     """지금 걸려 있는 당일 자진 취소 제한이 풀리는 시각. AUTO는 restrict만 만들고 아무도 시각을 고치지 않아 언제나 그날 23시다."""
     found = await repo.row(conn, "select max(ends_at) as until from sanctions where member_id = %s and source_type = 'AUTO' and action = 'CALL_LIMIT'"
                                  " and status = 'ACTIVE' and starts_at <= %s and ends_at > %s", member_id, now, now)
@@ -238,7 +238,7 @@ async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id:
     """
     found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
     until = found and await _blocked_until(conn, member_id, found, now)
-    if until and found[1] and not await _limited_until(conn, member_id, now):
+    if until and found[1] and not await limited_until(conn, member_id, now):
         await conn.execute("insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
                            " values (%s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %s, %s, %s)", (member_id, f"당일 자진 취소 {sum(found)}회", now, until))
     return until
@@ -256,7 +256,7 @@ async def estimate(member_id: str, call_id: str) -> dict:
         _check_cancelable(call, trip)
         fee = await _read_fee(conn, call, trip)
         trip_id = trip["trip_id"] if trip and call["status"] == "CONFIRMED" else None
-        limit = await _read_limit(conn, member_id, call_id, trip_id)
+        limit = await read_limit(conn, member_id, call_id, trip_id)
     if fee is None:
         raise ApiError(503, "CANCEL_FEE_UNAVAILABLE", "취소 수수료를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.")
     return {"call_id": call_id, "call_status": call["status"], "state_version": call["state_version"], "trip_id": trip_id,

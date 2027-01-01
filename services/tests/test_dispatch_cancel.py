@@ -58,7 +58,7 @@ from dispatch.schemas import CancelIn
 from matching import proposals
 from payments import calls as payment_calls
 from payments.schemas import CallBenefitsIn
-from reservations import cancellation
+from reservations import cancellation, service
 from reservations.schemas import CancellationIn
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
@@ -550,6 +550,27 @@ def test_estimate_leaves_out_a_partly_absent_partner(w):  # noqa: F811
         assert limit(w) == expected
 
 
+def booked_alone(w, monkeypatch):  # noqa: F811
+    """기사를 기다리는 P2 회원의 단독 예약."""
+    for module in cancellation, service:
+        monkeypatch.setattr(module, "db", proposals.db)
+    hold_alone(w)
+    w.sql("update calls set mode = 'SOLO', scheduled_at = %s where call_id = 'C-1042'", w.at("13:15:00"))
+    w.sql("update fare_policies set fare_rule = %s where policy_id = 'FARE-12'", Jsonb(RULE))
+    return w.one("select reservation_id from calls where call_id = 'C-1042'")
+
+
+def booking_limit(w, booked):  # noqa: F811
+    """예약 상세가 알려 주는 (당일 자진 취소 횟수, 취소하면 제한되는지, 언제까지)."""
+    found = asyncio.run(service.get_reservation(w.member("P2"), booked))
+    return found["today_cancel_count"], found["will_be_restricted"], found["restricted_until"]
+
+
+def cancel_booking(w, booked, fee):  # noqa: F811
+    return asyncio.run(cancellation.cancel_reservation(
+        w.member("P2"), booked, CancellationIn(reason="CHANGE_OF_PLAN", confirmed_fee_krw=fee), uuid.uuid4(), "hash"))
+
+
 @pytest.mark.parametrize("past", [0, 2])
 def test_canceled_reservation_is_counted(w, monkeypatch, past):  # noqa: F811
     """취소 시각은 접수가 잠그는 회원 행을 잠근 뒤에 읽는다. 그 전에 읽으면 제한이 시작된 뒤의 시각으로 새 예약이 접수된다.
@@ -561,23 +582,35 @@ def test_canceled_reservation_is_counted(w, monkeypatch, past):  # noqa: F811
     async def read_clock(conn):
         is_locked.append([not w.sql(f"select 1 from members where member_id = %s for {how} skip locked", w.member("P2")) for how in ("update", "key share")])
         return await clock(conn)
-    monkeypatch.setattr(cancellation, "db", proposals.db)
-    hold_alone(w)
-    w.sql("update calls set mode = 'SOLO', scheduled_at = %s where call_id = 'C-1042'", w.at("13:15:00"))
-    w.sql("update fare_policies set fare_rule = %s where policy_id = 'FARE-12'", Jsonb(RULE))
+    booked = booked_alone(w, monkeypatch)
     trip = confirm_by_hand(w)
     w.add("trip_passengers", trip_party_id=w.one("select trip_party_id from trip_parties where trip_id = %s", trip), participant_id="P2")
     for _ in range(past):
         canceled_earlier(w, w.at("03:00:00"))
+    until = w.z("14:00:00") if past else None
+    assert booking_limit(w, booked) == (past, past > 0, until)
     with monkeypatch.context() as m:
         m.setattr(repo, "clock", read_clock)
-        done = asyncio.run(cancellation.cancel_reservation(
-            w.member("P2"), w.one("select reservation_id from calls where call_id = 'C-1042'"),
-            CancellationIn(reason="CHANGE_OF_PLAN", confirmed_fee_krw=2000), uuid.uuid4(), "hash"))
-    assert done["call_status"] == "CANCELED" and is_locked == [[True, False]]
+        done = cancel_booking(w, booked, 2000)
+    assert (done["call_status"], done["restricted_until"]) == ("CANCELED", until) and is_locked == [[True, False]]
+    assert cancel_booking(w, booked, 2000) == done  # 새 키로 다시 눌러도 같은 시각을 준다
+    assert booking_limit(w, booked) == (None, None, None)
     assert [(r[0], r[5]) for r in restrictions(w)] == ([(w.member("P2"), w.at("14:00:00"))] if past else [])
     w.call("C-new", "PA-new", w.at("13:05:00"), None, [("P2-new", 0)], members={"P2-new": w.member("P2")})
-    assert limit(w, call="C-new") == (past + 1, past > 0, w.z("14:00:00") if past else None)
+    assert limit(w, call="C-new") == (past + 1, past > 0, until)
+
+
+@pytest.mark.parametrize("status", [None, "REVOKED", "ACTIVE"])
+def test_reservation_without_a_driver_is_not_counted(w, monkeypatch, status):  # noqa: F811
+    """배차 전 예약 취소는 새로 막지 않고, 이미 막혀 있으면 안내와 같은 시각을 준다."""
+    booked = booked_alone(w, monkeypatch)
+    for _ in range(2):
+        canceled_earlier(w, w.at("03:00:00"))
+    if status:
+        limited(w, status)
+    until = w.z("14:00:00") if status == "ACTIVE" else None
+    assert booking_limit(w, booked) == (2, status == "ACTIVE", until)
+    assert cancel_booking(w, booked, 0)["restricted_until"] == until and [r[3] for r in restrictions(w)] == [status] * bool(status)
 
 
 # --- 확정 뒤 출발 전

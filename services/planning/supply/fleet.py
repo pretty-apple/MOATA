@@ -11,7 +11,7 @@ from dispatch import repository as repo
 from dispatch import rules
 from dispatch.zone_supply import NEED
 from navigation.graph import distance_meters
-from planning.contract import PlanningError, fingerprint, parse
+from planning.contract import SLOT_SECONDS, PlanningError, fingerprint, parse
 
 log = logging.getLogger("uvicorn.error")
 ETA_SECONDS = 30  # 모든 지점의 조회가 함께 쓰는 시간. 계획의 수명보다 충분히 짧아야 한다
@@ -76,14 +76,15 @@ async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime) -> dic
     내비가 한 곳도 답하지 못하면 빈 차가 0대인 것과 구분해 멈춘다. 한 지점만 실패하면 그 지점에는 추천하지 않는다.
     """
     sites = _sites(doc)
-    last = max((parse(row["start"]) for row in doc["rows"]), default=at)
+    # 수락한 차는 구간이 시작한 뒤에 닿아도 끝나기 전이면 자리를 지킨다. 끝나는 시각까지 올 수 있는 차에 묻는다
+    seconds = (max((parse(row["start"]) for row in doc["rows"]), default=at) - at).total_seconds() + SLOT_SECONDS
     routes: dict[str, dict] = {d["shift_id"]: {} for d in snapshot["drivers"]}
     unknown: dict[str, list] = {d["shift_id"]: [] for d in snapshot["drivers"]}
     deadline, asked, answered = time.monotonic() + ETA_SECONDS, 0, 0
     for candidate_id, site in sites.items():
         lng, lat = site["driver_point"]
         near = [d for d in snapshot["drivers"]
-                if distance_meters((d["lat"], d["lng"]), (lat, lng)) <= MAX_METERS_PER_SECOND * (last - at).total_seconds()]
+                if distance_meters((d["lat"], d["lng"]), (lat, lng)) <= MAX_METERS_PER_SECOND * seconds]
         if not near:
             continue
         pickup = {"pickup_point_id": candidate_id, "lat": lat, "lng": lng, "heading_degrees": site["heading"]}

@@ -218,8 +218,9 @@ def build_zones(forecast: dict, settings: Mapping, geo: dict, closed: Collection
     starts = slot_starts(context)
     units = _read_units(forecast["rows"], context["origins"], starts, max_seats)
     planner = _Planner(context, settings, geo, sites, closed, forecast["rows"])
-    # 닫힌 지점의 이름이 열린 지점의 표시 구역과 같으면 적지 않는다. 받는 쪽이 구역 전체가 막힌 것으로 읽는다
-    closed = sorted({*closed, *({s["candidate_id"] for s in sites if s["closed"]} - {s["zone_id"] for s in sites if not s["closed"]})})
+    # 닫힌 지점의 이름이 열린 지점의 표시 구역이나 배차 구역과 같으면 적지 않는다. 받는 쪽이 구역 전체가 막힌 것으로 읽는다
+    open_zones = {s.get(k) for s in sites if not s["closed"] for k in ("zone_id", "dispatch_zone_id")}
+    closed = sorted({*closed, *({s["candidate_id"] for s in sites if s["closed"]} - open_zones)})
     placed, questions, later = _arrange(planner, units, asked or {})
     order = sorted(units, key=lambda u: (not u[0]["hold"], u[0]["source"] == "ESTIMATE", u[0]["id"]))
     parties = {(slot, k): [p for u in order if placed.get(u[0]["id"]) == (slot, k) for p in u] for slot in range(SLOT_COUNT) for k in planner.open[slot]}

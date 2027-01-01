@@ -377,6 +377,30 @@ def timeout_for(driver):
     return eta
 
 
+def test_an_accepted_car_far_away_keeps_its_place_while_it_can_come_before_the_slot_ends(p):  # noqa: F811
+    plan(p, ask=forecast((0, 1)))
+    (driver, *_), = offers(p)
+    respond(p, driver, "ACCEPTED")
+    p.sql(move_to("127.0731 37.272", f"shift_id = '{driver.replace('D-', 'S-')}'"))  # 약 27km. 13:20 시작에는 늦고 13:25 전에는 닿는다
+
+    async def eta(pickup, cars, depart_at, *, deadline=None):
+        return [{"driver_id": c["driver_id"], "vehicle_id": c["vehicle_id"], "status": "OK", "duration_seconds": 1100 if c["driver_id"] == driver else 300,
+                 "distance_meters": 1000} for c in cars]
+    plan(p, ask=forecast((0, 1)), eta=eta)
+    assert [o[:3:2] for o in offers(p)] == [(driver, "ACCEPTED")]
+
+
+def test_a_closed_place_named_like_the_zone_of_an_open_one_does_not_stop_the_plan(p):  # noqa: F811
+    p.sql("delete from planning_places")
+    site = {"kind": "SITE", "walk_point": "SRID=4326;POINT(127.0731 37.5154)"}
+    add_place(p, "east", "A", area_id="east", **site)
+    add_place(p, "A", "B", area_id="west", **site)
+    p.sql("update zones set status = 'CLOSED' where zone_id = 'B'")
+    apply_controls(p)
+    plan(p, ask=forecast((1, 0)))
+    assert [o[1:3] for o in offers(p)] == [("east", "OFFERED")]
+
+
 def test_an_accepted_car_that_never_comes_is_let_go_when_the_slot_it_took_ends(p):  # noqa: F811
     waiting(p)
     plan(p, ask=forecast((0, 0)))

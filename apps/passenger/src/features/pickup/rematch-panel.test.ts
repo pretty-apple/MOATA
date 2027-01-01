@@ -183,7 +183,7 @@ function mount(given: Offer = ALL) {
   /** version은 화면이 따로 조회한 배정의 버전이고, offer의 버전은 선택지 응답의 것이다. props는 승차 화면이 실제로 넘긴 값이다. */
   const server = {
     offer: given as Offer | Error, callId: 'C1', tripId: 'T1', version: 4, now: NOW, session: 1, post: async (_?: Resend): Promise<unknown> => SAVED, posts: [] as Post[], changes: 0, left: [] as string[],
-    props: {} as object, gets: {} as Record<string, unknown>, wait: Promise.resolve(),
+    route: { name: 'calls/[callId]/pickup', params: { callId: 'C1' } }, props: {} as object, gets: {} as Record<string, unknown>, wait: Promise.resolve(),
   };
   const createTask = () => {
     const mine = {
@@ -210,8 +210,8 @@ function mount(given: Offer = ALL) {
   const { CallActions, rematchOf } = load('./call-actions.tsx', {
     '@moata/shared': { ApiError, Button: 'Button', Check: 'Check', Failure: 'Failure', Note: 'Note', Rows: 'Rows', koreaTime,
       useIdempotencyKey: () => () => 'other-key', useSecondsLeft: () => null, useTask: () => task },
-    'expo-crypto': { randomUUID: () => `key-${++keys}` }, 'expo-router': { useRouter: () => ({ dismissTo: (to: string) => server.left.push(to), push: (to: string) => server.left.push(to) }), useFocusEffect: effectOf(true) },
-    react: { useState, useRef: (current: unknown) => useState({ current })[0], useCallback: (run: unknown) => run, useLayoutEffect: effectOf(false), createElement }, '../auth/api': { api: { clock: { now: () => server.now }, inSession: () => request }, useSession: () => ({ session: server.session, tokens: {} }) },
+    'expo-crypto': { randomUUID: () => `key-${++keys}` }, 'expo-router': { useRouter: () => ({ dismissTo: (to: string) => server.left.push(to), push: (to: string) => server.left.push(to) }), useNavigationContainerRef: () => ({ getCurrentRoute: () => server.route }), useFocusEffect: effectOf(true) },
+    react: { useState, useRef: (current: unknown) => useState({ current })[0], useCallback: (run: unknown) => run, useLayoutEffect: effectOf(false), createElement }, '../auth/api': { api: { clock: { now: () => server.now, past: () => server.now }, inSession: () => request }, useSession: () => ({ session: server.session, tokens: {} }) },
     '../call-recovery/recovery': recovery, './actions': actions, './rematch-panel': { RematchPanel }, './rematch-return': logic,
   });
   const look = () => {
@@ -260,7 +260,10 @@ test('취소해서 새 호출이 막혔고 화면에 머물러 있을 때만 홈
   const later = new Date(NOW + 1000).toISOString();
   for (const [until, leave, isOpened] of [
     [null, null, false], [later, null, true], [new Date(NOW).toISOString(), null, false],
-    [later, (screen: Screen) => screen.focus(false), false], [later, (screen: Screen) => screen.remount(), false],
+    [later, (screen: Screen) => (screen.server.route = { name: 'me/index', params: { callId: '' } }), false],
+    // 배차 갱신이 먼저 와 버튼만 내려갔거나 호출 화면으로 바뀌었으면 떠난 것이 아니다
+    [later, (screen: Screen) => screen.remount(), true],
+    [later, (screen: Screen) => (screen.remount(), (screen.server.route.name = 'calls/[callId]/index')), true],
   ] as const) {
     const screen = mount();
     screen.server.gets = {

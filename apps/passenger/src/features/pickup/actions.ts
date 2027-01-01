@@ -45,8 +45,12 @@ export function limitRows({ today_cancel_count, will_be_restricted, restricted_u
   return [['오늘 취소', today_cancel_count == null ? '확인 중' : `${today_cancel_count}회`, 'receipt'], ['취소 뒤 이용 제한', limit, 'lock']];
 }
 
-/** 취소 응답의 시각이 아직 지나지 않았는지. 답을 놓치고 늦게 다시 보내면 이미 풀린 시각이 온다. */
+/** 취소 응답의 시각이 아직 지나지 않았는지. 답을 놓치고 늦게 다시 보내면 이미 풀린 시각이 온다. now는 옛 응답에 밀리지 않는 clock.past()다. */
 export const isRestricted = (until: string | null | undefined, now: number | null) => !!until && available(until, now ?? 0);
+
+/** 승객이 지금 보는 화면이 이 번호의 names 가운데 하나인지. 취소한 배정이 사라지며 버튼이 먼저 내려가도 떠난 것으로 보지 않는다. */
+export const isShowing = (route: { name: string; params?: object } | undefined, names: string[], id: string) =>
+  !!route && names.includes(route.name) && Object.values(route.params ?? {}).includes(id);
 
 export function cancellation(call: Snapshot, tripId: string | null, estimate: Estimate, reason: keyof typeof reasons) {
   if (!estimate.can_cancel || !count(estimate.fee_krw) || !count(call.state_version) || call.trip_id !== tripId ||

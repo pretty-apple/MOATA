@@ -1,11 +1,16 @@
 import { Button, Failure, Note, Rows, Screen, useTask, color } from '@moata/shared';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import {
+    useFocusEffect,
+    useLocalSearchParams,
+    useNavigationContainerRef,
+    useRouter,
+} from 'expo-router';
+import { useCallback, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import { api } from '../../../features/auth/api';
 import { won } from '../../../features/pay/fare';
-import { isRestricted } from '../../../features/pickup/actions';
+import { isRestricted, isShowing } from '../../../features/pickup/actions';
 import {
     getReservation,
     type ReservationDetail,
@@ -64,6 +69,7 @@ function buildRows(r: ReservationDetail): [string, string][] {
  */
 function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) {
     const router = useRouter();
+    const root = useNavigationContainerRef();
     const [found, setFound] = useState<ReservationDetail | null>(null);
     const [open, setOpen] = useState<'EDIT' | 'CANCEL' | null>(null);
     const { busy, error, run } = useTask();
@@ -85,16 +91,7 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
         run(async () => {
             if (canCancel(await refresh())) setOpen('CANCEL');
         });
-    const isHere = useRef(false);
-    useFocusEffect(
-        useCallback(() => {
-            isHere.current = true;
-            void load();
-            return () => {
-                isHere.current = false;
-            };
-        }, []),
-    );
+    useFocusEffect(useCallback(() => void load(), []));
 
     const close = () => setOpen(null);
     /** 저장된 것을 먼저 보여 준다. 다시 불러오지 못해도 옛 예약이 남지 않는다. */
@@ -160,10 +157,14 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
                                 finish({ ...found, status: 'CANCELED' });
                                 // 기다리다 다른 화면으로 갔으면 그 화면을 바꾸지 않는다
                                 if (
-                                    isHere.current &&
+                                    isShowing(
+                                        root.getCurrentRoute(),
+                                        ['me/reservations/[reservationId]'],
+                                        id,
+                                    ) &&
                                     isRestricted(
                                         restrictedUntil,
-                                        api.clock.now(),
+                                        api.clock.past(),
                                     )
                                 )
                                     router.push('/me/restrictions');
@@ -186,6 +187,7 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
                         <Button
                             kind="soft"
                             title="시각이나 장소 바꾸기"
+                            disabled={busy}
                             onPress={() => setOpen('EDIT')}
                         />
                     ) : null}

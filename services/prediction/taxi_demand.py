@@ -7,6 +7,7 @@ taxi_demand.json은 기존 movement.json에서 필요한 계수만 옮긴 것이
 계수의 단위는 행정동의 시간별 승차 건수이고, 5분 값은 시간별 값을 나눈 추정이다.
 격자 몫은 500m 칸의 건수를 그 안의 대상 격자끼리만 나눈 값이다. 대상이 아닌 격자의 몫을 따로 빼지 않는다.
 평시 인구는 행사 이탈 인원에 없으므로 행사 증가분만 이탈 인원을 넘지 않게 한다.
+이탈 인원은 상한으로만 쓴다. 비중에 곱하면 한 격자의 미상 여부가 다른 격자의 몫을 바꾼다.
 """
 
 import json
@@ -82,16 +83,15 @@ def predict(ctx, events, exits):
     result = {}
     for start in starts:
         leaving = {g: exits.get((start, g), -1) for g in origins}
-        known = {g: n for g, n in leaving.items() if n is not None}
-        if not all(type(n) is int and n >= 0 for n in known.values()):
+        if not all(n is None or (type(n) is int and n >= 0) for n in leaving.values()):
             raise ValueError("EXITS_MISSING")
         regular = regular_rides(start) * size * share
         extra = sum(event_rides(e, start) for e in events) * size * share
         base = _split(round(regular), weights)
-        # 미상 칸의 행사 승객은 택시 비중만큼 떼어 두고 다른 칸에 넘기지 않는다
-        shares = _split(round(regular + extra) - round(regular), weights)
-        riders = _allocate(sum(shares[g] for g in known), known, weights)
-        result.update({(start, g): base[g] + riders[g] if g in known else None for g in origins})
+        riders = _allocate(round(regular + extra) - round(regular), leaving, weights)
+        result.update(
+            {(start, g): None if n is None else base[g] + riders[g] for g, n in leaving.items()}
+        )
     return result
 
 
@@ -114,13 +114,21 @@ def _split(n, weights):
 
 
 def _allocate(n, leaving, weights):
-    """행사 승객을 이탈 인원 × 택시 비중으로 나누고, 이탈 인원을 넘는 몫은 남은 격자로 넘긴다."""
-    left = min(n, sum(leaving.values()))
-    result = dict.fromkeys(leaving, 0)
-    while left:
-        free = {g: leaving[g] - result[g] for g in leaving if leaving[g] > result[g]}
-        for g, v in _split(left, {g: free[g] * weights[g] for g in free}).items():
-            v = min(free[g], v)
-            result[g] += v
-            left -= v
+    """행사 승객을 택시 비중으로 나누고, 이탈 인원을 넘는 몫은 남은 격자로 넘긴다.
+
+    처음에는 이탈 인원이 0인 격자까지 모두 넣어 나누고, 확정된 상한을 넘은 몫만 다시 나눈다.
+    이탈 인원 0과 미상(None)은 다른 정보라 다르게 다룬다.
+    - 0이나 작은 값: 그 격자에서 탈 수 없다는 근거가 있으므로 넘는 몫을 남은 격자로 넘긴다.
+    - 미상: 넘길 근거가 없으므로 상한 없이 제 몫을 떼어 둔다. 미상 격자에 제 몫만큼의 이탈
+      인원이 있을 때와 다른 격자의 값이 같고, 실제 이탈 인원이 더 적으면 그만큼 적게 나온다.
+    비중이 0인 격자는 받지 않는다. 받을 격자가 없으면 남은 승객은 배분하지 않는다.
+    """
+    limit = {g: inf if leaving[g] is None else leaving[g] for g in weights}
+    result = {g: min(v, limit[g]) for g, v in _split(n, weights).items()}
+    # 한 명씩 넘기면 다른 격자끼리 받는 순서가 미상 격자와 무관해서, 미상이 된다고 늘지 않는다
+    for _ in range(n - sum(result.values())):
+        free = [g for g in weights if weights[g] and result[g] < limit[g]]
+        if not free:
+            break
+        result[max(free, key=lambda g: weights[g] / (2 * result[g] + 1))] += 1
     return result

@@ -2,6 +2,7 @@ import csv
 import json
 import runpy
 from datetime import UTC, datetime, timedelta
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -133,9 +134,85 @@ def test_unknown_exits_affect_only_their_cell():
     result = run([event()], exits={**dict.fromkeys(full, 1000), unknown: None})
     assert result.keys() == full.keys()
     assert result.pop(unknown) is None
-    # 미상 칸의 승객을 넘겨받지 않는다. 반올림으로 1명까지만 다르다
-    assert all(abs(n - full[k]) <= 1 for k, n in result.items())
+    assert all(n == full[k] for k, n in result.items())  # 미상 칸의 승객을 넘겨받지 않는다
     assert set(run([event()], exits=dict.fromkeys(full)).values()) == {None}
+
+
+@pytest.mark.parametrize("small", [20, 0])
+def test_unknown_exits_do_not_move_riders_when_exits_differ(small):
+    """이탈 인원이 격자마다 달라도, 상한을 넘긴 몫이 있어도 미상 칸 밖의 값은 그대로다."""
+    leaving = dict(zip(GRIDS, [300, 300, 300, 300, 50, 50, 1000, small], strict=True))
+    exits = {(START + i * STEP, g): n for i in range(3) for g, n in leaving.items()}
+    full = run([event()], exits=exits)
+    unknown = (START, GRIDS[6])
+    result = run([event()], exits={**exits, unknown: None})
+    assert result == {**full, unknown: None}
+
+
+@pytest.mark.parametrize("limit", [0, 3, 6, 7, 1000])
+def test_only_a_known_limit_hands_riders_over(limit):
+    """행사 승객 24명 중 GRIDS[6]의 몫은 7명이다. 아는 상한을 넘는 몫만 넘기고 미상이면 떼어 둔다."""
+    regular = run()
+    cell = (START, GRIDS[6])
+    others = [(START, g) for g in GRIDS if g != GRIDS[6]]
+    enough = dict.fromkeys(regular, 1000)
+    unknown = run([event()], exits={**enough, cell: None})
+    known = run([event()], exits={**enough, cell: limit})
+
+    assert unknown[cell] is None
+    assert sum(unknown[k] - regular[k] for k in others) == 24 - 7
+    assert known[cell] - regular[cell] == min(limit, 7)
+    assert sum(known[k] - unknown[k] for k in others) == max(0, 7 - limit)
+    assert all(known[k] >= unknown[k] for k in others)
+
+
+def test_unknown_grid_with_no_riders_changes_nothing():
+    """GRIDS[1]의 몫은 0명이므로 0에서 미상으로 바뀌어도 GRIDS[0]이 1명을 더 받지 않는다."""
+    regular = run()
+    exits = {(t, g): 1000 * (g in (GRIDS[0], GRIDS[6])) for t, g in regular}
+    full = run([event()], exits=exits)
+    assert full[START, GRIDS[0]] == regular[START, GRIDS[0]]
+    assert full[START, GRIDS[6]] - regular[START, GRIDS[6]] == 24
+    unknown = (START, GRIDS[1])
+    assert run([event()], exits={**exits, unknown: None}) == {**full, unknown: None}
+
+
+def test_unknown_never_raises_other_grids():
+    """이탈 인원이 0이거나 충분한 모든 조합에서 한 칸을 미상으로 바꿔 본다."""
+
+    def riders(limits):
+        exits = {(START + i * STEP, g): n for i in range(3) for g, n in zip(GRIDS, limits, strict=True)}
+        result = run([event()], exits=exits)
+        return [result[START, g] for g in GRIDS]
+
+    known = {limits: riders(limits) for limits in product((0, 1000), repeat=len(GRIDS))}
+    for limits, enough in known.items():
+        for i, limit in enumerate(limits):
+            if limit:
+                unknown = riders((*limits[:i], None, *limits[i + 1 :]))
+                assert unknown == [*enough[:i], None, *enough[i + 1 :]]
+                none = known[(*limits[:i], 0, *limits[i + 1 :])]
+                assert all(a <= b for j, (a, b) in enumerate(zip(unknown, none, strict=True)) if j != i)
+
+
+def test_grids_without_taxi_share_get_no_riders(monkeypatch):
+    """영업 건수가 0인 격자에만 이탈 인원이 남아도 실패하지 않고 배분을 멈춘다."""
+    zero = GRIDS[:4]
+    weights = {g: 0.0 if g in zero else w for g, w in PACK["spatial_taxi"].items()}
+    monkeypatch.setitem(PACK, "spatial_taxi", weights)
+    regular = run()
+    assert all(regular[START, g] == 0 for g in zero)
+
+    only_zero = {(t, g): 1000 * (g in zero) for t, g in regular}
+    assert run([event()], exits=only_zero) == regular
+    # 비중이 있는 칸은 이탈 인원만큼 채우고, 남은 승객은 비중 0인 칸으로 가지 않는다
+    few = {(t, g): 1000 if g in zero else 2 for t, g in regular}
+    result = run([event()], exits=few)
+    assert {k: result[k] - n for k, n in regular.items()} == {
+        (t, g): 0 if g in zero else 2 for t, g in regular
+    }
+    result = run([event()], exits={**only_zero, (START, GRIDS[0]): None})
+    assert result == {**regular, (START, GRIDS[0]): None}
 
 
 def test_outside_model():
@@ -176,6 +253,33 @@ def game(day, **extra):
             "series": "0", "home": "LG", **extra}
 
 
+def test_attendance_uses_only_games_before_cut(train, save):
+    """cut 당일과 그 뒤 경기의 관객 수는 추정에 들어가지 않는다."""
+    before = [game(datetime(2024, 5, d), attendance=20000) for d in range(1, 29)]
+    after = [game(datetime(2024, 7, d), attendance=5000) for d in range(1, 29)]
+    path = save("kbo.csv", before + after)
+    prior = {"rates": {}, "overall": 20000}
+    target = game(datetime(2024, 6, 4))
+
+    assert train["attendance_model"](path, prior, datetime(2024, 7, 1))(target) == 20000
+    assert train["attendance_model"](path, prior, datetime(2026, 1, 1))(target) < 20000
+    with pytest.raises(ValueError, match="^관객 수 학습 자료 없음"):
+        train["attendance_model"](path, prior, datetime(2024, 5, 1))
+
+
+def test_cut_must_be_korean_midnight(train, capsys):
+    """팩은 날짜만 저장하므로 정오로 학습하면 같은 날 오전에 학습 자료가 겹친다."""
+    assert train["midnight"]("2024-07-01") == datetime(2024, 7, 1)
+    assert train["midnight"]("2024-07-01T00:00") == datetime(2024, 7, 1)
+    names = ("hourly", "games", "concerts", "kbo", "prior", "taxi-500m", "out")
+    argv = [v for name in names for v in (f"--{name}", "unused")]
+    for cut in ("2024-07-01T12:00", "2024-07-01T00:00:01", "2024-07-01T00:00+09:00"):
+        with pytest.raises(SystemExit) as error:
+            train["main"]([*argv, "--cut", cut])
+        assert error.value.code == 2
+        assert "자정이어야 함" in capsys.readouterr().err
+
+
 def test_late_game_is_not_next_day_baseline(train, save, tmp_path):
     """23시 30분에 끝난 경기가 다음 날 0시에 더한 120건은 평시가 아니라 경기 증가분이다."""
     first = datetime(2025, 3, 3)
@@ -184,7 +288,9 @@ def test_late_game_is_not_next_day_baseline(train, save, tmp_path):
     path = save("games.csv", [game(d, actual_end_kst=f"{d:%Y-%m-%d}T23:30:00") for d in games])
     concerts = tmp_path / "concerts.csv"
     concerts.touch()
-    sessions, blocked = train["load_sessions"](path, concerts, lambda r: 20000, first.date())
+    sessions, blocked = train["load_sessions"](
+        path, concerts, lambda r: 20000, first.date(), datetime(2026, 1, 1)
+    )
     late = {d + timedelta(days=1) for d in games}
     table = {d + timedelta(hours=h): 60 + 120 * (h == 0 and d in late)
              for d in days[1:] for h in range(24)}
@@ -193,6 +299,43 @@ def test_late_game_is_not_next_day_baseline(train, save, tmp_path):
     assert all(v == pytest.approx(60) for row in taxi["background"].values() for v in row.values())
     # 0시는 종료 30~90분 뒤의 네 칸이다
     assert 2 * sum(taxi["per_10k"][6:10]) == pytest.approx(120, rel=0.1)
+
+
+def test_end_after_cut_does_not_change_training(train, save, tmp_path):
+    """전날 경기가 cut 뒤 언제 끝났는지는 학습 시점에 모르므로 학습 결과가 같아야 한다."""
+    first = datetime(2025, 3, 3)
+    days = [first + timedelta(days=i) for i in range(84)]
+    cut = first + timedelta(days=84)
+    games = days[::6]
+    table = {d + timedelta(hours=h): 60 + 120 * (d in games and h == 21)
+             for d in days for h in range(24)}
+    # 두 시간 모두 학습에 들어가거나 빠지면 계수나 평시가 달라진다
+    table[cut - timedelta(hours=1)] = table[cut - timedelta(hours=2)] = 500
+    concerts = tmp_path / "concerts.csv"
+    concerts.touch()
+    last_day = save("schedule.csv", [{"date": f"{days[-1]:%Y%m%d}", "scheduled": "18:00"}])
+
+    def fit(*late, schedule=None):
+        rows = [game(d, actual_end_kst=f"{d:%Y-%m-%d}T21:00:00") for d in games]
+        rows += [game(days[-1], actual_end_kst=end.isoformat()) for end in late]
+        path = save("games.csv", rows)
+        sessions, blocked = train["load_sessions"](
+            path, concerts, lambda r: 20000, first.date(), cut, schedule
+        )
+        return train["fit"](table, sessions, blocked, cut)
+
+    # cut 뒤에 끝난 경기 기록은 시각이 달라도, 아예 없어도 학습 결과가 같다
+    for schedule in (None, last_day):
+        before = fit(schedule=schedule)
+        for minutes in (0, 30, 59, 180):
+            assert fit(cut + timedelta(minutes=minutes), schedule=schedule) == before
+    # 그날을 평시에서 빼는 근거는 사전 일정이다
+    assert fit()["background"]["6"]["22"] > 61
+    assert fit(schedule=last_day)["background"]["6"]["22"] == pytest.approx(60)
+    # 행사가 없는 날이어도 cut 직전 한 시간은 평시에 들어가지 않는다
+    assert fit()["background"]["6"]["23"] == pytest.approx(60)
+    # cut 전에 끝난 경기는 그대로 학습한다
+    assert fit(cut - timedelta(hours=2))["training_hours"] > fit()["training_hours"]
 
 
 @pytest.mark.filterwarnings("error::RuntimeWarning")

@@ -4,7 +4,10 @@
         --concerts concert_sessions.csv --kbo kbo_completed.csv --prior prior.json \
         --taxi-500m taxi_500m.csv --out taxi_demand.json
 
---cut 전 자료로 학습하고, 그 뒤 행사 시간이 있으면 검증 오차를 출력한다. 시각은 모두 한국 시각이다.
+--cut(자정) 전 자료로 학습하고, 그 뒤 행사 시간이 있으면 검증 오차를 출력한다. 시각은 모두 한국 시각이다.
+cut 직전 한 시간은 cut 뒤의 행사 종료에 영향을 받으므로 학습과 검증에서 모두 뺀다.
+경기가 자정을 넘겨 cut 뒤에 끝날 수 있으면 --schedule로 사전 일정을 넣어야 그날이 평시에서 빠진다.
+--prior는 미리 집계한 값이라 여기서 거르지 못한다. --cut 전 경기로만 만든 파일을 넣어야 한다.
 관객 수는 경기 전에 알 수 있는 값으로 추정해 쓴다. 공연 종료는 자료의 추정 종료 시각이다.
 현재 services/prediction/taxi_demand.json은 기존 movement.json의 부분 추출이며 이 코드로 재현한 결과가 아니다.
 """
@@ -43,8 +46,16 @@ def finite(values, name):
     return values
 
 
-def attendance_model(kbo, prior):
-    """2023~2024년 경기로 만든 관객 수 추정 함수 (능형 회귀)."""
+def midnight(text):
+    """팩은 적용 시작을 날짜로만 저장하므로 학습 경계도 한국 시각 자정만 받는다."""
+    cut = datetime.fromisoformat(text)
+    if cut.tzinfo or cut != datetime(cut.year, cut.month, cut.day):
+        raise argparse.ArgumentTypeError(f"시간대 없는 자정이어야 함: {text}")
+    return cut
+
+
+def attendance_model(kbo, prior, cut):
+    """2023~2024년 경기 중 cut 전 경기로 만든 관객 수 추정 함수 (능형 회귀)."""
 
     def features(r):
         t = game_start(r)
@@ -62,7 +73,10 @@ def attendance_model(kbo, prior):
         ]
         return finite(row, "관객 수 입력")
 
-    rows = [r for r in records(kbo) if "20230101" <= r["date"] < "20250101" and r["scheduled"]]
+    until = min("20250101", cut.strftime("%Y%m%d"))
+    rows = [r for r in records(kbo) if "20230101" <= r["date"] < until and r["scheduled"]]
+    if not rows:
+        raise ValueError(f"관객 수 학습 자료 없음: {until} 전")
     x = np.array([features(r) for r in rows])
     y = np.array([int(r["attendance"]) for r in rows], dtype=float)
     mu, scale = x.mean(0), x.std(0)
@@ -78,9 +92,15 @@ def attendance_model(kbo, prior):
     return lambda r: round(float(np.clip(y.mean() + standard(features(r)) @ coef, 0, y.max())))
 
 
-def load_sessions(games, concerts, attendance, first):
-    """종료 날짜별 (종류, 종료, 관객 수)와 평시에서 뺄 날짜."""
+def load_sessions(games, concerts, attendance, first, cut, schedule=None):
+    """종료 날짜별 (종류, 종료, 관객 수)와 평시에서 뺄 날짜.
+
+    평시에서 뺄 날은 cut 전에 알 수 있던 일정과 cut 전에 끝난 경기로만 정한다.
+    games는 끝난 경기 기록이라 cut 뒤에 끝난 경기가 있다는 것도 사후 정보다.
+    """
     sessions, blocked = defaultdict(list), set()
+    for r in records(schedule) if schedule else ():
+        blocked.add(datetime.strptime(r["date"], "%Y%m%d").date())
     for r in records(concerts):
         day = datetime.fromisoformat(r["scheduled_kst"]).date()
         blocked.add(day)
@@ -90,8 +110,9 @@ def load_sessions(games, concerts, attendance, first):
     since = first - timedelta(days=1)  # 전날 밤 경기가 자료 첫날 새벽에 영향을 준다
     for r in records(games):
         if r["date"] >= since.strftime("%Y%m%d"):
-            blocked.add(game_start(r).date())
             end = datetime.fromisoformat(r["actual_end_kst"])
+            if end < cut:
+                blocked.add(game_start(r).date())
             sessions[end.date()].append(("BASEBALL", end, attendance(r)))
     return sessions, blocked
 
@@ -131,25 +152,30 @@ def features(t, sessions):
 
 
 def fit(table, sessions, blocked, cut):
-    """평시를 먼저 정하고, 행사 시간에서 평시를 뺀 나머지로 경기와 공연 증가분을 함께 푼다."""
+    """평시를 먼저 정하고, 행사 시간에서 평시를 뺀 나머지로 경기와 공연 증가분을 함께 푼다.
+
+    행사는 종료 60분 전부터 영향을 주므로 cut 직전 한 시간의 입력은 cut 뒤의 실제 종료에 좌우된다.
+    학습 시점에 모르는 값이라 그 시간은 행사 유무와 관계없이 평시와 행사 학습에서 모두 뺀다.
+    """
+    last = cut + timedelta(minutes=OFFSETS.start - 60)  # 학습에 쓰는 마지막 시간의 시작
     base = background(
         [
             (t, y)
             for t, y in table.items()
-            if t < cut and t.date() not in blocked and not any(effects(t, sessions))
+            if t <= last and t.date() not in blocked and not any(effects(t, sessions))
         ]
     )
     rows = [
-        (t >= cut, v, y, base[str(t.weekday())][str(t.hour)])
+        (t, v, y, base[str(t.weekday())][str(t.hour)])
         for t, y in sorted(table.items())
         if (v := features(t, sessions)).any()
     ]
-    train = [(v, y - b) for later, v, y, b in rows if not later]
+    train = [(v, y - b) for t, v, y, b in rows if t <= last]
     smooth = np.kron(np.eye(2), np.diff(np.eye(N), n=2, axis=0))
     design = np.vstack([[v for v, _ in train], 3 * smooth, 0.8 * np.eye(2 * N)])
     target = np.pad([y for _, y in train], (0, len(design) - len(train)))
     weights = nnls(design, target)[0]
-    test = [(y, b, b + v @ weights) for later, v, y, b in rows if later]
+    test = [(y, b, b + v @ weights) for t, v, y, b in rows if t >= cut]
     if test:
         y, b, p = np.array(test).T
         print(f"검증 {len(y)}시간 MAE: 평시만 {abs(y - b).mean():.2f}, 모델 {abs(y - p).mean():.2f}")
@@ -182,13 +208,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     for name in ("hourly", "games", "concerts", "kbo", "prior", "taxi-500m", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
-    parser.add_argument("--cut", type=datetime.fromisoformat, default=datetime(2026, 1, 1))
+    parser.add_argument("--schedule", type=Path, help="cut 전에 공개된 경기 일정 CSV (date 열)")
+    parser.add_argument("--cut", type=midnight, default=datetime(2026, 1, 1))
     a = parser.parse_args(argv)
     table = {
         datetime.fromisoformat(r["kst"]): float(r["taxi"]) for r in records(a.hourly) if r["taxi"]
     }
-    attendance = attendance_model(a.kbo, json.loads(a.prior.read_text(encoding="utf-8")))
-    sessions, blocked = load_sessions(a.games, a.concerts, attendance, min(table).date())
+    prior = json.loads(a.prior.read_text(encoding="utf-8"))
+    attendance = attendance_model(a.kbo, prior, a.cut)
+    sessions, blocked = load_sessions(
+        a.games, a.concerts, attendance, min(table).date(), a.cut, a.schedule
+    )
     pack = {
         "grids": PACK["grids"],
         "taxi": fit(table, sessions, blocked, a.cut),

@@ -9,6 +9,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from dispatch import repository as repo
+from dispatch.cancel import restrict
 from fares.estimates import FareRule, cancel_fee
 from fares.reservation_fees import save_cancel_fee
 from payments.calls import release_benefits
@@ -70,6 +71,8 @@ async def cancel_reservation(
                 "취소 수수료가 바뀌었습니다. 다시 확인해 주세요.",
             )
         now = await repo.clock(conn)
+        if trip:
+            await restrict(conn, member_id, call["call_id"], trip["trip_id"], now)
         if call["active_proposal_id"]:
             await _drop_proposal(conn, call["active_proposal_id"], now)
         await _cancel_call(conn, call, body.reason, now)

@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import Request
 from psycopg import AsyncConnection
 
-from accounts.customer import has_active_call, unpaid_amount
+from accounts.customer import call_restricted, has_active_call, unpaid_amount
 from calls.follow_up import find_follow_up, follow_up_exists
 from calls.schemas import CallIn, Place
 from core.auth import unauthorized
@@ -87,7 +87,7 @@ async def _create(conn: AsyncConnection, member_id: str, session_id: str, key: U
         if members[member_id]["status"] != "ACTIVE":  # 그 사이에 정지된 회원에게는 주지 않는다
             raise unauthorized()
         return await _read_follow_up(conn, member_id, follow_up_id)
-    await _check_members(conn, members, body.group_id, now)
+    await _check_members(conn, member_id, members, body.group_id, now)
 
     limits = await _find_limits(conn, member_id, body)
     if group:
@@ -112,7 +112,7 @@ async def _create(conn: AsyncConnection, member_id: str, session_id: str, key: U
     now = await clock(conn)
     _check_session(expires_at, now)
     _check_conditions(body, now)
-    await _check_members(conn, members, party_id, now)
+    await _check_members(conn, member_id, members, party_id, now)
     if not policy_id or await _find_policy(conn, now) != policy_id:
         raise LookupError("지금 쓸 요금 정책이 없거나, 둘 이상이거나, 기다리는 동안 바뀌었다")
     call = await _save_call(conn, f"{member_id}:{key}", party_id, policy_id, body, limits, now)
@@ -237,14 +237,16 @@ def _check_session(expires_at: datetime, now: datetime) -> None:
         raise unauthorized()
 
 
-async def _check_members(conn: AsyncConnection, members: dict[str, dict], party_id: str | None, now: datetime) -> None:
-    """party_id는 지금 신청하는 일행이다. 아직 접수하지 않은 일행 가운데 이것 하나만 빼고 본다."""
+async def _check_members(conn: AsyncConnection, member_id: str, members: dict[str, dict], party_id: str | None, now: datetime) -> None:
+    """member_id는 신청한 사람, party_id는 지금 신청하는 일행이다. 아직 접수하지 않은 일행 가운데 이것 하나만 빼고 본다."""
     ids = list(members)
     is_restricted = await row(
         conn, "select sanction_id from sanctions where member_id = any(%s) and action in ('CALL_LIMIT', 'SUSPENSION') and status = 'ACTIVE'"
               " and (starts_at is null or starts_at <= %s) and (ends_at is null or ends_at > %s) limit 1", ids, now, now)
-    if is_restricted or any(m["status"] != "ACTIVE" for m in members.values()):
+    if any(m["status"] != "ACTIVE" for m in members.values()):
         raise ApiError(403, "CALL_RESTRICTED", "호출 이용이 제한된 회원이 있습니다.")
+    if is_restricted:
+        raise await call_restricted(conn, member_id, now, "호출 이용이 제한된 회원이 있습니다.")
     is_in_other_party = await row(
         conn, "select m.participant_id from party_members m join parties p using (party_id) where m.member_id = any(%s) and m.invite_status = 'ACCEPTED'"
               " and p.party_status = 'ACTIVE' and p.party_id is distinct from %s and not exists (select 1 from calls c where c.party_id = p.party_id) limit 1",

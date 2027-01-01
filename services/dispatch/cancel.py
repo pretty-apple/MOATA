@@ -3,7 +3,7 @@
 확정된 호출은 승객이 화면에서 본 trip_id를 함께 보내야 취소된다. 확정을 모르고 보낸 취소가 새 운행까지 취소하지 않게 한다.
 시간을 정해 둔 예약은 수수료 청구까지 하는 시간 예약 취소(/customer/reservations)가 맡는다. 여기서는 거절한다.
 shortcut: 수수료는 확인만 하고 청구하지 않는다. 청구는 정산 쪽이 정해지면 붙인다.
-shortcut: 이용 제한(CAN-05)은 취소 전에 알려 주기만 한다. 취소할 때 sanctions에 AUTO 제한을 남기는 일은 아직 없다.
+당일 자진 취소가 정한 횟수에 이르면 취소와 같은 트랜잭션에 sanctions의 AUTO 제한을 남긴다(CAN-05). 접수와 예약은 그 표를 보고 막는다.
 shortcut: 기사 취소 뒤 기존 조를 다시 묶는 재배차(Q10)와 남은 일행의 선택(P17)은 여기서 처리하지 않는다.
 """
 import logging
@@ -55,6 +55,7 @@ async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: Can
         raise ApiError(409, "CANCEL_FEE_CHANGED", "취소 수수료가 바뀌었습니다. 다시 확인해 주세요.")
 
     canceled = repo.Canceled(call_id, body.reason, body.detail, await repo.clock(conn))
+    until = await restrict(conn, member_id, call_id, trip["trip_id"], canceled.at) if trip and call["status"] == "CONFIRMED" else None
     if call["status"] == "PROVISIONAL":
         await _leave_proposal(conn, call["active_proposal_id"], canceled)
     else:
@@ -63,7 +64,8 @@ async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: Can
         await repo.bump(conn, call_id)
         if trip:
             await _leave_trip(conn, trip, calls, canceled)
-    return {"call_id": call_id, "call_status": "CANCELED", "fee_krw": fee, "canceled_at": utc_z(canceled.at), "restricted_until": None}
+    return {"call_id": call_id, "call_status": "CANCELED", "fee_krw": fee, "canceled_at": utc_z(canceled.at),
+            "restricted_until": until and utc_z(until)}
 
 
 async def cancel_by_driver(driver_id: str, trip_id: str, body, key: UUID, request_hash: str) -> dict:
@@ -194,19 +196,43 @@ SELF_CANCELS = """
                     where t.trip_id = d.trip_id and t.event_type = 'DEPART_WITH_REMAINING' and t.reason = d.call_id))"""
 
 
-async def _read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None) -> dict:
-    """당일 자진 취소 횟수와, 지금 취소하면 새 호출이 막히는지. 누가 한 취소인지 모르는 기록이 있으면 세지 않고 모두 None이다."""
-    now = await repo.clock(conn)
+async def _count_self_cancels(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None, now: datetime) -> tuple[int, int] | None:
+    """(당일 자진 취소 횟수, 지금 하려는 취소가 더할 횟수). 누가 한 취소인지 모르는 기록이 있으면 None이다."""
     async with conn.cursor(row_factory=dict_row) as cur:
         found = await (await cur.execute(SELF_CANCELS, {
             "member": member_id, "call": call_id, "trip": trip_id, "since": cancel_rules.korean_day(now)})).fetchall()
     past = [f["member_id"] for f in found if not f["is_this"]]
     if None in past:
         log.error("회원 %s의 당일 취소 가운데 취소한 대표를 알 수 없는 기록이 있음", member_id)
+        return None
+    return past.count(member_id), len(found) - len(past)
+
+
+async def _read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None) -> dict:
+    """당일 자진 취소 횟수와, 지금 취소하면 새 호출이 막히는지. 셀 수 없으면 모두 None이다."""
+    now = await repo.clock(conn)
+    found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
+    if not found:
         return {"today_cancel_count": None, "will_be_restricted": None, "restricted_until": None}
-    count = past.count(member_id)
-    until = cancel_rules.restricted_until(count + (len(found) - len(past)), now)
-    return {"today_cancel_count": count, "will_be_restricted": until is not None, "restricted_until": until and utc_z(until)}
+    until = cancel_rules.restricted_until(sum(found), now)
+    return {"today_cancel_count": found[0], "will_be_restricted": until is not None, "restricted_until": until and utc_z(until)}
+
+
+async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str, now: datetime) -> datetime | None:
+    """확정된 호출의 취소를 저장하기 직전에 부른다. 이 취소로 횟수가 차면 새 호출을 막고 풀리는 시각을 준다.
+
+    취소 전에 보여 준 것과 같은 기준으로 센다. 면제되는 취소는 이미 횟수가 찼어도 제한을 만들지 않는다. 운영자가 푼 제한을 되살리지 않기 위해서다.
+    부르는 쪽이 배차 잠금을 쥐고 있어 같은 사람의 취소가 겹치지 않는다.
+    """
+    found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
+    until = cancel_rules.restricted_until(sum(found), now) if found and found[1] else None
+    if until:
+        await conn.execute(
+            "insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
+            " select %(member)s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %(reason)s, %(now)s, %(until)s where not exists (select 1 from sanctions"
+            " where member_id = %(member)s and source_type = 'AUTO' and action = 'CALL_LIMIT' and status = 'ACTIVE' and ends_at = %(until)s)",
+            {"member": member_id, "reason": f"당일 자진 취소 {sum(found)}회", "now": now, "until": until})
+    return until
 
 
 async def estimate(member_id: str, call_id: str) -> dict:

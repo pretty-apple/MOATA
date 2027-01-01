@@ -108,23 +108,25 @@ async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime) -> dic
 
 
 def refresh(supply: Mapping, doc: Mapping, rows: Collection[Mapping], now: datetime, centers: Mapping[str, tuple]) -> dict:
-    """저장하기 직전에 다시 읽은 기사로 고친 공급. 계산한 뒤 멀리 움직인 차의 도착 시간은 버리고, 부를 수 없게 된 차는 뺀다."""
-    latest, sites = {d["shift_id"]: d for d in rows}, _sites(doc)
+    """저장하기 직전에 다시 읽은 기사로 고친 공급. 부를 수 없게 된 차는 뺀다.
+
+    계산한 뒤 멀리 움직였거나 계산하는 동안 다시 보인 차는 도착 시간을 모르는 차로 둔다. 새로 부르지는 않고, 이미 추천한 차인지 볼 때만 쓴다.
+    """
+    measured, sites = {d["shift_id"]: d for d in supply["drivers"]}, _sites(doc)
     reasons = _check_all(rows, now, centers)
     drivers = []
-    for d in supply["drivers"]:
-        seen = latest.get(d["shift_id"])
-        if seen and reasons[d["shift_id"]] is None:
-            has_left = d["state"] == "WAITING" and (seen["phase"], seen["zone_id"]) != ("WAITING", d["zone_id"])
-            has_moved = has_left or distance_meters((d["lat"], d["lng"]), (seen["lat"], seen["lng"])) > MOVED_METERS  # 계산해 둔 도착 시간을 쓸 수 없다
-            observed_at = utc_z(seen["recorded_at"])
-            latest_place = {**{k: seen[k] for k in ("lat", "lng", "phase", "zone_id", "recorded_at")}, "observed_at": observed_at,
-                            "received_at": max(d["received_at"], observed_at)}
-            drivers.append(_stand({**d, **_ability(seen), **latest_place, "has_moved": has_moved}, sites,
-                                  *(({}, []) if has_moved else (d["routes"], d["unknown"]))))
-    counted = {d["shift_id"] for d in drivers}
+    for seen in rows:
+        if reasons[seen["shift_id"]] is not None:
+            continue
+        d = measured.get(seen["shift_id"])
+        has_left = d and d["state"] == "WAITING" and (seen["phase"], seen["zone_id"]) != ("WAITING", d["zone_id"])
+        has_moved = not d or has_left or distance_meters((d["lat"], d["lng"]), (seen["lat"], seen["lng"])) > MOVED_METERS
+        observed_at = utc_z(seen["recorded_at"])
+        place = {k: seen[k] for k in ("driver_id", "vehicle_id", "shift_id", "lat", "lng", "phase", "zone_id", "recorded_at")}
+        drivers.append(_stand({**place, **_ability(seen), "observed_at": observed_at, "received_at": max(d["received_at"], observed_at) if d else observed_at,
+                               "has_moved": has_moved}, sites, *(({}, []) if has_moved else (d["routes"], d["unknown"]))))
     return {**supply, "drivers": drivers, "lost": sorted(i for i, reason in reasons.items() if reason == "LOCATION_STALE"),
-            "uncounted": {i: _ability(d) for i, d in latest.items() if i not in counted and check({**d, "asked_by": None}, now) is None}}
+            "uncounted": {d["shift_id"]: _ability(d) for d in rows if reasons[d["shift_id"]] and check({**d, "asked_by": None}, now) is None}}
 
 
 def _stand(driver: Mapping, sites: Mapping[str, dict], routes: Mapping, unknown: list) -> dict:

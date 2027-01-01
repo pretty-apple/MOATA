@@ -215,6 +215,41 @@ def test_only_a_car_still_at_the_place_moves_to_the_next_slot(p, leaves):  # noq
     assert offers(p, "status, close_reason") == [("CLOSED", "WINDOW_END") if leaves else ("ACCEPTED", None)]
 
 
+@pytest.mark.parametrize("is_accepted", [True, False])
+def test_a_car_seen_again_while_planning_keeps_its_recommendation(p, is_accepted):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    driver = offers(p)[0][0]
+    vehicle, others = driver.replace("D-", ""), {"V1", "V2", "V3"} - {driver.replace("D-", "")}
+    if is_accepted:
+        respond(p, driver, "ACCEPTED")
+    p.seen(vehicle, "13:03:36")
+    p.set("13:04:08")
+    for other in others:
+        p.seen(other, "13:04:07")
+
+    async def appear():
+        p.seen(vehicle, "13:04:08")
+    plan(p, ask=forecast((1, 0), before=appear))
+    assert [o[:3:2] for o in offers(p)] == [(driver, "ACCEPTED" if is_accepted else "OFFERED")]
+    assert totals(p) == ((1, 0) if is_accepted else (0, 1))
+
+
+def test_a_car_seen_again_at_the_place_when_its_slot_ends_covers_the_next_one(p):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    driver = offers(p)[0][0]
+    respond(p, driver, "ACCEPTED")
+    p.sql(f"update dispatch_presence set position = (select location from zones where zone_id = 'A') where shift_id = '{driver.replace('D-', 'S-')}'")
+    p.seen(driver.replace("D-", ""), "13:19:20")
+    p.set("13:20:02")
+    for vehicle in {"V1", "V2", "V3"} - {driver.replace("D-", "")}:
+        p.seen(vehicle, "13:20:01")
+
+    async def appear():
+        p.seen(driver.replace("D-", ""), "13:20:02")
+    plan(p, ask=forecast((1, 0), before=appear))
+    assert [o[:3:2] for o in offers(p)] == [(driver, "ACCEPTED")] and totals(p) == (1, 0)
+
+
 def test_a_car_between_two_places_is_at_both(p):  # noqa: F811
     p.sql("update zones set location = 'SRID=4326;POINT(127.0731 37.5154)' where zone_id = 'A'")
     p.sql("update zones set location = 'SRID=4326;POINT(127.0734 37.5154)' where zone_id = 'B'")
@@ -317,7 +352,7 @@ def test_nobody_is_called_in_place_of_an_accepted_driver_answering_a_dispatch_re
     respond(p, driver, "ACCEPTED")
     ask_to_dispatch(p, driver)
     plan(p, ask=forecast((1, 0), before=doing(p, DECLINE) if declines else None))
-    assert [o[:3:2] for o in offers(p)] == [(driver, "ACCEPTED")] and totals(p) == (0, 0)
+    assert [o[:3:2] for o in offers(p)] == [(driver, "ACCEPTED")] and totals(p) == (int(declines), 0)
 
 
 def test_an_accepted_driver_answering_out_of_sight_is_replaced(p):  # noqa: F811

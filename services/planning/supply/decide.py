@@ -116,7 +116,7 @@ class _Supply:
         return self._has_route(driver, key) and parse(shift(self.at, margin)) <= parse(self.leave_by(driver, key))
 
     def is_unknown(self, driver: Mapping, key: Key) -> bool:
-        """위치는 보이는데 도착 시간만 모르는지. 내비가 답하지 못했거나 계산하는 동안 멀리 움직였다."""
+        """위치는 보이는데 도착 시간만 모르는지. 내비가 답하지 못했거나, 계산하는 동안 멀리 움직였거나 다시 보였다."""
         return bool(driver.get("has_moved")) or key[1] in driver.get("unknown", ())
 
     def may_reach(self, driver: Mapping, key: Key) -> bool:
@@ -149,7 +149,7 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
            fresh_seconds: int = FRESH_SECONDS) -> Decision:
     """book은 이 장소의 열린 추천(OFFERED·ACCEPTED)이다. busy는 실제 배차에 들어간 기사·차량·근무, blocked는 새로 추천하지 않을 ID다.
 
-    fleet의 lost는 위치가 끊긴 근무, uncounted는 위치는 보이지만 배차 요청에 답하는 중이거나 도착 시간을 아직 재지 않은 {근무: 차의 조건},
+    fleet의 lost는 위치가 끊긴 근무, uncounted는 위치는 보이지만 배차 요청에 답하는 중인 {근무: 차의 조건},
     기사의 unknown은 내비가 답하지 못한 지점이다. 모르는 것은 못 가는 것과 다르다.
     """
     context, uncounted = check_document(doc, "zones"), fleet.get("uncounted", {})

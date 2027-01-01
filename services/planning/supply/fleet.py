@@ -122,7 +122,9 @@ def refresh(supply: Mapping, doc: Mapping, rows: Collection[Mapping], now: datet
                             "received_at": max(d["received_at"], observed_at)}
             drivers.append(_stand({**d, **_ability(seen), **latest_place, "has_moved": has_moved}, sites,
                                   *(({}, []) if has_left or has_moved else (d["routes"], d["unknown"]))))
-    return {**supply, "drivers": drivers, "lost": sorted(i for i, reason in reasons.items() if reason == "LOCATION_STALE")}
+    counted = {d["shift_id"] for d in drivers}
+    return {**supply, "drivers": drivers, "lost": sorted(i for i, reason in reasons.items() if reason == "LOCATION_STALE"),
+            "uncounted": sorted(i for i, d in latest.items() if i not in counted and check({**d, "asked_by": None}, now) is None)}
 
 
 def _stand(driver: Mapping, sites: Mapping[str, dict], routes: Mapping, unknown: list) -> dict:

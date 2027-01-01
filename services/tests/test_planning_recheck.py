@@ -299,6 +299,55 @@ def test_an_accepted_car_on_its_way_is_not_replaced_for_one_missing_arrival_time
     assert [o[:3:2] for o in offers(p)] == [(driver, "ACCEPTED")]
 
 
+def ask_to_dispatch(p, driver):  # noqa: F811
+    """다른 손님의 실제 배차 요청을 보내고 답을 기다린다."""
+    p.sql("set session_replication_role = replica")
+    p.add("driver_requests", proposal_id="other", attempt_no=1, shift_id=driver.replace("D-", "S-"), driver_id=driver, vehicle_id=driver.replace("D-", ""),
+          requested_at=p.at("13:04:01"), expires_at=p.at("13:04:20"))
+    p.sql("set session_replication_role = origin")
+
+
+DECLINE = "update driver_requests set decision = 'DECLINED', replied_at = '2026-12-24T13:04:02Z', closed_at = '2026-12-24T13:04:02Z', close_reason = 'DECLINED'"
+
+
+@pytest.mark.parametrize("declines", [False, True], ids=["답하는 중", "계산하는 동안 거절함"])
+def test_nobody_is_called_in_place_of_an_accepted_driver_answering_a_dispatch_request(p, declines):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    driver = offers(p)[0][0]
+    respond(p, driver, "ACCEPTED")
+    ask_to_dispatch(p, driver)
+    plan(p, ask=forecast((1, 0), before=doing(p, DECLINE) if declines else None))
+    assert [o[:3:2] for o in offers(p)] == [(driver, "ACCEPTED")] and totals(p) == (0, 0)
+
+
+def test_an_accepted_driver_answering_out_of_sight_is_replaced(p):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    driver = offers(p)[0][0]
+    respond(p, driver, "ACCEPTED")
+    ask_to_dispatch(p, driver)
+    p.sql("update dispatch_presence set recorded_at = recorded_at - interval '5 minutes' where shift_id = %s", driver.replace("D-", "S-"))
+    plan(p, ask=forecast((1, 0)))
+    assert sorted(o[2] for o in offers(p)) == ["ACCEPTED", "OFFERED"]
+
+
+def test_one_call_crossing_the_slot_edge_is_not_offered_to_two_cars(p):  # noqa: F811
+    waiting(p, ready="13:15:00")
+    p.set("13:04:50")
+    for vehicle in ("V1", "V2", "V3"):
+        p.seen(vehicle, "13:04:49")
+    plan(p, ask=forecast((0, 0)))
+    (driver, *_), = offers(p)
+    p.set("13:05:05")
+    for vehicle in ("V1", "V2", "V3"):
+        p.seen(vehicle, "13:05:04")
+
+    async def eta(pickup, cars, depart_at, *, deadline=None):
+        return [{"driver_id": c["driver_id"], "vehicle_id": c["vehicle_id"], "status": "TIMEOUT" if c["driver_id"] == driver else "OK",
+                 "duration_seconds": 300, "distance_meters": 1000} for c in cars]
+    plan(p, ask=forecast((0, 0)), eta=eta)
+    assert [o[:3:2] for o in offers(p)] == [(driver, "OFFERED")] and totals(p) == (0, 1)
+
+
 def test_an_unknown_route_does_not_withdraw_an_offer_but_ends_it_with_the_plan(p):  # noqa: F811
     plan(p, ask=forecast((1, 0)))
     driver = offers(p)[0][0]

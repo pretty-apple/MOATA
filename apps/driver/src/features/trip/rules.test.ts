@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  alightings, askedParty, canArrive, concerns, currentStop, dropoffs, follow, goalsOf, hasStayed, headcount, isDone, isNearPickup, isOutdated, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, pickupKey, stayNear, whoAsked, screenOf, viewOf, waitsForVia, type Stay, type Trip,
+  alightings, askedParty, canArrive, concerns, currentStop, dropoffs, dropState, follow, goalsOf, hasStayed, headcount, isDone, isNearPickup, isOutdated, lastAlightedAt, meterProblem, newer, nextGoal, nextParty, parties, people, pickupKey, stayNear, whoAsked, screenOf, viewOf, waitsForVia, type Stay, type Trip,
 } from './rules.ts';
 import { riding, trip } from './fixture.ts';
 
@@ -240,6 +240,15 @@ test('승차장 100m 안에서 정확한 새 위치일 때만 도착을 물어�
   assert.equal(isNearPickup(now, at(0, 60), 1000), false);
   assert.equal(isNearPickup(now, at(0), 10_000), false);
   assert.equal(isNearPickup(now, null, 1000), false);
+});
+
+test('하차지 100m 안이거나 위치가 10초 넘게 없을 때만 하차 버튼을 켠다', () => {
+  const stop = { lat: 37.5, lng: 127.08 };
+  const at = (north: number, accuracy = 5, time = 20_000) => ({ lat: stop.lat + north / 111_195, lng: stop.lng, accuracy, heading: null, time });
+  const check = (position: ReturnType<typeof at> | null, seenAt = 20_000) => dropState(stop, position, seenAt, 20_000);
+  assert.deepEqual([check(at(90)), check(at(110)), check(at(3000), 0)], ['NEAR', 'FAR', 'FAR']);
+  assert.deepEqual([check(null), check(null, 10_001), check(null, 10_000)], ['FAR', 'FAR', 'LOST']);
+  assert.deepEqual([check(at(0, 60)), check(at(0, 60), 0), check(at(0, 5, 1000), 0)], ['FAR', 'LOST', 'LOST']);
 });
 
 test('승차장 근처에서 5초 멈춰야 도착으로 보고, 지나가는 차는 거른다', () => {

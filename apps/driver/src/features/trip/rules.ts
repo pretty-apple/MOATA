@@ -105,6 +105,14 @@ export function isNearPickup(trip: Trip, position: Position | null, now: number)
   return !!pickup && canArrive(position, now) && metersBetween(position, pickup) <= ARRIVAL_METERS;
 }
 
+const LOST_MS = 10_000;
+
+/** 하차 버튼을 켤지. 정확한 위치가 10초 넘게 없으면 거리를 알 수 없으니 기사가 보고 누르게 한다. */
+export function dropState(stop: LatLng, position: Position | null, seenAt: number, now: number): 'NEAR' | 'FAR' | 'LOST' {
+  if (canArrive(position, now)) return metersBetween(position, stop) <= ARRIVAL_METERS ? 'NEAR' : 'FAR';
+  return now - seenAt >= LOST_MS ? 'LOST' : 'FAR';
+}
+
 // 지나가기만 하는 차를 거른다. GPS가 튀는 만큼은 멈춘 것으로 본다
 const STILL_METERS = 15;
 const STAY_MS = 5000;

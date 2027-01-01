@@ -14,7 +14,7 @@ import { exitsOf } from './early';
 import { EarlyForm } from './early-form';
 import { routeLine, secondsTo } from './guidance';
 import { MeterField } from './inputs';
-import { alightings, askedParty, canArrive, dropoffs, hasStayed, headcount, isBoarded, isLate, lastAlightedAt, meterProblem, names, parties, people, stayNear, waiting, whoAsked, type Party, type Passenger, type Stay, type Stop, type Trip } from './rules';
+import { alightings, askedParty, canArrive, dropoffs, dropState, hasStayed, headcount, isBoarded, isLate, lastAlightedAt, meterProblem, names, parties, people, stayNear, waiting, whoAsked, type Party, type Passenger, type Stay, type Stop, type Trip } from './rules';
 import type { useGuidance } from './use-guidance';
 
 const UNKNOWN = '-';
@@ -326,15 +326,23 @@ export function DepartScreen({ trip, busy, error, onLeave, guidance, onStart }: 
 
 type DropProps = Common & Guided & { stop: Stop; party: Party; onAlight: (stop: Stop, party: Party) => void; onInterrupt: () => void; onVia: () => void };
 
+const NEXT_TURN_MS = 1000; // 연달아 눌러 다음 일행까지 내린 것으로 처리되지 않게 한다
+const DROP_NOTICE = { NEAR: undefined, FAR: '하차지에 가까워지면 하차 완료를 누를 수 있어요.', LOST: 'GPS 신호가 없어요. 승객이 내린 것을 보고 눌러 주세요.' };
+
 export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, onAlight, onInterrupt, onVia }: DropProps) {
   const arrived = isAtStop(guidance);
+  const { position } = guidance;
+  const now = Date.now();
+  const seenAt = useRef(now);
+  if (canArrive(position, now)) seenAt.current = now;
+  const drop = arrived ? 'NEAR' : dropState(stop, position, seenAt.current, now);
   const turn = `${stop.stop_id}/${party.callId}`;
-  const [askedTurn, setAskedTurn] = useState('');
+  const [readyTurn, setReadyTurn] = useState(turn);
+  useEffect(() => {
+    const timer = setTimeout(() => setReadyTurn(turn), NEXT_TURN_MS);
+    return () => clearTimeout(timer);
+  }, [turn]);
   const [early, setEarly] = useState(false);
-  const asking = askedTurn === turn; // 다음 일행이나 하차지로 넘어가면 저절로 닫힌다
-  const closeAsk = () => {
-    if (!busy) setAskedTurn('');
-  };
   const stops = dropoffs(trip);
   const who = names(party.members);
   const pins = useMemo(
@@ -349,7 +357,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
     [...new Set(one.passengers.filter(isBoarded).map((p) => p.call_id))]
       .filter((callId) => one !== stop || callId !== party.callId)
       .map((callId) => ({ stop: one, order: groupOf(callId).order, members: one.passengers.filter((p) => isBoarded(p) && p.call_id === callId) })));
-  const button = <Button title={`${who} 님 하차 완료`} busy={busy} onPress={() => setAskedTurn(turn)} />;
+  const button = <Button title={`${who} 님 하차 완료`} busy={busy} disabled={drop === 'FAR' || readyTurn !== turn} onPress={() => onAlight(stop, party)} />;
   const links = (
     <View style={styles.links}>
       {exitsOf(trip).length ? <LinkText title="다른 승객이 먼저 내려요" disabled={busy} onPress={() => setEarly(true)} /> : null}
@@ -359,7 +367,7 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
   return (
     <>
       <MapPage
-        guidance={guidance} onLeave={onLeave} pins={pins} place={stop.name} onlyThisLeg={false} compact={!arrived} error={early || asking ? '' : error}
+        guidance={guidance} onLeave={onLeave} pins={pins} place={stop.name} onlyThisLeg={false} compact={!arrived} error={early ? '' : error} notice={drop === 'FAR' && guidance.routeProblem ? undefined : DROP_NOTICE[drop]}
         footer={<>{button}{links}</>}
         summary={<Stats items={[['목적지', stop.name], ['도착 예정', etaOf(guidance, stop.stop_id)], ['남은 거리', leftOf(guidance)]]} />}>
         <ViaCheck via={trip.via} busy={busy} onVia={onVia} />
@@ -375,17 +383,6 @@ export function DropScreen({ trip, stop, party, busy, error, onLeave, guidance, 
           />
         ) : null}
       </MapPage>
-      <Popup visible={asking} onClose={closeAsk}>
-        <Heading
-          label={`일행 ${party.order} · ${headcount(trip, party.members)}명`} title={`${who} 님이 내렸나요?`}
-          subtitle={arrived ? '확인하면 되돌릴 수 없어요.' : `아직 하차지에 도착하지 않았어요. 남은 거리 ${leftOf(guidance)}. 확인하면 되돌릴 수 없어요.`}
-        />
-        <Rows items={[['내리는 곳', stop.name, 'pin'], ['승객', who, 'people']]} />
-        <Failure>{error}</Failure>
-        <Pair left={<Button kind="outline" title="아니요" disabled={busy} onPress={closeAsk} />}>
-          <Button title="네, 내렸어요" busy={busy} onPress={() => onAlight(stop, party)} />
-        </Pair>
-      </Popup>
       {early ? <EarlyForm trip={trip} busy={busy} error={error} onClose={() => setEarly(false)} onSend={onAlight} /> : null}
     </>
   );

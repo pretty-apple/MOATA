@@ -202,6 +202,23 @@ def test_reading_every_driver_does_not_hold_the_zones(p, monkeypatch):  # noqa: 
     assert len(tried) >= 3 and offers(p)
 
 
+def test_a_driver_cannot_be_logged_out_between_the_check_and_the_offer(p, monkeypatch):  # noqa: F811
+    for n in (1, 2, 3):
+        p.add("sessions", driver_id=f"D-V{n}", refresh_token_hash=str(n), expires_at=p.at("23:00:00"))
+    lock, tried = ledger.controls.lock_zones, []
+
+    async def watch(conn, *args):
+        with psycopg.connect(p.dsn) as other:
+            other.execute("set lock_timeout = '100ms'")
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                other.execute("update sessions set revoked_at = now()")
+            tried.append(1)
+        return await lock(conn, *args)
+    monkeypatch.setattr(ledger.controls, "lock_zones", watch)
+    plan(p, ask=forecast((1, 0)))
+    assert tried and offers(p)
+
+
 @pytest.mark.parametrize("teams", [(1, 0), (0, 0)])
 def test_losing_every_position_while_planning_saves_nothing(p, teams):  # noqa: F811
     plan(p, ask=forecast((1, 0)))

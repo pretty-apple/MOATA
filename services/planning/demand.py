@@ -86,7 +86,7 @@ def _find_problem(found: Mapping, starts: Sequence[datetime], origins: Sequence[
         return "GRID_ROWS"
     seen = set(calls)
     for r in rows:
-        if r["status"] == "UNKNOWN":
+        if r["status"] == "UNKNOWN" and not r["parties"]:  # 모른다면서 일행을 적은 칸은 아래에서 틀린 값으로 본다
             continue
         if r["status"] != "OK" or not is_count(r["exits"]) or not isinstance(r["parties"], list):
             return "ROW"

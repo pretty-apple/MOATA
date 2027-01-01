@@ -77,7 +77,9 @@ PROMISED = """
         left join dispatch_context x on x.proposal_id = c.active_proposal_id
        where h.event_venue_id = %(venue)s and p.lane = %(lane)s and h.slot_at = %(slot)s and h.status = 'HELD'
          and c.status in ('REQUESTED', 'PROVISIONAL') and c.call_id <> %(call)s) m"""
-SIGNAL = f"select md5(string_agg(concat_ws(' ', call_id, status, proposal_id, hold_status, version), ',' order by call_id)) as calls from ({CALLS}) c"
+SIGNAL = f"""
+    select md5(string_agg(concat_ws(' ', call_id, status, proposal_id, hold_status, version, scheduled_at, ready_at, wait_limit_at, headcount, taxi_type,
+           only_zone, lat, lng), ',' order by call_id)) as calls from ({CALLS}) c"""
 
 
 async def read_ledger(conn: AsyncConnection, venue_id: str, start: datetime, centers: Mapping[str, tuple], found: Mapping) -> list[dict]:

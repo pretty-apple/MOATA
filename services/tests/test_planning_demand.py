@@ -105,6 +105,11 @@ def test_an_unknown_cell_is_not_an_empty_one():
     assert compose(saved(cell(0), cell(1)))["unknown_cells"] == 0
 
 
+def test_an_unknown_cell_with_teams_is_not_trusted():
+    made = compose(saved(cell(0, team("a")), cell(1, team("b"), status="UNKNOWN", exits=None)), call())
+    assert made["forecast_id"] is None and calls_in(made) == ["C"]
+
+
 def test_the_last_two_of_three_slots_are_used_after_the_boundary():
     made = compose(saved(cell(-1, team("old")), cell(0, team("a")), cell(1, team("b"))))
     assert estimates(made) == [["a"], ["b"]] and [r["start"] for r in made["rows"]] == ["2026-12-24T13:15:00Z", "2026-12-24T13:20:00Z"]
@@ -303,19 +308,12 @@ def test_a_car_seen_again_while_planning_waits_for_the_next_count(p, client):  #
     assert get(client, token, PATH)["idle_taxi_count"] == 2
 
 
-def test_a_car_whose_offer_could_not_be_closed_is_not_idle(p, client):  # noqa: F811
+@pytest.mark.parametrize("is_same_car", [True, False], ids=["같은 차", "다른 차"])
+def test_nothing_is_offered_while_an_offer_cannot_be_closed(p, is_same_car):  # noqa: F811
     plan(p, ask=forecast((1, 0)))
-    for table in ("vehicles", "registrations"):  # 닫지 못한 차를 새 추천에 다시 고르지 않게 차종을 바꾼다
-        p.sql(f"update {table} set taxi_type = 'LARGE' where vehicle_id = (select vehicle_id from zone_recommendations)")
-    with psycopg.connect(p.dsn) as other:
-        other.execute("select 1 from zone_recommendations for update")
-        plan(p, ask=forecast((0, 1)))
-        assert p.one("select count(*) from zone_recommendations where closed_at is null") == 2
-    assert get(client, operator(p), PATH)["idle_taxi_count"] == 1
-
-
-def test_a_car_whose_offer_could_not_be_closed_is_tried_again_soon(p):  # noqa: F811
-    plan(p, ask=forecast((1, 0)))
+    if not is_same_car:
+        for table in ("vehicles", "registrations"):
+            p.sql(f"update {table} set taxi_type = 'LARGE' where vehicle_id = (select vehicle_id from zone_recommendations)")
     with psycopg.connect(p.dsn) as other:
         other.execute("select 1 from zone_recommendations for update")
         with pytest.raises(PlanningError, match="BUSY"):

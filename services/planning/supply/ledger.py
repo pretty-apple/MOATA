@@ -8,7 +8,6 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 
 from psycopg import AsyncConnection
-from psycopg.errors import UniqueViolation
 
 from core.http import utc_z
 from dispatch import repository as repo
@@ -55,6 +54,10 @@ ANSWERED = """
     select count(*) as answers, max(closed_at) as closed_at from zone_recommendations
      where event_venue_id = %s and created_at > clock_timestamp() - interval '1 hour'
        and (responded_at is not null or close_reason not in ('EXCESS', 'RECHECK', 'POLICY_CHANGED', 'WINDOW_END'))"""
+# 로그인을 끊는 쪽은 기사 행을 잠그지 않기도 한다. 함께 잠가야 로그아웃한 기사에게 추천하지 않는다. 기사 다음에 잠그는 순서는 위치 저장과 같다
+SESSIONS = """
+    select 1 from sessions where driver_id in (select driver_id from shifts where shift_id = any(%s)) and revoked_at is null
+     order by session_id for share"""
 # 저장한 계획에 센 것 가운데 가장 먼저 끝나는 시각
 DEADLINE = """
     select least(%s, (select min(expires_at) from zone_recommendations where plan_id = %s and status = 'OFFERED' and closed_at is null),
@@ -182,11 +185,10 @@ async def publish(conn: AsyncConnection, doc: dict, supply: dict, basis: Mapping
         doc, made = now["doc"], now["made"]
         await _save_run(conn, doc, fingerprint(doc))
         await _save_targets(conn, doc, made)
-        await _close(conn, now["ended"] | {c["id"]: c["reason"] for c in made.closed}, now["at"])
-        try:
-            await _save_offers(conn, doc, made, now["at"])
-        except UniqueViolation:  # 잠겨 있어 닫지 못한 추천의 차를 다시 골랐다. 잠금이 풀린 뒤 다시 한다
-            raise PlanningError("BUSY") from None
+        ending = now["ended"] | {c["id"]: c["reason"] for c in made.closed}
+        if len(await _close(conn, ending, now["at"])) < len(ending):  # 잠겨 있어 닫지 못한 추천이 남았는데 새로 추천하면 한 자리에 두 대가 수락한다
+            raise PlanningError("BUSY")
+        await _save_offers(conn, doc, made, now["at"])
         await _save_idle(conn, context["plan_id"], made.near)
         await calls.save_review(conn, doc, now["map"], now["at"])
         pools = {p["pool_id"] for row in doc["rows"] for s in row["selected"] for p in s["parties"] if p.get("pool_id")}
@@ -216,7 +218,9 @@ async def _decide_locked(conn: AsyncConnection, doc: dict, supply: dict, basis: 
     context = doc["context"]
     offers = await read_open(conn, context["venue_id"])
     there = {d["shift_id"] for d in supply["drivers"] if d["state"] != "IDLE"}
-    await repo.lock_drivers(conn, sorted({*chosen, *there, *(o["shift_id"] for o in offers)}))
+    shifts = sorted({*chosen, *there, *(o["shift_id"] for o in offers)})
+    await repo.lock_drivers(conn, shifts)
+    await conn.execute(SESSIONS, (shifts,))
     drivers = await fleet.load(conn)  # 모든 근무를 읽어 오래 걸린다. 통제를 넣는 쪽이 기다리지 않게 구역보다 먼저 읽는다
     await controls.lock_zones(conn, [s["dispatch_zone_id"] for row in doc["rows"] for s in row["selected"]])
     await controls.lock_venue(conn, context["venue_id"])
@@ -260,7 +264,7 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
 async def _save_idle(conn: AsyncConnection, plan_id: str, near: Collection[str] | None) -> None:
     """제시간에 닿는 빈 차 가운데 어느 행사장의 추천도 열려 있지 않은 수. 추천을 쉬는 차도 센다. 잴 지점이 없었으면 비워 둔다.
 
-    추천을 닫고 저장한 뒤에 부른다. 잠겨 있어 닫지 못한 추천의 차는 아직 빈 차가 아니다.
+    추천을 닫고 저장한 뒤에 부른다.
     """
     booked = {r["vehicle_id"] for r in await repo.rows(conn, "select vehicle_id from zone_recommendations where closed_at is null")}
     idle = None if near is None else len(set(near) - booked)

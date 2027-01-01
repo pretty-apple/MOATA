@@ -268,9 +268,14 @@ def test_a_car_in_another_city_does_not_stand_in_for_lost_cars_nearby(p):  # noq
         plan(p)
 
 
-def test_a_car_lost_in_another_city_does_not_stop_the_plan(p):  # noqa: F811
+@pytest.mark.parametrize("is_logged_out", [False, True], ids=["위치 끊김", "로그아웃"])
+def test_a_car_lost_in_another_city_does_not_stop_the_plan(p, is_logged_out):  # noqa: F811
     p.sql("update shifts set offline_at = %s, duty_status = 'OFFLINE' where shift_id <> 'S-V3'", p.at("13:04:00"))
-    p.sql("update dispatch_presence set position = 'SRID=4326;POINT(129.06 35.18)', recorded_at = recorded_at - interval '5 minutes' where shift_id = 'S-V3'")
+    p.sql("update dispatch_presence set position = 'SRID=4326;POINT(129.06 35.18)' where shift_id = 'S-V3'")
+    if is_logged_out:
+        p.add("sessions", driver_id="D-V3", refresh_token_hash="h", expires_at=p.at("23:00:00"), revoked_at=p.at("13:04:01"))
+    else:
+        p.sql("update dispatch_presence set recorded_at = recorded_at - interval '5 minutes' where shift_id = 'S-V3'")
     plan(p)
     assert p.one("select idle_taxi_count from planning_runs") == 0 and not offers(p)
 

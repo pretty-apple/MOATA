@@ -39,12 +39,22 @@ def _check_all(rows: Collection[Mapping], now: datetime, centers: Mapping[str, t
 
 def _may_be_near(driver: Mapping, centers: Mapping[str, tuple]) -> bool:
     """마지막 위치가 출발 격자에서 NEAR_METERS 안인지. 위치를 받은 적이 없으면 멀다고 볼 수 없다."""
-    return driver["lat"] is None or any(distance_meters((driver["lat"], driver["lng"]), (lat, lng)) <= NEAR_METERS for lng, lat in centers.values())
+    last = driver["last"]
+    return last is None or any(distance_meters(last, (lat, lng)) <= NEAR_METERS for lng, lat in centers.values())
+
+
+async def load(conn: AsyncConnection) -> list[dict]:
+    """모든 근무. 로그인이 끊겨 load_drivers가 가린 위치도 last에는 남긴다. 먼 도시의 차인지 볼 때만 쓰고, 부를 차를 고르는 데는 쓰지 않는다."""
+    drivers = await repo.load_drivers(conn)
+    hidden = {r["shift_id"]: (r["lat"], r["lng"]) for r in await repo.rows(
+        conn, "select shift_id, st_y(position::geometry) as lat, st_x(position::geometry) as lng from dispatch_presence where shift_id = any(%s)",
+        [d["shift_id"] for d in drivers if d["lat"] is None])}
+    return [{**d, "last": hidden.get(d["shift_id"]) if d["lat"] is None else (d["lat"], d["lng"])} for d in drivers]
 
 
 async def read(conn: AsyncConnection, now: datetime, centers: Mapping[str, tuple]) -> dict:
     """빈 차만 담은 {snapshot_id, drivers}. 위치가 오래됐거나 배차·운행·응답 중인 차는 dispatch.rules가 거른다."""
-    rows = await repo.load_drivers(conn)
+    rows = await load(conn)
     reasons = _check_all(rows, now, centers)
     found = [d for d in rows if reasons[d["shift_id"]] is None]
     received = {r["shift_id"]: r["received_at"] for r in await repo.rows(

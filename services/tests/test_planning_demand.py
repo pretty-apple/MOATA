@@ -16,6 +16,7 @@ from test_planning_ledger import p, plan, read_ledger, respond, waiting  # noqa:
 
 from core import auth, http, permissions
 from planning import admin_api, cycle, demand
+from planning.contract import PlanningError
 
 START = datetime.fromisoformat("2026-12-24T13:15:00+00:00")
 AS_OF = datetime.fromisoformat("2026-12-24T13:04:00+00:00")
@@ -195,6 +196,19 @@ def test_a_failed_read_is_not_taken_for_a_missing_forecast(p):  # noqa: F811
     assert not p.count("planning_runs")
 
 
+def test_a_query_that_fails_on_a_value_is_not_taken_for_a_missing_forecast(p):  # noqa: F811
+    store(p)
+    p.sql("alter table public.demand_forecast_rows rename to gone")
+    p.sql("create view public.demand_forecast_rows as select * from public.gone where 1 / (length(status) - length(status)) = 1")
+    try:
+        with pytest.raises(psycopg.errors.DivisionByZero):
+            plan(p, ask=demand.read)
+    finally:
+        p.sql("drop view public.demand_forecast_rows")
+        p.sql("alter table public.gone rename to demand_forecast_rows")
+    assert not p.count("planning_runs")
+
+
 def test_a_dispatched_call_canceled_while_planning_is_planned_again_soon(p):  # noqa: F811
     waiting(p)
     p.sql("update calls set status = 'CONFIRMED', requested_at = %s, origin = 'SRID=4326;POINT(127.0731 37.5135)' where call_id = 'C-1042'", p.at("13:04:01"))
@@ -298,6 +312,17 @@ def test_a_car_whose_offer_could_not_be_closed_is_not_idle(p, client):  # noqa: 
         plan(p, ask=forecast((0, 1)))
         assert p.one("select count(*) from zone_recommendations where closed_at is null") == 2
     assert get(client, operator(p), PATH)["idle_taxi_count"] == 1
+
+
+def test_a_car_whose_offer_could_not_be_closed_is_tried_again_soon(p):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    with psycopg.connect(p.dsn) as other:
+        other.execute("select 1 from zone_recommendations for update")
+        with pytest.raises(PlanningError, match="BUSY"):
+            plan(p, ask=forecast((0, 1)))
+    assert p.count("planning_runs") == 1 and [o[2] for o in offers(p)] == ["OFFERED"]
+    plan(p, ask=forecast((0, 1)))
+    assert p.one("select count(*) from zone_recommendations where closed_at is null") == 1
 
 
 def test_a_plan_is_marked_when_it_ends_and_gone_after_its_last_slot(p, client):  # noqa: F811

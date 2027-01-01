@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 
 from psycopg import AsyncConnection
+from psycopg.errors import UniqueViolation
 
 from core.http import utc_z
 from dispatch import repository as repo
@@ -182,7 +183,10 @@ async def publish(conn: AsyncConnection, doc: dict, supply: dict, basis: Mapping
         await _save_run(conn, doc, fingerprint(doc))
         await _save_targets(conn, doc, made)
         await _close(conn, now["ended"] | {c["id"]: c["reason"] for c in made.closed}, now["at"])
-        await _save_offers(conn, doc, made, now["at"])
+        try:
+            await _save_offers(conn, doc, made, now["at"])
+        except UniqueViolation:  # 잠겨 있어 닫지 못한 추천의 차를 다시 골랐다. 잠금이 풀린 뒤 다시 한다
+            raise PlanningError("BUSY") from None
         await _save_idle(conn, context["plan_id"], made.near)
         await calls.save_review(conn, doc, now["map"], now["at"])
         pools = {p["pool_id"] for row in doc["rows"] for s in row["selected"] for p in s["parties"] if p.get("pool_id")}
@@ -213,7 +217,7 @@ async def _decide_locked(conn: AsyncConnection, doc: dict, supply: dict, basis: 
     offers = await read_open(conn, context["venue_id"])
     there = {d["shift_id"] for d in supply["drivers"] if d["state"] != "IDLE"}
     await repo.lock_drivers(conn, sorted({*chosen, *there, *(o["shift_id"] for o in offers)}))
-    drivers = await repo.load_drivers(conn)  # 모든 근무를 읽어 오래 걸린다. 통제를 넣는 쪽이 기다리지 않게 구역보다 먼저 읽는다
+    drivers = await fleet.load(conn)  # 모든 근무를 읽어 오래 걸린다. 통제를 넣는 쪽이 기다리지 않게 구역보다 먼저 읽는다
     await controls.lock_zones(conn, [s["dispatch_zone_id"] for row in doc["rows"] for s in row["selected"]])
     await controls.lock_venue(conn, context["venue_id"])
     if (await controls.sync(conn, context["venue_id"], await repo.clock(conn)))["control_version"] != context["control_version"]:
@@ -230,7 +234,7 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     """지금의 호출·정차 칸·기사·추천으로 고친 문서와 결정. 쓰지 않는다. only가 있으면 그 근무에만 새로 추천한다."""
     context = doc["context"]
     venue_id = context["venue_id"]
-    drivers = await repo.load_drivers(conn) if drivers is None else drivers
+    drivers = await fleet.load(conn) if drivers is None else drivers
     at, found = await repo.clock(conn), await site_map.read_places(conn, venue_id)
     _check_places(doc, found, await controls.read_blocks(conn, venue_id, at), at)
     latest = await calls.read_ledger(conn, venue_id, basis["start"], basis["centers"], found)

@@ -6,6 +6,7 @@ import sys
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 import psycopg
 import pytest
@@ -115,9 +116,13 @@ def test_each_process_starts_on_its_own(module):
     assert done.returncode == 0, done.stderr
 
 
-def test_a_location_report_and_a_refusal_do_not_block_each_other(ride):  # noqa: F811
-    """위치 보고는 기사 → 근무 순으로 잠근다. 기사를 쥔 사이 거절이 근무를 먼저 쥐면 서로 기다린다."""
+@pytest.mark.parametrize("ends", ["없음", "통제", "대기 마감"])
+def test_a_refusal_that_waits_for_a_location_report_is_judged_afterwards(ride, ends):  # noqa: F811
+    """위치 보고는 기사 → 근무 순으로 잠근다. 기사를 쥔 사이 거절이 근무를 먼저 쥐면 서로 기다린다. 기다린 뒤의 시각으로 판정한다."""
     proposal, _ = proposed(ride)
+    later = ride.w.one("select clock_timestamp() + interval '5 seconds'")
+    if ends == "대기 마감":
+        ride.w.sql("update calls set wait_limit_at = %s", later)
     body = {"version": 1, "attempt_no": 1, "decision": "DECLINED", "decline_reason": "UNAVAILABLE"}
 
     async def refuse(conn):
@@ -133,8 +138,12 @@ def test_a_location_report_and_a_refusal_do_not_block_each_other(ride):  # noqa:
         else:
             raise AssertionError("거절이 기사 행을 기다리지 않는다")
         report.execute("select 1 from shifts where shift_id = 'S-V1' for update")
+        if ends == "통제":
+            ride.w.sql("update zone_controls set status = 'CANCELED'")
+        ride.w.sql("update fake.clock set at = %s", later + timedelta(seconds=1))
         report.commit()
-        assert refused.result(30)["duty_status"] == "ONLINE"
+        assert refused.result(30)["duty_status"] == ("ASSIGNED" if ends == "통제" else "ONLINE")
+    assert calls(ride) == [({"없음": "REQUESTED", "통제": "CONFIRMED", "대기 마감": "UNMATCHED"}[ends],)] * 2
 
 
 def test_the_refusing_driver_is_not_asked_again(ride):  # noqa: F811

@@ -253,6 +253,7 @@ async def _close(conn: AsyncConnection, change: dict, reason: str, actor: str, n
     if reason == "NO_DRIVER":  # 운행까지 끝낼 수 있어 근무를 바꾸기 전에 호출 → 기사 순으로 잠근다. 늦게 잠그면 위치 보고와 교착된다
         await repo.load_calls(conn, list(trip["parties"]))
         await repo.lock_drivers(conn, [trip["shift_id"]])
+        now = await repo.clock(conn)  # 기다리는 사이 통제나 대기 마감이 지났을 수 있다
     await conn.execute("update proposals set status = 'CLOSED', close_reason = %s where proposal_id = %s", (reason, pid))
     await conn.execute("update reservations set status = 'RELEASED' where proposal_id = %s and status = 'HELD'", (pid,))
     await conn.execute("update driver_requests set closed_at = %s, close_reason = %s where proposal_id = %s and closed_at is null", (now, reason, pid))

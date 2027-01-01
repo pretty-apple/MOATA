@@ -109,6 +109,20 @@ export function sliceRoute(route: Route, from: number, to: number): LatLng[] {
   return [pointAt(route, from), ...inside, pointAt(route, to)].map(({ lat, lng }) => ({ lat, lng }));
 }
 
+/** 경로선 위에 진행 방향을 보일 자리. 끝에서부터 재서, 차가 나아가도 세모는 길 위에 그대로 있다. */
+export function arrowsOn(line: LatLng[], gapMeters: number, most = 30) {
+  if (line.length < 2) return [];
+  const all = segments({ polyline: line, maneuvers: [] });
+  const total = all[all.length - 1].start + all[all.length - 1].length;
+  const count = Math.ceil(total / gapMeters) - 1;
+  return Array.from({ length: Math.min(most, Math.max(0, count)) }, (_, i) => {
+    const key = count - i;
+    const along = total - key * gapMeters;
+    const segment = all.find((s) => along < s.start + s.length) ?? all[all.length - 1];
+    return { key, ...between(segment, along - segment.start), heading: segment.heading };
+  });
+}
+
 const arrivals = (maneuvers: Maneuver[]) => maneuvers.filter((m) => m.type === 'arrive');
 export const legStart = (maneuvers: Maneuver[], legIndex: number) => arrivals(maneuvers)[legIndex - 1]?.along_meters ?? 0;
 export const legEnd = (maneuvers: Maneuver[], legIndex: number) => arrivals(maneuvers)[legIndex].along_meters;

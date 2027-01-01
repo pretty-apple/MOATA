@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  advanceLeg, announceText, carAt, createSpeaker, hasArrived, instructionText, moveGuide, nextManeuver, pointAt, snapToRoute, spokenText, startGuide, toPosition,
+  advanceLeg, announceText, arrowsOn, carAt, createSpeaker, hasArrived, instructionText, moveGuide, nextManeuver, pointAt, snapToRoute, spokenText, startGuide, toPosition,
   type Maneuver, type Position, type Route,
 } from './guide.ts';
 import { overviewCamera } from './map-props.ts';
@@ -447,4 +447,25 @@ test('먼저 할 말을 하는 동안 안내가 사라지면 기다리던 회전
   say(null, 200);
   ends[0]();
   assert.deepEqual(log, ['멈춤', '바뀜']);
+});
+
+test('세모는 진행 방향을 보고, 차가 나아가도 길 위에 그대로 있다', () => {
+  const line = [at(0, 0), at(100, 0), at(100, 100)];
+  const arrows = arrowsOn(line, 30);
+  assert.deepEqual(arrows.map(({ key }) => key), [6, 5, 4, 3, 2, 1]);
+  assert.deepEqual(arrows.map(({ heading }) => Math.round(heading)), [90, 90, 90, 0, 0, 0]);
+  const later = arrowsOn([at(50, 0), ...line.slice(1)], 30);
+  assert.deepEqual(later.map(({ key }) => key), [4, 3, 2, 1]);
+  later.forEach((one, i) => {
+    near((one.lat - arrows[i + 2].lat) * METERS, 0, 0.1);
+    near((one.lng - arrows[i + 2].lng) * METERS, 0, 0.1);
+  });
+});
+
+test('세모는 긴 경로에서 차에 가까운 것만, 짧은 경로에서는 그리지 않는다', () => {
+  assert.equal(arrowsOn([at(0, 0), at(100_000, 0)], 50, 30).length, 30);
+  assert.ok(arrowsOn([at(0, 0), at(100_000, 0)], 50, 30)[0].lng < at(51, 0).lng);
+  assert.deepEqual(arrowsOn([at(0, 0), at(20, 0)], 30), []);
+  assert.deepEqual(arrowsOn([at(0, 0)], 30), []);
+  assert.deepEqual(arrowsOn([], 30), []);
 });

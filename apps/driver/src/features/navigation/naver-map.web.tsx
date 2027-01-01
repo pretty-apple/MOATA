@@ -1,10 +1,10 @@
 import { color } from '@moata/shared';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Image, StyleSheet, View } from 'react-native';
 
-import type { LatLng } from './guide';
-import { SHEET_OVERLAP, type MapProps } from './map-props';
+import { arrowsOn, type LatLng } from './guide';
+import { ARROW, CAR, metersPerPoint, ROUTE, SHEET_OVERLAP, type MapProps } from './map-props';
 import { Pin, PIN } from './pin';
 
 const KEY = process.env.EXPO_PUBLIC_NAVER_MAPS_CLIENT_ID;
@@ -14,14 +14,13 @@ const FAILED = '예시 지도 · 네이버 지도를 불러오지 못했어요';
 // 웹 지도는 정수 배율만 쓰고, 같은 배율이 휴대폰 지도보다 한 단계 크다
 const CENTER_LEVEL = 16;
 const FOLLOW_LEVEL = 17;
-const CAR = 56;
 const MARGIN = { top: 110, right: 70, bottom: 50 + SHEET_OVERLAP, left: 70 };
 
 type Overlay = { setMap: (map: object | null) => void };
 type Marker = Overlay & { setPosition: (at: object) => void };
-type Line = Overlay & { setPath: (path: object[]) => void };
+type Line = Overlay & { setPath: (path: object[]) => void; setOptions: (options: object) => void };
 type NaverView = {
-  setCenter: (at: object) => void; setZoom: (level: number) => void; setSize: (size: object) => void; destroy: () => void;
+  setCenter: (at: object) => void; setZoom: (level: number) => void; setSize: (size: object) => void; destroy: () => void; getZoom: () => number;
   fitBounds: (points: object[], margin: typeof MARGIN & { maxZoom?: number }) => void;
 };
 type Maps = {
@@ -31,6 +30,7 @@ type Maps = {
   Size: new (width: number, height: number) => object;
   Marker: new (options: object) => Marker;
   Polyline: new (options: object) => Line;
+  Event: { addListener: (target: object, name: string, listener: () => void) => object; removeListener: (listener: object) => void };
 };
 type State = { maps: Maps | null; note: string };
 
@@ -116,21 +116,40 @@ export function NaverMap({ maps, line, stops, car, follow, focus, center }: MapP
     view.setCenter(at(center));
   }, [view, center]);
 
-  const path = useRef<Line | null>(null);
+  const [level, setLevel] = useState(CENTER_LEVEL);
   useEffect(() => {
     if (!view) return;
-    const drawn = new maps.Polyline({ map: view, path: [], strokeColor: color.primary, strokeWeight: 8, strokeLineCap: 'round', strokeLineJoin: 'round' });
-    path.current = drawn;
+    const read = () => setLevel(view.getZoom());
+    read();
+    const listener = maps.Event.addListener(view, 'zoom_changed', read);
+    return clean(() => maps.Event.removeListener(listener));
+  }, [view]);
+
+  const wide = isFollowing ? ROUTE.guiding : ROUTE.overview;
+  // 웹 지도에는 경로선 윤곽이 없어 굵은 선 위에 가는 선을 겹친다
+  const paths = useRef<Line[]>([]);
+  useEffect(() => {
+    if (!view) return;
+    paths.current = [ROUTE.outlineColor, color.primary].map((strokeColor, zIndex) =>
+      new maps.Polyline({ map: view, path: [], strokeColor, strokeOpacity: 1, strokeLineCap: 'round', strokeLineJoin: 'round', zIndex }));
     return clean(() => {
-      path.current = null;
-      drawn.setMap(null);
+      paths.current.forEach((one) => one.setMap(null));
+      paths.current = [];
     });
   }, [view]);
-  useEffect(() => path.current?.setPath(line.length > 1 ? line.map(at) : []), [view, line]);
+  useEffect(() => paths.current.forEach((one, i) => one.setOptions({ strokeWeight: i ? wide : wide + ROUTE.outline * 2 })), [view, wide]);
+  useEffect(() => paths.current.forEach((one) => one.setPath(line.length > 1 ? line.map(at) : [])), [view, line]);
+  // 웹 지도의 배율은 휴대폰 지도보다 한 단계 크다
+  const arrows = useMemo(() => (line.length > 1 ? arrowsOn(line, ROUTE.arrowGap * metersPerPoint(line[0].lat, level - 1)) : []), [line, level]);
 
   return (
     <View style={styles.fill} onLayout={({ nativeEvent }) => setSize(nativeEvent.layout)}>
       <div ref={box} style={{ position: 'absolute', inset: 0 }} />
+      {view ? arrows.map(({ key, heading, ...spot }) => (
+        <Spot key={`${level}/${key}`} maps={maps} view={view} at={spot} x={wide / 2} y={wide / 2} level={0}>
+          <svg width={wide} height={wide} viewBox="-9 -9 18 18" aria-hidden style={{ display: 'block', transform: `rotate(${heading}deg)` }}><polygon points={ARROW} fill={color.white} /></svg>
+        </Spot>
+      )) : null}
       {view ? stops.map((stop) => (
         <Spot key={`${stop.name}/${stop.lat}/${stop.lng}`} maps={maps} view={view} at={stop} x={PIN.width / 2} y={PIN.height * PIN.anchor.y} level={stop.active ? 2 : 1}>
           <Pin {...stop} />

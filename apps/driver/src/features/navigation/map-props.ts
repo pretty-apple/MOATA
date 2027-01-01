@@ -12,6 +12,8 @@ export const CENTER_ZOOM = 15.5;
 const METERS_PER_DEGREE = 111_195;
 const METERS_PER_POINT_AT_ZOOM_0 = 78_271.5;
 
+export const metersPerPoint = (lat: number, zoom: number) => (METERS_PER_POINT_AT_ZOOM_0 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
+
 export function placeOnScreen({ lat, lng }: LatLng, camera: { latitude: number; longitude: number; zoom: number }, width: number, height: number) {
   const scale = Math.cos((camera.latitude * Math.PI) / 180);
   const points = (METERS_PER_DEGREE * 2 ** camera.zoom) / (METERS_PER_POINT_AT_ZOOM_0 * scale);
@@ -20,7 +22,13 @@ export function placeOnScreen({ lat, lng }: LatLng, camera: { latitude: number; 
 
 // 길 안내 중에는 차 뒤쪽 위에서 비스듬히 내려다본다. 차는 화면 아래쪽에 두어 앞길을 넓게 보인다
 export const FOLLOW = { zoom: 17.2, tilt: 55 };
-export const CAR_3D = 84;
+// 자동차 그림에는 보라색 테두리의 하얀 원이 함께 들어 있다
+export const CAR_3D = 92;
+export const CAR = 72;
+// 길 안내 중에는 전체 보기보다 경로선을 굵게 그린다
+export const ROUTE = { guiding: 24, overview: 12, outline: 4, outlineColor: '#43309A', arrowGap: 64 };
+/** 진행 방향(위)을 보는 세모. 굵기 18인 경로선에 맞춘 크기다. */
+export const ARROW = '0,-7 5.2,6 0,3.2 -5.2,6';
 export const followPadding = (height = OVERVIEW_HEIGHT) => Math.round(height * 0.3);
 /** 그림 지도의 눈높이(px). CSS perspective와 같은 값을 쓴다. */
 export const EYE = 900;
@@ -45,9 +53,9 @@ export function overviewCamera(points: LatLng[], width: number, height = OVERVIE
   const middle = (south + north) / 2;
   const scale = Math.cos((middle * Math.PI) / 180);
   const [tall, wide] = [(north - south) * 1.95 + 0.002, ((east - west) * 1.6 + 0.002) * scale];
-  const metersPerPoint = METERS_PER_DEGREE * Math.max(tall / (height - SHEET_OVERLAP), wide / width);
+  const spread = METERS_PER_DEGREE * Math.max(tall / (height - SHEET_OVERLAP), wide / width);
   return {
     latitude: middle + tall * 0.1, longitude: (west + east) / 2,
-    zoom: Math.log2((METERS_PER_POINT_AT_ZOOM_0 * scale) / metersPerPoint), bearing: 0, tilt: 0,
+    zoom: Math.log2((METERS_PER_POINT_AT_ZOOM_0 * scale) / spread), bearing: 0, tilt: 0,
   };
 }

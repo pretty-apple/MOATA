@@ -1,10 +1,10 @@
 import { addNaverMapAuthFailureListener, NaverMapMarkerOverlay, NaverMapPathOverlay, NaverMapView, type NaverMapViewRef } from '@mj-studio/react-native-naver-map';
 import { color, Failure } from '@moata/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import { PixelRatio, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import type { LatLng } from './guide';
-import { CAR_3D, CENTER_ZOOM, FOLLOW, followPadding, overviewCamera, SHEET_OVERLAP, type MapProps } from './map-props';
+import { CAR, CAR_3D, CENTER_ZOOM, FOLLOW, followPadding, overviewCamera, ROUTE, SHEET_OVERLAP, type MapProps } from './map-props';
 import { Pin, PIN } from './pin';
 
 const REASONS: Record<string, string> = {
@@ -15,6 +15,8 @@ const REASONS: Record<string, string> = {
 
 const PADDING = { bottom: SHEET_OVERLAP };
 const MIDDLE = { x: 0.5, y: 0.5 };
+// 안드로이드는 무늬 간격을 실제 픽셀로 받는다
+const ARROW_GAP = Platform.OS === 'android' ? PixelRatio.getPixelSizeForLayoutSize(ROUTE.arrowGap) : ROUTE.arrowGap;
 
 const coord = ({ lat, lng }: LatLng) => ({ latitude: lat, longitude: lng });
 
@@ -33,7 +35,8 @@ export function NavigationMap({ line, stops, car, follow, moveMs, height, focus,
       }
     };
   }, []);
-  const coords = useMemo(() => line.map(coord), [line]);
+  // 무늬는 첫 좌표부터 놓인다. 차가 나아가도 세모가 길 위에 머물도록 목적지부터 그리고, 세모 그림은 거꾸로 둔다
+  const coords = useMemo(() => line.map(coord).reverse(), [line]);
   const { width } = useWindowDimensions();
   const overview = useMemo(() => overviewCamera(focus ?? [...line, ...stops], width, height), [line, stops, focus, width, height]);
   // 고른 자리가 있으면 시트 높이가 바뀌어도 전체 보기로 돌아가지 않는다
@@ -55,9 +58,14 @@ export function NavigationMap({ line, stops, car, follow, moveMs, height, focus,
       isUseTextureViewAndroid isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} mapPadding={padding}
       locationOverlay={car && !isFollowing ? {
         isVisible: true, position: coord(car), bearing: car.heading, circleRadius: 0,
-        image: require('../../../assets/navigation/car.png'), imageWidth: 56, imageHeight: 56,
+        image: require('../../../assets/navigation/car.png'), imageWidth: CAR, imageHeight: CAR,
       } : { isVisible: false }}>
-      {coords.length > 1 ? <NaverMapPathOverlay coords={coords} width={10} color={color.primary} outlineWidth={2} outlineColor={color.white} /> : null}
+      {coords.length > 1 ? (
+        <NaverMapPathOverlay
+          coords={coords} width={isFollowing ? ROUTE.guiding : ROUTE.overview} color={color.primary} outlineWidth={ROUTE.outline} outlineColor={ROUTE.outlineColor}
+          patternImage={require('../../../assets/navigation/route-arrow.png')} patternInterval={ARROW_GAP}
+        />
+      ) : null}
       {isFollowing ? (
         <NaverMapMarkerOverlay {...coord(car)} image={require('../../../assets/navigation/car-3d.png')} width={CAR_3D} height={CAR_3D} anchor={MIDDLE} zIndex={1} />
       ) : null}

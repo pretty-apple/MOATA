@@ -2,8 +2,8 @@ import { color, size, Text } from '@moata/shared';
 import { useState } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 
-import type { LatLng } from './guide';
-import { CAR_3D, CENTER_ZOOM, EYE, FOLLOW, followPadding, overviewCamera, placeOnTilted, placeOnScreen, SHEET_OVERLAP, type MapProps } from './map-props';
+import { arrowsOn, type LatLng } from './guide';
+import { ARROW, CAR, CAR_3D, CENTER_ZOOM, EYE, FOLLOW, followPadding, metersPerPoint, overviewCamera, placeOnTilted, placeOnScreen, ROUTE, SHEET_OVERLAP, type MapProps } from './map-props';
 import { NaverMap, useNaver } from './naver-map.web';
 import { Pin, PIN } from './pin';
 
@@ -109,6 +109,8 @@ function DrawnMap({ note, line, stops, car, follow, focus, center }: MapProps & 
   const place = (point: LatLng) => (driver ? placeOnTilted(point, driver, width, height) : placeOnScreen(point, camera, width, height));
   const path = (points: LatLng[]) => points.map(draw).map(({ x, y }) => `${x},${y}`).join(' ');
   const zoomed = 2 ** (camera.zoom - 14) * (driver ? 0.55 : 1);
+  const wide = driver ? ROUTE.guiding : ROUTE.overview;
+  const arrows = arrowsOn(line, ROUTE.arrowGap * metersPerPoint(camera.latitude, camera.zoom));
   const stadium = draw(STADIUM);
   const landmark = place(STADIUM);
   const here = car && place(car);
@@ -128,7 +130,13 @@ function DrawnMap({ note, line, stops, car, follow, focus, center }: MapProps & 
             {SMALL_ROADS.map((road, i) => <polyline key={i} points={path(road)} fill="none" stroke={color.white} strokeWidth={5 * zoomed} />)}
             {BIG_ROADS.map((road, i) => <polyline key={i} points={path(road)} fill="none" stroke={color.white} strokeWidth={12 * zoomed} strokeLinejoin="round" />)}
             <ellipse cx={stadium.x} cy={stadium.y} rx={17 * zoomed} ry={21 * zoomed} fill={color.white} stroke={color.border} strokeWidth={5 * zoomed} />
-            {line.length > 1 ? <polyline points={path(line)} fill="none" stroke={color.primary} strokeWidth={driver ? 16 : 8} strokeLinejoin="round" strokeLinecap="round" /> : null}
+            {line.length > 1 ? [{ stroke: ROUTE.outlineColor, strokeWidth: wide + ROUTE.outline * 2 }, { stroke: color.primary, strokeWidth: wide }].map((look) => (
+              <polyline key={look.stroke} points={path(line)} fill="none" {...look} strokeLinejoin="round" strokeLinecap="round" />
+            )) : null}
+            {arrows.map(({ key, heading, ...spot }) => {
+              const { x, y } = draw(spot);
+              return <polygon key={key} points={ARROW} fill={color.white} transform={`translate(${x} ${y}) rotate(${heading}) scale(${wide / 18})`} />;
+            })}
           </svg>
         </div>
       ) : null}
@@ -136,7 +144,7 @@ function DrawnMap({ note, line, stops, car, follow, focus, center }: MapProps & 
       {width && landmark ? <Text style={[styles.landmark, { left: landmark.x - 60, top: landmark.y + (driver ? 0 : 24 * zoomed) }]}>종합운동장</Text> : null}
       {here && driver ? (
         <Image source={require('../../../assets/navigation/car-3d.png')} accessibilityLabel="내 위치" style={{ position: 'absolute', zIndex: 1, width: CAR_3D, height: CAR_3D, left: here.x - CAR_3D / 2, top: here.y - CAR_3D / 2 }} />
-      ) : here ? <Image source={require('../../../assets/navigation/car.png')} accessibilityLabel="내 위치" style={[styles.car, { left: here.x - 28, top: here.y - 28, transform: [{ rotate: `${car.heading}deg` }] }]} /> : null}
+      ) : here ? <Image source={require('../../../assets/navigation/car.png')} accessibilityLabel="내 위치" style={[styles.car, { left: here.x - CAR / 2, top: here.y - CAR / 2, transform: [{ rotate: `${car.heading}deg` }] }]} /> : null}
       {width ? stops.map((stop) => {
         const spot = place(stop);
         if (!spot) return null;
@@ -155,6 +163,6 @@ function DrawnMap({ note, line, stops, car, follow, focus, center }: MapProps & 
 const styles = StyleSheet.create({
   map: { flex: 1, overflow: 'hidden', backgroundColor: color.line },
   landmark: { position: 'absolute', width: 120, textAlign: 'center', fontSize: size.note, fontWeight: '700', color: color.sub },
-  car: { position: 'absolute', width: 56, height: 56 },
+  car: { position: 'absolute', width: CAR, height: CAR },
   example: { position: 'absolute', left: 12, bottom: SHEET_OVERLAP + 10, overflow: 'hidden', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, backgroundColor: color.white, fontSize: size.note, fontWeight: '600', color: color.sub },
 });

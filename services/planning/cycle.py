@@ -87,7 +87,7 @@ async def run(connect, venue_id: str, origins: list[str], read_forecast: ReadFor
         raise ValueError(f"모르는 설정: {sorted(unknown)}")
     async with connect() as conn:
         s = await _snapshot(conn, venue_id, origins, read_forecast)
-    doc = _forecast_doc(venue_id, s)
+    doc = await asyncio.to_thread(_forecast_doc, venue_id, s)  # 호출이 많으면 오래 걸린다. 통제 반영이 멈추지 않게 한다
     geo = await site_map.build(s["map"], s["centers"], walk)
     spots = generate(doc, geo, s["previous"], s["pinned"])
     await site_map.measure(spots, s["centers"], walk)

@@ -253,7 +253,7 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
 
 
 async def _count_idle(conn: AsyncConnection, supply: Mapping, made: Decision, ended: Mapping) -> int:
-    """이 계획을 저장한 뒤에도 어느 행사장의 추천도 받지 않은 빈 차. 행사장까지의 거리로 거르지 않는다."""
+    """이 계획을 저장한 뒤에도 어느 행사장의 추천도 열려 있지 않은 빈 차. 실제 배차는 받을 수 있으므로 추천을 쉬는 차도 센다."""
     done = {*ended, *(c["id"] for c in made.closed)}
     found = await repo.rows(conn, "select recommendation_id as id, vehicle_id from zone_recommendations where closed_at is null")
     booked = {r["vehicle_id"] for r in found if r["id"] not in done} | {o["vehicle_id"] for o in made.offers}

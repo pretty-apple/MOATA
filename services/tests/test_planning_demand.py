@@ -31,6 +31,8 @@ def cell(slot, *parties, **changed):
 
 
 def saved(*rows):
+    """세 구간의 예측. 두 구간만 주면 마지막은 0명이다."""
+    rows = rows if len(rows) != 2 else (*rows, cell(2))
     return {"forecast_id": "f", "model_version": "m", "as_of": AS_OF, "valid_until": AS_OF + 2 * MINUTE, "rows": list(rows)}
 
 
@@ -104,12 +106,25 @@ def test_the_last_two_of_three_slots_are_used_after_the_boundary():
     assert estimates(made) == [["a"], ["b"]] and [r["start"] for r in made["rows"]] == ["2026-12-24T13:15:00Z", "2026-12-24T13:20:00Z"]
 
 
+def test_a_forecast_that_knows_neither_slot_is_no_forecast():
+    lost = {"status": "UNKNOWN", "exits": None, "parties": None}
+    made = compose(saved(cell(0, **lost), cell(1, **lost), cell(2, team("z"))), call())
+    assert (made["forecast_id"], made["valid_until"], made["unknown_cells"]) == (None, None, 2) and calls_in(made) == ["C"]
+
+
+@pytest.mark.parametrize("name", ["forecast_id", "model_version"])
+def test_a_forecast_without_a_name_is_thrown_away(name):
+    made = compose({**saved(cell(0, team("a")), cell(1)), name: ""}, call())
+    assert made["forecast_id"] is made["model_version"] is None and calls_in(made) == ["C"]
+
+
 @pytest.mark.parametrize("rows", [
-    [cell(0)], [cell(0), cell(0), cell(1)], [cell(0), cell(1), cell(1, origin="다사62504600")], [cell(0, status="?"), cell(1)], [cell(0, exits=None), cell(1)],
+    [], [cell(0)], [cell(0), cell(1), cell(3)], [cell(1), cell(2), cell(3)], [cell(0), cell(1), cell(2), cell(3)], [cell(0), cell(1), cell(2, parties=1)],
+    [cell(0, team("a")), cell(1), cell(2, team("a"))], [cell(0), cell(0), cell(1)], [cell(0), cell(1), cell(1, origin="다사62504600")], [cell(0, status="?"), cell(1)], [cell(0, exits=None), cell(1)],
     [cell(0, exits=-1), cell(1)], [cell(0, parties=None), cell(1)], [cell(0, team("a", 5)), cell(1)], [cell(0, team("a", True)), cell(1)],
     [cell(0, team("a", pool=None)), cell(1)], [cell(0, team("a")), cell(1, team("a"))], [cell(0, team("C")), cell(1)], [cell(0, team(None)), cell(1)],
     [cell(0, "a"), cell(1)]],
-    ids=["빠진 칸", "겹친 칸", "모르는 격자", "모르는 상태", "인원 없음", "음수", "팀 없음", "5명", "참거짓", "동승 모름", "같은 팀", "호출과 같은 ID", "ID 없음", "글자"])
+    ids=["빈 예측", "한 구간", "끊긴 구간", "늦은 구간", "네 구간", "뒤 구간의 숫자", "뒤 구간의 같은 팀", "겹친 칸", "모르는 격자", "모르는 상태", "인원 없음", "음수", "팀 없음", "5명", "참거짓", "동승 모름", "같은 팀", "호출과 같은 ID", "ID 없음", "글자"])
 def test_a_broken_forecast_is_thrown_away_whole(rows):
     made = compose(saved(*rows), call())
     assert made["forecast_id"] is None and estimates(made) == [[], []] and calls_in(made) == ["C"]

@@ -55,7 +55,7 @@ def forecast(teams=(2, 0), size=1, before=None, **changed):
             await before()
         start = cycle.window_start(now)
         rows = [{"start_at": start + slot * timedelta(minutes=5), "origin": ORIGIN, "status": "OK", "exits": 0,
-                 "parties": [{"id": f"est-{slot}-{n}", "size": size, "pool": False} for n in range(count)]} for slot, count in enumerate(teams)]
+                 "parties": [{"id": f"est-{slot}-{n}", "size": size, "pool": False} for n in range(count)]} for slot, count in enumerate((*teams, 0))]
         return {"forecast_id": "f", "model_version": "test", "as_of": now, "valid_until": now + cycle.LIFETIME, "rows": rows, **changed}
     return read
 

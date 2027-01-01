@@ -325,3 +325,46 @@ def test_a_forecast_hanging_forever_does_not_stop_the_next_plan(p):  # noqa: F81
         await asyncio.wait_for(task, 2)
     asyncio.run(main())
     assert len(started) > 2 and len(ended) == len(started)
+
+
+@pytest.mark.parametrize("change", ["update bays set status = 'CLOSED'", "update planning_places set permission = 'UNKNOWN'",
+                                    "update dispatch_pickup_policy set revision = 2"])
+def test_a_plan_made_before_a_place_changed_is_not_saved(p, change):  # noqa: F811
+    async def spoil():
+        p.sql(change)
+    with pytest.raises(PlanningError, match="STALE_MAP"):
+        plan(p, ask=forecast(before=spoil))
+    assert not offers(p) and not p.count("planning_runs")
+
+
+def test_a_car_lost_while_waiting_for_its_lock_is_replaced(p):  # noqa: F811
+    fast = {"V1": 100, "V2": 200, "V3": 300}
+
+    async def eta(pickup, cars, depart_at, *, deadline=None):
+        return [{"driver_id": c["driver_id"], "vehicle_id": c["vehicle_id"], "status": "OK", "duration_seconds": fast[c["vehicle_id"]], "distance_meters": 1}
+                for c in cars]
+    held_up(p, "update drivers set status = 'SUSPENDED' where driver_id = 'D-V1'", cycle_with(p, ask=forecast((1, 0)), eta=eta))
+    assert [o[0] for o in offers(p)] == ["D-V2"]
+
+
+@pytest.mark.parametrize("expires, is_pool", [("13:04:10", True), ("13:04:01", False)])
+def test_an_agreed_pair_counts_as_one_car_only_until_its_proposal_expires(p, expires, is_pool):  # noqa: F811
+    for call in ("C-1042", "C-1043"):
+        waiting(p, call, mode="EXTERNAL_POOL")
+    p.sql("set session_replication_role = replica")
+    pair = p.add("proposals", pickup_at=p.at("13:15:00"), expires_at=p.at(expires), status="DRIVER_PENDING", route_plan="{}", entrance="동문")
+    p.add("dispatch_context", proposal_id=pair, job_id="J", candidate_id="c", zone_id="A", held_at=p.at("13:03:00"), secure_by=p.at("13:10:00"),
+          quote_id="q", quote_until=p.at("13:10:00"), snapshot="{}")
+    p.sql("update calls set status = 'PROVISIONAL', active_proposal_id = %s where call_id in ('C-1042', 'C-1043')", pair)
+    p.sql("set session_replication_role = origin")
+    assert [(c["pool_id"], c["hold"]) for c in read_ledger(p)] == [(pair, "A") if is_pool else (None, None)] * 2
+
+
+def test_the_walk_to_a_chosen_spot_is_measured_on_the_walking_map(p):  # noqa: F811
+    async def measured(here, pickup):
+        return {"status": "OK", "walk_seconds": 50 + round((pickup["lng"] - 127.071) * 10_000)}
+    p.sql("delete from planning_places")
+    add_curb(p)
+    zones, _ = asyncio.run(cycle.run(connect_to(p), "VENUE-1", [ORIGIN], forecast(), estimate(), walk=measured))
+    site = zones["rows"][0]["selected"][0]
+    assert {q["walk_sec"] for q in site["parties"]} == {50 + round((site["passenger_point"][0] - 127.071) * 10_000)}

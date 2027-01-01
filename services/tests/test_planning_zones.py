@@ -260,3 +260,10 @@ def test_the_same_alternative_is_kept_while_it_is_about_as_near():
     first = asking((0, party(1, "WAITING", id="call", hold="B", version=1)))
     picks = [build_zones(first, SETTINGS, geo, asked={"call": k} if k else {})["review"][0]["alternative"] for k in (None, "A", "C")]
     assert picks == ["A", "A", "C"]
+
+
+def test_a_party_without_room_waits_one_slot_and_is_not_lost():
+    parties = [(0, party(1, id=str(n))) for n in range(3)]
+    doc = build_zones(asking(*parties), SETTINGS, one_by_one("A"))  # 구간마다 한 대
+    assert [[p["id"] for s in r["selected"] for p in s["parties"]] for r in doc["rows"]] == [["0"], ["1"]]
+    assert [r["unplaced"] for r in doc["rows"]] == [["1", "2"], ["2"]]

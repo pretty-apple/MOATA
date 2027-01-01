@@ -9,6 +9,7 @@ import { api, useSession } from '../features/auth/api';
 import { VoiceRequest } from '../features/boarding/voice-request';
 import { OfferWatch } from '../features/offer/watch';
 import { DutyProvider } from '../features/shift/provider';
+import { ZoneWatch } from '../features/zones/watch';
 
 let hasOpened = false;
 
@@ -27,9 +28,11 @@ export default function Layout() {
       <StatusBar style="dark" />
       <DutyProvider session={session} isLoggedIn={!!tokens}>
         <OfferWatch />
+        <ZoneWatch />
         <Stack screenOptions={{ headerShown: false, title: '모아타 기사' }}>
           <Stack.Screen name="index" />
           <Stack.Protected guard={!!tokens}>
+            <Stack.Screen name="alerts" />
             <Stack.Screen name="application" />
             <Stack.Screen name="calls/[callId]" />
             <Stack.Screen name="congestion" />
@@ -43,6 +46,7 @@ export default function Layout() {
             <Stack.Screen name="support/[caseId]" />
             <Stack.Screen name="trip/[id]" />
             <Stack.Screen name="withdraw" />
+            <Stack.Screen name="zone" />
           </Stack.Protected>
           <Stack.Protected guard={!tokens}>
             <Stack.Screen name="signup" />

@@ -40,7 +40,9 @@ def forecast(api, token):
 
 
 def test_replay_moves_past_events_to_now(api, admin):
+    # 예측은 지금이 든 10분 구간의 처음부터 60분을 센다. 시작을 구간 처음에 맞춰야 언제 돌려도 같은 60분을 본다
     start = now()
+    start = start.replace(minute=start.minute // 10 * 10, second=0)
     made = api("POST", PATH, admin, 201, json=body(started_at=start.isoformat()))
     assert (made["status"], made["extra_taxi_count"], at(made["story_started_at"]), at(made["started_at"])) == (
         "RUNNING", 29, STORY, start)

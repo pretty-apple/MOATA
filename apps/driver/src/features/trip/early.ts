@@ -1,14 +1,14 @@
-import { closedMeter, currentStop, dropoffs, isAlighted, isBoarded, parties, screenOf, type Party, type Stop, type Trip } from './rules.ts';
+import { currentStop, dropoffs, isAlighted, isBoarded, parties, screenOf, type Party, type Stop, type Trip } from './rules.ts';
 
-export type Exit = { stop: Stop; isPast: boolean; meter: number | null; parties: Party[] };
+export type Exit = { stop: Stop; isPast: boolean; parties: Party[] };
 export type Choice = { sequence: number | null; ids: string[] };
 
 export function exitsOf(trip: Trip): Exit[] {
   const now = currentStop(trip);
   if (!now || screenOf(trip) !== 'DROP') return [];
   const last = dropoffs(trip).filter((stop) => stop.passengers.some(isAlighted)).at(-1);
-  const past = last && last.sequence < now.sequence ? [{ stop: last, isPast: true, meter: trip.meter_total_krw }] : [];
-  return [...past, { stop: now, isPast: false, meter: closedMeter(trip) }].map((one) => ({ ...one, parties: ridersPast(trip, one.stop) })).filter((one) => one.parties.length);
+  const past = last && last.sequence < now.sequence ? [{ stop: last, isPast: true }] : [];
+  return [...past, { stop: now, isPast: false }].map((one) => ({ ...one, parties: ridersPast(trip, one.stop) })).filter((one) => one.parties.length);
 }
 
 const ridersPast = (trip: Trip, stop: Stop) => parties(trip)
@@ -40,4 +40,4 @@ export function pickedOf(trip: Trip, { sequence, ids }: Choice) {
 }
 
 export const signOf = (trip: Trip, { sequence, ids }: Choice) =>
-  JSON.stringify([exitsOf(trip).map(({ stop, isPast, meter }) => [stop.sequence, isPast, meter]), sequence, [...ids].sort()]);
+  JSON.stringify([exitsOf(trip).map(({ stop, isPast }) => [stop.sequence, isPast, stop.passengers.some(isAlighted)]), sequence, [...ids].sort()]);

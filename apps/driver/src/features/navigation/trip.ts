@@ -101,9 +101,7 @@ export function routeBody({ pickup, stops }: Points, stage: number, from: LatLng
 export const isLost = ({ off }: TripState) => isOff(off);
 
 export function tripLine({ route, stage, guide }: TripState) {
-  if (!stage) return sliceRoute(route, 0, legEnd(route.maneuvers, 0));
-  const from = stage === guide.legIndex ? legStart(route.maneuvers, 1) : 0;
-  return sliceRoute(route, from, legEnd(route.maneuvers, legCount(route) - 1));
+  return sliceRoute(route, guide.along, legEnd(route.maneuvers, stage ? legCount(route) - 1 : 0));
 }
 
 export function arrivalTime(legs: Leg[], maneuvers: Maneuver[], along: number, legIndex: number, until: number, now: number) {

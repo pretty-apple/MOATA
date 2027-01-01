@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 
 import { api, useSession } from '../features/auth/api';
+import { LoginToast } from '../features/auth/login-toast';
 import { SignupProvider } from '../features/auth/signup';
 import { claimFirstOpen } from '../features/call-recovery/screen';
 import { pathOf, pendingPath } from '../features/entry/entry';
@@ -37,7 +38,6 @@ export default function Layout() {
           <Stack.Screen name="me/notification-settings" />
           <Stack.Screen name="me/pay" />
           <Stack.Screen name="me/reservations/index" />
-          <Stack.Screen name="me/reservations/new" />
           <Stack.Screen name="me/reservations/[reservationId]" />
           <Stack.Screen name="me/places" />
           <Stack.Screen name="me/benefits/index" />
@@ -60,7 +60,6 @@ export default function Layout() {
           <Stack.Screen name="calls/[callId]/matching" />
           <Stack.Screen name="calls/[callId]/benefits" />
           <Stack.Screen name="ride-request/index" />
-          <Stack.Screen name="ride-request/pickup-zone" />
           <Stack.Screen name="ride-request/conditions" />
           <Stack.Screen name="ride-request/party-route" />
           <Stack.Screen name="ride-request/confirm" />
@@ -75,6 +74,7 @@ export default function Layout() {
           <Stack.Screen name="signup/done" options={{ gestureEnabled: false }} />
         </Stack.Protected>
       </Stack>
+      <LoginToast />
     </SignupProvider>
   );
 }

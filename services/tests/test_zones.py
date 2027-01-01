@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+from navigation.schemas import RouteOut
 from test_drivers import operator  # noqa: F401
 from test_boarding import assign, make_call, make_shift, person
 
@@ -217,3 +218,48 @@ def test_drivers_choose_among_venues_with_entrances(api):
         i["event_venue_id"] for i in api("GET", "/driver/event-venues", driver)["items"]
     }
     assert with_road in seen and without not in seen
+
+
+def test_driver_sees_zone_places_and_gets_a_route(api, monkeypatch):
+    asked = []
+
+    async def calculate(body, now=None):
+        asked.append(body)
+        return RouteOut(status="OK", distance_meters=800, duration_seconds=120)
+
+    monkeypatch.setattr("navigation.service.calculate_route", calculate)
+    venue = api.sql(
+        "insert into event_venues (name) values ('지도 시험') returning event_venue_id"
+    )[0][0]
+    zones = [
+        api.sql(
+            "insert into zones (event_venue_id, name, location, status) values (%s, %s,"
+            " 'SRID=4326;POINT(127.0731 37.5154)', %s) returning zone_id",
+            venue,
+            name,
+            status,
+        )[0][0]
+        for name, status in (("지도 가", "OPEN"), ("지도 나", "CLOSED"))
+    ]
+    token = make_shift(api).token
+    items = {
+        i["pickup_zone_id"]: i
+        for i in api("GET", "/driver/pickup-zones", token)["items"]
+    }
+    assert items[zones[0]] == {
+        "pickup_zone_id": zones[0],
+        "name": "지도 가",
+        "lat": 37.5154,
+        "lng": 127.0731,
+        "is_closed": False,
+    }
+    assert items[zones[1]]["is_closed"] is True
+    here = {"lat": 37.5088, "lng": 127.0631, "heading_degrees": 90}
+    path = f"/driver/pickup-zones/{zones[0]}/route"
+    assert api("POST", path, token, json=here)["status"] == "OK"
+    [body] = asked
+    assert (body.origin.lat, body.origin.heading_degrees) == (37.5088, 90)
+    assert (body.destination.point_id, body.destination.lng) == (zones[0], 127.0731)
+    missing = "/driver/pickup-zones/zone_none/route"
+    api("POST", missing, token, 404, "PICKUP_ZONE_NOT_FOUND", json=here)
+    api("GET", "/driver/pickup-zones", None, 401, "UNAUTHORIZED")

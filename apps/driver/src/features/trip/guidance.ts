@@ -36,9 +36,10 @@ export function guideTo(kept: Guidance | null, goal: string, moves = 0): Guidanc
 export const needsRoute = (state: Guidance | null, goals: string[]) =>
   goals.length > 0 && state?.route.legs.slice(state.guide.legIndex).map((leg) => leg.to).join() !== goals.join();
 
+/** 앞으로 갈 길. 지나온 길은 그리지 않는다. */
 export function routeLine({ route, guide }: Guidance, onlyThisLeg: boolean) {
   const last = onlyThisLeg ? guide.legIndex : route.legs.length - 1;
-  return sliceRoute(route, legStart(route.maneuvers, guide.legIndex), legEnd(route.maneuvers, last));
+  return sliceRoute(route, Math.max(guide.along, legStart(route.maneuvers, guide.legIndex)), legEnd(route.maneuvers, last));
 }
 
 export function secondsTo(state: Guidance | null, stopId: string | undefined): number | null {

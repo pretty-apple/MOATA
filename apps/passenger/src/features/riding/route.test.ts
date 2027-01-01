@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 
 import { ApiError } from '../../../../packages/shared/src/api.ts';
-import { overviewCamera } from './map-props.ts';
+import { mapHeight, mapStart, overviewCamera } from './map-props.ts';
 import { createRide, tripOf } from './ride.ts';
 import { carNotice, createRoute, isRouteVisible, pinsOf, remainingText, ridingNote, routeTitle, stopLines, type Route } from './route.ts';
 
@@ -281,6 +281,52 @@ test('경로만 빈 답이 오면 예전 경로와 시간을 섞지 않는다', 
   assert.equal(remainingText(route.get()), '남은 거리와 시간을 확인하고 있어요');
 });
 
+const carAt = (lng: number, seconds: number) => ({ vehicle_location: { lat: 37.51, lng, recorded_at: new Date(NOW + seconds * 1000).toISOString() } });
+const lngs = (trail: { lng: number }[][]) => trail.map((part) => part.map(({ lng }) => lng));
+
+test('지나온 길은 받은 택시 위치를 순서대로 잇고, 같은 위치나 늦게 온 옛 위치는 잇지 않는다', async () => {
+  const { at, route } = setup();
+  at.reply = () => answer(carAt(127.07, 0));
+  route.follow();
+  route.show(true);
+  await settle();
+  for (const [lng, seconds] of [[127.07, 0], [127.06, 10], [127.08, 5], [127.05, 20]]) {
+    at.reply = () => answer(carAt(lng, seconds));
+    await pass(10_000);
+  }
+  at.reply = () => answer({ vehicle_location: null });
+  await pass(10_000);
+  assert.deepEqual(lngs(route.get().trail), [[127.07, 127.06, 127.05]]);
+});
+
+test('한동안 위치를 못 받았으면 그 사이를 선으로 잇지 않는다', async () => {
+  const { at, route } = setup();
+  at.reply = () => answer(carAt(127.07, 0));
+  route.follow();
+  route.show(true);
+  await settle();
+  for (const [lng, seconds] of [[127.06, 10], [127.03, 100], [127.02, 110]]) {
+    at.reply = () => answer(carAt(lng, seconds));
+    await pass(10_000);
+  }
+  assert.deepEqual(lngs(route.get().trail), [[127.07, 127.06], [127.03, 127.02]]);
+});
+
+test('내리거나 거절되거나 다른 운행이 되면 지나온 길을 지운다', async () => {
+  for (const end of ['ALIGHTED', 'DENIED', 'OTHER_TRIP'] as const) {
+    const { at, route, move, fail } = await opened();
+    assert.equal(route.get().trail.length, 1);
+    if (end === 'DENIED') {
+      at.reply = fail(403);
+      await pass(10_000);
+    } else {
+      at.reply = fail(500);
+      move(end === 'ALIGHTED' ? null : 'T-2');
+    }
+    assert.deepEqual(route.get().trail, [], end);
+  }
+});
+
 test('조회만으로 지도를 다시 맞추지 않고 처음 경로와 하차지가 바뀔 때만 맞춘다', async () => {
   const { at, route } = setup();
   const fits = async (patch: object) => {
@@ -378,12 +424,12 @@ test('택시 위치가 없거나 60초가 넘었으면 알린다', () => {
 test('점이 하나이거나 모두 같거나 없어도 지도가 깨지지 않는다', () => {
   const one = { lat: 37.5, lng: 127 };
   for (const points of [[one], [one, one, one]]) {
-    const camera = overviewCamera(points, 390)!;
+    const camera = overviewCamera(points, 390, 204)!;
     assert.ok(Object.values(camera).every(Number.isFinite));
     assert.ok(camera.zoom > 12 && camera.zoom < 18);
   }
-  assert.equal(overviewCamera([], 390), null);
-  assert.ok(overviewCamera([one, { lat: 37.4, lng: 127.2 }], 390)!.zoom < overviewCamera([one], 390)!.zoom);
+  assert.equal(overviewCamera([], 390, 204), null);
+  assert.ok(overviewCamera([one, { lat: 37.4, lng: 127.2 }], 390, 204)!.zoom < overviewCamera([one], 390, 204)!.zoom);
 });
 
 test('화면을 숨기면 만료 타이머도 멈춰서 숨은 동안 상태를 바꾸지 않는다', async () => {
@@ -422,4 +468,30 @@ test('숨은 동안 상태 확인이 끝나면, 돌아와서 경로를 못 읽�
   route.show(true);
   await settle();
   assert.deepEqual([route.get().isDenied, route.get().isFailed], [false, true]);
+});
+
+test('지도는 처음에 화면의 58%쯤이고, 끌면 가장 작은 높이와 시트가 조금 남는 높이 사이에서만 바뀐다', () => {
+  assert.equal(Math.round(mapHeight(null, 844)), 492);
+  assert.deepEqual([100, 204, 350, 900].map((height) => mapHeight(height, 700)), [204, 204, 350, 540]);
+  assert.equal(mapHeight(350, 0), 204);
+  assert.deepEqual([null, 0, 900].map((height) => mapHeight(height, 300)), [140, 100, 140]);
+});
+
+test('장소를 고르기 전 지도는 지금 위치를 보여 주고, 위치를 모르거나 지도가 없는 나라면 잠실종합운동장을 보여 준다', () => {
+  const here = { lat: 35.1796, lng: 129.0756 };
+  assert.deepEqual(mapStart(here), here);
+  const stadium = mapStart(null);
+  assert.deepEqual([stadium.lat.toFixed(2), stadium.lng.toFixed(2)], ['37.52', '127.07']);
+  assert.deepEqual(mapStart({ lat: 37.7858, lng: -122.4064 }), stadium);
+});
+
+test('지도를 그릴 높이가 없으면 경로를 맞추지 않는다', () => {
+  const points = [{ lat: 37.5, lng: 127.05 }, { lat: 37.55, lng: 127.051 }];
+  assert.deepEqual([18, 0, -20].map((height) => overviewCamera(points, 360, height)), [null, null, null]);
+  assert.ok(Number.isFinite(overviewCamera(points, 360, 19)?.zoom));
+});
+
+test('지도가 높으면 같은 경로를 더 크게 보여 준다', () => {
+  const points = [{ lat: 37.5, lng: 127.05 }, { lat: 37.55, lng: 127.051 }];
+  assert.ok(overviewCamera(points, 390, 500)!.zoom > overviewCamera(points, 390, 204)!.zoom);
 });

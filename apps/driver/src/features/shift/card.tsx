@@ -6,7 +6,7 @@ import { blockReason, type DutyStatus } from './duty';
 import { useDuty } from './provider';
 import { EndShift } from './settings';
 
-export const STATUS: Record<DutyStatus, string> = { OFFLINE: '영업 전', ONLINE: '배차 대기', ASSIGNED: '배차 확정', ON_TRIP: '운행 중' };
+export const STATUS: Record<DutyStatus, string> = { OFFLINE: '대기 전', ONLINE: '배차 대기', ASSIGNED: '배차 확정', ON_TRIP: '운행 중' };
 
 export function DutyCard() {
   const { duty, state } = useDuty();

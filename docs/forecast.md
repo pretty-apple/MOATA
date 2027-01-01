@@ -164,6 +164,8 @@ docker compose exec api python tools/forecast_score.py
 | 승객 P03, P09-7 | `GET /api/v1/customer/pickup-zones/estimates` | 걷는 시간 + 기다리는 시간이 짧은 순서와 추천 구역 |
 | 기사 D05 | `GET /api/v1/driver/entrances/congestion` | 진입로별 대기 인원과 혼잡도 |
 | 기사 D05 | `GET /api/v1/driver/event-venues` | 진입로가 있는 행사장 목록 |
+| 기사 D04 | `GET /api/v1/driver/pickup-zones` | 지도에 찍을 승차장의 이름과 좌표 |
+| 기사 추천 길 안내 | `POST /api/v1/driver/pickup-zones/{pickup_zone_id}/route` | 지금 위치에서 승차장까지의 경로. 응답은 운행 경로와 같다 |
 | 운영자 O01 | `GET /api/v1/admin/pickup-zones` | 원래 있던 것. 운영자 웹의 `운영 현황` |
 | 운영자 O01 | `GET /api/v1/admin/pickup-zones/trends` | 행사장별 지난 30분의 대기 인원과 5분·10분 뒤 예측. 한 구역이라도 값이 없는 분은 뺀다 |
 | 운영자 O01 | `GET /api/v1/admin/forecasts/accuracy?hours=24` | `model_ver`별 평균 오차. `unchanged_abs_error`는 인원이 그대로라고 볼 때의 오차이고, 모델이 이보다 작아야 쓸 이유가 있다 |

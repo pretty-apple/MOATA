@@ -69,5 +69,5 @@ const styles = StyleSheet.create({
   party: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
   name: { flexShrink: 1, fontSize: size.body, fontWeight: '500', color: color.sub },
   fare: { fontSize: size.lead, fontWeight: '700', color: color.ink },
-  sub: { fontSize: size.item, fontWeight: '600', color: color.sub },
+  sub: { fontSize: size.text, fontWeight: '600', color: color.sub },
 });

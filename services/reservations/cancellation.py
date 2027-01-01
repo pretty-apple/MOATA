@@ -70,9 +70,11 @@ async def cancel_reservation(
                 "CANCEL_FEE_CHANGED",
                 "취소 수수료가 바뀌었습니다. 다시 확인해 주세요.",
             )
-        if trip:  # 새 호출과 예약의 접수도 이 줄을 잠그고 제한을 본다. 취소 시각은 잠근 뒤에 읽는다
+        # 접수는 이 줄을 for update로 잠그고 제한을 본다. 취소 시각은 잠근 뒤에 읽는다.
+        # for update로 잠그면 회원을 참조하며 운행을 기다리는 신고와 서로 기다린다
+        if trip:
             await conn.execute(
-                "select 1 from members where member_id = %s for update", (member_id,)
+                "select 1 from members where member_id = %s for share", (member_id,)
             )
         now = await repo.clock(conn)
         if trip:

@@ -447,11 +447,17 @@ def test_cancellation_after_eleven_does_not_block(w):  # noqa: F811
     assert leave(w, trip_id=trip)["restricted_until"] is None and restrictions(w) == []
 
 
-def test_cancellation_before_assignment_does_not_block(w):  # noqa: F811
+@pytest.mark.parametrize("status", [None, "REVOKED", "ACTIVE"])
+def test_cancellation_before_assignment_does_not_block(w, status):  # noqa: F811
+    """새로 막지 않고, 이미 막혀 있으면 안내와 같은 시각을 준다."""
     register(w)
     for _ in range(3):
         canceled_earlier(w, w.at("03:00:00"))
-    assert leave(w)["restricted_until"] is None and restrictions(w) == []
+    if status:
+        limited(w, status)
+    told = limit(w)[2]
+    assert leave(w)["restricted_until"] == told == (w.z("14:00:00") if status == "ACTIVE" else None)
+    assert [r[3] for r in restrictions(w)] == [status] * bool(status)
 
 
 def test_cancellation_caused_by_the_partner_does_not_block(w):  # noqa: F811
@@ -546,11 +552,14 @@ def test_estimate_leaves_out_a_partly_absent_partner(w):  # noqa: F811
 
 @pytest.mark.parametrize("past", [0, 2])
 def test_canceled_reservation_is_counted(w, monkeypatch, past):  # noqa: F811
-    """취소 시각은 접수가 잠그는 회원 행을 잠근 뒤에 읽는다. 그 전에 읽으면 제한이 시작된 뒤의 시각으로 새 예약이 접수된다."""
+    """취소 시각은 접수가 잠그는 회원 행을 잠근 뒤에 읽는다. 그 전에 읽으면 제한이 시작된 뒤의 시각으로 새 예약이 접수된다.
+
+    신고의 외래 키 확인(for key share)은 막지 않는다. 막으면 운행을 기다리는 신고와 서로 기다린다.
+    """
     clock, is_locked = repo.clock, []
 
     async def read_clock(conn):
-        is_locked.append(not w.sql("select 1 from members where member_id = %s for update skip locked", w.member("P2")))
+        is_locked.append([not w.sql(f"select 1 from members where member_id = %s for {how} skip locked", w.member("P2")) for how in ("update", "key share")])
         return await clock(conn)
     monkeypatch.setattr(cancellation, "db", proposals.db)
     hold_alone(w)
@@ -565,7 +574,7 @@ def test_canceled_reservation_is_counted(w, monkeypatch, past):  # noqa: F811
         done = asyncio.run(cancellation.cancel_reservation(
             w.member("P2"), w.one("select reservation_id from calls where call_id = 'C-1042'"),
             CancellationIn(reason="CHANGE_OF_PLAN", confirmed_fee_krw=2000), uuid.uuid4(), "hash"))
-    assert done["call_status"] == "CANCELED" and is_locked == [True]
+    assert done["call_status"] == "CANCELED" and is_locked == [[True, False]]
     assert [(r[0], r[5]) for r in restrictions(w)] == ([(w.member("P2"), w.at("14:00:00"))] if past else [])
     w.call("C-new", "PA-new", w.at("13:05:00"), None, [("P2-new", 0)], members={"P2-new": w.member("P2")})
     assert limit(w, call="C-new") == (past + 1, past > 0, w.z("14:00:00") if past else None)

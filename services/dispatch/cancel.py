@@ -55,7 +55,7 @@ async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: Can
         raise ApiError(409, "CANCEL_FEE_CHANGED", "취소 수수료가 바뀌었습니다. 다시 확인해 주세요.")
 
     canceled = repo.Canceled(call_id, body.reason, body.detail, await repo.clock(conn))
-    until = await restrict(conn, member_id, call_id, trip["trip_id"], canceled.at) if trip and call["status"] == "CONFIRMED" else None
+    until = await restrict(conn, member_id, call_id, trip["trip_id"] if trip and call["status"] == "CONFIRMED" else None, canceled.at)
     if call["status"] == "PROVISIONAL":
         await _leave_proposal(conn, call["active_proposal_id"], canceled)
     else:
@@ -214,9 +214,13 @@ async def _read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_
     found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
     if not found:
         return {"today_cancel_count": None, "will_be_restricted": None, "restricted_until": None}
-    # 횟수에 들지 않는 취소는 새로 막지 않는다. 이미 막혀 있는지만 알려 준다
-    until = cancel_rules.restricted_until(sum(found), now) if found[1] else await _limited_until(conn, member_id, now)
+    until = await _blocked_until(conn, member_id, found, now)
     return {"today_cancel_count": found[0], "will_be_restricted": until is not None, "restricted_until": until and utc_z(until)}
+
+
+async def _blocked_until(conn: AsyncConnection, member_id: str, found: tuple[int, int], now: datetime) -> datetime | None:
+    """이 취소 뒤에 새 호출이 막히는 시각. 횟수에 들지 않는 취소는 새로 막지 않으므로 이미 걸려 있는 제한만 본다."""
+    return cancel_rules.restricted_until(sum(found), now) if found[1] else await _limited_until(conn, member_id, now)
 
 
 async def _limited_until(conn: AsyncConnection, member_id: str, now: datetime) -> datetime | None:
@@ -226,17 +230,15 @@ async def _limited_until(conn: AsyncConnection, member_id: str, now: datetime) -
     return found["until"]
 
 
-async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str, now: datetime) -> datetime | None:
-    """확정된 호출의 취소를 저장하기 직전에 부른다. 이 취소로 횟수가 차면 새 호출을 막고 풀리는 시각을 준다.
+async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None, now: datetime) -> datetime | None:
+    """취소를 저장하기 직전에 부른다. 이 취소로 횟수가 차면 새 호출을 막는다. 막혀 있으면 풀리는 시각을 준다. 확정되지 않았으면 trip_id가 None이다.
 
     취소 전에 보여 준 것과 같은 기준으로 센다. 면제되는 취소는 이미 횟수가 찼어도 제한을 만들지 않는다. 운영자가 푼 제한을 되살리지 않기 위해서다.
     부르는 쪽은 배차 잠금과 회원 행을 쥐고 now를 읽어야 한다. 그래야 취소가 겹치지 않고, 제한이 시작된 뒤에 접수되는 호출이나 예약이 없다.
     """
     found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
-    until = cancel_rules.restricted_until(sum(found), now) if found and found[1] else None
-    if not until:
-        return None
-    if not await _limited_until(conn, member_id, now):
+    until = found and await _blocked_until(conn, member_id, found, now)
+    if until and found[1] and not await _limited_until(conn, member_id, now):
         await conn.execute("insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
                            " values (%s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %s, %s, %s)", (member_id, f"당일 자진 취소 {sum(found)}회", now, until))
     return until

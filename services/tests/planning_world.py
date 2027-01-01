@@ -8,6 +8,7 @@ import psycopg
 from core.http import utc_z
 from planning import cycle
 from planning.contract import parse, slot_starts
+from planning.spatial.zones import ROW_COUNTS
 
 KIT = Path(__file__).parent / "planning_kit"
 SETTINGS = {"pool_success": .5, "walk_limit_s": 360, "bays": 2, "turn_sec": 60, "shared_limit": 15, "max_pool_seats": 4}
@@ -63,7 +64,7 @@ def forecast(teams=(2, 0), size=1, before=None, **changed):
                 parties += [{"id": c["call"], "size": c["size"], "source": c["status"], **{k: c[k] for k in (
                     "hold", "hold_state", "pool", "version", "pool_id", "pool_version", "consent", "route_ok", "zone", "slot")}}
                     for c in request["ledger"] if (c["slot"], c["origin"]) == (slot, number) and c["status"] != "ASSIGNED" and c["hold_state"] == "HELD"]
-                rows.append({"slot": slot, "start": start, "origin": origin, "exits": 0, "parties": parties})
+                rows.append({"slot": slot, "start": start, "origin": origin, **dict.fromkeys(ROW_COUNTS, 0), "parties": parties})
         return {"context": context, "stage": "forecast", "rows": rows}
     return ask
 
@@ -89,4 +90,4 @@ def connect_to(w):
 
 
 def offers(w, columns="driver_id, candidate_id, status, close_reason"):
-    return w.sql(f"select {columns} from zone_recommendations order by created_at, driver_id")
+    return w.sql(f"select {columns} from zone_recommendations order by created_at, closed_at nulls last, driver_id")

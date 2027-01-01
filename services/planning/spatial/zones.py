@@ -5,8 +5,7 @@
 from collections.abc import Collection, Mapping
 from math import floor
 
-from planning.contract import (CALL_SOURCES, SLOT_COUNT, SLOT_SECONDS, WAITING_PER_CAR, PlanningError, check_document, fingerprint, group_units,
-                               is_count, parse, shift, slot_starts)
+from planning.contract import CALL_SOURCES, SLOT_COUNT, SLOT_SECONDS, WAITING_PER_CAR, PlanningError, check_document, fingerprint, group_units, is_count, parse, shift, slot_starts
 from planning.spatial.curb import generate, is_permitted
 from planning.spatial.placement import Group, Rooms, place
 from planning.spatial.site_map import place_key
@@ -20,21 +19,26 @@ SAME_QUESTION_SECONDS = 120  # 이미 물은 대체 지점을 이만큼 가깝�
 PROMISED, ASKED, CALLED, EXPECTED = range(4)
 COPIED = ("passenger_point", "driver_point", "approach", "side", "policy_revision")
 OPTIONAL = ("dispatch_zone_id", "heading")
+ROW_COUNTS = ("exits", "taxi_people", "app_people", "background", "new_people")
 
 
 def count_cars(parties: list[dict], pool_success: float, max_seats: int) -> dict:
     """목표 = 팀 수 − 확정된 묶음 − 내림(서로 겹치지 않는 가상 쌍 × 성사율)."""
     confirmed = len(parties) - len(group_units(parties, max_seats))
-    sizes = sorted(p["size"] for p in parties if p.get("pool") and p["source"] == "ESTIMATE")
-    possible = 0
-    while len(sizes) > 1:
-        largest = sizes.pop()
-        if largest + sizes[0] <= max_seats:
-            sizes.pop(0)
-            possible += 1
+    possible = len(pair_up([p for p in parties if p.get("pool") and p["source"] == "ESTIMATE"], max_seats))
     savings = confirmed + floor(possible * pool_success)
     return {"teams": len(parties), "confirmed_pairs": confirmed, "candidate_pairs": possible, "pair_savings": savings,
             "target_cars": len(parties) - savings, "solo_cars": len(parties)}
+
+
+def pair_up(parties: list[dict], max_seats: int) -> list[list[dict]]:
+    """함께 탈 수 있는 두 팀씩의 묶음. 가장 큰 팀에 가장 작은 팀을 붙일 때 묶음이 가장 많다."""
+    left, pairs = sorted(parties, key=lambda p: p["size"]), []
+    while len(left) > 1:
+        largest = left.pop()
+        if largest["size"] + left[0]["size"] <= max_seats:
+            pairs.append([largest, left.pop(0)])
+    return pairs
 
 
 class _Planner:
@@ -70,19 +74,37 @@ class _Planner:
             return 0
         return (SLOT_SECONDS // 2 + walk) // SLOT_SECONDS
 
-    def options(self, unit: list[dict], *, is_released: bool = False) -> dict[tuple[int, str], int]:
-        """{(승차 구간, 지점): 걷는 시간의 합}. 계산 범위를 넘어 닿는 지점의 구간은 SLOT_COUNT 이상이다."""
+    def reach(self, unit: list[dict], *, is_released: bool = False) -> dict[str, tuple[int, int]]:
+        """{지점: (닿는 구간, 걷는 시간의 합)}. 지점이 열려 있는지는 보지 않는다.
+
+        이미 약속한 지점은 걷는 시간으로 다시 거르지 않는다. 격자 가운데에서 잰 어림값 때문에 약속을 깨면 안 된다.
+        """
         found = {}
         for k, site in self.sites.items():
-            if not is_released and any(p["hold"] not in (None, k) for p in unit):
-                continue
+            is_promised = not is_released and all(p["hold"] == k and not p.get("is_hold_moved") for p in unit)
             walks = [site["walk_sec"].get(p["origin"]) for p in unit]
-            if any(w is None or not 0 <= w <= self.settings["walk_limit_s"] for w in walks):
+            if is_promised:
+                walks = [w or 0 for w in walks]
+            elif (not is_released and any(p["hold"] for p in unit)
+                  or any(w is None or not 0 <= w <= min(self.settings["walk_limit_s"], p.get("walk_limit_s", w)) for w, p in zip(walks, unit, strict=True))):
                 continue
-            at = unit[0]["exit_slot"] + self._delay(unit, max(walks))
-            if k in self.open[min(at, SLOT_COUNT - 1)]:  # 범위 뒤라도 지금 못 쓰는 지점으로는 셈하지 않는다
-                found[at, k] = sum(walks)
+            found[k] = unit[0]["exit_slot"] + self._delay(unit, max(walks)), sum(walks)
         return found
+
+    def nodes(self, unit: list[dict], *, is_released: bool = False, can_wait: bool = False) -> dict[tuple[int, str], int]:
+        """{(승차 구간, 지점): 비용}. can_wait이면 제때 자리가 없을 때 다음 구간에서 한 번 더 찾는다. 호출이 기다리는 마감은 넘기지 않는다."""
+        last = min(p.get("last_slot", SLOT_COUNT - 1) for p in unit)
+        found = {}
+        for k, (at, cost) in self.reach(unit, is_released=is_released).items():
+            until = max(at, unit[0]["exit_slot"] + 1) if can_wait else at
+            for n in range(at, min(until, last, SLOT_COUNT - 1) + 1):
+                if k in self.open[n]:
+                    found[n, k] = cost + CARRY_COST_SECONDS * (n > at)
+        return found
+
+    def is_out_of_range(self, unit: list[dict]) -> bool:
+        """쓸 수 있는 지점이 있지만 모두 계산 범위 뒤에야 닿는지. 자리가 모자란 것과 다르다."""
+        return any(at >= SLOT_COUNT and k in self.open[-1] for k, (at, _) in self.reach(unit).items())
 
 
 def _arrange(planner: _Planner, units: list[list[dict]], asked: Mapping[str, str]) -> tuple[dict, dict, set]:
@@ -92,25 +114,20 @@ def _arrange(planner: _Planner, units: list[list[dict]], asked: Mapping[str, str
     """
     later, work = set(), []
     for unit in units:
-        name, options = unit[0]["id"], planner.options(unit)
-        inside = {n: c for n, c in options.items() if n[0] < SLOT_COUNT}
-        if options and not inside:  # 어느 지점이든 계산 범위 뒤에야 닿는다. 자리가 모자란 것과 다르다
-            later.add(name)
-            continue
         rank = PROMISED if unit[0]["hold"] else EXPECTED + unit[0]["exit_slot"] if unit[0]["source"] == "ESTIMATE" else CALLED
-        if rank != PROMISED:  # 자리가 없으면 다음 구간에 한 번 더 찾는다
-            for (at, k), cost in options.items():
-                for n in range(at + 1, min(unit[0]["exit_slot"] + 2, SLOT_COUNT)):
-                    if k in planner.open[n]:
-                        inside.setdefault((n, k), cost + CARRY_COST_SECONDS)
-        work.append((name, rank, inside))
+        nodes = planner.nodes(unit, can_wait=rank != PROMISED)
+        if not nodes and rank != PROMISED and planner.is_out_of_range(unit):
+            later.add(unit[0]["id"])
+        else:
+            work.append((unit[0]["id"], rank, nodes))
     kept = _assign(planner, [w for w in work if w[1] == PROMISED])
     broken = {name for name, rank, _ in work if rank == PROMISED and name not in kept}
     work = [w for w in work if w[0] not in broken]
     for unit in (u for u in units if u[0]["id"] in broken):
+        is_moved = any(p.get("is_hold_moved") for p in unit)  # 자리가 바뀐 같은 지점도 다시 물어볼 수 있다
         work.append((unit[0]["id"], ASKED, {
-            (at, k): cost - SAME_QUESTION_SECONDS * (k == asked.get(unit[0]["id"])) for (at, k), cost in planner.options(unit, is_released=True).items()
-            if k != unit[0]["hold"] and at < SLOT_COUNT}))
+            n: cost - SAME_QUESTION_SECONDS * (n[1] == asked.get(unit[0]["id"])) for n, cost in planner.nodes(unit, is_released=True).items()
+            if is_moved or n[1] != unit[0]["hold"]}))
     placed = _assign(planner, work)
     return {k: n for k, n in placed.items() if k not in broken}, {k: placed.get(k) for k in broken}, later
 
@@ -123,7 +140,7 @@ def _assign(planner: _Planner, work: list[tuple[str, int, dict]]) -> dict[str, t
     found = {}
     for key, counts in place(groups, planner.rooms, OPENING_COST_SECONDS).items():
         nodes = [n for n, _ in sorted(key[1], key=lambda o: (o[0][0], o[1], o[0][1])) for _ in range(counts[n])]
-        found |= dict(zip(sorted(same[key]), nodes))
+        found |= dict(zip(sorted(same[key]), nodes, strict=False))
     return found
 
 
@@ -143,12 +160,14 @@ def _read_units(rows: list[dict], origins: list[str], starts: list[str], max_sea
         for row in (r for r in rows if r["slot"] == slot):
             if row["start"] != start:
                 raise PlanningError("CLOCK")
-            if not is_count(row["exits"]):
+            if not all(is_count(row.get(k)) for k in ROW_COUNTS):
                 raise PlanningError("EXITS")
             for p in row["parties"]:
                 if p["id"] in seen or type(p["size"]) is not int or not 1 <= p["size"] <= 4:
                     raise PlanningError("PARTY")
-                if p["source"] in CALL_SOURCES and p.get("slot", slot) != slot:  # 약속한 시각과 다른 구간의 차를 줄이면 안 된다
+                if p["source"] not in (*CALL_SOURCES, "ESTIMATE") or p["source"] == "ESTIMATE" and p.get("hold"):  # 예측 일행은 약속이 없다
+                    raise PlanningError("PARTY")
+                if p["source"] in CALL_SOURCES and p.get("slot") != slot:  # 약속한 시각과 다른 구간의 차를 줄이거나 통제를 보면 안 된다
                     raise PlanningError("PARTY_SLOT")
                 seen.add(p["id"])
                 parties.append({**p, "origin": row["origin"], "exit_slot": slot})
@@ -174,8 +193,6 @@ def build_zones(forecast: dict, settings: Mapping, geo: dict, closed: Collection
         raise PlanningError("MAP")
     if not 0 <= settings["pool_success"] <= 1:
         raise PlanningError("POOL_SUCCESS")
-    context["generation"] = max(context["generation"], settings.get("generation", 1))
-    context["control_version"] = settings.get("control_version", context["control_version"])
     generated = generate(forecast, geo, previous) if generated is None else generated
     sites = geo["candidates"] + generated
     if len({s["candidate_id"] for s in sites}) != len(sites) or not all(s["candidate_id"] for s in sites):
@@ -186,7 +203,8 @@ def build_zones(forecast: dict, settings: Mapping, geo: dict, closed: Collection
     starts = slot_starts(context)
     units = _read_units(forecast["rows"], context["origins"], starts, max_seats)
     planner = _Planner(context, settings, geo, sites, closed, forecast["rows"])
-    closed = sorted({*closed, *(s["candidate_id"] for s in sites if s["closed"])})
+    # 닫힌 지점의 이름이 열린 지점의 표시 구역과 같으면 적지 않는다. 받는 쪽이 구역 전체가 막힌 것으로 읽는다
+    closed = sorted({*closed, *({s["candidate_id"] for s in sites if s["closed"]} - {s["zone_id"] for s in sites if not s["closed"]})})
     placed, questions, later = _arrange(planner, units, asked or {})
     order = sorted(units, key=lambda u: (not u[0]["hold"], u[0]["source"] == "ESTIMATE", u[0]["id"]))
     parties = {(slot, k): [p for u in order if placed.get(u[0]["id"]) == (slot, k) for p in u] for slot in range(SLOT_COUNT) for k in planner.open[slot]}
@@ -207,7 +225,7 @@ def build_zones(forecast: dict, settings: Mapping, geo: dict, closed: Collection
 
 def _is_left(planner: _Planner, unit: list[dict], node: tuple[int, str] | None, slot: int) -> bool:
     """이 구간이 끝났을 때 자리를 못 얻은 채 남아 있는지. 걸어오느라 다음 구간에 타는 일행은 남은 것이 아니다."""
-    return node is None or node[0] > slot and node not in planner.options(unit)
+    return node is None or node[0] > slot and planner.reach(unit)[node[1]][0] != node[0]
 
 
 def _ask_again(planner: _Planner, unit: list[dict], node: tuple[int, str] | None, context: dict, closed: list[str]) -> list[dict]:
@@ -221,10 +239,29 @@ def _ask_again(planner: _Planner, unit: list[dict], node: tuple[int, str] | None
 
 def _view(planner: _Planner, slot: int, site_id: str, placed: list[dict], settings: Mapping, max_seats: int) -> dict:
     site = planner.sites[site_id]
-    parties = [{**{k: v for k, v in p.items() if k != "exit_slot"}, "walk_sec": site["walk_sec"][p["origin"]]} for p in placed]
+    parties = [{**{k: v for k, v in p.items() if k != "exit_slot"}, "walk_sec": site["walk_sec"].get(p["origin"])} for p in placed]
     return {"zone": site["zone_id"], "candidate_id": site_id, "cutoff_lead_seconds": site.get("cutoff_lead_seconds", 0),
             "capacity": planner.capacity[slot][site_id], "parties": parties, **count_cars(parties, settings["pool_success"], max_seats),
-            **{k: site[k] for k in COPIED}, **{k: site[k] for k in OPTIONAL if k in site}}
+            "max_pool_seats": max_seats, **{k: site[k] for k in COPIED}, **{k: site[k] for k in OPTIONAL if k in site}}
+
+
+def refit(doc: dict, gone: Collection[str], capacity: Mapping[tuple[int, str], int], settings: Mapping) -> dict:
+    """계산한 뒤 떠난 일행(gone)을 빼고, 줄어든 capacity = {(구간, 지점): 대수}에 맞춘 문서. 넘치는 일행은 약속이 없는 쪽부터 미수용으로 적는다.
+
+    자리를 다시 나누지는 않는다. 남은 차이는 다음 계획이 푼다.
+    """
+    rows, left = [], []
+    for slot, row in enumerate(doc["rows"]):
+        selected = []
+        for site in row["selected"]:
+            units = group_units([p for p in site["parties"] if p["id"] not in gone], settings["max_pool_seats"])
+            limit = min(site["capacity"], capacity.get((slot, site["candidate_id"]), site["capacity"]))
+            while units and (cars := count_cars([p for u in units for p in u], settings["pool_success"], settings["max_pool_seats"]))["target_cars"] > limit:
+                left += [p["id"] for p in units.pop()]
+            if units:
+                selected.append({**site, "capacity": limit, "parties": [p for u in units for p in u], **cars})
+        rows.append({**row, "selected": selected, "unplaced": [i for i in row["unplaced"] if i not in gone] + left})
+    return {**doc, "rows": rows, "review": [p for p in doc["review"] if p["id"] not in gone], "later": [i for i in doc.get("later", []) if i not in gone]}
 
 
 def _check_balance(units: list, rows: list[dict], review: list, later: list) -> None:

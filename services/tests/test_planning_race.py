@@ -50,7 +50,7 @@ def test_a_zone_closed_while_a_plan_waits_is_not_recommended(p):  # noqa: F811
 @pytest.mark.parametrize("change, reason", [
     ("update bays set status = 'CLOSED'", "PLACE_CHANGED"), ("update planning_places set permission = 'UNKNOWN'", "PLACE_CHANGED"),
     ("update planning_places set valid_to = '2026-12-24T13:16:00Z'", "PLACE_CHANGED"), ("update dispatch_pickup_policy set revision = 2", "PLACE_CHANGED"),
-    ("update drivers set status = 'SUSPENDED'", "DRIVER_NOT_ALLOWED")])
+    ("update drivers set status = 'SUSPENDED'", "DRIVER_INELIGIBLE")])
 def test_an_answer_checks_the_place_and_the_driver_again(p, change, reason):  # noqa: F811
     plan(p, ask=forecast((1, 0)))
     p.sql(change)
@@ -101,8 +101,8 @@ def test_a_recommendation_that_expires_while_the_plan_waits_is_not_counted(p):  
             await other.commit()
             await task
     asyncio.run(main())
-    assert [o[2] for o in offers(p)] == ["EXPIRED", "OFFERED"]
-    assert p.sql("select secured_count, pending_count from planning_targets join planning_runs using (plan_id) where is_published") == [(0, 1)]
+    assert [o[2] for o in offers(p)] == ["EXPIRED", "OFFERED", "OFFERED"] and len({o[0] for o in offers(p)}) == 3
+    assert p.sql("select secured_count, pending_count from planning_targets join planning_runs using (plan_id) where is_published") == [(0, 2)]
 
 
 def test_an_older_plan_does_not_undo_the_question_of_a_newer_one(p):  # noqa: F811
@@ -365,6 +365,6 @@ def test_the_walk_to_a_chosen_spot_is_measured_on_the_walking_map(p):  # noqa: F
         return {"status": "OK", "walk_seconds": 50 + round((pickup["lng"] - 127.071) * 10_000)}
     p.sql("delete from planning_places")
     add_curb(p)
-    zones, _ = asyncio.run(cycle.run(connect_to(p), "VENUE-1", [ORIGIN], forecast(), estimate(), walk=measured))
+    zones = asyncio.run(cycle.run(connect_to(p), "VENUE-1", [ORIGIN], forecast(), estimate(), walk=measured))[0]
     site = zones["rows"][0]["selected"][0]
     assert {q["walk_sec"] for q in site["parties"]} == {50 + round((site["passenger_point"][0] - 127.071) * 10_000)}

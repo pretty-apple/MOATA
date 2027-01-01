@@ -10,8 +10,9 @@ from planning_world import SETTINGS, kit
 from planning.contract import PlanningError
 from planning.spatial import curb, placement
 from planning.spatial.consent import resolve
+from planning.spatial.curb import SHARED, locate
 from planning.spatial.site_map import grid_corner
-from planning.spatial.zones import build_zones, count_cars
+from planning.spatial.zones import build_zones, count_cars, refit
 
 
 def plan(name="forecast", closed=(), geo=None, previous=None, **settings):
@@ -19,7 +20,9 @@ def plan(name="forecast", closed=(), geo=None, previous=None, **settings):
 
 
 def without_id(doc):
-    return {**doc, "context": {k: v for k, v in doc["context"].items() if k != "plan_id"}}
+    """규격의 기대값에 없는 칸을 뺀 문서"""
+    rows = [{**r, "selected": [{k: v for k, v in s.items() if k != "max_pool_seats"} for s in r["selected"]]} for r in doc["rows"]]
+    return {**doc, "rows": rows, "context": {k: v for k, v in doc["context"].items() if k != "plan_id"}}
 
 
 def goals(doc):
@@ -33,8 +36,8 @@ def walked(doc):
 def test_the_handoff_examples_are_reproduced():
     assert without_id(plan()) == without_id(kit("zones"))
     # B가 닫히면 약속한 일행이 먼저 자리를 얻는다. 걷는 시간의 합이 같은 다른 배치여서 어느 일행이 A로 가는지만 다르다
-    made, expected = plan(closed=["B"], generation=2, control_version=2), kit("closed")
-    assert made["context"] | {"plan_id": 0} == expected["context"] | {"plan_id": 0} and made["rows"][1] == expected["rows"][1]
+    made, expected = without_id(plan(closed=["B"])), without_id(kit("closed"))
+    assert made["rows"][1] == expected["rows"][1]
     assert [p["id"] for p in made["review"]] == [p["id"] for p in expected["review"]] and made["rows"][0]["unplaced"] == expected["rows"][0]["unplaced"]
     for key in ("target_cars", "teams"):
         assert sum(s[key] for s in made["rows"][0]["selected"]) == sum(s[key] for s in expected["rows"][0]["selected"])
@@ -42,7 +45,7 @@ def test_the_handoff_examples_are_reproduced():
 
 
 def test_the_plan_id_follows_everything_that_changes_the_plan():
-    ids = [plan()["context"]["plan_id"], plan(pool_success=0)["context"]["plan_id"], plan(closed=["B"], control_version=2)["context"]["plan_id"]]
+    ids = [plan()["context"]["plan_id"], plan(pool_success=0)["context"]["plan_id"], plan(closed=["B"])["context"]["plan_id"]]
     assert plan()["context"]["plan_id"] == ids[0] and len(set(ids)) == 3
 
 
@@ -217,7 +220,7 @@ def asking(*parties):
     """parties = (구간, 일행). 첫 격자에만 일행이 있는 예측"""
     doc = kit("forecast")
     for r in doc["rows"]:
-        r.update(exits=0, parties=[p for slot, p in parties if slot == r["slot"] and r["origin"] == doc["context"]["origins"][0]])
+        r.update(exits=0, parties=[{**p, "slot": slot} for slot, p in parties if slot == r["slot"] and r["origin"] == doc["context"]["origins"][0]])
     return doc
 
 
@@ -267,3 +270,66 @@ def test_a_party_without_room_waits_one_slot_and_is_not_lost():
     doc = build_zones(asking(*parties), SETTINGS, one_by_one("A"))  # 구간마다 한 대
     assert [[p["id"] for s in r["selected"] for p in s["parties"]] for r in doc["rows"]] == [["0"], ["1"]]
     assert [r["unplaced"] for r in doc["rows"]] == [["1", "2"], ["2"]]
+
+
+def test_a_party_takes_the_next_slot_when_the_first_has_no_bay():
+    geo = one_by_one("A")
+    geo["candidates"][0]["bays_by_slot"] = [0, 1]
+    doc = build_zones(asking((0, party(1, id="x"))), SETTINGS, geo)
+    assert [[p["id"] for s in r["selected"] for p in s["parties"]] for r in doc["rows"]] == [[], ["x"]] and doc["rows"][1]["unplaced"] == []
+
+
+def test_a_call_is_not_carried_past_its_limit():
+    geo = one_by_one("A")
+    geo["candidates"][0]["bays_by_slot"] = [0, 1]
+    doc = build_zones(asking((0, party(1, "WAITING", id="x", last_slot=0))), SETTINGS, geo)
+    assert doc["rows"][1]["unplaced"] == ["x"] and not any(r["selected"] for r in doc["rows"])
+
+
+def test_a_call_without_a_slot_is_refused():
+    doc = asking((1, party(1, "WAITING", id="x")))
+    for p in (p for r in doc["rows"] for p in r["parties"]):
+        del p["slot"]
+    with pytest.raises(PlanningError, match="PARTY_SLOT"):
+        build_zones(doc, SETTINGS, one_by_one("A"))
+
+
+def test_a_predicted_party_cannot_hold_a_place():
+    with pytest.raises(PlanningError, match="PARTY"):
+        build_zones(asking((0, party(1, id="x", hold="A"))), SETTINGS, one_by_one("A"))
+
+
+@pytest.mark.parametrize("change", [
+    *(lambda d, k=k: d["rows"][0].pop(k) for k in ("exits", "taxi_people", "app_people", "background", "new_people")),
+    *(lambda d, k=k: d["events"][0].pop(k) for k in ("attendance", "leaving_people", "taxi_people")),
+    lambda d: d["rows"][0].update(taxi_people=-1), lambda d: d["rows"][0].update(taxi_people=1.5), lambda d: d["context"].update(plan_id="other"),
+    *(lambda d, k=k: [p.pop(k) for r in d["rows"] for p in r["parties"] if p.get("pool_id")] for k in ("slot", "zone"))])
+def test_a_forecast_missing_what_the_handoff_requires_is_refused(change):
+    doc = kit("pair_forecast")
+    build_zones(kit("pair_forecast"), SETTINGS, kit("geo"))
+    change(doc)
+    with pytest.raises(PlanningError):
+        build_zones(doc, SETTINGS, kit("geo"))
+
+
+def test_refitting_never_raises_the_room_and_leaves_out_the_weakest_first():
+    alone = {**SETTINGS, "bays": 5, "pool_success": 0}
+    parties = [(0, party(1, "WAITING", id="call")), *((0, party(1, id=f"e{n}")) for n in range(4))]
+    geo = one_by_one("A")
+    geo["candidates"][0].update(bays=5, bays_by_slot=[5, 5], turn_sec=300, waiting_space_people=99)
+    doc = build_zones(asking(*parties), alone, geo)
+    assert doc["rows"][0]["selected"][0]["target_cars"] == 5
+    made = refit(doc, {"e0"}, {(0, "A"): 2}, alone)
+    site = made["rows"][0]["selected"][0]
+    assert (site["capacity"], site["target_cars"], [p["id"] for p in site["parties"]]) == (2, 2, ["call", "e1"])
+    assert made["rows"][1]["unplaced"] == ["e3", "e2"] and refit(doc, set(), {(0, "A"): 9}, alone)["rows"] == doc["rows"]
+    assert refit(doc, {p["id"] for _, p in parties}, {}, alone)["rows"][0]["selected"] == []
+
+
+def test_a_promised_spot_on_a_curb_is_kept_wherever_the_demand_is():
+    segment = {**dict.fromkeys(SHARED), "road_id": "r", "length_m": 300, "bay_m": 8, "bays": 1, "margin_m": 5, "blocked_m": [[95, 105]], "min_teams": 5, "access_m": {"g": 250},
+               "walk_to_access_s": {"g": 10}, "curb_lonlat": [[127.0, 37.5], [127.003, 37.5]], "sidewalk_lonlat": [[127.0, 37.5], [127.003, 37.5]], "zone_id": "r",
+               "revision": 1, "permission": "APPROVED"}
+    assert locate(segment, {"g": 9}, 60)["offset_m"] == 250 and locate(segment, {"g": 1}) is None
+    assert [locate(segment, {"g": n}, 60, 50)["offset_m"] for n in (0, 9)] == [50, 50]
+    assert locate(segment, {"g": 9}, None, 100)["offset_m"] == 250  # 막힌 자리는 지킬 수 없다

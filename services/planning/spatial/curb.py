@@ -44,38 +44,52 @@ def point_at(line: list, ratio: float) -> list[float]:
     return [round(x, 7) for x in line[-1]]
 
 
-def locate(segment: Mapping, demand: Mapping[str, int], previous: int | None = None) -> dict | None:
-    """demand = {출발 격자: 팀 수}. 수요가 적거나 설 자리가 없으면 None."""
+def is_allowed(segment: Mapping, offset: int) -> bool:
+    """offset을 가운데로 차 bays대가 설 수 있는지. 새로 고를 때와 이미 추천하거나 약속한 자리를 다시 볼 때 같은 기준을 쓴다."""
+    half = segment["bay_m"] * segment["bays"] / 2
+    edge = half + segment["margin_m"]
+    return offset % STEP_METERS == 0 and edge <= offset <= segment["length_m"] - edge and not is_blocked(offset, half, segment["blocked_m"])
+
+
+def points_at(segment: Mapping, offset: int) -> tuple[list[float], list[float]]:
+    """(차가 서는 점, 승객이 기다리는 점). DB에서 읽은 구간은 미터 좌표로 미리 잰 점을 쓴다."""
+    if "points" in segment:
+        return segment["points"][offset // STEP_METERS]
+    ratio = offset / segment["length_m"]
+    return point_at(segment["curb_lonlat"], ratio), point_at(segment["sidewalk_lonlat"], ratio)
+
+
+def locate(segment: Mapping, demand: Mapping[str, int], previous: int | None = None, pinned: int | None = None) -> dict | None:
+    """demand = {출발 격자: 팀 수}. 수요가 적거나 설 자리가 없으면 None. pinned는 이미 약속했거나 기사가 가고 있어 옮기지 않을 자리다."""
     access, walk = segment["access_m"], segment["walk_to_access_s"]
     reachable = {origin: teams for origin, teams in demand.items() if access.get(origin) is not None and walk.get(origin) is not None}
     teams = sum(reachable.values())
-    if not teams or teams < segment["min_teams"]:
+    is_pinned = pinned is not None and is_allowed(segment, pinned)
+    if not is_pinned and (not teams or teams < segment["min_teams"]):
         return None
-    center = sum(n * access[origin] for origin, n in reachable.items()) / teams
+    center = pinned if is_pinned else sum(n * access[origin] for origin, n in reachable.items()) / teams
     half = segment["bay_m"] * segment["bays"] / 2
-    edge = half + segment["margin_m"]
-    allowed = [m for m in range(math.ceil(edge), math.floor(segment["length_m"] - edge) + 1)
-               if m % STEP_METERS == 0 and not is_blocked(m, half, segment["blocked_m"])]
+    allowed = [m for m in range(0, math.floor(segment["length_m"]) + 1, STEP_METERS) if is_allowed(segment, m)]
     if not allowed:
         return None
     offset = min(allowed, key=lambda m: (abs(m - center), m))
-    if previous in allowed and abs(previous - center) - abs(offset - center) < MOVE_METERS:
+    if not is_pinned and previous in allowed and abs(previous - center) - abs(offset - center) < MOVE_METERS:
         offset = previous
-    ratio = offset / segment["length_m"]
+    driver_point, passenger_point = points_at(segment, offset)
     return {
         "candidate_id": candidate_id(segment["road_id"], offset), "zone_id": segment["zone_id"], "road_id": segment["road_id"],
         "offset_m": offset, "span_m": [offset - half, offset + half],
-        "driver_point": point_at(segment["curb_lonlat"], ratio), "passenger_point": point_at(segment["sidewalk_lonlat"], ratio),
-        "walk_sec": {origin: math.ceil(walk[origin] + abs(access[origin] - offset) / WALK_SPEED) for origin in reachable},
+        "driver_point": driver_point, "passenger_point": passenger_point,
+        "walk_sec": {origin: math.ceil(walk[origin] + abs(access[origin] - offset) / WALK_SPEED) for origin in walk if access.get(origin) is not None},
         "route_anchor": segment.get("route_anchor"), "policy_revision": segment["revision"], "permission": segment["permission"], "closed": False,
         **{k: segment[k] for k in SHARED},
         **{k: segment[k] for k in ("dispatch_zone_id", "heading", "cutoff_lead_seconds", "bays_by_slot", "blocked_windows") if k in segment}}
 
 
-def generate(forecast: Mapping, geo: Mapping, previous: Mapping[str, int] | None = None) -> list[dict]:
+def generate(forecast: Mapping, geo: Mapping, previous: Mapping[str, int] | None = None, pinned: Mapping[str, int] | None = None) -> list[dict]:
     """구간 전체를 승인받은 도로만 쓴다."""
     demand: dict[str, int] = {}
     for row in forecast["rows"]:
         demand[row["origin"]] = demand.get(row["origin"], 0) + len(row["parties"])
-    found = (locate(s, demand, (previous or {}).get(s["road_id"])) for s in geo.get("curbs", []) if is_permitted(s))
+    found = (locate(s, demand, (previous or {}).get(s["road_id"]), (pinned or {}).get(s["road_id"])) for s in geo.get("curbs", []) if is_permitted(s))
     return [site for site in found if site]

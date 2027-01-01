@@ -31,6 +31,16 @@ def window_start(now: datetime) -> datetime:
     return at if not over else at + timedelta(seconds=SLOT_SECONDS - over)
 
 
+# 승객이 약속했거나 기사가 가고 있는 도로 구간의 자리. 수요가 움직여도 옮기지 않는다
+PINNED = """
+    select place_id, offset_m from (
+      select split_part(candidate_id, '@', 1) as place_id, split_part(candidate_id, '@', 2)::int as offset_m, sum(weight) as weight from (
+        select candidate_id, 100 as weight from planning_call_holds where event_venue_id = %(venue)s and status = 'HELD'
+        union all select candidate_id, 10 from zone_recommendations where event_venue_id = %(venue)s and closed_at is null and status = 'ACCEPTED'
+        union all select alternative_id, 1 from planning_call_holds where event_venue_id = %(venue)s and alternative_id is not null) c
+       where candidate_id like '%%@%%' group by 1, 2) w order by weight, offset_m"""
+
+
 async def _snapshot(conn, venue_id: str, origins: list[str]) -> dict:
     """통제·호출·공급·지도를 같은 시점에서 읽는다. 격리 수준을 여기서 정하므로 트랜잭션 밖에서 부른다."""
     async with conn.transaction():
@@ -41,13 +51,15 @@ async def _snapshot(conn, venue_id: str, origins: list[str]) -> dict:
             raise PlanningError("CONTROL_UNKNOWN")  # 통제를 한 번도 읽지 못했으면 열려 있다고 보지 않는다
         last = await repo.row(conn, "select plan_id, generation from planning_runs where event_venue_id = %s order by generation desc limit 1", venue_id)
         points = await repo.rows(conn, "select distinct candidate_id from planning_targets where plan_id = %s", last["plan_id"]) if last else []
+        pinned = await (await conn.execute(PINNED, {"venue": venue_id})).fetchall()
         start, centers = window_start(now), await site_map.read_centers(conn, origins)
-        found = await calls.read_ledger(conn, venue_id, start, centers)
-        own = await calls.read_proposals(conn, [c["call"] for c in found])
+        found = await site_map.read_places(conn, venue_id)
+        ledger = await calls.read_ledger(conn, venue_id, start, centers, found)
+        own = await calls.read_proposals(conn, [c["call"] for c in ledger])
         return {"now": now, "start": start, "control_version": saved["control_version"], "generation": last["generation"] + 1 if last else 1,
-                "centers": centers, "previous": dict(filter(None, (split_candidate_id(p["candidate_id"]) for p in points))),
-                "map": await site_map.read(conn, venue_id, start, saved["blocks"], own), "fleet": await fleet.read(conn, now),
-                "ledger": found, "assigned": await calls.read_assigned(conn, venue_id), "asked": await calls.read_asked(conn, venue_id)}
+                "centers": centers, "previous": dict(filter(None, (split_candidate_id(p["candidate_id"]) for p in points))), "pinned": dict(pinned),
+                "map": await site_map.read(conn, found, start, saved["blocks"], own), "fleet": await fleet.read(conn, now),
+                "ledger": ledger, "assigned": await calls.read_assigned(conn, venue_id), "asked": await calls.read_asked(conn, venue_id)}
 
 
 def _request(venue_id: str, s: Mapping) -> dict:
@@ -56,13 +68,16 @@ def _request(venue_id: str, s: Mapping) -> dict:
             "fleet_id": s["fleet"]["snapshot_id"], "issued_at": utc_z(s["now"]), "bucket_at": utc_z(s["start"]), "origins": list(s["centers"])}
 
 
-async def run(connect, venue_id: str, origins: list[str], forecast: Forecast, estimate, *, walk=None, settings: Mapping | None = None):
-    """(zones 문서, Decision). 저장하지 못할 이유가 있으면 PlanningError이고 아무것도 저장하지 않는다.
+async def run(connect, venue_id: str, origins: list[str], forecast: Forecast, estimate, *, walk=None, settings: Mapping | None = None,
+              is_dropped: Callable[[], bool] = lambda: False):
+    """(zones 문서, Decision, 계산한 뒤 달라진 것이 있었는지). 저장하지 못할 이유가 있으면 PlanningError이고 아무것도 저장하지 않는다.
 
     forecast에는 {context, ledger, assigned}를 넘기고 forecast 문서를 받는다. estimate는 dispatch.eta의 것이다.
     settings는 DEFAULTS의 값만 바꿀 수 있다. 세대나 통제 버전을 바꾸면 옛 스냅샷이 새 계획으로 저장된다.
+    is_dropped가 참이 된 회차는 취소에 응하지 않고 늦게 끝나도 저장하지 않는다.
     """
-    if unknown := set(settings or {}) - set(DEFAULTS):
+    settings = {**DEFAULTS, **(settings or {})}  # 부른 쪽이 계산하는 동안 고쳐도 바뀌지 않게 지금 값을 쓴다
+    if unknown := set(settings) - set(DEFAULTS):
         raise ValueError(f"모르는 설정: {sorted(unknown)}")
     if walk is None:
         from navigation.walking import find_walk_route as walk
@@ -74,14 +89,18 @@ async def run(connect, venue_id: str, origins: list[str], forecast: Forecast, es
     context = check_document(doc, "forecast")
     if any(context.get(k) != v for k, v in asked.items()):
         raise PlanningError("FORECAST_MISMATCH")
+    doc = calls.put_back(doc, s["ledger"])
     geo = await site_map.build(s["map"], s["centers"], walk)
-    spots = generate(doc, geo, s["previous"])
+    spots = generate(doc, geo, s["previous"], s["pinned"])
     await site_map.measure(spots, s["centers"], walk)
     # 팀이 많으면 몇 초가 걸린다. 그동안 통제 반영이 멈추지 않게 다른 스레드에서 돌린다
-    zones = await asyncio.to_thread(build_zones, doc, {**DEFAULTS, **(settings or {})}, geo, generated=spots, asked=s["asked"])
+    zones = await asyncio.to_thread(build_zones, doc, settings, geo, generated=spots, asked=s["asked"])
     supply = await fleet.locate(s["fleet"], zones, estimate, s["now"])
+    if is_dropped():
+        raise PlanningError("DROPPED")
+    basis = {"start": s["start"], "centers": s["centers"], "ledger": s["ledger"], "free": s["map"]["free"], "settings": settings}
     async with connect() as conn:
-        zones, made = await ledger.publish(conn, zones, supply)
+        zones, made, is_partial = await ledger.publish(conn, zones, supply, basis)
     log.info("승차 지점 계획: %s 세대 %d, 목표 %d대, 확보 %d대, 새 추천 %d건, 후보 부족 %d대", venue_id, context["generation"],
              *(sum(r[k] for r in made.rows) for k in ("target", "secured")), len(made.offers), sum(r["no_candidate"] for r in made.rows))
-    return zones, made
+    return zones, made, is_partial

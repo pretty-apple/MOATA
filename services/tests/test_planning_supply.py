@@ -1,13 +1,14 @@
 """목표에서 확보와 제안을 빼고 남은 만큼만 추천하는지, 배분이 채울 수 있는 자리를 비우지 않는지."""
 import itertools
 import random
+import time
 from collections import Counter
 
 import pytest
 from planning_world import kit
 
 from planning.contract import PlanningError
-from planning.supply.assignment import assign
+from planning.supply.assignment import Assignment
 from planning.supply.decide import decide
 
 NOW = "2024-08-03T11:50:00Z"
@@ -35,7 +36,7 @@ def fleet(*cars):
 
 def held(name, place, status="ACCEPTED", slot=SLOT, **changed):
     return {"id": f"r{name}", "driver_id": name, "vehicle_id": f"v{name}", "shift_id": f"s{name}", "candidate_id": place, "zone": place, "slot": slot,
-            "status": status, "policy_revision": 1, **changed}
+            "seat_count": 1, "is_pool": False, "taxi_type": "MEDIUM", "status": status, "policy_revision": 1, **changed}
 
 
 def sent(made):
@@ -167,7 +168,7 @@ def test_a_predicted_pair_needs_seats_for_both_parties():
 
 def test_the_car_of_a_recommendation_closed_now_can_be_chosen_again():
     made = decide(zones({"B": 1}), fleet(car("x", A=10, B=20)), [held("x", "A", "OFFERED")], NOW)
-    assert made.closed == [{"id": "rx", "reason": "RECHECK"}] and sent(made) == {"x": "B"}
+    assert made.closed == [{"id": "rx", "reason": "EXCESS"}] and sent(made) == {"x": "B"}
 
 
 def test_an_inbound_car_counts_in_the_first_slot_it_can_reach():
@@ -183,7 +184,7 @@ def test_equally_urgent_places_are_filled_in_the_least_total_time():
 def test_an_accepted_car_that_never_came_is_released_when_its_slot_ends():
     past = held("x", "A", slot="2024-08-03T11:45:00Z")
     assert decide(zones({"A": 1}), fleet(car("x", A=100)), [past], NOW).closed == [{"id": "rx", "reason": "WINDOW_END"}]
-    assert decide(zones({"A": 1}), fleet({**car("x", A=10), "near": "A"}), [past], NOW).moved == [{"id": "rx", "slot": SLOT}]
+    assert decide(zones({"A": 1}), fleet({**car("x", A=10), "near": ["A"]}), [past], NOW).moved == [{"id": "rx", "slot": SLOT}]
 
 
 @pytest.mark.parametrize("at", ["2024-08-03T11:49:59Z", "2024-08-03T11:52:00Z"])
@@ -192,30 +193,89 @@ def test_a_plan_outside_its_lifetime_is_refused(at):
         decide(zones({"A": 1}), fleet(), [], at)
 
 
-def brute_force(levels, costs):
-    """급한 묶음부터 최대한 채우고, 그중 시간이 가장 짧은 배분을 모두 세어 찾는다. (묶음마다 못 채운 수, 시간의 합)"""
-    needs, cars = [(n, i) for i, level in enumerate(levels) for n in level], sorted({v for c in costs.values() for v in c})
-    scores = []
-    for pick in itertools.product([None, *cars], repeat=len(needs)):
-        used = [v for v in pick if v]
-        if len(set(used)) == len(used) and all(v is None or v in costs[n] for (n, _), v in zip(needs, pick)):
-            missed = Counter(i for (_, i), v in zip(needs, pick) if v is None)
-            scores.append((tuple(missed[i] for i in range(len(levels))), sum(costs[n][v] for (n, _), v in zip(needs, pick) if v)))
-    return min(scores)
+def test_an_accepted_car_gives_way_inside_its_place_so_that_every_party_rides():
+    doc = with_parties(2, party(1, "p"), party(2, "p"), party(4), confirmed_pairs=1, pair_savings=1)
+    for book in ([held("big", "A")], [held("big", "A"), held("small", "A", "OFFERED")]):
+        made = decide(doc, fleet(car("big", A=10), car("small", A=20, seats=3)), book, NOW)
+        assert not made.closed and row(made, "A")["no_candidate"] == 0 and len(made.offers) == 2 - len(book)
 
 
-@pytest.mark.parametrize("size", [1, 2, 3])
-def test_the_assignment_matches_an_exhaustive_search(size):
-    rnd = random.Random(size)
-    for _ in range(150):
-        places, cars = range(rnd.randint(1, 3)), range(rnd.randint(1, 5))
-        costs = {p: {v: rnd.randint(1, 20) for v in map(str, cars) if rnd.random() < .55} for p in places}
-        needs = [rnd.choice(places) for _ in range(rnd.randint(1, 4))]
-        levels = [needs[i:i + size] for i in range(0, len(needs), size)]
-        missed, seconds = brute_force(levels, costs)
-        found = assign(levels, costs)
-        left, short = Counter(found.values()), []
-        for level in levels:
-            counted = [n for n in level if left[n] <= 0 or left.subtract([n])]
-            short.append(len(counted))
-        assert tuple(short) == missed and sum(costs[p][v] for v, p in found.items()) == seconds
+def test_a_party_nobody_can_carry_does_not_lower_the_turn_of_the_rest():
+    doc = zones({"A": 2, "B": 2})
+    a, b = doc["rows"][0]["selected"]
+    a["parties"], b["parties"] = [party(4), party(1)], [party(2), {**party(1), "id": "other"}]
+    assert sent(decide(doc, fleet(car("x", A=10, B=500, seats=3)), [], NOW)) == {"x": "A"}
+
+
+def test_a_predicted_pair_needs_the_seats_and_the_driver_it_was_counted_with():
+    two = [party(2, source="ESTIMATE", pool=True), {**party(2, source="ESTIMATE", pool=True), "id": "other"}]
+    doc = with_parties(1, *two, pair_savings=1, max_pool_seats=4)
+    for changed, is_sent in (({}, True), ({"seats": 3}, False), ({"can_pool": False}, False)):
+        assert bool(decide(doc, fleet({**car("x", A=10), **changed}), [], NOW).offers) is is_sent
+
+
+def test_cars_still_waiting_are_spread_over_the_slots_that_need_them():
+    early = "2024-08-03T11:45:00Z"
+    cars = [{**car(n, A=0), "near": ["A"]} for n in "xyz"]
+    made = decide(zones({"A": 1}, {"A": 1}), fleet(*cars), [held(n, "A", slot=early) for n in "xyz"], NOW)
+    assert sorted(m["slot"] for m in made.moved) == [SLOT, NEXT] and [c["reason"] for c in made.closed] == ["WINDOW_END"]
+    assert row(made, "A")["secured"] == row(made, "A", NEXT)["secured"] == 1 and not made.offers
+
+
+def test_a_goal_in_a_closed_zone_is_refused():
+    doc = zones({"A": 1})
+    doc["rows"][0]["selected"][0]["candidate_id"], doc["closed"] = "curb@10", ["A"]
+    with pytest.raises(PlanningError, match="TARGET"):
+        decide(doc, fleet(car("x", A=10)), [], NOW)
+
+
+def test_a_large_fleet_is_decided_quickly():
+    rnd = random.Random(1)
+    places = [f"P{n}" for n in range(8)]
+    doc = zones({k: 8 for k in places}, {k: 8 for k in places})
+    for r in doc["rows"]:
+        for n, site in enumerate(r["selected"]):
+            site["parties"] = [{**party(rnd.randint(1, 4)), "id": f"{r['start']}-{n}-{m}"} for m in range(8)]
+    cars = [car(f"{n}", seats=rnd.choice((3, 4)), **{k: rnd.randint(60, 550) for k in places}) for n in range(500)]
+    began = time.perf_counter()
+    made = decide(doc, fleet(*cars), [], NOW)
+    assert len(made.offers) == 128 and time.perf_counter() - began < 1.5
+
+
+def brute_force(rooms, costs, fixed, counts):
+    """(앉힌 기존 차, 채운 자리, 지점별 대수를 고르게 채운 정도, counts대로 채울 때의 가장 작은 비용)"""
+    cars, best, cheapest = sorted({v for c in costs.values() for v in c}), (0, 0, ()), None
+    for pick in itertools.product([None, *rooms], repeat=len(cars)):
+        held = {v: n for v, n in zip(cars, pick) if n}
+        if all(c <= rooms[n] for n, c in Counter(held.values()).items()) and all(v in costs[n] for v, n in held.items()):
+            places = Counter(k for k, _ in held.values())
+            best = max(best, (sum(v in held for v in fixed), len(held), evenness(places)))
+            if places == counts and sum(v in held for v in fixed) == len([v for v in fixed if v in cars]):
+                spent = sum(costs[n][v] for v, n in held.items())
+                cheapest = spent if cheapest is None else min(cheapest, spent)
+    return *best, cheapest
+
+
+def evenness(places):
+    return tuple(sum(c > n for c in places.values()) for n in range(max(places.values(), default=0)))
+
+
+@pytest.mark.parametrize("fixed_count", [0, 2])
+def test_the_assignment_matches_an_exhaustive_search(fixed_count):
+    rnd = random.Random(fixed_count)
+    for _ in range(300):
+        rooms = {(k, need): rnd.randint(1, 2) for k in "AB"[:rnd.randint(1, 2)] for need in range(rnd.randint(1, 2))}
+        cars = [str(n) for n in range(rnd.randint(1, 5))]
+        fixed = set(cars[:fixed_count])
+        costs = {n: {v: 0 if v in fixed else rnd.randint(1, 20) for v in cars if rnd.random() < .6} for n in rooms}
+        plan = Assignment(rooms)
+        for v in sorted(fixed):
+            plan.settle(v, [n for n in rooms if v in costs[n]])
+        seated = sum(v in plan.held for v in fixed)
+        plan.fill({n: {v: c for v, c in costs[n].items() if v not in fixed} for n in rooms}, lambda key, count: (count,))
+        assert all(v in costs[n] for v, n in plan.held.items()) and all(c <= rooms[n] for n, c in Counter(plan.held.values()).items())
+        counts = Counter(k for k, _ in plan.held.values())
+        most_seated, most, even, cheapest = brute_force(rooms, costs, fixed, counts)
+        assert (sum(v in plan.held for v in fixed), seated, len(plan.held)) == (most_seated, most_seated, most)
+        assert fixed or evenness(counts) == even
+        assert cheapest is None or sum(costs[n][v] for v, n in plan.held.items()) == cheapest

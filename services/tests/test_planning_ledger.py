@@ -7,6 +7,7 @@ from test_dispatch_store import dsn, run, w  # noqa: F401
 
 from planning import cycle
 from planning.contract import PlanningError
+from planning.spatial import curb, site_map
 from planning.supply import calls, controls, ledger
 
 
@@ -23,7 +24,7 @@ def p(w):  # noqa: F811
 
 
 def plan(p, ask=None, eta=None, **settings):
-    return asyncio.run(cycle.run(connect_to(p), "VENUE-1", [ORIGIN], ask or forecast(), eta or estimate(), walk=walk, settings=settings))
+    return asyncio.run(cycle.run(connect_to(p), "VENUE-1", [ORIGIN], ask or forecast(), eta or estimate(), walk=walk, settings=settings))[:2]
 
 
 def apply_controls(p):
@@ -316,11 +317,14 @@ def test_a_site_whose_policy_changed_is_not_used_until_approved_again(p):
 
 def waiting(p, call="C-1042", ready="13:15:00", mode="SOLO"):
     p.sql("update calls set status = 'REQUESTED', mode = %s where call_id = %s", mode, call)
+    p.sql("update calls set wait_limit_at = '2026-12-24T13:40:00Z' where call_id = %s", call)
     p.sql("update call_conditions set ready_at = %s where call_id = %s", p.at(ready), call)
 
 
 def read_ledger(p):
-    return run(p, lambda c: calls.read_ledger(c, "VENUE-1", p.at("13:15:00"), {ORIGIN: (127.0731, 37.5154)}))
+    async def go(conn):
+        return await calls.read_ledger(conn, "VENUE-1", p.at("13:15:00"), {ORIGIN: (127.0731, 37.5154)}, await site_map.read_places(conn, "VENUE-1"))
+    return run(p, go)
 
 
 @pytest.mark.parametrize("ready, slot", [("13:04:00", 0), ("13:19:59", 0), ("13:20:00", 1), ("13:24:59", 1), ("13:25:00", None)])
@@ -405,7 +409,13 @@ def test_a_confirmed_call_is_not_asked_here(p):
         answer(p, 1, "ACCEPT")
 
 
-def test_a_place_stops_by_its_zone_and_a_generated_spot_also_by_its_curb():
-    now, curbs = "2026-12-24T13:04:02Z", {"road": {"half": 8, "blocked_m": [[0, 20]]}}
-    assert controls.is_stopped("R", SLOTS[0], [["R", None, None]], now) and not controls.is_stopped("R", SLOTS[0], [["road", None, None]], now)
-    assert [controls.is_off_curb(c, curbs) for c in ("road@25", "road@28", "gone@28", "A", None)] == [True, False, True, False, False]
+@pytest.mark.parametrize("window, now, is_stopped", [
+    ([None, None], "13:04:02", True), (["13:20:00", None], "13:04:02", False), (["13:19:59", "13:30:00"], "13:04:02", True), ([None, "13:04:02"], "13:04:02", False),
+    (["13:22:00", "13:23:00"], "13:22:00", True), (["13:22:00", "13:23:00"], "13:21:59", False), (["13:22:00", "13:23:00"], "13:23:00", False)])
+def test_a_control_is_looked_at_until_the_slot_ends_and_afterwards_only_now(p, window, now, is_stopped):
+    assert controls.is_stopped([[v and p.z(v) for v in window]], p.at("13:20:00"), p.at(now)) is is_stopped
+
+
+def test_a_spot_is_allowed_only_where_a_new_one_could_be_chosen():
+    segment = {"length_m": 100, "bay_m": 8, "bays": 2, "margin_m": 6, "blocked_m": [[40, 50]]}
+    assert [m for m in range(0, 101) if curb.is_allowed(segment, m)] == [15, 20, 25, 30, 60, 65, 70, 75, 80, 85]

@@ -20,16 +20,32 @@ MOVED_METERS = 150  # 도착 시간을 계산한 곳에서 이보다 멀어졌�
 MAX_METERS_PER_SECOND = 25  # 직선거리를 이 속도로도 못 오는 차는 묻지 않는다
 
 
+def check(driver: Mapping, now: datetime) -> str | None:
+    """지금 새로 부를 수 없는 이유. 차종은 가리지 않는다. 일행과 차종이 맞는지는 배분이 본다."""
+    return rules.check_driver({**NEED, "taxi_type": driver["taxi_type"]}, driver, now)
+
+
 async def read(conn: AsyncConnection, now: datetime) -> dict:
-    """빈 차만 담은 {snapshot_id, drivers}. 위치가 오래됐거나 배차·운행·응답 중인 차는 dispatch.rules가 거른다."""
-    found = [d for d in await repo.load_drivers(conn) if rules.check_driver(NEED, d, now) is None]
+    """빈 차만 담은 {snapshot_id, drivers}. 위치가 오래됐거나 배차·운행·응답 중인 차는 dispatch.rules가 거른다.
+
+    쓸 수 있는 차가 없는데 위치가 끊긴 차가 있으면 0대가 아니라 모르는 것이다.
+    """
+    rows = await repo.load_drivers(conn)
+    reasons = {d["shift_id"]: check(d, now) for d in rows}
+    found = [d for d in rows if reasons[d["shift_id"]] is None]
+    if not found and "LOCATION_STALE" in reasons.values():
+        raise PlanningError("SUPPLY_UNKNOWN")
     received = {r["shift_id"]: r["received_at"] for r in await repo.rows(
         conn, "select shift_id, received_at from dispatch_presence where shift_id = any(%s)", [d["shift_id"] for d in found])}
-    drivers = [{"driver_id": d["driver_id"], "vehicle_id": d["vehicle_id"], "shift_id": d["shift_id"], "seats": min(d["capacity"], d["vehicle_capacity"]),
+    drivers = [{"driver_id": d["driver_id"], "vehicle_id": d["vehicle_id"], "shift_id": d["shift_id"], **_ability(d),
                 "observed_at": utc_z(d["recorded_at"]), "received_at": utc_z(received[d["shift_id"]]), "lat": d["lat"], "lng": d["lng"],
-                "phase": d["phase"], "zone_id": d["zone_id"], "recorded_at": d["recorded_at"], "can_pool": d["is_pool_dispatch_enabled"]} for d in found]
+                "phase": d["phase"], "zone_id": d["zone_id"], "recorded_at": d["recorded_at"]} for d in found]
     keys = [[d[k] for k in ("driver_id", "vehicle_id", "shift_id", "observed_at", "phase", "zone_id")] for d in drivers]
     return {"snapshot_id": f"fleet-{fingerprint([utc_z(now), keys])}", "drivers": drivers}
+
+
+def _ability(driver: Mapping) -> dict:
+    return {"seats": min(driver["capacity"], driver["vehicle_capacity"]), "can_pool": driver["is_pool_dispatch_enabled"], "taxi_type": driver["taxi_type"]}
 
 
 async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime) -> dict:
@@ -40,6 +56,7 @@ async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime) -> dic
     sites = _sites(doc)
     last = max((parse(row["start"]) for row in doc["rows"]), default=at)
     routes: dict[str, dict] = {d["shift_id"]: {} for d in snapshot["drivers"]}
+    unknown: dict[str, list] = {d["shift_id"]: [] for d in snapshot["drivers"]}
     deadline, asked, answered = time.monotonic() + ETA_SECONDS, 0, 0
     for candidate_id, site in sites.items():
         lng, lat = site["driver_point"]
@@ -53,6 +70,8 @@ async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime) -> dic
         for row in await estimate(pickup, cars, at, deadline=deadline):
             asked += 1
             answered += row["status"] in ("OK", "NO_ROUTE")
+            if row["status"] not in ("OK", "NO_ROUTE"):
+                unknown[shift_of[row["driver_id"], row["vehicle_id"]]].append(candidate_id)
             if row["status"] == "OK":  # 요청한 방향으로 들어오는 경로만 답하므로 지점의 방향을 그대로 적는다
                 routes[shift_of[row["driver_id"], row["vehicle_id"]]][candidate_id] = {
                     "approach": site["approach"], "eta_sec": row["duration_seconds"], "distance_m": row["distance_meters"]}
@@ -60,28 +79,42 @@ async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime) -> dic
         raise PlanningError("ETA_UNKNOWN")
     if asked > answered:
         log.warning("승차 지점까지의 시간을 모르는 차: %d/%d", asked - answered, asked)
-    at_zone = {s["dispatch_zone_id"]: k for k, s in sites.items() if s["dispatch_zone_id"]}
     drivers = []
     for d in snapshot["drivers"]:
-        here = at_zone.get(d["zone_id"]) if d["phase"] != "NEARBY" else None
-        if d["phase"] == "WAITING" and here:  # 확인된 도착 기록이 있는 차다. 다시 달려올 필요가 없다
-            routes[d["shift_id"]][here] = {"approach": sites[here]["approach"], "eta_sec": 0, "distance_m": 0}
-        drivers.append({**{k: d[k] for k in ("driver_id", "vehicle_id", "shift_id", "seats", "can_pool", "observed_at", "received_at", "lat", "lng", "phase", "zone_id")},
-                        "state": "IDLE" if d["phase"] == "NEARBY" else d["phase"], "candidate_id": here, "near": _find_near(d, sites),
-                        "routes": routes[d["shift_id"]]})
+        drivers.append(_stand(d, sites, routes[d["shift_id"]], unknown[d["shift_id"]]))
     return {"snapshot_id": snapshot["snapshot_id"], "map_version": doc["context"]["map_version"], "drivers": drivers}
 
 
-def _find_near(driver: Mapping, sites: Mapping[str, dict]) -> str | None:
-    far = {k: distance_meters((driver["lat"], driver["lng"]), (s["driver_point"][1], s["driver_point"][0])) for k, s in sites.items()}
-    nearest = min(far, key=far.get, default=None)
-    return nearest if nearest and far[nearest] <= ARRIVED_METERS else None
+def refresh(supply: Mapping, doc: Mapping, rows: Iterable[Mapping], now: datetime) -> dict:
+    """저장하기 직전에 다시 읽은 기사로 고친 공급. 계산한 뒤 멀리 움직인 차의 도착 시간은 버리고, 부를 수 없게 된 차는 뺀다."""
+    latest, sites = {d["shift_id"]: d for d in rows}, _sites(doc)
+    reasons = {shift_id: check(d, now) for shift_id, d in latest.items()}
+    drivers = []
+    for d in supply["drivers"]:
+        seen = latest.get(d["shift_id"])
+        if seen and reasons[d["shift_id"]] is None:
+            has_left = d["state"] == "WAITING" and (seen["phase"], seen["zone_id"]) != ("WAITING", d["zone_id"])
+            is_here = not has_left and distance_meters((d["lat"], d["lng"]), (seen["lat"], seen["lng"])) <= MOVED_METERS
+            observed_at = utc_z(seen["recorded_at"])
+            latest_place = {**{k: seen[k] for k in ("lat", "lng", "phase", "zone_id", "recorded_at")}, "observed_at": observed_at,
+                            "received_at": max(d["received_at"], observed_at)}
+            drivers.append(_stand({**d, **_ability(seen), **latest_place}, sites, *((d["routes"], d["unknown"]) if is_here else ({}, []))))
+    return {**supply, "drivers": drivers, "lost": sorted(i for i, reason in reasons.items() if reason == "LOCATION_STALE")}
 
 
-def is_still_there(driver: Mapping, now: Mapping) -> bool:
-    """도착 시간을 계산한 뒤로 위치와 대기 상태가 그대로라고 볼 수 있는지. 위치 번호는 몇 초마다 올라 같기를 바랄 수 없다."""
-    return ((driver["phase"], driver["zone_id"]) == (now["phase"], now["zone_id"]) and (not driver["can_pool"] or now["is_pool_dispatch_enabled"])
-            and distance_meters((driver["lat"], driver["lng"]), (now["lat"], now["lng"])) <= MOVED_METERS)
+def _stand(driver: Mapping, sites: Mapping[str, dict], routes: Mapping, unknown: list) -> dict:
+    """기사가 지금 어느 지점에 있거나 가는지 붙인다."""
+    zone_id = driver["zone_id"] if driver["phase"] != "NEARBY" else None
+    here = next((k for k, s in sites.items() if zone_id and s["dispatch_zone_id"] == zone_id), None)
+    if driver["phase"] == "WAITING" and here:  # 확인된 도착 기록이 있는 차다. 다시 달려올 필요가 없다
+        routes = {**routes, here: {"approach": sites[here]["approach"], "eta_sec": 0, "distance_m": 0}}
+    return {**driver, "state": "IDLE" if driver["phase"] == "NEARBY" else driver["phase"], "candidate_id": here, "near": _find_near(driver, sites),
+            "routes": routes, "unknown": unknown}
+
+
+def _find_near(driver: Mapping, sites: Mapping[str, dict]) -> list[str]:
+    return sorted(k for k, s in sites.items()
+                  if distance_meters((driver["lat"], driver["lng"]), (s["driver_point"][1], s["driver_point"][0])) <= ARRIVED_METERS)
 
 
 def _sites(doc: Mapping) -> dict[str, dict]:

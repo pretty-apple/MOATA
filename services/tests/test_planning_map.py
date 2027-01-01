@@ -13,15 +13,15 @@ import worker_plan
 from navigation.engine import find_paths_to
 from navigation.graph import distance_meters
 from navigation.walking import find_walk_route
+from planning.contract import PlanningError
 from planning.spatial import site_map
-from planning.spatial.curb import point_at
 from planning.supply import controls, ledger
 
 
 def read_map(w, origins=(ORIGIN,), walk=walk):  # noqa: F811
     async def go(conn):
         centers = await site_map.read_centers(conn, origins)
-        raw = await site_map.read(conn, "VENUE-1", w.at("13:15:00"), await controls.read_blocks(conn, "VENUE-1", w.at("13:04:02")))
+        raw = await site_map.read(conn, await site_map.read_places(conn, "VENUE-1"), w.at("13:15:00"), await controls.read_blocks(conn, "VENUE-1", w.at("13:04:02")))
         return centers, await site_map.build(raw, centers, walk)
     return run(w, go)
 
@@ -61,8 +61,9 @@ def test_a_fixed_stand_on_a_bent_curb_is_cut_out_where_it_stands(w):  # noqa: F8
     add_sites(w, "A")
     segment = read_map(w)[1]["curbs"][0]
     (start, end), = segment["blocked_m"]
-    lng, lat = point_at(segment["curb_lonlat"], (start + end) / 2 / segment["length_m"])
-    assert distance_meters((lat, lng), (37.5125, 127.075)) < 1
+    offset = round((start + end) / 10) * 5
+    lng, lat = segment["points"][offset // 5][0]
+    assert abs(distance_meters((lat, lng), (37.5125, 127.075)) - abs(offset - (start + end) / 2)) < .1
 
 
 def test_the_lane_limit_and_the_walk_to_a_chosen_spot_come_from_the_map(w):  # noqa: F811
@@ -150,11 +151,16 @@ def test_the_worker_applies_controls_while_the_forecast_hangs(w):  # noqa: F811
     for zone in {o[1] for o in offers(w)}:
         control(w, zone)
 
+    hanging, seen = [], []
+
     async def hang(request):
-        await asyncio.sleep(1)
-        raise TimeoutError
-    work(w, forecast=hang, estimate=estimate(), until=lambda: w.count("zone_recommendations", "closed_at is null") == 0)
-    assert {o[3] for o in offers(w)} == {"STOP_CONTROL"}
+        hanging.append(1)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            hanging.pop()
+    work(w, forecast=hang, estimate=estimate(), until=lambda: w.count("zone_recommendations", "closed_at is null") == 0 and bool(hanging) and not seen.append(1))
+    assert seen and {o[3] for o in offers(w)} == {"STOP_CONTROL"}
 
 
 def test_controls_are_applied_while_a_large_plan_is_being_computed(w, monkeypatch):  # noqa: F811
@@ -222,7 +228,8 @@ def test_one_car_and_one_driver_hold_one_open_recommendation(world):  # noqa: F8
              issued_at, valid_until, bucket_at, unplaced_teams, review_teams, later_teams)
              values ('p1', 'VENUE-1', 1, 'f', 1, 'm', 'm', 'f', 's', %s, %s, %s, 0, 0, 0)""", w.at("13:04:00"), w.at("13:06:00"), w.at("13:15:00"))
     planned = {"allocation_id": None, "plan_id": "p1", "event_venue_id": "VENUE-1", "driver_id": "D-V1", "vehicle_id": "V1", "zone_id": "A", "area_id": "A",
-               "candidate_id": "A", "slot_at": w.at("13:15:00"), "control_version": 1, "policy_revision": 1}
+               "candidate_id": "A", "place_key": "k", "slot_at": w.at("13:15:00"),
+               "slot_end": w.at("13:25:00"), "control_version": 1, "policy_revision": 1, "seat_count": 1, "is_pool": False, "taxi_type": "MEDIUM"}
     recommendation(w, **planned)
     w.sql("update shifts set duty_status = 'OFFLINE', offline_at = clock_timestamp()")
     w.add("shifts", shift_id="S-again", driver_id="D-V1", vehicle_id="V1", registration_id="REG-V1", online_at=w.at("13:03:00"))
@@ -246,16 +253,52 @@ def test_an_allocation_recommendation_holds_the_same_car_and_driver(world):  # n
     assert filled[0][:2] == (True, True) and None not in filled[0]
     w.down("0020")
     w.up("head")  # 이미 있던 추천도 채운다
-    assert w.one("select count(*) from zone_recommendations where driver_id is not null and slot_at is not null") == 1
+    assert w.one("select count(*) from zone_recommendations where driver_id is not null and slot_end - slot_at = interval '10 minutes'") == 1
+
+
+def test_an_allocation_for_a_zone_of_another_venue_stops_the_upgrade(world):  # noqa: F811
+    from sqlalchemy.exc import DBAPIError
+    from test_zone_allocation_tables import allocation
+    w = world  # noqa: F811
+    w.add("event_venues", event_venue_id="VENUE-2", name="옆")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        allocation(w, event_venue_id="VENUE-2")
+    w.down("0020")
+    wrong = allocation(w, event_venue_id="VENUE-2")
+    with pytest.raises(DBAPIError, match="행사장"):
+        w.up("head")
+    w.sql("delete from zone_allocations where allocation_id = %s", wrong)
+    w.up("head")
+
+
+def test_a_refusal_made_before_the_upgrade_still_rests_the_driver(world):  # noqa: F811
+    from test_zone_allocation_tables import allocation, recommendation
+    w = world  # noqa: F811
+    w.down("0020")
+    recommendation(w, allocation(w), status="DECLINED", responded_at="2027-01-05T05:02:00Z", closed_at="2027-01-05T05:02:00Z")
+    w.up("head")
+    assert w.one("select cooldown_until - closed_at from zone_recommendations").total_seconds() == 300
+
+
+@pytest.mark.parametrize("keep, name", [("update planning_places set permission = 'BLOCKED'", "승차 지점"), ("delete from planning_places", "진입로")])
+def test_the_downgrade_stops_while_anything_of_0021_is_left(world, keep, name):  # noqa: F811
+    from sqlalchemy.exc import DBAPIError
+    add_sites(world, "A")
+    world.sql(keep)
+    with pytest.raises(DBAPIError, match=name):
+        world.down("0020")
 
 
 @pytest.mark.parametrize("change, error", [
+    *((f"update planning_curbs set {wrong}", "CheckViolation") for wrong in (
+        "bay_meters = 'NaN'", "bay_meters = 101", "margin_meters = 'NaN'", "margin_meters = 1001", "bays = 0", "bays = 101")),
+    ("update planning_places set valid_to = 'infinity'", "CheckViolation"), ("update planning_places set valid_from = '-infinity'", "CheckViolation"),
     ("update planning_places set event_venue_id = 'VENUE-2' where place_id = 'A'", "ForeignKeyViolation"),
     ("update planning_places set place_id = 'B' where place_id = 'A'", "UniqueViolation"),
     ("update planning_places set zone_id = 'B' where place_id = 'A'", "UniqueViolation"),
     ("update planning_places set place_id = 'road@10' where place_id = 'A'", "CheckViolation"),
     *((f"update planning_curbs set blocked_meters = '{wrong}'", "CheckViolation") for wrong in (
-        '{"a": 1}', "[1]", "[[1]]", "[[1, 2, 3]]", '[["1", "2"]]', "[[5, 5]]", "[[9, 2]]", "[[-1, 2]]", "[[null, 2]]", "[[0, 1], [3]]"))])
+        '{"a": 1}', "[[0, 1e5000]]", "[[0, 100001]]", "[1]", "[[1]]", "[[1, 2, 3]]", '[["1", "2"]]', "[[5, 5]]", "[[9, 2]]", "[[-1, 2]]", "[[null, 2]]", "[[0, 1], [3]]"))])
 def test_the_map_cannot_hold_places_that_would_break_control_checks(w, change, error):  # noqa: F811
     add_sites(w)
     add_curb(w, blocked_meters="[[0, 10.5], [20, 30]]")
@@ -268,9 +311,10 @@ def test_the_downgrade_keeps_approved_places_and_waits_for_a_promise_being_saved
     from sqlalchemy.exc import DBAPIError
     w = world  # noqa: F811
     add_sites(w, "A")
-    with pytest.raises(DBAPIError, match="승인"):
+    with pytest.raises(DBAPIError, match="승차 지점"):
         w.down("0020")
-    w.sql("update planning_places set permission = 'UNKNOWN'")
+    w.sql("delete from planning_places")
+    w.sql("delete from planning_lanes")
 
     async def main():
         async with await psycopg.AsyncConnection.connect(w.dsn) as other:
@@ -292,5 +336,6 @@ def test_applying_controls_and_answering_at_once_leaves_one_ending(w):  # noqa: 
     asyncio.run(cycle.run(connect_to(w), "VENUE-1", [ORIGIN], forecast((1, 0)), estimate(), walk=walk))
     (offer, driver, zone), = w.sql("select recommendation_id, driver_id, zone_id from zone_recommendations")
     control(w, zone)
-    run(w, lambda c: ledger.apply_controls(c, "VENUE-1"), lambda c: ledger.respond(c, offer, driver, "ACCEPTED"))
+    applied, answered = run(w, lambda c: ledger.apply_controls(c, "VENUE-1"), lambda c: ledger.respond(c, offer, driver, "ACCEPTED"))
+    assert applied in (0, 1) and isinstance(answered, PlanningError) and str(answered) == "CLOSED"
     assert offers(w) == [(driver, zone, "CLOSED", "STOP_CONTROL")]

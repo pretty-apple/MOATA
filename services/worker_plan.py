@@ -20,9 +20,13 @@ from worker_dispatch import eta_source
 INTERVAL = 1
 PLAN_SECONDS = 60
 PLAN_LIMIT_SECONDS = 90  # 계획의 수명보다 짧아야 한다. 늦게 끝난 계획은 어차피 저장하지 못한다
+CANCEL_SECONDS = 2  # 취소한 예측을 기다려 주는 시간
+GATHER_SECONDS = 15  # 호출과 기사의 답은 이만큼 모아서 다시 계산한다
 RETRY_SECONDS = 5
-RETRIED = ("BUSY", "STALE_MAP")  # 잠깐 겹친 것이라 1분을 기다리지 않는다. 통제가 바뀐 것은 통제 반복이 깨운다
+# 잠깐 겹친 것이라 1분을 기다리지 않는다. 통제가 바뀐 것은 통제 반복이 깨운다
+RETRIED = ("BUSY", "STALE_MAP", "STALE_CONTROL", "STALE_PLAN")
 log = logging.getLogger("uvicorn.error")
+_stuck: set[asyncio.Task] = set()  # 취소해도 끝나지 않는 예측. 저장은 막았고, 프로세스가 끝날 때만 문제가 된다
 
 
 def forecast_source() -> cycle.Forecast | None:
@@ -45,18 +49,31 @@ async def _every(stop: asyncio.Event, wake: asyncio.Event, interval: float, step
 
 
 async def run(connect, stop: asyncio.Event, venue_id: str, origins: list[str], *, forecast: cycle.Forecast | None = None, estimate=None,
-              walk=None, settings=None, interval: float = INTERVAL, plan_interval: float = PLAN_SECONDS, plan_limit: float = PLAN_LIMIT_SECONDS) -> None:
+              walk=None, settings=None, interval: float = INTERVAL, plan_interval: float = PLAN_SECONDS, plan_limit: float = PLAN_LIMIT_SECONDS,
+              gather_seconds: float = GATHER_SECONDS) -> None:
     """stop이 켜지면 통제·종료는 돌던 회차를 마치고, 계산하던 계획은 버리고 끝낸다."""
     ticks = [asyncio.Event() for _ in range(3)]
-    seen = {}
+    is_read = asyncio.Event()  # 통제를 한 번 읽기 전에는 계획할 수 없다
+    seen: dict[str, tuple] = {}
+
+    waking: dict[float, asyncio.TimerHandle] = {}
+
+    def wake_plan(delay: float) -> None:
+        """delay 뒤에 계획을 깨운다. 호출이 이어져도 delay마다 한 번만 깨운다."""
+        loop = asyncio.get_running_loop()
+        if delay not in waking or waking[delay].when() <= loop.time():
+            waking[delay] = loop.call_later(delay, ticks[2].set)
 
     async def apply_controls():
         async with connect() as conn:
             await ledger.apply_controls(conn, venue_id)
-            version = await ledger.read_control_version(conn, venue_id)
-        if seen.get("version") != version:  # 통제가 바뀌면 1분을 기다리지 않고 다시 계산한다
-            seen["version"] = version
-            ticks[2].set()
+            fixed, moving = await ledger.read_signal(conn, venue_id)
+        if seen and seen["fixed"] != fixed:
+            wake_plan(0)
+        elif seen and seen["moving"] != moving:
+            wake_plan(gather_seconds)
+        seen.update(fixed=fixed, moving=moving)
+        is_read.set()
 
     async def close_finished():
         async with connect() as conn:
@@ -65,29 +82,48 @@ async def run(connect, stop: asyncio.Event, venue_id: str, origins: list[str], *
     async def plan():
         if not (forecast and estimate):
             return
-        work = asyncio.create_task(cycle.run(connect, venue_id, origins, forecast, estimate, walk=walk, settings=settings))
+        dropped = asyncio.Event()
+        work = asyncio.create_task(cycle.run(connect, venue_id, origins, forecast, estimate, walk=walk, settings=settings, is_dropped=dropped.is_set))
         leave = asyncio.create_task(stop.wait())
         try:
-            done, _ = await asyncio.wait({work, leave}, timeout=plan_limit, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({work, leave}, timeout=plan_limit, return_when=asyncio.FIRST_COMPLETED)
         finally:
             leave.cancel()
             if not work.done():  # 답하지 않는 예측 하나가 다음 계획과 종료를 막지 않게 한다
-                work.cancel()
-                await asyncio.gather(work, return_exceptions=True)
-        if work in done:
-            if str(work.exception()) in RETRIED:
-                asyncio.get_running_loop().call_later(RETRY_SECONDS, ticks[2].set)
+                dropped.set()
+                await _drop(work)
+        if dropped.is_set():
+            if not stop.is_set():
+                raise PlanningError("TIMEOUT")
+        elif work.cancelled():  # 예측이 스스로 취소됐다. 워커를 멈추라는 뜻이 아니다
+            raise PlanningError("FORECAST_CANCELED")
+        else:
+            if str(work.exception()) in RETRIED or not work.exception() and work.result()[2]:
+                wake_plan(RETRY_SECONDS)
             work.result()
-        elif not stop.is_set():
-            raise PlanningError("TIMEOUT")
 
     async def end():
         await stop.wait()
+        is_read.set()
         for tick in ticks:
             tick.set()
 
-    await asyncio.gather(_every(stop, ticks[0], interval, apply_controls), _every(stop, ticks[1], interval, close_finished),
-                         _every(stop, ticks[2], plan_interval, plan), end())
+    async def plans():
+        await is_read.wait()
+        await _every(stop, ticks[2], plan_interval, plan)
+
+    await asyncio.gather(_every(stop, ticks[0], interval, apply_controls), _every(stop, ticks[1], interval, close_finished), plans(), end())
+
+
+async def _drop(work: asyncio.Task) -> None:
+    work.cancel()
+    await asyncio.wait({work}, timeout=CANCEL_SECONDS)
+    if work.done():
+        work.cancelled() or work.exception()
+    else:
+        log.warning("예측이 취소에 응하지 않음")
+        _stuck.add(work)
+        work.add_done_callback(_stuck.discard)
 
 
 async def main():
@@ -104,5 +140,11 @@ async def main():
             await run(db.connection, stop, venue_id, origins, forecast=forecast_source(), estimate=estimate)
 
 
+async def _main():
+    await main()
+    if _stuck:  # asyncio.run은 남은 작업이 끝나기를 끝없이 기다린다
+        os._exit(0)
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(_main())

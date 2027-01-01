@@ -329,11 +329,15 @@ def parse_rain(text):
         r"(?:\s*~\s*(\d+(?:\.\d+)?)\s*(?:mm)?)?\s*(미만|이상)?",
         text,
     )
-    if not found or float(found[1]) >= 900:
+    if not found:
         return None, None, None
-    first, second, word = float(found[1]), found[2], found[3]
-    if second:
-        return None, first, float(second)
+    first, word = float(found[1]), found[3]
+    second = first if found[2] is None else float(found[2])
+    # 900 이상은 기상청의 결측 표시다. 한쪽 경계만 틀려도 범위를 믿을 수 없다
+    if not first <= second < 900:
+        return None, None, None
+    if found[2] is not None:
+        return None, first, second
     if word == "미만":
         return None, 0.0, first
     if word == "이상":
@@ -514,6 +518,13 @@ def _to_float(value):
     return float(value)
 
 
+def _clean_population(people):
+    """-999 같은 음수는 빠진 값이다. 0명은 그대로 둔다."""
+    if type(people) not in (int, float) or not math.isfinite(people) or people < 0:
+        return None
+    return people
+
+
 def _get_city_snapshot(conn, at):
     row = conn.execute(
         CITY_SNAPSHOT,
@@ -534,7 +545,10 @@ def make_city_record(snapshot, received_at):
         "area": CITY_AREA,
         "population": snapshot.population,
         "population_next": [
-            {"target_at": contract.format_utc(at), "population": people}
+            {
+                "target_at": contract.format_utc(at),
+                "population": _clean_population(people),
+            }
             for at, people in snapshot.population_next
         ],
         # observed_at은 인구의 시각이다. 아래 값은 city_snapshots에 제 시각이 없다

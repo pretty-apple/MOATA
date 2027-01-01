@@ -274,6 +274,14 @@ def test_forecast_keeps_only_the_next_twelve_hours():
         ("30.0~50.0mm", (None, 30, 50)),
         ("30.0mm~50.0mm", (None, 30, 50)),
         ("50.0mm 이상", (None, 50, None)),
+        ("30.0~30.0mm", (None, 30, 30)),
+        ("50.0~30.0mm", (None, None, None)),
+        ("30.0~999.0mm", (None, None, None)),
+        ("999.0~30.0mm", (None, None, None)),
+        ("900.0~999.0mm", (None, None, None)),
+        ("30.0~" + "9" * 400 + "mm", (None, None, None)),
+        ("999mm 이상", (None, None, None)),
+        ("999mm 미만", (None, None, None)),
         ("-999", (None, None, None)),
         ("999", (None, None, None)),
         (None, (None, None, None)),
@@ -282,6 +290,14 @@ def test_forecast_keeps_only_the_next_twelve_hours():
 )
 def test_forecast_rain(text, amount):
     assert feed.parse_rain(text) == amount
+
+
+@pytest.mark.parametrize("rain", ["50.0~30.0mm", "30.0~999.0mm"])
+def test_forecast_with_a_bad_rain_range_keeps_the_temperature(rain):
+    [record] = feed.parse_forecast(expected("1300", TMP="-2", PCP=rain), NOW)
+    payload = record["payload"]
+    assert payload["temperature_c"] == -2
+    assert [payload[n] for n in ("rain_mm", "rain_mm_min", "rain_mm_max")] == [None] * 3
 
 
 # 교통과 지하철 ----------------------------------------------------------------
@@ -383,6 +399,18 @@ def test_city_record_marks_values_without_their_own_time():
     assert payload["unknown_time"]["road_kmh"] == 18
     assert payload["unknown_time"]["subway_board_10m"] is None
     assert payload["valid_until"] == "2027-01-02T04:20:00Z"
+
+
+def test_city_negative_forecast_is_null_but_zero_stays():
+    hours = [NOW + timedelta(hours=n) for n in range(1, 6)]
+    snapshot = city.Snapshot(
+        NOW, 41000, list(zip(hours, [-999, 0, 45000, -1, None]))
+    )
+    payload = feed.make_city_record(snapshot, NOW)["payload"]
+    found = payload["population_next"]
+    assert [row["population"] for row in found] == [None, 0, 45000, None, None]
+    assert found[0]["target_at"] == "2027-01-02T04:20:00Z"
+    assert payload["population"] == 41000
 
 
 @pytest.fixture
@@ -736,6 +764,25 @@ def test_store_failure_is_reported_without_details(web, storage, error, text, ca
     assert feed.main(["--store", "--source", "weather"]) == 1
     shown = capsys.readouterr().err
     assert text in shown and "secret" not in shown and storage["saved"] == {}
+
+
+def test_loop_stops_with_zero_on_interrupt(monkeypatch):
+    stops = []
+
+    class Thread:
+        def __init__(self, target, args, daemon):
+            assert target is feed.repeat_source and daemon
+            stops.append(args[1])
+
+        def start(self):
+            pass
+
+        def join(self):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(feed.threading, "Thread", Thread)
+    assert feed.main(["--loop", "--source", "weather"]) == 0
+    assert [stop.is_set() for stop in stops] == [True]
 
 
 def test_each_source_repeats_on_its_own_interval(monkeypatch):

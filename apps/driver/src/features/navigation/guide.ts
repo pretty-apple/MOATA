@@ -39,6 +39,11 @@ function offset(from: LatLng, to: LatLng) {
   return { x: (to.lng - from.lng) * scale, y: (to.lat - from.lat) * METERS_PER_DEGREE };
 }
 
+export function metersBetween(from: LatLng, to: LatLng) {
+  const { x, y } = offset(from, to);
+  return Math.hypot(x, y);
+}
+
 function segments(route: Route) {
   let start = 0;
   const points = route.polyline.length === 1 ? [route.polyline[0], route.polyline[0]] : route.polyline;
@@ -102,6 +107,20 @@ export function sliceRoute(route: Route, from: number, to: number): LatLng[] {
   if (to <= from) return [];
   const inside = segments(route).filter((s) => s.start > from && s.start < to).map((s) => s.from);
   return [pointAt(route, from), ...inside, pointAt(route, to)].map(({ lat, lng }) => ({ lat, lng }));
+}
+
+/** 경로선 위에 진행 방향을 보일 자리. 끝에서부터 재서, 차가 나아가도 세모는 길 위에 그대로 있다. */
+export function arrowsOn(line: LatLng[], gapMeters: number, most = 30) {
+  if (line.length < 2) return [];
+  const all = segments({ polyline: line, maneuvers: [] });
+  const total = all[all.length - 1].start + all[all.length - 1].length;
+  const count = Math.ceil(total / gapMeters) - 1;
+  return Array.from({ length: Math.min(most, Math.max(0, count)) }, (_, i) => {
+    const key = count - i;
+    const along = total - key * gapMeters;
+    const segment = all.find((s) => along < s.start + s.length) ?? all[all.length - 1];
+    return { key, ...between(segment, along - segment.start), heading: segment.heading };
+  });
 }
 
 const arrivals = (maneuvers: Maneuver[]) => maneuvers.filter((m) => m.type === 'arrive');

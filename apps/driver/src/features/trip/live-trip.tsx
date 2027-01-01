@@ -4,13 +4,14 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import { useDuty } from '../shift/provider';
-import { alight, arrive, complete, interrupt, passVia, start } from './api';
+import { alight, arrive, board, complete, interrupt, markAbsent, passVia, start } from './api';
 import { InterruptScreen } from './interrupt-screen';
-import { currentStop, nextParty, pickupKey, screenOf, viewOf, type Party, type Trip } from './rules';
+import { currentStop, nextParty, pickupKey, screenOf, viewOf, waiting, type Party, type Trip } from './rules';
 import { ArriveScreen, BoardScreen, DepartScreen, DropScreen, EmptyScreen, FinishScreen } from './screens';
 import { useGuidance } from './use-guidance';
 import { useTrip } from './use-trip';
 
+const idsOf = (party: Party) => waiting(party).map((p) => p.participant_id);
 const LEAVE_MS = 2500;
 const ENDED: Partial<Record<Trip['status'], string>> = { COMPLETED: '운행을 마쳤어요', INTERRUPTED: '중단된 운행이에요', CANCELED: '취소된 운행이에요' };
 
@@ -59,8 +60,14 @@ function Steps({ trip, active, load, loadError, save, busy, error, onLeave }: Li
   const openParty = ({ callId, members }: Party) =>
     router.push({ pathname: '/calls/[callId]', params: { callId, tripId: trip.trip_id, participantIds: members.map((p) => p.participant_id).join(',') } });
 
-  if (screen === 'ARRIVE') return <ArriveScreen {...common} guidance={guidance} onArrive={(position) => save({ type: 'arrive' }, () => arrive(trip, position))} />;
-  if (screen === 'BOARD') return <BoardScreen {...common} onOpen={openParty} />;
+  if (screen === 'ARRIVE') return <ArriveScreen {...common} active={active} guidance={guidance} onArrive={(position) => save({ type: 'arrive' }, () => arrive(trip, position))} />;
+  if (screen === 'BOARD') return (
+      <BoardScreen
+        {...common} active={active} onOpen={openParty}
+        onBoard={(party) => save({ type: 'board', ids: idsOf(party) }, () => board(trip, party))}
+        onAbsent={(party, isContacted) => save({ type: 'no-show', ids: idsOf(party) }, () => markAbsent(trip, party, isContacted))}
+      />
+    );
   if (screen === 'EMPTY') return <EmptyScreen {...common} />;
   if (screen === 'DEPART') return <DepartScreen {...common} guidance={guidance} onStart={() => save({ type: 'start' }, () => start(trip))} />;
   if (screen === 'DROP' && stop && party) {
@@ -69,7 +76,7 @@ function Steps({ trip, active, load, loadError, save, busy, error, onLeave }: Li
         <DropScreen
           {...common} stop={stop} party={party} guidance={guidance} onInterrupt={() => setInterrupting(true)}
           onVia={() => save({ type: 'via' }, () => passVia(trip))}
-          onAlight={(at, who, meter) => save({ type: 'alight', ids: who.members.map((p) => p.participant_id) }, () => alight(trip, at, who, meter, alightKey))}
+          onAlight={(at, who) => save({ type: 'alight', ids: who.members.map((p) => p.participant_id) }, () => alight(trip, at, who, alightKey))}
         />
         {viewOf(trip, interrupting) === 'INTERRUPT' ? (
           <InterruptScreen
@@ -81,14 +88,14 @@ function Steps({ trip, active, load, loadError, save, busy, error, onLeave }: Li
     );
   }
   if (screen === 'MISSING') return <Unready error={loadError || '하차지 정보를 찾지 못했어요.'} onLoad={load} onLeave={onLeave} />;
-  if (screen === 'FINISH') return <FinishScreen {...common} onComplete={() => save({ type: 'complete' }, () => complete(trip, completeKey))} />;
+  if (screen === 'FINISH') return <FinishScreen {...common} onComplete={(meter) => save({ type: 'complete' }, () => complete(trip, meter, completeKey))} />;
   return <Ended title={ENDED[trip.status] ?? ''} active={active} />;
 }
 
 function Ended({ title, active }: { title: string; active: boolean }) {
   const router = useRouter();
   const { duty } = useDuty();
-  const goHome = () => router.replace('/');
+  const goHome = () => router.dismissTo('/');
   useEffect(() => void duty.load(), [duty]);
   useEffect(() => {
     if (!active) return;

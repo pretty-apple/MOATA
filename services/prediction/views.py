@@ -7,7 +7,8 @@
 from backoffice.field import ZONES, _zone
 from boarding.guide import WALK_METERS_PER_SECOND
 from core.db import db
-from core.http import utc_z
+from core.http import ApiError, utc_z
+from navigation.schemas import RoutePoint
 from prediction.contract import calculate_pressure
 
 SPEED = """select z.zone_id, r.speed from zones z cross join lateral (
@@ -96,6 +97,34 @@ async def list_zone_estimates(
         "recommended_zone_id": items[0]["pickup_zone_id"] if items else None,
         "items": items,
     }
+
+
+async def list_driver_zones() -> dict:
+    """기사 앱 첫 화면(D04)의 지도에 찍을 승차장."""
+    async with db.connection() as conn:
+        rows = await (
+            await conn.execute(
+                "select zone_id, name, st_y(location::geometry),"
+                " st_x(location::geometry), status = 'CLOSED' from zones"
+                " order by name, zone_id"
+            )
+        ).fetchall()
+    keys = ("pickup_zone_id", "name", "lat", "lng", "is_closed")
+    return {"items": [dict(zip(keys, row, strict=True)) for row in rows]}
+
+
+async def find_zone_point(zone_id: str) -> RoutePoint:
+    async with db.connection() as conn:
+        row = await (
+            await conn.execute(
+                "select st_y(location::geometry), st_x(location::geometry) from zones"
+                " where zone_id = %s",
+                (zone_id,),
+            )
+        ).fetchone()
+    if not row:
+        raise ApiError(404, "PICKUP_ZONE_NOT_FOUND", "승차장을 찾을 수 없습니다.")
+    return RoutePoint(point_id=zone_id, lat=row[0], lng=row[1])
 
 
 async def list_venues() -> dict:

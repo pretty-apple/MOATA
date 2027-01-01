@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request
@@ -5,6 +6,8 @@ from pydantic import BaseModel, Field
 
 from core.auth import Customer, Driver
 from core.http import ok, text
+from navigation import service
+from navigation.schemas import Coordinate, Heading, RouteIn, RoutePoint
 from prediction import views
 
 router = APIRouter(prefix="/api/v1")
@@ -19,6 +22,10 @@ class EstimateQuery(VenueQuery):
     lng: Annotated[float, Field(ge=-180, le=180)]
     walk_limit_minutes: Literal["3", "5", "7", "8", "10"] | None = None
     wait_limit_minutes: Literal["5", "10", "15", "20"] | None = None
+
+
+class PositionIn(Coordinate):
+    heading_degrees: Heading | None = None
 
 
 @router.get("/customer/pickup-zones")
@@ -62,4 +69,28 @@ async def list_entrances(
         request,
         await views.list_entrances(query.event_venue_id),
         "진입로별 혼잡도 조회를 완료했습니다.",
+    )
+
+
+@router.get("/driver/pickup-zones")
+async def list_driver_zones(request: Request, user: Driver):
+    return ok(
+        request, await views.list_driver_zones(), "승차장 위치 조회를 완료했습니다."
+    )
+
+
+@router.post("/driver/pickup-zones/{pickup_zone_id}/route")
+async def read_zone_route(
+    request: Request, user: Driver, pickup_zone_id: str, body: PositionIn
+):
+    destination = await views.find_zone_point(pickup_zone_id)
+    route = RouteIn(
+        depart_at=datetime.now(timezone.utc),
+        origin=RoutePoint(point_id="start", **body.model_dump()),
+        destination=destination,
+    )
+    return ok(
+        request,
+        await service.calculate_route(route),
+        "승차장 경로 계산을 완료했습니다.",
     )

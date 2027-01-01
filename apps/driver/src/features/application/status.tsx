@@ -52,5 +52,5 @@ export function ApplicationAction({ status, onRefresh }: { status: Application['
 
 const styles = StyleSheet.create({
   part: { paddingTop: 12, borderTopWidth: 1, borderTopColor: color.line },
-  again: { fontSize: size.item, fontWeight: '800', color: color.bad },
+  again: { fontSize: size.text, fontWeight: '800', color: color.bad },
 });

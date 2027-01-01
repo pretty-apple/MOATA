@@ -15,17 +15,14 @@ from dispatch import repository as repo
 MAX_TRIES, BLOCK_SECONDS = 10, 300
 
 
-async def _check_pin(trip: Any, pin: str | None) -> None:
-    if trip.pin_checked_at and pin is None:
-        return
+async def _check_pin(trip: Any, pin: str) -> None:
     key = f"pin:tries:{trip.trip_party_id}"
     if int(await r.get(key) or 0) >= MAX_TRIES:
         raise ApiError(429, "PIN_ATTEMPTS_EXCEEDED", "PIN을 10번 틀렸습니다. 5분 뒤에 다시 시도해 주세요.")
     if pin == boarding_pin(trip.pin_ref):
         return
-    if pin is not None:
-        async with r.pipeline() as p:
-            await p.incr(key).expire(key, BLOCK_SECONDS).execute()
+    async with r.pipeline() as p:
+        await p.incr(key).expire(key, BLOCK_SECONDS).execute()
     raise ApiError(409, "PIN_MISMATCH", "PIN이 일치하지 않습니다. 차량과 승객을 확인해 주세요.")
 
 
@@ -117,7 +114,8 @@ async def board(driver_id: str, call_id: str, body: BoardingIn) -> dict:
         trip = await _locked_trip(conn, driver_id, call_id, body.trip_id)
         if not trip.is_arrived:
             raise ApiError(409, "DRIVER_NOT_ARRIVED", "승차장 도착을 먼저 처리해 주세요.")
-        await _check_pin(trip, body.pin)
+        if body.pin is not None:  # 기사가 눈으로 확인하고 누른다. PIN은 보낸 앱에서만 본다
+            await _check_pin(trip, body.pin)
         await _check_waiting(conn, trip, ids)
         return {**await board_passengers(conn, trip, call_id, ids, "DRIVER"), "is_pin_checked": True}
 

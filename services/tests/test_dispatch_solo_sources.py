@@ -82,6 +82,7 @@ def test_waypoint_is_kept_from_the_quote_to_the_trip(w, worker):  # noqa: F811
 @needs_db
 @pytest.mark.parametrize("headcount", [1, 2, 4])
 def test_reopened_app_sees_the_first_request_again(w, worker, headcount):  # noqa: F811
+    w.driver("V2")
     for table in ("vehicles", "registrations"):
         w.sql(f"update {table} set capacity = 4 where vehicle_id = 'V1'")
     w.sql("update call_conditions set zone_id = 'B', headcount = %s where call_id = %s", headcount, CALL)

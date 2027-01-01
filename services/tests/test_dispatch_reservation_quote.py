@@ -10,7 +10,7 @@ from test_dispatch_solo_inputs import Sources, area
 from test_dispatch_store import dsn, race, run, w  # noqa: F401
 
 from dispatch import repository as repo
-from dispatch import service
+from dispatch import reservation_quote, service
 from dispatch.reservation_quote import hold
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
@@ -105,6 +105,23 @@ def test_change_while_waiting_for_the_quote_holds_nothing(w, change, error):
     prepare(w)
     assert do(w, quoter(w, during=lambda: w.sql(change)))["error"] == error
     assert held(w)[0] == [0, 0, 0, 0, 0]
+
+
+@pytest.mark.parametrize("change, error", [
+    ("update dispatch_pickup_policy set stop_seconds = stop_seconds + 30, revision = revision + 1", "BASIS_CHANGED"),
+    ("update zones set location = 'SRID=4326;POINT(127.08 37.52)'", "BASIS_CHANGED"), ("update zones set status = 'CLOSED'", "ZONE_BLOCKED"),
+], ids=["승차 정책", "지점 위치", "구역 닫힘"])
+def test_a_place_that_changes_after_the_last_route_holds_nothing(w, monkeypatch, change, error):
+    """길을 마지막으로 물은 뒤 저장하기 직전에 바뀐 지점을 옛 길과 보행 시간으로 확보하지 않는다."""
+    prepare(w)
+    secure = reservation_quote.secure
+
+    async def changed(*args):
+        w.sql(change)
+        return await secure(*args)
+    monkeypatch.setattr(reservation_quote, "secure", changed)
+    assert said(do(w)) == ("REJECTED", error)
+    assert held(w) == NOTHING
 
 
 def test_expired_quote_holds_nothing(w):

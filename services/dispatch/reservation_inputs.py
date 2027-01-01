@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from psycopg import AsyncConnection
 
 from core.http import utc_z
-from dispatch import quoting, rules, solo_inputs
+from dispatch import planning, quoting, rules, solo_inputs
 from dispatch import repository as repo
 from dispatch.basis import canonical
 from dispatch.reservation_hold import Facts, decide, stamp
@@ -26,7 +26,8 @@ async def collect(conn: AsyncConnection, job_id: str, area: dict, walks, legs, c
         return await _collect(conn, job_id, area, walks, legs, cost_version)
     except solo_inputs._Stop as stop:
         outcome = "HOLD" if stop.outcome == "HELD" else stop.outcome  # 빌려 쓰는 조각의 보류 표기를 이 계약에 맞춘다
-        return {"outcome": outcome, "reason": stop.reason, "job_id": job_id}
+        is_stale = isinstance(stop.__cause__, planning.CostsUnavailable) and str(stop.__cause__) == "STALE"  # 만료와 계산 실패를 나눈다
+        return {"outcome": outcome, "reason": "COST_STALE" if is_stale else stop.reason, "job_id": job_id}
 
 
 async def enter(conn: AsyncConnection, job_id: str, area: dict, walks, legs, cost_version, quote: dict | None = None) -> dict:
@@ -74,7 +75,9 @@ def _uncontrolled(snap: dict, until: datetime) -> list[tuple[dict, list[str]]]:
 
 
 def _why_none(snap: dict, until: datetime) -> str:
-    """탈 곳이 없는 까닭. 모두 통제됐는지, 빈 칸이 없는지, 걸어서 갈 수 없는지."""
+    """탈 곳이 없는 까닭. 조회 범위를 정한 뒤 정차 시간이 늘었는지, 모두 통제됐는지, 빈 칸이 없는지, 걸어서 갈 수 없는지."""
+    if any(z["status"] == "OPEN" and snap["call"]["scheduled_at"] + timedelta(seconds=z["stop_seconds"]) > until for z in snap["zones"]):
+        return "BASIS_CHANGED"
     open_zones = _uncontrolled(snap, until)
     return "ZONE_BLOCKED" if not open_zones else "NO_PICKUP_AT_SCHEDULED_TIME" if any(bays for _, bays in open_zones) else "BAY_TAKEN"
 
@@ -93,7 +96,7 @@ def _queries(snap: dict, pickups: list[dict]) -> tuple[list[dict], dict, list[di
 
 
 def _reachable(snap: dict, until: datetime, walked: dict) -> list[dict]:
-    return [{**{k: zone[k] for k in ("zone_id", "pickup_point_id", "revision", "stop_seconds", "cutoff_lead_seconds")},
+    return [{**{k: zone[k] for k in ("zone_id", "pickup_point_id", "revision", "stop_seconds", "cutoff_lead_seconds", "lat", "lng")},
              "walk_seconds": walked[zone["pickup_point_id"]][0], "walk_source": walked[zone["pickup_point_id"]][1],
              "bays": [{"bay_id": b} for b in bays]}
             for zone, bays in _open(snap, until) if walked.get(zone["pickup_point_id"])]

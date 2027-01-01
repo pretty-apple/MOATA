@@ -111,16 +111,21 @@ async def secure(conn: AsyncConnection, job_id: str, candidate: dict, bay_id: st
         place = await repo.load_place(conn, candidate["zone_id"], bay_id)
         if not place or not place["policy"] or place["policy"]["pickup_point_id"] != candidate["pickup_point_id"]:
             return service.rejected("POLICY_MISSING")
-        walk = next(p["walk_seconds"] for p in found["pickups"] if p["pickup_point_id"] == candidate["pickup_point_id"])
+        pickup = next(p for p in found["pickups"] if p["pickup_point_id"] == candidate["pickup_point_id"])
+        # 길을 물은 뒤 지점이 옮겨졌거나 정책이 바뀌었으면 옛 길과 보행 시간으로 확보하지 않는다
+        now_at = {**place["policy"], "lat": place["lat"], "lng": place["lng"]}
+        if any(pickup[k] != now_at[k] for k in ("revision", "stop_seconds", "cutoff_lead_seconds", "lat", "lng")):
+            return service.rejected("BASIS_CHANGED")
+        walk = pickup["walk_seconds"]
         now = await repo.clock(conn)
         if error := rules.check_limits(calls, {call_id: walk}, candidate["route_plan"], now):
             return service.rejected(error)
         pickup_at = fixed.scheduled_at
         end_at = pickup_at + timedelta(seconds=place["policy"]["stop_seconds"])
         if await repo.find_block(conn, place, pickup_at, end_at, now):
-            return service.rejected("RESELECT_RESOURCE")
+            return service.rejected("ZONE_BLOCKED")
         if holders := await repo.find_bay_holders(conn, bay_id, pickup_at, end_at):
-            return await service._blocked(conn, "RESELECT_RESOURCE", holders)
+            return await service._blocked(conn, "BAY_TAKEN", holders)
         secure_by = pickup_at - timedelta(seconds=place["policy"]["cutoff_lead_seconds"])
         quote_until = datetime.fromisoformat(quote["valid_until"])
         until = rules.hold_until(now, secure_by, quote_until, pickup_at)

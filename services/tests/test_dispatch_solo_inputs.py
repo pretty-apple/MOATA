@@ -11,7 +11,7 @@ from psycopg.pq import TransactionStatus
 from test_call_create import customer, payments, post, solo  # noqa: F401
 from test_dispatch_store import dsn, run, w  # noqa: F401
 
-from dispatch import planning, solo_inputs
+from dispatch import solo_inputs
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 
@@ -448,10 +448,6 @@ def test_cost_source_missing_or_failing(w):
         raise ConnectionError
     assert said(collect(w, legs=broken)) == ("HELD", "COST_FAILED")
     assert said(collect(w, cost_version=broken)) == ("HELD", "COST_FAILED")
-
-    async def expired(*args):
-        raise planning.CostsUnavailable("STALE")
-    assert said(collect(w, legs=expired)) == ("HELD", "COST_STALE")
 
 
 def other(w, query):

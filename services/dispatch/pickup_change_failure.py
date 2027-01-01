@@ -30,20 +30,25 @@ async def is_failed(conn: AsyncConnection, trip_id: str, call_id: str, now: date
     return found.action in OFFERED and call_id in found.plan["calls"]
 
 
-async def find_other_car(conn: AsyncConnection, trip_id: str, actor: str, now: datetime) -> None:
-    """기사가 거절했거나 답하지 않은 변경안을 닫은 트랜잭션 안에서, 배차와 운행을 잠근 뒤 부른다. 판정이 다르면 아무것도 바꾸지 않는다.
+async def find_other_car(conn: AsyncConnection, trip_id: str, actor: str) -> None:
+    """기사가 거절했거나 답하지 않은 변경안을 닫은 트랜잭션 안에서, 배차 · 운행 · 호출 · 기사를 잠근 뒤 부른다. 판정이 다르면 아무것도 바꾸지 않는다.
 
     기사 취소와 같은 결과를 남겨 그 뒤의 재탐색과 무료 종료가 그대로 이어진다. 대기 마감은 늘리지 않으며 이미 지났으면 바로 끝난다.
     거절한 기사는 repo.REFUSED로 다시 고르지 않는다.
     """
-    if (await _judge(conn, trip_id, now)).action != "FIND_OTHER_CAR":
-        return
     trip = await repo.row(conn, "select * from trips where trip_id = %s", trip_id)
     parties = await repo.rows(conn, "select call_id from trip_parties where trip_id = %s and left_at is null order by call_id for update", trip_id)
     calls, statuses = await repo.load_calls(conn, [p["call_id"] for p in parties]), {}
+    for table, key in (("zones", "zone_id in (select b.zone_id from reservations r join bays b using (bay_id) where r.proposal_id = %s)"), ("reservations", "proposal_id = %s")):
+        await conn.execute(f"select 1 from {table} where {key} for update", (trip["final_proposal_id"],))
+    now = await repo.clock(conn)  # 바꿀 행을 모두 잠근 뒤에 본다. 기다리는 사이 통제나 대기 마감이 지났을 수 있다
+    if (await _judge(conn, trip_id, now)).action != "FIND_OTHER_CAR":
+        return
     for call_id, call in calls.items():
         if call["status"] != "CONFIRMED":
             statuses[call_id] = call["status"]
+            if call["status"] == "NO_SHOW":  # 출발하지 않은 운행은 정산하지 않아 잡아 둔 쿠폰과 포인트를 여기서 돌려준다
+                await repo.return_benefits(conn, call["party_id"])
             continue
         statuses[call_id] = await repo.end_call(conn, call, now, "DRIVER_CANCELED", actor)
         await repo.bump(conn, call_id)

@@ -17,6 +17,7 @@ from test_dispatch_pipeline import connect, recover, w  # noqa: F401
 from test_dispatch_store import dsn, run  # noqa: F401
 
 from dispatch import cancel, group_rematch, match_state, pickup_change, pipeline, supply
+from dispatch import repository as repo
 from matching import proposals
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
@@ -91,6 +92,23 @@ def test_the_ride_is_kept_when_it_can_still_go_on(ride, change):  # noqa: F811
     sweep(ride)
     assert ride.w.sql("select status from trips") == [("ASSIGNED",)] and calls(ride) == [("CONFIRMED",)] * 2
     assert ride.w.sql("select p.kind, r.status from reservations r join proposals p using (proposal_id) order by 1") == [("CHANGE", "RELEASED"), ("INITIAL", "RESERVED")]
+
+
+def test_a_party_that_did_not_show_up_gets_its_benefits_back(ride, monkeypatch):  # noqa: F811
+    """한 일행이 미탑승으로 끝난 뒤 기사가 답하지 않으면, 남은 일행만 다시 찾고 미탑승 일행의 쿠폰과 포인트는 돌려준다."""
+    returned, give_back = [], repo.return_benefits
+
+    async def note(conn, party_id):
+        returned.append(party_id)
+        await give_back(conn, party_id)
+    monkeypatch.setattr(repo, "return_benefits", note)
+    proposal = unanswered(ride)
+    ride.w.sql("update trip_passengers set status = 'NO_SHOW' where participant_id = 'P3'")
+    ride.w.sql("update calls set status = 'NO_SHOW' where call_id = 'C-1043'")
+    expire(ride, proposal)
+    sweep(ride)
+    assert calls(ride) == [("REQUESTED",), ("NO_SHOW",)] and ride.w.sql("select status from trips") == [("CANCELED",)]
+    assert returned == [ride.w.one("select party_id from calls where call_id = 'C-1043'")]
 
 
 def test_after_the_first_wait_limit_the_calls_end_free(ride):  # noqa: F811

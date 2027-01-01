@@ -1,6 +1,8 @@
 """행사장별 수요 예측 문서와 격자 행. 기존 forecasts는 그대로 둔다.
 
-0021은 #500이 쓴다. #500이 먼저 병합되면 down_revision을 0021로 바꾼다.
+0021은 #500(#569)이 쓴다. 0022나 0023을 어느 DB에도 적용하지 않았을 때만 down_revision을 0021로 바꾼다.
+한 곳이라도 적용했으면 바꾸지 않고 병합 revision을 따로 더한다. 방법은
+docs/contracts/prediction-observations.md의 마이그레이션에 있다.
 """
 from alembic import op
 

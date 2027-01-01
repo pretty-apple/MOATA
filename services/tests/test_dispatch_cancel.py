@@ -418,9 +418,9 @@ def test_cancellations_that_are_not_the_passengers_own_are_left_out(w, how):  # 
         assert limit(w) == (1, False, None)
 
 
-def limited(w, status, until="14:00:00"):  # noqa: F811
+def limited(w, status):  # noqa: F811
     w.add("sanctions", member_id=w.member("P2"), source_type="AUTO", action="CALL_LIMIT", status=status, reason="당일 자진 취소 3회",
-          starts_at=w.at("03:00:00"), ends_at=w.at(until))
+          starts_at=w.at("03:00:00"), ends_at=w.at("14:00:00"))
 
 
 def restrictions(w):  # noqa: F811
@@ -465,14 +465,13 @@ def test_cancellation_caused_by_the_partner_does_not_block(w):  # noqa: F811
     assert leave(w, trip_id=trip)["restricted_until"] is None and [r[3] for r in restrictions(w)] == ["REVOKED"]
 
 
-@pytest.mark.parametrize("status, until, left", [
-    ("ACTIVE", "14:00:00", ["ACTIVE"]), ("ACTIVE", "15:00:00", ["ACTIVE"]), ("ACTIVE", "13:00:00", ["ACTIVE", "ACTIVE"]), ("REVOKED", "14:00:00", ["REVOKED", "ACTIVE"])])
-def test_another_cancellation_keeps_one_restriction(w, status, until, left):  # noqa: F811
+@pytest.mark.parametrize("status, left", [("ACTIVE", ["ACTIVE"]), ("REVOKED", ["REVOKED", "ACTIVE"])])
+def test_another_cancellation_keeps_one_restriction(w, status, left):  # noqa: F811
     trip = to_confirmed(w)
     for _ in range(3):
         canceled_earlier(w, w.at("03:00:00"))
-    limited(w, status, until)
-    assert leave(w, trip_id=trip)["restricted_until"] == w.z(max(until, "14:00:00")) and [r[3] for r in restrictions(w)] == left
+    limited(w, status)
+    assert limit(w)[2] == leave(w, trip_id=trip)["restricted_until"] == w.z("14:00:00") and [r[3] for r in restrictions(w)] == left
 
 
 def test_failed_cancellation_leaves_no_restriction(w, monkeypatch):  # noqa: F811

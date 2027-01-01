@@ -220,7 +220,7 @@ async def _read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_
 
 
 async def _limited_until(conn: AsyncConnection, member_id: str, now: datetime) -> datetime | None:
-    """지금 걸려 있는 당일 자진 취소 제한이 풀리는 시각."""
+    """지금 걸려 있는 당일 자진 취소 제한이 풀리는 시각. AUTO는 restrict만 만들고 아무도 시각을 고치지 않아 언제나 그날 23시다."""
     found = await repo.row(conn, "select max(ends_at) as until from sanctions where member_id = %s and source_type = 'AUTO' and action = 'CALL_LIMIT'"
                                  " and status = 'ACTIVE' and starts_at <= %s and ends_at > %s", member_id, now, now)
     return found["until"]
@@ -236,10 +236,9 @@ async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id:
     until = cancel_rules.restricted_until(sum(found), now) if found and found[1] else None
     if not until:
         return None
-    if limited := await _limited_until(conn, member_id, now):
-        return limited
-    await conn.execute("insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
-                       " values (%s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %s, %s, %s)", (member_id, f"당일 자진 취소 {sum(found)}회", now, until))
+    if not await _limited_until(conn, member_id, now):
+        await conn.execute("insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
+                           " values (%s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %s, %s, %s)", (member_id, f"당일 자진 취소 {sum(found)}회", now, until))
     return until
 
 

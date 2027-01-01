@@ -54,6 +54,7 @@ class Navigation:
 def nav(monkeypatch):
     fake = Navigation()
     monkeypatch.setattr("navigation.service.calculate_route", fake)
+    monkeypatch.setattr("navigation.service.calculate_tracked_route", fake)
     return fake
 
 

@@ -1,4 +1,4 @@
-"""수요 예측 저장: 문서 검사, 멱등, 발행 순서, 동시 발행, 롤백. DB 시험은 Postgres가 있어야 돈다 (DATABASE_URL)."""
+"""수요 예측 저장: 문서 검사, 멱등, 발행 순서, 동시 발행, 조기 만료, 롤백. DB 시험은 Postgres가 있어야 돈다 (DATABASE_URL)."""
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -32,8 +32,13 @@ def make(as_of, forecast_id="F1", venue="VENUE-1"):
     header = {"forecast_id": forecast_id, "event_venue_id": venue, "model_version": "m1", "as_of": as_of, "status": "OK", "reason": None}
     rows = [{"start_at": at, "origin": origin, "status": "OK", "reason": None, "exits": 0, "taxi_people": 0, "parties": []}
             for at in slot_starts(as_of) for origin in ORIGINS]
-    rows[0].update(exits=30, taxi_people=6, parties=[{"id": f"{forecast_id}:1", "size": 2, "pool": True}, {"id": f"{forecast_id}:2", "size": 4, "pool": False}])
+    party_id = f"{forecast_id}:0:{ORIGINS[0]}"  # 모델의 형식: {forecast_id}:{i}:{cell}:{k}
+    rows[0].update(exits=30, taxi_people=6, parties=[{"id": f"{party_id}:0", "size": 2, "pool": True}, {"id": f"{party_id}:1", "size": 4, "pool": False}])
     return header, rows
+
+
+def make_unknown(as_of, forecast_id, reason="CALL_REBOOKED_AFTER_AS_OF"):
+    return {**make(as_of, forecast_id)[0], "status": "UNKNOWN", "reason": reason}, []
 
 
 def ago(conn, seconds=0):
@@ -42,6 +47,16 @@ def ago(conn, seconds=0):
 
 def counts(conn):
     return conn.execute("select (select count(*) from demand_forecasts), (select count(*) from demand_forecast_rows)").fetchone()
+
+
+def dump(conn):
+    """{예측 ID: 문서 전체}와 모든 행."""
+    docs = conn.execute("select forecast_id, to_jsonb(f) from demand_forecasts f").fetchall()
+    return dict(docs), conn.execute("select * from demand_forecast_rows order by forecast_id, start_at, origin").fetchall()
+
+
+def get_times(conn, forecast_id):
+    return conn.execute("select issued_at, valid_until from demand_forecasts where forecast_id = %s", (forecast_id,)).fetchone()
 
 
 def latest(conn, now):
@@ -131,6 +146,8 @@ BROKEN = {
     "party_of_five": lambda h, r: r[0]["parties"][0].update(size=5),
     "party_pool_unknown": lambda h, r: r[0]["parties"][0].update(pool=None),
     "party_id_not_global": lambda h, r: r[0]["parties"][0].update(id="1"),
+    "party_id_of_other_forecast": lambda h, r: r[0]["parties"][0].update(id="F0:F1:p"),
+    "party_id_of_longer_forecast": lambda h, r: r[0]["parties"][0].update(id="F12:p"),
     "party_twice": lambda h, r: r[1].update(parties=[dict(r[0]["parties"][0])]),
 }
 
@@ -175,6 +192,125 @@ def test_concurrent_publish_waits_for_the_first(conn, url, second_id, is_kept, e
                 time.sleep(0.005)
         assert waiting.result(10) == expected
     assert counts(conn) == (1, 24)
+
+
+@needs_db
+@pytest.mark.parametrize("reason", ["CALL_REBOOKED_AFTER_AS_OF", "CALL_CHANGED_AFTER_AS_OF"])
+def test_rebooked_or_changed_unknown_expires_every_live_forecast(conn, reason):
+    """매분 발행하고 120초를 쓰므로 살아 있는 OK가 둘일 수 있다. 하나만 끝내면 더 오래된 것이 읽힌다."""
+    publish(conn, *make(ago(conn, 15), "F1"))
+    publish(conn, *make(ago(conn, 10), "F2"))
+    docs, rows = dump(conn)
+    assert publish(conn, *make_unknown(ago(conn, 5), "F3", reason)) is True
+
+    issued, until = get_times(conn, "F3")
+    assert until - issued == timedelta(seconds=120)  # 미상 문서 자신의 만료는 그대로다
+    assert get_times(conn, "F1")[1] == get_times(conn, "F2")[1] == issued
+    assert latest(conn, issued) is None
+    new_docs, new_rows = dump(conn)
+    assert new_rows == rows
+    for name, doc in docs.items():  # 만료 말고는 바뀌지 않는다
+        assert {**new_docs[name], "valid_until": None} == {**doc, "valid_until": None}
+
+
+@needs_db
+def test_rebooked_retry_does_not_expire_the_next_forecast(conn):
+    header, _ = make_unknown(ago(conn, 5), "F2")
+    publish(conn, *make(ago(conn, 10), "F1"))
+    publish(conn, header, [])
+    publish(conn, *make(ago(conn), "F3"))
+    before = dump(conn)
+    assert publish(conn, header, []) is False
+    assert dump(conn) == before
+    assert latest(conn, get_times(conn, "F3")[0]) == "F3"
+
+
+@needs_db
+@pytest.mark.parametrize("reason", ["NO_SESSION", "CALL_WRITES_PENDING", "MODEL_NOT_INSTALLED"])
+def test_other_unknown_keeps_the_live_forecast(conn, reason):
+    publish(conn, *make(ago(conn, 5), "F1"))
+    docs, rows = dump(conn)
+    assert publish(conn, *make_unknown(ago(conn), "F2", reason)) is True
+    new_docs, new_rows = dump(conn)
+    assert new_docs["F1"] == docs["F1"] and new_rows == rows
+    assert latest(conn, get_times(conn, "F2")[0]) == "F1"
+
+
+@needs_db
+def test_rebooked_unknown_leaves_other_venues_and_ended_forecasts(conn):
+    publish(conn, *make(ago(conn, 10), "ENDED"))
+    conn.execute("update demand_forecasts set as_of = as_of - interval '10 minutes', issued_at = issued_at - interval '10 minutes',"
+                 " valid_until = valid_until - interval '10 minutes'")
+    publish(conn, *make(ago(conn, 5), "OTHER", "VENUE-2"))
+    docs, rows = dump(conn)
+    assert publish(conn, *make_unknown(ago(conn), "F1")) is True
+    new_docs, new_rows = dump(conn)
+    assert {name: new_docs[name] for name in docs} == docs and new_rows == rows
+
+
+@needs_db
+def test_refused_rebooked_unknown_expires_nothing(conn):
+    as_of = ago(conn, 5)
+    publish(conn, *make(as_of, "F1"))
+    before = dump(conn)
+    for at, name, error in [(as_of, "F1", "FORECAST_CONFLICT"), (as_of - timedelta(seconds=1), "F2", "OUT_OF_ORDER")]:
+        with pytest.raises(ValueError, match=error):
+            publish(conn, *make_unknown(at, name))
+    assert dump(conn) == before
+
+
+@needs_db
+def test_failed_early_expiry_leaves_no_unknown(conn):
+    """만료를 당기지 못하면 미상 문서도 남지 않는다. 남으면 재시도가 중복으로 끝나 앞 OK가 계속 읽힌다."""
+    publish(conn, *make(ago(conn, 5), "F1"))
+    before, unknown = dump(conn), make_unknown(ago(conn), "F2")
+    conn.execute("alter table demand_forecasts add constraint stop_early check (valid_until - issued_at = interval '120 seconds') not valid")
+    try:
+        with pytest.raises(psycopg.errors.CheckViolation):
+            publish(conn, *unknown)
+    finally:
+        conn.execute("alter table demand_forecasts drop constraint stop_early")
+    assert dump(conn) == before
+    assert publish(conn, *unknown) is True
+    assert get_times(conn, "F1")[1] == get_times(conn, "F2")[0]
+
+
+@needs_db
+@pytest.mark.parametrize("is_kept", [True, False])
+def test_unknown_and_early_expiry_appear_together(conn, url, is_kept):
+    publish(conn, *make(ago(conn, 5), "F1"))
+    before = dump(conn)
+    with psycopg.connect(url, autocommit=True) as writer:
+        with writer.transaction(force_rollback=not is_kept):
+            assert publish(writer, *make_unknown(ago(conn), "F2")) is True
+            assert get_times(writer, "F1")[1] == get_times(writer, "F2")[0]
+            assert dump(conn) == before  # 커밋 전에는 어느 쪽도 보이지 않는다
+    if is_kept:
+        assert get_times(conn, "F1")[1] == get_times(conn, "F2")[0]
+    else:
+        assert dump(conn) == before
+
+
+@needs_db
+def test_rebooked_unknown_expires_a_forecast_it_waited_for(conn, url):
+    """앞 OK가 커밋되기 전에 시작한 미상도 잠금을 얻은 뒤 그 OK를 보고 끝낸다."""
+    ok, unknown = make(ago(conn, 5), "F1"), make_unknown(ago(conn), "F2")
+
+    def second():
+        with psycopg.connect(url, autocommit=True) as other:
+            return publish(other, *unknown)
+
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(url, autocommit=True) as first:
+        with first.transaction():
+            publish(first, *ok)
+            waiting = pool.submit(second)
+            until = time.monotonic() + 5
+            while not conn.execute("select count(*) from pg_stat_activity where datname = current_database()"
+                                   " and wait_event_type = 'Lock' and wait_event = 'advisory'").fetchone()[0]:
+                assert time.monotonic() < until and not waiting.done(), "잠금을 기다리지 않음"
+                time.sleep(0.005)
+        assert waiting.result(10) is True
+    assert get_times(conn, "F1")[1] == get_times(conn, "F2")[0]
 
 
 @needs_db

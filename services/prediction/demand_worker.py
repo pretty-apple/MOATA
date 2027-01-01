@@ -26,6 +26,31 @@ ORIGINS = (
     "다사62004575",
 )
 MODULES = ("event_end", "crowd_egress", "taxi_demand", "new_parties")
+# 단계마다 문서에 적어도 되는 사유. 어떤 사유는 앞 OK까지 만료시키므로(demand_store.EXPIRING)
+# 모델이 같은 코드를 내도 호출 조회의 사유로 받지 않는다
+SESSION_REASONS = ("INPUT_INVALID",)
+CALL_REASONS = (
+    "INPUT_INVALID",
+    "AS_OF_INVALID",
+    "AS_OF_IN_FUTURE",
+    "STARTS_INVALID",
+    "ORIGINS_INVALID",
+    "CALL_WRITES_PENDING",
+    "CALL_CHANGED_AFTER_AS_OF",
+    "CALL_REBOOKED_AFTER_AS_OF",
+    "CALL_HISTORY_MISMATCH",
+    "CALL_VENUE_AMBIGUOUS",
+    "CALL_INVALID",
+    "CALL_CHAIN_CYCLE",
+    "CALL_CHAIN_MISSING",
+    "CALL_CHAIN_CONFLICT",
+)
+BUILD_REASONS = (
+    "NO_SESSION",
+    "MODEL_NOT_INSTALLED",
+    "INVALID_MODEL_OUTPUT",
+    "ALL_CELLS_UNKNOWN",
+)
 
 
 def read_clock(conn):
@@ -61,6 +86,15 @@ def build_rows(ctx, sessions, calls):
     exits = _fill(ctx, egress.predict(ctx, events), _is_people)
     people = _fill(ctx, taxi.predict(ctx, events, exits), _is_people)
     parties = _fill(ctx, party.predict(ctx, people, calls), _is_list)
+    # 저장할 때 걸리면 미상으로도 발행하지 못하므로 같은 규칙으로 먼저 본다. 널문자와
+    # surrogate는 저장의 검사를 지나도 jsonb가 거부한다
+    found = [p for cell in parties.values() for p in cell or ()]
+    if (
+        not all(demand_store._is_party(p, ctx["forecast_id"]) for p in found)
+        or any(re.search(r"[\x00\ud800-\udfff]", p["id"]) for p in found)
+        or len({p["id"] for p in found}) != len(found)
+    ):
+        raise ValueError("INVALID_MODEL_OUTPUT")
     rows = []
     for key in exits:
         values = {
@@ -91,30 +125,36 @@ def run_once(conn, event_venue_id, profiles):
 
     회차를 먼저 읽고 기준 시각을 정한다. 늦은 호출을 기다리는 동안 바뀐 회차는 쓰지 않는다.
     """
-    sessions, failed = [], None
+    sessions, rows, reason = [], [], None
     try:
         sessions = demand_inputs.read_sessions(conn, event_venue_id)
     except ValueError as e:  # 미상으로 발행하려면 기준 시각이 있어야 한다
-        failed = e
+        reason = _get_reason(e, SESSION_REASONS)
     ctx = make_context(event_venue_id, read_clock(conn), profiles)
-    rows, status, reason = [], "OK", None
-    try:
-        if failed:
-            raise failed
-        rows = build_rows(ctx, sessions, demand_inputs.read_calls(conn, ctx))
-    except ValueError as e:
-        is_code = re.fullmatch(r"[A-Z][A-Z0-9_]*", str(e))
-        status, reason = "UNKNOWN", str(e) if is_code else "INVALID_INPUT"
+    if reason is None:
+        known = CALL_REASONS
+        try:
+            calls = demand_inputs.read_calls(conn, ctx)
+            known = BUILD_REASONS
+            rows = build_rows(ctx, sessions, calls)
+        except ValueError as e:
+            reason = _get_reason(e, known)
     digest = hashlib.sha256(json.dumps(profiles, sort_keys=True).encode()).hexdigest()
     header = {
         "forecast_id": ctx["forecast_id"],
         "event_venue_id": event_venue_id,
         "model_version": f"{MODEL}+{digest[:8]}",  # 설정이 바뀐 예측을 가려 채점한다
         "as_of": ctx["as_of"],
-        "status": status,
+        "status": "UNKNOWN" if reason else "OK",
         "reason": reason,
     }
     return header, rows, demand_store.publish(conn, header, rows)
+
+
+def _get_reason(e, known):
+    """아는 사유만 그대로 준다. 원문에 비밀값이 섞이거나 __str__이 실패할 수 있어 문자열로 바꾸지 않는다."""
+    reason = e.args[0] if type(e) is ValueError and len(e.args) == 1 else None
+    return reason if type(reason) is str and reason in known else "INVALID_INPUT"
 
 
 def _load_module(name):

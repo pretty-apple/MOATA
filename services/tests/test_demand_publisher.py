@@ -1,12 +1,14 @@
 """회차와 호출 조회 → 모델 → 저장의 연결. 모델은 시험용 가짜이고 조회와 저장의 세부는 각 시험이 본다."""
 
 import os
+import re
 import statistics
 import sys
 import threading
 import time
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import psycopg
@@ -71,6 +73,15 @@ def models(monkeypatch):
         module = SimpleNamespace(predict=predict)
         monkeypatch.setitem(sys.modules, f"prediction.{name}", module)
     return changes
+
+
+def fail_model(monkeypatch, name, error):
+    """models를 쓴 시험에서 그 모델이 예외를 내게 한다."""
+
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(sys.modules[f"prediction.{name}"], "predict", fail)
 
 
 @pytest.fixture
@@ -203,6 +214,38 @@ def test_wrong_model_output_is_unknown(models, given, published, module, value):
     assert header["reason"] == "INVALID_MODEL_OUTPUT"
 
 
+PARTY = {"id": f"{context()['forecast_id']}:test", "size": 4, "pool": False}
+
+
+@pytest.mark.parametrize(
+    "cells",
+    [
+        [[{**PARTY, "size": 5}]],
+        [[{**PARTY, "size": 0}]],
+        [[{**PARTY, "size": True}]],
+        [[{**PARTY, "pool": None}]],
+        [[{**PARTY, "id": "다른 예측:test"}]],
+        [[{**PARTY, "id": f"다른 예측:{PARTY['id']}"}]],
+        [[{**PARTY, "id": ["test"]}]],
+        [[{**PARTY, "id": PARTY["id"] + "\0"}]],  # 아래 셋은 jsonb에 넣지 못한다
+        [[{**PARTY, "id": PARTY["id"] + "\ud800"}]],
+        [[{**PARTY, "id": PARTY["id"] + "\udfff"}]],
+        [[{"id": PARTY["id"], "size": 4}]],
+        [["test"]],
+        [[PARTY, PARTY]],  # 한 칸 안의 중복
+        [[PARTY], [PARTY]],  # 다른 칸과의 중복
+    ],
+)
+def test_wrong_party_is_published_as_unknown(models, given, published, cells):
+    """저장 단계까지 가면 예외로 끝나 아무 문서도 남지 않는다."""
+    models["new_parties"][0, 0] = [PARTY]
+    assert worker.run_once(None, "venue_test", PROFILES)[0]["status"] == "OK"
+    models["new_parties"].update({(0, n): cell for n, cell in enumerate(cells)})
+    header, rows, _ = worker.run_once(None, "venue_test", PROFILES)
+    assert (header["status"], header["reason"]) == ("UNKNOWN", "INVALID_MODEL_OUTPUT")
+    assert rows == [] and published[-1] == (header, [])
+
+
 @pytest.mark.parametrize("name", worker.MODULES)
 def test_only_a_missing_model_is_unknown(models, given, published, monkeypatch, name):
     monkeypatch.setitem(sys.modules, f"prediction.{name}", None)
@@ -276,6 +319,46 @@ def test_publish_retry_conflict_and_order(models, given, venue):
     with pytest.raises(ValueError, match="OUT_OF_ORDER"):
         worker.run_once(conn, venue_id, PROFILES)
     assert count(conn, venue_id) == (1, 24)
+
+
+@needs_db
+@pytest.mark.parametrize(
+    "reason, is_from_model, is_kept",
+    [
+        ("CALL_REBOOKED_AFTER_AS_OF", False, False),
+        ("CALL_CHANGED_AFTER_AS_OF", False, False),
+        ("CALL_WRITES_PENDING", False, True),
+        ("CALL_REBOOKED_AFTER_AS_OF", True, True),  # 모델은 앞 OK를 만료시키지 못한다
+        ("CALL_CHANGED_AFTER_AS_OF", True, True),
+    ],
+)
+def test_only_a_moved_call_expires_the_last_ok_early(
+    models, given, venue, monkeypatch, reason, is_from_model, is_kept
+):
+    """앞의 OK도 옮긴 일행을 지금 칸에서 뺐다고 볼 수 없다. 추천이 읽는 조건으로 본다."""
+    conn, venue_id = venue
+
+    def read_usable():
+        return conn.execute(
+            "select forecast_id from demand_forecasts where event_venue_id = %s"
+            " and status = 'OK' and as_of <= issued_at and issued_at <= clock_timestamp()"
+            " and valid_until > clock_timestamp() order by issued_at desc limit 1",
+            (venue_id,),
+        ).fetchone()
+
+    now = conn.execute("select date_trunc('second', now())").fetchone()[0]
+    given.as_of = now - timedelta(minutes=1)
+    last = worker.run_once(conn, venue_id, PROFILES)[0]["forecast_id"]
+    assert read_usable() == (last,)
+    given.as_of = now
+    if is_from_model:
+        fail_model(monkeypatch, "new_parties", ValueError(reason))
+        reason = "INVALID_INPUT"
+    else:
+        given.calls = ValueError(reason)
+    header, _, is_new = worker.run_once(conn, venue_id, PROFILES)
+    assert (header["status"], header["reason"], is_new) == ("UNKNOWN", reason, True)
+    assert read_usable() == ((last,) if is_kept else None)
 
 
 @needs_db
@@ -383,10 +466,25 @@ def test_without_settings_only_the_old_worker_runs(monkeypatch, connected, value
         worker_predict.main()
 
 
+# 예상하지 못한 오류가 지나온 곳. 발행 함수에서 시험의 fail까지다
+PLACES = r"\(worker_predict\.py:\d+ > test_demand_publisher\.py:\d+\)"
+
+
+class Unprintable(ValueError):
+    def __str__(self):
+        raise RuntimeError("secret")
+
+
 @pytest.mark.parametrize(
     "error, logged",
     [
-        (TypeError("password=secret"), "TypeError"),
+        (TypeError("password=secret"), f"TypeError {PLACES}"),
+        (ValueError("password=secret"), f"ValueError {PLACES}"),
+        (ValueError("PRIVATE_TOKEN"), f"ValueError {PLACES}"),  # 사유 코드처럼 생긴 비밀값
+        (ValueError(Unprintable()), f"ValueError {PLACES}"),
+        (Unprintable("OUT_OF_ORDER"), f"Unprintable {PLACES}"),
+        (psycopg.ProgrammingError("password=secret"), f"ProgrammingError {PLACES}"),
+        (psycopg.OperationalError("password=secret"), "OperationalError"),
         (ValueError("OUT_OF_ORDER"), "ValueError OUT_OF_ORDER"),
     ],
 )
@@ -400,7 +498,79 @@ def test_demand_failure_is_logged_without_its_text(
     monkeypatch.setattr(worker, "run_once", fail)
     worker_predict.publish_demand()
     out = capsys.readouterr().out
-    assert logged in out and "secret" not in out
+    assert re.search(f"다시: {logged}\n", out)
+    assert "secret" not in out and "PRIVATE_TOKEN" not in out
+
+
+@pytest.mark.parametrize("name", worker.MODULES)
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError("PRIVATE_TOKEN"),
+        ValueError("CALL_REBOOKED_AFTER_AS_OF"),  # 앞 OK를 만료시키는 사유는 조회만 낸다
+        ValueError("CALL_CHANGED_AFTER_AS_OF"),
+        ValueError("NO_SESSION", "PRIVATE_TOKEN"),
+        ValueError(Unprintable()),
+        Unprintable("PRIVATE_TOKEN"),
+    ],
+)
+def test_model_error_text_is_not_published(
+    models, given, published, connected, monkeypatch, capsys, name, error
+):
+    set_demand(monkeypatch)
+    fail_model(monkeypatch, name, error)
+    worker_predict.publish_demand()
+    [(header, rows)] = published
+    assert (header["status"], header["reason"], rows) == ("UNKNOWN", "INVALID_INPUT", [])
+    out = capsys.readouterr().out
+    assert "UNKNOWN INVALID_INPUT" in out
+    assert not any(text in out for text in ("PRIVATE_TOKEN", "CALL_", "secret"))
+
+
+@pytest.mark.parametrize(
+    "name, error",
+    [
+        ("calls", ValueError("PRIVATE_TOKEN")),
+        ("calls", Unprintable("CALL_WRITES_PENDING")),
+        ("sessions", ValueError("PRIVATE_TOKEN")),
+        ("sessions", ValueError("CALL_REBOOKED_AFTER_AS_OF")),
+        ("sessions", Unprintable("INPUT_INVALID")),
+    ],
+)
+def test_unknown_input_reason_is_not_published(models, given, published, name, error):
+    setattr(given, name, error)
+    header, _, _ = worker.run_once(None, "venue_test", PROFILES)
+    assert (header["status"], header["reason"]) == ("UNKNOWN", "INVALID_INPUT")
+
+
+@pytest.mark.parametrize("reason", worker.CALL_REASONS)
+def test_call_reason_is_published_as_it_is(models, given, published, reason):
+    given.calls = ValueError(reason)
+    assert worker.run_once(None, "venue_test", PROFILES)[0]["reason"] == reason
+
+
+@pytest.mark.parametrize(
+    "module, reasons",
+    [
+        (worker.demand_inputs, worker.CALL_REASONS),
+        (worker.demand_store, worker_predict.STORE_REASONS),
+    ],
+)
+def test_every_reason_in_the_code_is_known(module, reasons):
+    """새 사유를 만들고 목록에 넣지 않으면 INVALID_INPUT이나 코드 위치로만 보인다."""
+    source = Path(module.__file__).read_text(encoding="utf-8")
+    assert set(re.findall(r'ValueError\("([A-Z_]+)"\)', source)) == set(reasons)
+
+
+def test_city_failure_is_logged_without_its_text(monkeypatch, capsys):
+    def fail(conn):
+        raise worker_predict.city.CityError("서울시 PRIVATE_TOKEN")
+
+    monkeypatch.setattr(worker_predict.city, "collect_snapshot", fail)
+    worker_predict.collect_city(None)
+    out = capsys.readouterr().out
+    assert re.search(f"경고: 서울시 .*: CityError {PLACES}\n", out)
+    assert "PRIVATE_TOKEN" not in out
 
 
 def test_broken_settings_do_not_stop_demand(monkeypatch, connected, capsys):
@@ -428,7 +598,8 @@ def test_null_population_does_not_end_the_old_worker(monkeypatch, connected, cap
         worker_predict.main()
     assert waits == [worker_predict.INTERVAL]
     out = capsys.readouterr().out
-    assert "다시: TypeError\n" in out  # 오류 원문은 남기지 않는다
+    # 오류 원문 없이 난 곳만 남긴다
+    assert re.search(r"다시: TypeError \(worker_predict\.py:\d+ > .*\bcity\.py:\d+.*\)\n", out)
 
 
 def test_old_worker_failure_or_block_does_not_stop_demand(monkeypatch, connected):

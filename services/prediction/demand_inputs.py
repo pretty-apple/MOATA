@@ -78,7 +78,8 @@ CALLS = f"""
     order by c.call_id"""
 # 기준 시각 뒤에 앞 호출을 이어 들어와 지금 유효한 호출
 FOLLOW_UPS = f"""
-    select c.call_id, {PLACE}
+    select c.call_id, k.headcount, coalesce(c.scheduled_at, k.ready_at) as leaves_at,
+      {PLACE}
     from calls c {PLACED}
     where c.requested_at > %(as_of)s and c.parent_call_id is not null
       and c.status in ('REQUESTED', 'PROVISIONAL', 'CONFIRMED') and {IN_SLOTS}
@@ -140,7 +141,7 @@ def read_calls(conn: psycopg.Connection, ctx: dict) -> list[dict]:
             calls = _pick_calls(rows, corners, ctx["event_venue_id"])
             values["ids"] = [c["call_id"] for c in calls]
             family = cur.execute(FAMILY, values).fetchall()
-            _check_rebooked(cur, values, corners)
+            _check_rebooked(cur, values, corners, calls)
     except psycopg.DataError as e:
         raise ValueError("INPUT_INVALID") from e
     return _join_family(calls, family)
@@ -206,20 +207,34 @@ def _find_cell(r: dict, corners: dict, venue_id: str) -> str | None:
     return corners.get((_floor(r["east"]), _floor(r["north"])))
 
 
-def _check_rebooked(cur: psycopg.Cursor, values: dict, corners: dict) -> None:
-    """기준 시각에 모두 끝나 있던 일행이 그 뒤 다시 불렀으면 거부한다.
+def _check_rebooked(
+    cur: psycopg.Cursor, values: dict, corners: dict, calls: list[dict]
+) -> None:
+    """기존 일행이 기준 시각 뒤 예측 칸에서 다시 불렀는데 그 칸에서 뺀 적이 없으면 거부한다.
 
-    여기서는 유효한 호출이 없어 빼지 않고, 읽는 쪽은 최초 요청이 기준 시각 전이라 빼지
-    않는다. 기준 시각에 유효한 호출이 있었으면 여기서 이미 뺀 정상 전환이다.
+    읽는 쪽은 최초 요청이 기준 시각 전이면 여기서 뺐다고 보고 빼지 않는다. calls(여기서 뺀
+    호출)를 같은 격자, 구간, 인원으로 이은 것만 정상 전환이다. 기준 시각에 모두 끝나 있었거나
+    유효한 호출이 예측 칸, 구간, 행사장 밖이었으면 뺀 적이 없고, 격자나 구간, 인원이 바뀌었으면
+    다른 곳에서 뺐다. 예측 칸이나 구간 밖으로 옮긴 호출은 뺄 예측이 없어 보지 않는다.
 
     다른 행사장의 구역을 희망했어도 거르지 않는다. 추천은 그 구역이 승차 지점으로 등록돼
     있지 않으면 이 행사장의 호출로 셀 수 있는데, 등록 여부를 여기서는 모른다.
     """
+
+    def get_place(origin, leaves_at, size):
+        return origin, (leaves_at - values["start"]) // SLOT, size
+
+    subtracted = {
+        c["call_id"]: get_place(c["origin"], c["leaves_at"], c["size"]) for c in calls
+    }
     for r in cur.execute(FOLLOW_UPS, values).fetchall():
-        if (_floor(r["east"]), _floor(r["north"])) not in corners:
+        origin = corners.get((_floor(r["east"]), _floor(r["north"])))
+        if origin is None:
             continue
         family = cur.execute(FAMILY, {**values, "ids": [r["call_id"]]}).fetchall()
-        if family and all(_get_status(f) not in ACTIVE for f in family):
+        place = get_place(origin, r["leaves_at"], r["headcount"])
+        # 비어 있으면 기준 시각 뒤에 시작한 일행이라 읽는 쪽이 뺀다
+        if family and all(subtracted.get(f["call_id"]) != place for f in family):
             raise ValueError("CALL_REBOOKED_AFTER_AS_OF")
 
 

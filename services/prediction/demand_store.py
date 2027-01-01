@@ -13,10 +13,15 @@ LIFETIME = timedelta(seconds=120)
 LEAD_SECONDS, SLOT_SECONDS, SLOT_COUNT = 600, 300, 3
 HEADER = ("forecast_id", "event_venue_id", "model_version", "as_of", "status", "reason")
 ROW = ("start_at", "origin", "status", "reason", "exits", "taxi_people", "parties")
+# 앞 OK까지 끝내는 사유(demand_inputs가 낸다). 바뀐 예약이 있으면 재호출 검사 전에 CHANGED로 끝나 재호출이 가려질 수 있다
+EXPIRING = ("CALL_REBOOKED_AFTER_AS_OF", "CALL_CHANGED_AFTER_AS_OF")
 
 
 def publish(conn: Connection, header: Mapping, rows: Sequence[Mapping]) -> bool:
-    """새로 저장하면 True, 같은 내용의 재시도면 False. 틀린 문서, 같은 ID의 다른 내용, 역순 발행은 ValueError다."""
+    """새로 저장하면 True, 같은 내용의 재시도면 False. 틀린 문서, 같은 ID의 다른 내용, 역순 발행은 ValueError다.
+
+    사유가 EXPIRING에 드는 미상을 새로 저장하면 같은 행사장의 앞 OK도 그 발행 시각에 만료시킨다. 다른 미상은 앞 OK를 두고 간다.
+    """
     _check(header, rows)
     forecast_id, venue_id, as_of = header["forecast_id"], header["event_venue_id"], header["as_of"]
     given = [tuple(r[k] for k in ROW) for r in rows]
@@ -42,6 +47,10 @@ def publish(conn: Connection, header: Mapping, rows: Sequence[Mapping]) -> bool:
             (*(header[k] for k in HEADER), issued_at, issued_at + LIFETIME))
         if not made.rowcount:  # 잠금은 행사장별이라, 다른 행사장이 같은 ID를 동시에 발행하면 여기서 걸린다
             raise ValueError("FORECAST_CONFLICT")
+        if header["reason"] in EXPIRING:
+            # 앞 예측도 다시 부른 일행을 빼지 않아 그대로 읽히면 두 번 센다. 매분 발행이라 살아 있는 OK가 둘일 수 있다
+            conn.execute("update demand_forecasts set valid_until = %s where event_venue_id = %s and status = 'OK' and valid_until > %s",
+                         (issued_at, venue_id, issued_at))
         with conn.cursor() as cur:
             cur.executemany(
                 "insert into demand_forecast_rows (forecast_id, start_at, origin, status, reason, exits, taxi_people, parties)"
@@ -95,5 +104,7 @@ def _is_filled(row: Mapping) -> bool:
 
 
 def _is_party(party: object, forecast_id: str) -> bool:
-    return (isinstance(party, dict) and set(party) == {"id", "size", "pool"} and isinstance(party["id"], str) and forecast_id in party["id"]
+    """id는 '{forecast_id}:'로 시작한다. 들어 있기만 하면 되면 F1:F2:p가 F1과 F2 양쪽에서 통과한다."""
+    return (isinstance(party, dict) and set(party) == {"id", "size", "pool"}
+            and isinstance(party["id"], str) and party["id"].startswith(f"{forecast_id}:")
             and type(party["size"]) is int and 1 <= party["size"] <= 4 and type(party["pool"]) is bool)

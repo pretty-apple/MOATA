@@ -12,9 +12,10 @@ DEMAND_ 설정이 있으면 새 호출 예상(demand_forecasts)도 별도 스레
 
 import json
 import os
-import re
 import threading
 import time
+import traceback
+from pathlib import Path
 
 import psycopg
 
@@ -28,6 +29,35 @@ DEMAND_SETTINGS = ("DEMAND_EVENT_VENUE_ID", "DEMAND_PROFILES")
 DEMAND_INTERVAL = 60  # 만료가 120초라 PREDICT_INTERVAL을 늘려도 매분 발행한다
 # 잠금이나 느린 조회에 걸리면 그 차례를 포기하고 다음 차례에 다시 한다
 DEMAND_LIMITS = "-c statement_timeout=10s -c lock_timeout=5s"
+# demand_store가 내는 사유. 조회와 모델의 사유는 예외가 아니라 문서의 reason으로 온다
+STORE_REASONS = (
+    "INVALID_HEADER",
+    "INVALID_ROWS",
+    "INVALID_PARTIES",
+    "FORECAST_CONFLICT",
+    "OUT_OF_ORDER",
+)
+
+
+def describe_error(e):
+    """로그에 남길 오류. 원문에는 접속 정보나 호출 값이 섞일 수 있어 적지 않는다.
+
+    접속 끊김, 잠금, 시간 초과는 종류만, 아는 사유는 코드까지 적는다. 나머지는 예상하지
+    못한 오류라 지나온 파일명과 줄 번호를 적는다. 예외를 문자열로 바꾸지 않는다. 코드처럼
+    생긴 비밀값이 나오거나 __str__이 실패해 워커가 끝날 수 있다.
+    """
+    name = type(e).__name__
+    if isinstance(e, psycopg.OperationalError):
+        return name
+    if type(e) is ValueError and len(e.args) == 1:
+        reason = e.args[0]
+        if type(reason) is str and reason in STORE_REASONS:
+            return f"{name} {reason}"
+    places = (
+        f"{Path(frame.f_code.co_filename).name}:{line}"
+        for frame, line in traceback.walk_tb(e.__traceback__)
+    )
+    return f"{name} ({' > '.join(places)})"
 
 
 def print_result(result):
@@ -56,7 +86,7 @@ def collect_city(conn):
     try:
         s = city.collect_snapshot(conn)
     except city.CityError as e:
-        print(f"  경고: {e}", flush=True)
+        print(f"  경고: 서울시 정보를 받지 못함: {describe_error(e)}", flush=True)
         return
     if s:
         print(
@@ -83,10 +113,8 @@ def publish_demand():
                 conn, venue, json.loads(profiles)
             )
     except Exception as e:  # 어떤 오류에도 다음 차례를 이어 간다
-        # 원문에는 접속 정보나 호출 값이 섞일 수 있어 고정 사유 코드만 남긴다
-        code = str(e) if re.fullmatch(r"[A-Z_]+", str(e)) else ""
         print(
-            f"새 호출 예상을 발행하지 못함, 다음 차례에 다시: {type(e).__name__} {code}",
+            f"새 호출 예상을 발행하지 못함, 다음 차례에 다시: {describe_error(e)}",
             flush=True,
         )
         return
@@ -130,7 +158,7 @@ def main():
                 # 느릴 수 있어 예측을 끝낸 뒤에 받는다. 다음 분부터 쓴다
                 collect_city(conn)
         except Exception as e:  # 여기서 끝나면 새 호출 예상 스레드도 함께 끝난다
-            print(f"예측하지 못함, 다음 차례에 다시: {type(e).__name__}", flush=True)
+            print(f"예측하지 못함, 다음 차례에 다시: {describe_error(e)}", flush=True)
         wait_next(INTERVAL)
 
 

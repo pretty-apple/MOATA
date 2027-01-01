@@ -260,6 +260,79 @@ def test_rebooking_that_nobody_subtracts_is_unknown(
         assert active == [child if rebooked <= 0 * TICK else parent]
 
 
+@pytest.mark.parametrize(
+    "parent",
+    [
+        {"point": OUTSIDE},
+        {"leaves_at": START - TICK},
+        {"leaves_at": START + 15 * MINUTE},
+        {"zone": "zone_b"},
+    ],
+)
+def test_switch_from_a_call_we_did_not_subtract_is_unknown(conn, parent):
+    """앞 호출이 기준 시각에 유효했어도 예측 칸, 구간, 행사장 밖이면 뺀 적이 없다."""
+    late = AS_OF + TICK
+    parent = add_call(conn, **parent)
+    assert load_ids(conn) == set()
+    move(conn, parent, ("REQUESTED", "CANCELED", late))
+    child = add_call(conn, START + 5 * MINUTE, requested_at=late, parent=parent)
+    with pytest.raises(ValueError, match="CALL_REBOOKED_AFTER_AS_OF"):
+        demand_inputs.read_calls(conn, make_ctx())
+    calls = demand_inputs.read_calls(conn, make_ctx(AS_OF + MINUTE))  # 다음 분에 풀린다
+    assert {c["call_id"]: c["status"] for c in calls} == {
+        parent: "CANCELED",
+        child: "REQUESTED",
+    }
+
+
+@pytest.mark.parametrize(
+    "change, is_unknown",
+    [
+        ({"point": (962_300, 1_946_300)}, True),  # 바로 북쪽 예측 격자
+        ({"leaves_at": START + 10 * MINUTE}, True),
+        ({"size": 3}, True),
+        # 같은 격자와 구간 안에서 옮긴 것은 같은 칸이다
+        ({"leaves_at": START + 10 * MINUTE - TICK, "point": (962_490, 1_946_240)}, False),
+        # 예측 밖으로 옮기면 뺄 예측이 없다. 기준 시각 뒤에 취소만 한 것과 같다
+        ({"point": OUTSIDE}, False),
+        ({"leaves_at": START + 15 * MINUTE}, False),
+    ],
+)
+def test_switch_to_another_place_is_unknown(conn, change, is_unknown):
+    """앞 호출의 칸에서 뺐으므로 옮겨 간 칸에서는 아무도 빼지 않는다."""
+    late = AS_OF + TICK
+    parent = add_call(conn, START + 5 * MINUTE)
+    move(conn, parent, ("REQUESTED", "CANCELED", late))
+    values = {"leaves_at": START + 5 * MINUTE, **change}
+    child = add_call(conn, requested_at=late, parent=parent, **values)
+    if not is_unknown:
+        assert load_ids(conn) == {parent}
+        return
+    with pytest.raises(ValueError, match="CALL_REBOOKED_AFTER_AS_OF"):
+        demand_inputs.read_calls(conn, make_ctx())
+    # 다음 분에는 옮겨 간 칸에서 뺀다
+    calls = demand_inputs.read_calls(conn, make_ctx(AS_OF + MINUTE))
+    assert {c["call_id"]: c["status"] for c in calls} == {
+        parent: "CANCELED",
+        child: "REQUESTED",
+    }
+
+
+def test_switch_is_compared_with_the_call_alive_at_as_of(conn):
+    """더 앞의 끝난 호출이나 기준 시각 뒤에 거쳐 간 호출이 아니라 실제로 뺀 호출과 견준다."""
+    late, other = AS_OF + TICK, (962_300, 1_946_300)
+    first = add_call(conn, point=other)
+    move(conn, first, ("REQUESTED", "CANCELED", AS_OF - MINUTE))
+    alive = add_call(conn, requested_at=AS_OF - MINUTE, parent=first)
+    move(conn, alive, ("REQUESTED", "CANCELED", late))
+    passed = add_call(conn, requested_at=late, point=other, parent=alive)
+    with pytest.raises(ValueError, match="CALL_REBOOKED_AFTER_AS_OF"):
+        demand_inputs.read_calls(conn, make_ctx())
+    move(conn, passed, ("REQUESTED", "CANCELED", late + TICK))
+    add_call(conn, requested_at=late + TICK, parent=passed)  # 뺀 칸으로 돌아왔다
+    assert load_ids(conn) == {first, alive}
+
+
 def test_only_a_live_rebooking_in_our_cells_is_unknown(conn):
     late = AS_OF + TICK
 

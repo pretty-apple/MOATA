@@ -1,7 +1,7 @@
 """실제 근무와 위치를 공급 스냅샷으로 만들고, 지점마다 언제 닿는지 기존 내비에 묻는다."""
 import logging
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
 
 from psycopg import AsyncConnection
@@ -18,6 +18,7 @@ ETA_SECONDS = 30  # 모든 지점의 조회가 함께 쓰는 시간. 계획의 �
 ARRIVED_METERS = 60  # 수락한 차가 이 안에 있으면 지점에 온 것으로 본다. 대기 순번이나 운행 도착으로 쓰지 않는다
 MOVED_METERS = 150  # 도착 시간을 계산한 곳에서 이보다 멀어졌으면 그 시간을 쓰지 않는다
 MAX_METERS_PER_SECOND = 25  # 직선거리를 이 속도로도 못 오는 차는 묻지 않는다
+NEAR_METERS = MAX_METERS_PER_SECOND * 20 * 60  # 계획의 마지막 구간은 늦어도 20분 뒤에 시작한다. 이보다 먼 차는 이 행사장의 공급이 아니다
 
 
 def check(driver: Mapping, now: datetime) -> str | None:
@@ -25,18 +26,26 @@ def check(driver: Mapping, now: datetime) -> str | None:
     return rules.check_driver({**NEED, "taxi_type": driver["taxi_type"]}, driver, now)
 
 
-def _check_all(rows: Iterable[Mapping], now: datetime) -> dict[str, str | None]:
-    """{근무: 부를 수 없는 이유}. 쓸 수 있는 차가 없는데 위치가 끊긴 차가 있으면 0대가 아니라 모르는 것이다."""
+def _check_all(rows: Collection[Mapping], now: datetime, centers: Mapping[str, tuple]) -> dict[str, str | None]:
+    """{근무: 부를 수 없는 이유}. 행사장 근처에 쓸 수 있는 차가 없는데 위치가 끊긴 차가 있으면 0대가 아니라 모르는 것이다."""
     reasons = {d["shift_id"]: check(d, now) for d in rows}
-    if "LOCATION_STALE" in reasons.values() and None not in reasons.values():
+
+    def has_near(reason: str | None) -> bool:
+        return any(reasons[d["shift_id"]] == reason and _may_be_near(d, centers) for d in rows)
+    if has_near("LOCATION_STALE") and not has_near(None):
         raise PlanningError("SUPPLY_UNKNOWN")
     return reasons
 
 
-async def read(conn: AsyncConnection, now: datetime) -> dict:
+def _may_be_near(driver: Mapping, centers: Mapping[str, tuple]) -> bool:
+    """마지막 위치가 출발 격자에서 NEAR_METERS 안인지. 위치를 받은 적이 없으면 멀다고 볼 수 없다."""
+    return driver["lat"] is None or any(distance_meters((driver["lat"], driver["lng"]), (lat, lng)) <= NEAR_METERS for lng, lat in centers.values())
+
+
+async def read(conn: AsyncConnection, now: datetime, centers: Mapping[str, tuple]) -> dict:
     """빈 차만 담은 {snapshot_id, drivers}. 위치가 오래됐거나 배차·운행·응답 중인 차는 dispatch.rules가 거른다."""
     rows = await repo.load_drivers(conn)
-    reasons = _check_all(rows, now)
+    reasons = _check_all(rows, now, centers)
     found = [d for d in rows if reasons[d["shift_id"]] is None]
     received = {r["shift_id"]: r["received_at"] for r in await repo.rows(
         conn, "select shift_id, received_at from dispatch_presence where shift_id = any(%s)", [d["shift_id"] for d in found])}
@@ -88,10 +97,10 @@ async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime) -> dic
     return {"snapshot_id": snapshot["snapshot_id"], "map_version": doc["context"]["map_version"], "drivers": drivers}
 
 
-def refresh(supply: Mapping, doc: Mapping, rows: Iterable[Mapping], now: datetime) -> dict:
+def refresh(supply: Mapping, doc: Mapping, rows: Collection[Mapping], now: datetime, centers: Mapping[str, tuple]) -> dict:
     """저장하기 직전에 다시 읽은 기사로 고친 공급. 계산한 뒤 멀리 움직인 차의 도착 시간은 버리고, 부를 수 없게 된 차는 뺀다."""
     latest, sites = {d["shift_id"]: d for d in rows}, _sites(doc)
-    reasons = _check_all(latest.values(), now)
+    reasons = _check_all(rows, now, centers)
     drivers = []
     for d in supply["drivers"]:
         seen = latest.get(d["shift_id"])

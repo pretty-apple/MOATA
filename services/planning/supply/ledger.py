@@ -4,7 +4,7 @@
 넘겨받은 연결만 쓴다. 잠금 순서는 controls.locked를 따른다. 잠금을 기다리는 동안 바뀔 수 있는 것은 모두 잠근 뒤에 다시 읽는다.
 """
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 
 from psycopg import AsyncConnection
@@ -183,7 +183,7 @@ async def publish(conn: AsyncConnection, doc: dict, supply: dict, basis: Mapping
         await _save_targets(conn, doc, made)
         await _close(conn, now["ended"] | {c["id"]: c["reason"] for c in made.closed}, now["at"])
         await _save_offers(conn, doc, made, now["at"])
-        await _save_idle(conn, context["plan_id"], now["drivers"], now["at"])
+        await _save_idle(conn, context["plan_id"], made.near)
         await calls.save_review(conn, doc, now["map"], now["at"])
         pools = {p["pool_id"] for row in doc["rows"] for s in row["selected"] for p in s["parties"] if p.get("pool_id")}
         until = await repo.row(conn, DEADLINE, context["valid_until"], context["plan_id"], list(pools))
@@ -239,7 +239,7 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     own = calls.proposals_of([c for c in basis["ledger"] if c["call"] not in gone])
     capacity = await _read_capacity(conn, doc, found, basis, own)
     refitted = refit(doc, gone, capacity, basis["settings"])
-    fresh = fleet.refresh(supply, refitted, drivers, at)
+    fresh = fleet.refresh(supply, refitted, drivers, at, basis["centers"])
     blocked = {i for r in await repo.rows(conn, BLOCKED, venue_id, at - COOLDOWN) for i in r.values()}
     if only is not None:
         blocked |= {d["shift_id"] for d in supply["drivers"]} - only
@@ -249,17 +249,17 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     blocked |= {r[k] for r in offered if ended.get(r["id"]) == "EXPIRED" for k in ("driver_id", "vehicle_id", "shift_id")}
     book = [r for r in offered if r["plan_id"] and r["id"] not in ended]
     made = await asyncio.to_thread(decide, refitted, fresh, book, utc_z(at), blocked=blocked)  # 차가 많으면 오래 걸려 통제 반복을 멈추게 한다
-    return {"doc": refitted, "made": made, "ended": ended, "at": at, "map": found, "drivers": drivers,
+    return {"doc": refitted, "made": made, "ended": ended, "at": at, "map": found,
             "is_partial": bool(gone) or refitted["rows"] != doc["rows"] or refitted["review"] != doc["review"]}
 
 
-async def _save_idle(conn: AsyncConnection, plan_id: str, drivers: Sequence[Mapping], now: datetime) -> None:
-    """어느 행사장의 추천도 열려 있지 않은 빈 차의 수. 실제 배차는 받을 수 있으므로 추천을 쉬는 차도 센다.
+async def _save_idle(conn: AsyncConnection, plan_id: str, near: Collection[str] | None) -> None:
+    """제시간에 닿는 빈 차 가운데 어느 행사장의 추천도 열려 있지 않은 수. 추천을 쉬는 차도 센다. 잴 지점이 없었으면 비워 둔다.
 
     추천을 닫고 저장한 뒤에 부른다. 잠겨 있어 닫지 못한 추천의 차는 아직 빈 차가 아니다.
     """
     booked = {r["vehicle_id"] for r in await repo.rows(conn, "select vehicle_id from zone_recommendations where closed_at is null")}
-    idle = sum(d["phase"] == "NEARBY" and d["vehicle_id"] not in booked and fleet.check(d, now) is None for d in drivers)
+    idle = None if near is None else len(set(near) - booked)
     await conn.execute("update planning_runs set idle_taxi_count = %s where plan_id = %s", (idle, plan_id))
 
 

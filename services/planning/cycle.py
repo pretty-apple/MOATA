@@ -60,7 +60,7 @@ async def _snapshot(conn, venue_id: str, origins: list[str], read_forecast: Read
         ledger = await calls.read_ledger(conn, venue_id, start, centers, found)
         return {"now": now, "start": start, "control_version": saved["control_version"], "generation": last["generation"] + 1 if last else 1,
                 "centers": centers, "previous": dict(filter(None, (split_candidate_id(p["candidate_id"]) for p in points))), "pinned": dict(pinned),
-                "map": await site_map.read(conn, found, start, saved["blocks"], calls.proposals_of(ledger)), "fleet": await fleet.read(conn, now),
+                "map": await site_map.read(conn, found, start, saved["blocks"], calls.proposals_of(ledger)), "fleet": await fleet.read(conn, now, centers),
                 "ledger": ledger, "asked": await calls.read_asked(conn, venue_id), "forecast": await read_forecast(conn, venue_id, now)}
 
 

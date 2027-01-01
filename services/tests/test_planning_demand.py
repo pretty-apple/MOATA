@@ -21,6 +21,7 @@ START = datetime.fromisoformat("2026-12-24T13:15:00+00:00")
 AS_OF = datetime.fromisoformat("2026-12-24T13:04:00+00:00")
 MINUTE, SECOND = timedelta(minutes=1), timedelta(seconds=1)
 HERE = 962_300, 1_946_100  # ORIGIN 칸 안. 왼쪽 아래 모서리는 (962250, 1946000)이다
+BUSAN = "SRID=4326;POINT(129.06 35.18)"
 PATH = "/planning/status?event_venue_id=VENUE-1"
 
 
@@ -262,23 +263,41 @@ def test_idle_cars_are_those_nobody_was_asked_to_move(p, client):  # noqa: F811
     assert get(client, token, PATH)["idle_taxi_count"] == 2
 
 
-def test_a_car_seen_again_while_planning_is_idle(p, client):  # noqa: F811
+@pytest.mark.parametrize("seconds, count", [(300, 1), (3000, 0)], ids=["제시간", "늦음"])
+def test_only_cars_that_arrive_in_time_are_idle(p, client, seconds, count):  # noqa: F811
+    p.sql("update dispatch_presence set position = %s where shift_id = 'S-V3'", BUSAN)
+    plan(p, ask=forecast((1, 0)), eta=estimate(seconds))
+    assert get(client, operator(p), PATH)["idle_taxi_count"] == count
+
+
+def test_idle_cars_are_not_counted_when_no_place_was_chosen(p, client):  # noqa: F811
+    plan(p, ask=forecast((0, 0)))
+    found = get(client, operator(p), PATH)
+    assert found["targets"] == [] and found["idle_taxi_count"] is None
+
+
+def test_a_car_seen_again_while_planning_waits_for_the_next_count(p, client):  # noqa: F811
     lost = "update dispatch_presence set recorded_at = recorded_at {0} interval '5 minutes', received_at = received_at {0} interval '5 minutes' where shift_id = 'S-V3'"
     p.sql(lost.format("-"))
 
     async def back():
         p.sql(lost.format("+"))
+    token = operator(p)
     plan(p, ask=forecast((1, 0), before=back))
-    assert get(client, operator(p), PATH)["idle_taxi_count"] == 2
+    assert get(client, token, PATH)["idle_taxi_count"] == 1  # 이 계획은 돌아온 차의 도착 시간을 재지 않았다
+    plan(p, ask=forecast((1, 0)))
+    assert get(client, token, PATH)["idle_taxi_count"] == 2
 
 
 def test_a_car_whose_offer_could_not_be_closed_is_not_idle(p, client):  # noqa: F811
     plan(p, ask=forecast((1, 0)))
+    for table in ("vehicles", "registrations"):  # 닫지 못한 차를 새 추천에 다시 고르지 않게 차종을 바꾼다
+        p.sql(f"update {table} set taxi_type = 'LARGE' where vehicle_id = (select vehicle_id from zone_recommendations)")
     with psycopg.connect(p.dsn) as other:
         other.execute("select 1 from zone_recommendations for update")
-        plan(p, ask=forecast((0, 0)))
-        assert p.one("select count(*) from zone_recommendations where closed_at is null") == 1
-    assert get(client, operator(p), PATH)["idle_taxi_count"] == 2
+        plan(p, ask=forecast((0, 1)))
+        assert p.one("select count(*) from zone_recommendations where closed_at is null") == 2
+    assert get(client, operator(p), PATH)["idle_taxi_count"] == 1
 
 
 def test_a_plan_is_marked_when_it_ends_and_gone_after_its_last_slot(p, client):  # noqa: F811

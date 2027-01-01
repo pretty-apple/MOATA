@@ -260,6 +260,21 @@ def test_cars_that_cannot_be_seen_are_not_zero_cars(p):  # noqa: F811
     assert {o[2] for o in offers(p)} == {"OFFERED"}
 
 
+def test_a_car_in_another_city_does_not_stand_in_for_lost_cars_nearby(p):  # noqa: F811
+    p.sql("update dispatch_presence set position = 'SRID=4326;POINT(129.06 35.18)' where shift_id = 'S-V3'")
+    lose = "update dispatch_presence set recorded_at = recorded_at - interval '5 minutes', received_at = received_at - interval '5 minutes' where shift_id {} 'S-V3'"
+    p.sql(lose.format("<>"))
+    with pytest.raises(PlanningError, match="SUPPLY_UNKNOWN"):
+        plan(p)
+
+
+def test_a_car_lost_in_another_city_does_not_stop_the_plan(p):  # noqa: F811
+    p.sql("update shifts set offline_at = %s, duty_status = 'OFFLINE' where shift_id <> 'S-V3'", p.at("13:04:00"))
+    p.sql("update dispatch_presence set position = 'SRID=4326;POINT(129.06 35.18)', recorded_at = recorded_at - interval '5 minutes' where shift_id = 'S-V3'")
+    plan(p)
+    assert p.one("select idle_taxi_count from planning_runs") == 0 and not offers(p)
+
+
 def test_an_unknown_route_does_not_withdraw_an_offer_but_ends_it_with_the_plan(p):  # noqa: F811
     plan(p, ask=forecast((1, 0)))
     driver = offers(p)[0][0]

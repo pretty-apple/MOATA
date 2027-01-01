@@ -35,6 +35,7 @@ class Decision:
     offers: list[dict] = field(default_factory=list)
     rows: list[dict] = field(default_factory=list)
     unverified: list = field(default_factory=list)  # 수락했지만 지금 도착할 수 있는지 확인되지 않은 추천
+    near: set[str] | None = None  # 고른 지점에 제시간에 닿는 빈 차. 추천을 이미 받았거나 쉬는 차도 있다. 고른 지점이 없으면 잴 곳이 없어 None이다
 
 
 def read_goals(doc: dict, context: dict) -> dict[Key, dict]:
@@ -156,6 +157,8 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
     settled = set(plan.held)
     held = _ids(busy, book, made) | set(blocked)  # 방금 닫은 추천의 차는 다시 고를 수 있다
     idle = [d for d in drivers.values() if d["state"] == "IDLE" and not held & _ids_of(d)]
+    if goals:
+        made.near = {d["vehicle_id"] for d in drivers.values() if d["state"] == "IDLE" and any(supply.reaches(d, key, REPLY_MARGIN_SECONDS) for key in goals)}
     plan.fill({(key, need): {d["vehicle_id"]: d["routes"][key[1]]["eta_sec"] for d in idle
                              if can_take(d, need) and supply.reaches(d, key, REPLY_MARGIN_SECONDS)} for key, need in plan.room},
               lambda key, count: (key[0], Fraction(count, goals[key]["target_cars"]), count - goals[key]["target_cars"]))

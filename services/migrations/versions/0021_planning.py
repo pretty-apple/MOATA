@@ -168,7 +168,7 @@ def upgrade():
           review_teams    int not null check (review_teams >= 0),
           later_teams     int not null check (later_teams >= 0),
           unknown_cells   int not null check (unknown_cells >= 0),
-          idle_taxi_count int not null check (idle_taxi_count >= 0),
+          idle_taxi_count int not null default 0 check (idle_taxi_count >= 0),
           is_published    boolean not null default true,
           check ((forecast_id is null) = (model_version is null)),
           unique (event_venue_id, generation)

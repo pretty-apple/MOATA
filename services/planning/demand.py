@@ -6,29 +6,42 @@
 import logging
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
+from itertools import pairwise
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, DataError
+from psycopg.rows import dict_row
 
 from core.http import utc_z
-from dispatch import repository as repo
-from planning.contract import SLOT_COUNT, SLOT_SECONDS, is_count
+from planning.contract import LIFETIME_SECONDS, SLOT_COUNT, SLOT_SECONDS, is_count
 from planning.spatial.site_map import CELL_METERS, grid_corner
 from planning.supply.calls import as_party
 
 log = logging.getLogger("uvicorn.error")
 SLOT = timedelta(seconds=SLOT_SECONDS)
 SAVED_SLOTS = 3  # 계획하는 사이 5분 경계를 넘어도 두 구간이 남게 하나를 더 받는다
-# 계획의 시각은 초까지만 적어, 예측의 시한도 초 아래를 버리고 본다
-LATEST = """
+# 계획의 시각은 초까지만 적어, 예측의 시한도 초 아래를 버리고 본다. 기준 시각이 발행보다 늦으면 이미 센 호출을 가릴 수 없다
+LATEST = f"""
     select forecast_id, model_version, as_of, valid_until from demand_forecasts
-     where event_venue_id = %s and status = 'OK' and date_trunc('second', valid_until) > %s order by issued_at desc, forecast_id desc limit 1"""
+     where event_venue_id = %(venue)s and status = 'OK' and as_of <= issued_at and issued_at <= %(now)s and date_trunc('second', valid_until) > %(now)s
+       and valid_until <= issued_at + interval '{LIFETIME_SECONDS} seconds' order by issued_at desc, forecast_id desc limit 1"""
 ROWS = "select start_at, origin, status, exits, parties from demand_forecast_rows where forecast_id = %s"
 
 
 async def read(conn: AsyncConnection, venue_id: str, now: datetime) -> dict | None:
-    """가장 늦게 발행된 유효한 예측 {forecast_id, model_version, as_of, valid_until, rows}. 없으면 None."""
-    found = await repo.row(conn, LATEST, venue_id, now)
-    return found and {**found, "rows": await repo.rows(conn, ROWS, found["forecast_id"])}
+    """가장 늦게 발행된 유효한 예측 {forecast_id, model_version, as_of, valid_until, rows}. 없으면 None.
+
+    값을 파이썬으로 옮기지 못하는 예측도 없는 것으로 본다. 연결이나 쿼리의 실패는 그대로 올린다.
+    """
+    async with conn.cursor(row_factory=dict_row) as cur:
+        try:
+            await cur.execute(LATEST, {"venue": venue_id, "now": now})
+            if not (found := await cur.fetchone()):
+                return None
+            await cur.execute(ROWS, (found["forecast_id"],))
+            return {**found, "rows": await cur.fetchall()}
+        except (DataError, ValueError) as e:  # 날짜가 infinity이거나 숫자가 너무 길다
+            log.warning("예측을 쓰지 않음: %s", type(e).__name__)
+            return None
 
 
 def compose(found: Mapping | None, start: datetime, origins: Sequence[str], ledger: Sequence[Mapping]) -> dict:
@@ -65,9 +78,9 @@ def _find_problem(found: Mapping, starts: Sequence[datetime], origins: Sequence[
     if not found["forecast_id"] or not found["model_version"]:
         return "HEADER"
     rows = found["rows"]
-    first = min((r["start_at"] for r in rows), default=starts[0])
-    given = [first + SLOT * n for n in range(SAVED_SLOTS)]
-    if not set(starts) <= set(given) or sorted((r["start_at"], r["origin"]) for r in rows) != sorted((at, o) for at in given for o in origins):
+    given = sorted({r["start_at"] for r in rows})
+    if (len(given) != SAVED_SLOTS or not set(starts) <= set(given) or any(b - a != SLOT for a, b in pairwise(given))
+            or sorted((r["start_at"], r["origin"]) for r in rows) != sorted((at, o) for at in given for o in origins)):
         return "GRID_ROWS"
     seen = set(calls)
     for r in rows:

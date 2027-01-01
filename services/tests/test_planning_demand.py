@@ -1,19 +1,21 @@
 """저장된 예측을 실제 호출과 합치는 규칙과, 그 계획을 운영자가 읽는 API. 지금은 13:04:02, 계획 구간은 13:15와 13:20이다."""
+import asyncio
 import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+import psycopg
 import pytest
 from conftest import SECRET
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from planning_world import ORIGIN, add_forecast_tables, connect_to, forecast, offers
+from planning_world import ORIGIN, add_forecast_tables, connect_to, estimate, forecast, offers, walk
 from test_dispatch_admin_api import get, operator
 from test_dispatch_store import dsn, w  # noqa: F401
 from test_planning_ledger import p, plan, read_ledger, respond, waiting  # noqa: F401
 
 from core import auth, http, permissions
-from planning import admin_api, demand
+from planning import admin_api, cycle, demand
 
 START = datetime.fromisoformat("2026-12-24T13:15:00+00:00")
 AS_OF = datetime.fromisoformat("2026-12-24T13:04:00+00:00")
@@ -165,6 +167,44 @@ def test_waiting_calls_are_planned_when_the_forecast_has_ended(p, until):  # noq
     assert p.sql("select sum(team_count) from planning_targets") == [(1,)] and len(offers(p)) == 1
 
 
+@pytest.mark.parametrize("change", [
+    "demand_forecast_rows set start_at = 'infinity' where start_at = (select max(start_at) from demand_forecast_rows)",
+    "demand_forecast_rows set start_at = '9999-12-31 23:59:59Z' where start_at = (select max(start_at) from demand_forecast_rows)",
+    "demand_forecast_rows set parties = '[{\"id\": \"x\", \"size\": 1e5000, \"pool\": true}]'", "demand_forecasts set as_of = '-infinity'",
+    "demand_forecasts set valid_until = 'infinity'", "demand_forecasts set as_of = issued_at + interval '1 second'",
+    "demand_forecasts set issued_at = issued_at + interval '1 minute', valid_until = valid_until + interval '1 minute'"],
+    ids=["끝없는 구간", "먼 구간", "긴 숫자", "끝없는 기준", "끝없는 시한", "발행 뒤의 기준", "앞으로 발행"])
+def test_a_forecast_that_cannot_be_trusted_leaves_the_calls(p, change):  # noqa: F811
+    store(p)
+    waiting(p)
+    p.sql(f"update {change}")
+    plan(p, ask=demand.read)
+    assert p.sql("select forecast_id, unknown_cells from planning_runs") == [(None, 2)] and p.one("select sum(team_count) from planning_targets") == 1
+
+
+def test_a_failed_read_is_not_taken_for_a_missing_forecast(p):  # noqa: F811
+    store(p)
+    p.sql("alter table public.demand_forecast_rows rename to gone")
+    try:
+        with pytest.raises(psycopg.errors.UndefinedTable):
+            plan(p, ask=demand.read)
+    finally:
+        p.sql("alter table public.gone rename to demand_forecast_rows")
+    assert not p.count("planning_runs")
+
+
+def test_a_dispatched_call_canceled_while_planning_is_planned_again_soon(p):  # noqa: F811
+    waiting(p)
+    p.sql("update calls set status = 'CONFIRMED', requested_at = %s, origin = 'SRID=4326;POINT(127.0731 37.5135)' where call_id = 'C-1042'", p.at("13:04:01"))
+
+    async def cancel():
+        p.sql("update calls set status = 'CANCELED' where call_id = 'C-1042'")
+    ask = forecast((1, 0), before=cancel, as_of=p.at("13:04:00"))
+    assert asyncio.run(cycle.run(connect_to(p), "VENUE-1", [ORIGIN], ask, estimate(), walk=walk))[2]
+    plan(p, ask=forecast((1, 0), as_of=p.at("13:04:00")))
+    assert p.one("select sum(team_count) from planning_targets join planning_runs using (plan_id) where is_published") == 1
+
+
 def test_a_call_made_again_is_as_old_as_the_first_one(p):  # noqa: F811
     waiting(p)
     p.sql("update calls set requested_at = %s where call_id = 'C-1043'", p.at("13:02:00"))
@@ -219,6 +259,25 @@ def test_idle_cars_are_those_nobody_was_asked_to_move(p, client):  # noqa: F811
     assert get(client, token, PATH)["idle_taxi_count"] == 2
     plan(p, ask=forecast((1, 0)))  # 이어 가는 추천의 차도 빈 차로 세지 않는다
     assert get(client, token, PATH)["idle_taxi_count"] == 2
+
+
+def test_a_car_seen_again_while_planning_is_idle(p, client):  # noqa: F811
+    lost = "update dispatch_presence set recorded_at = recorded_at {0} interval '5 minutes', received_at = received_at {0} interval '5 minutes' where shift_id = 'S-V3'"
+    p.sql(lost.format("-"))
+
+    async def back():
+        p.sql(lost.format("+"))
+    plan(p, ask=forecast((1, 0), before=back))
+    assert get(client, operator(p), PATH)["idle_taxi_count"] == 2
+
+
+def test_a_car_whose_offer_could_not_be_closed_is_not_idle(p, client):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    with psycopg.connect(p.dsn) as other:
+        other.execute("select 1 from zone_recommendations for update")
+        plan(p, ask=forecast((0, 0)))
+        assert p.one("select count(*) from zone_recommendations where closed_at is null") == 1
+    assert get(client, operator(p), PATH)["idle_taxi_count"] == 2
 
 
 def test_a_plan_is_marked_when_it_ends_and_gone_after_its_last_slot(p, client):  # noqa: F811

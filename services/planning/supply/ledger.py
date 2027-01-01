@@ -179,10 +179,11 @@ async def publish(conn: AsyncConnection, doc: dict, supply: dict, basis: Mapping
             except _Lost as e:
                 chosen = e.chosen
         doc, made = now["doc"], now["made"]
-        await _save_run(conn, doc, fingerprint(doc), now["idle"])
+        await _save_run(conn, doc, fingerprint(doc))
         await _save_targets(conn, doc, made)
         await _close(conn, now["ended"] | {c["id"]: c["reason"] for c in made.closed}, now["at"])
         await _save_offers(conn, doc, made, now["at"])
+        await _save_idle(conn, context["plan_id"], now["drivers"], now["at"])
         await calls.save_review(conn, doc, now["map"], now["at"])
         pools = {p["pool_id"] for row in doc["rows"] for s in row["selected"] for p in s["parties"] if p.get("pool_id")}
         until = await repo.row(conn, DEADLINE, context["valid_until"], context["plan_id"], list(pools))
@@ -248,16 +249,18 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     blocked |= {r[k] for r in offered if ended.get(r["id"]) == "EXPIRED" for k in ("driver_id", "vehicle_id", "shift_id")}
     book = [r for r in offered if r["plan_id"] and r["id"] not in ended]
     made = await asyncio.to_thread(decide, refitted, fresh, book, utc_z(at), blocked=blocked)  # 차가 많으면 오래 걸려 통제 반복을 멈추게 한다
-    return {"doc": refitted, "made": made, "ended": ended, "at": at, "map": found, "idle": await _count_idle(conn, fresh, made, ended),
-            "is_partial": refitted["rows"] != doc["rows"] or refitted["review"] != doc["review"]}
+    return {"doc": refitted, "made": made, "ended": ended, "at": at, "map": found, "drivers": drivers,
+            "is_partial": bool(gone) or refitted["rows"] != doc["rows"] or refitted["review"] != doc["review"]}
 
 
-async def _count_idle(conn: AsyncConnection, supply: Mapping, made: Decision, ended: Mapping) -> int:
-    """이 계획을 저장한 뒤에도 어느 행사장의 추천도 열려 있지 않은 빈 차. 실제 배차는 받을 수 있으므로 추천을 쉬는 차도 센다."""
-    done = {*ended, *(c["id"] for c in made.closed)}
-    found = await repo.rows(conn, "select recommendation_id as id, vehicle_id from zone_recommendations where closed_at is null")
-    booked = {r["vehicle_id"] for r in found if r["id"] not in done} | {o["vehicle_id"] for o in made.offers}
-    return sum(d["state"] == "IDLE" and d["vehicle_id"] not in booked for d in supply["drivers"])
+async def _save_idle(conn: AsyncConnection, plan_id: str, drivers: Sequence[Mapping], now: datetime) -> None:
+    """어느 행사장의 추천도 열려 있지 않은 빈 차의 수. 실제 배차는 받을 수 있으므로 추천을 쉬는 차도 센다.
+
+    추천을 닫고 저장한 뒤에 부른다. 잠겨 있어 닫지 못한 추천의 차는 아직 빈 차가 아니다.
+    """
+    booked = {r["vehicle_id"] for r in await repo.rows(conn, "select vehicle_id from zone_recommendations where closed_at is null")}
+    idle = sum(d["phase"] == "NEARBY" and d["vehicle_id"] not in booked and fleet.check(d, now) is None for d in drivers)
+    await conn.execute("update planning_runs set idle_taxi_count = %s where plan_id = %s", (idle, plan_id))
 
 
 def _check_places(doc: dict, found: Mapping, blocks: Sequence, now: datetime) -> None:
@@ -285,16 +288,16 @@ async def _read_capacity(conn: AsyncConnection, doc: dict, found: Mapping, basis
     return capacity
 
 
-async def _save_run(conn: AsyncConnection, doc: dict, signature: str, idle: int) -> None:
+async def _save_run(conn: AsyncConnection, doc: dict, signature: str) -> None:
     c = doc["context"]
     await conn.execute("update planning_runs set is_published = false where is_published and event_venue_id = %s", (c["venue_id"],))
     await conn.execute(
         "insert into planning_runs (plan_id, event_venue_id, generation, forecast_id, control_version, map_version, model_version,"
-        " fleet_id, signature, issued_at, valid_until, bucket_at, unplaced_teams, review_teams, later_teams, unknown_cells, idle_taxi_count)"
-        " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        " fleet_id, signature, issued_at, valid_until, bucket_at, unplaced_teams, review_teams, later_teams, unknown_cells)"
+        " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (c["plan_id"], c["venue_id"], c["generation"], c["forecast_id"], c["control_version"], c["map_version"],
          c["model_version"], c["fleet_id"], signature, c["issued_at"], c["valid_until"], c["bucket_at"], len(doc["rows"][-1]["unplaced"]),
-         len(doc["review"]), len(doc.get("later", [])), c["unknown_cells"], idle))
+         len(doc["review"]), len(doc.get("later", [])), c["unknown_cells"]))
 
 
 async def _save_targets(conn: AsyncConnection, doc: dict, made: Decision) -> None:

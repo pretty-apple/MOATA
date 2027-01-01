@@ -74,11 +74,26 @@ def first_start(as_of):
 # 입력 검사
 
 
+def check_game_id(value):
+    """123이나 "123 "이 "123"과 섞이면 학습에 쓴 경기를 놓치므로 앞뒤 공백 없는 문자열만 받는다."""
+    need(isinstance(value, str) and value and value == value.strip(), "INPUT_INVALID")
+
+
+def check_model(model):
+    """대조할 줄이 하나도 없어도 모델 정보는 온전해야 한다."""
+    need(isinstance(model["version"], str) and model["version"], "INPUT_INVALID")
+    need(isinstance(model["game_ids"], list), "INPUT_INVALID")
+    for game_id in model["game_ids"]:
+        check_game_id(game_id)
+    when(model["data_until"])
+
+
 def read_event(raw, model):
+    check_game_id(raw["game_id"])
     need(raw["game_id"] not in model["game_ids"], "GAME_IN_TRAINING")
     end = raw["actual_end_at"]
     need(end is None or raw["end_basis"] in BASES, "BASIS_INVALID")
-    return {**raw, "actual_end_at": end and when(end)}
+    return {**raw, "actual_end_at": when(end) if end is not None else None}
 
 
 def read_forecast(raw, model):
@@ -99,7 +114,7 @@ def read_end_forecast(raw, model, events):
     end = raw["predicted_end_at"]
     need((end is not None) == (raw["status"] == "OK"), "STATUS_INVALID")
     need(end is None or isinstance(raw["method"], str), "METHOD_INVALID")
-    return {**forecast, "predicted_end_at": end and when(end)}
+    return {**forecast, "predicted_end_at": when(end) if end is not None else None}
 
 
 def read_row(raw, party_ids):
@@ -129,6 +144,7 @@ def read_demand_forecast(raw, model, origins, party_ids):
 
 
 def read_actual(raw, origins, games, call_ids):
+    check_game_id(raw["game_id"])
     start = when(raw["start_at"])
     need(not (start - EPOCH) % STEP, "START_NOT_ALIGNED")
     need(raw["origin"] in origins[raw["event_venue_id"]], "ORIGIN_UNKNOWN")
@@ -157,6 +173,7 @@ def read(raw, example):
             need(not (real and record.get("replay_id")), "SOURCE_MIXED")
 
     model, origins = raw["model"], raw["origins"]
+    check_model(model)
     events = unique([read_event(e, model) for e in raw["events"]], lambda e: e["event_id"], "EVENT_DUPLICATE")
     ends = [read_end_forecast(f, model, events) for f in raw["end_forecasts"]]
     unique(ends, lambda f: (f["event_id"], f["as_of"]), "FORECAST_DUPLICATE")

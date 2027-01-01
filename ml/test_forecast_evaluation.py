@@ -215,6 +215,78 @@ class InputTest(unittest.TestCase):
                 run(**extra)
             self.assertEqual(str(caught.exception), code)
 
+    def assert_rejected(self, raw, code):
+        """evaluate는 정해진 코드로 거부하고, CLI는 오류 코드 2로 끝난다."""
+        with self.assertRaises(ValueError) as caught:
+            evaluate(raw, example=True)
+        self.assertEqual(str(caught.exception), code)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "input.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(main([str(path), "--example"]), 2)
+            self.assertIn(code, err.getvalue())
+
+    def test_empty_end_time_is_invalid(self):
+        for name, raw in {
+            "actual_end_at": data(events=[event(actual_end_at="")], end_forecasts=[end(0)]),
+            "predicted_end_at": data(end_forecasts=[end(0, predicted_end_at="")]),
+        }.items():
+            with self.subTest(name):
+                self.assert_rejected(raw, "TIME_INVALID")
+
+    def test_model_is_checked_without_any_records(self):
+        model = data()["model"]
+        self.assertEqual(run(events=[])["model_version"], "m1")
+        for field in model:
+            with self.subTest(missing=field):
+                partial = {k: v for k, v in model.items() if k != field}
+                self.assert_rejected(data(events=[], model=partial), "INPUT_INVALID")
+        for field, value, code in (
+            ("version", None, "INPUT_INVALID"),
+            ("version", "", "INPUT_INVALID"),
+            ("game_ids", None, "INPUT_INVALID"),
+            ("game_ids", "old", "INPUT_INVALID"),
+            ("data_until", None, "INPUT_INVALID"),
+            ("data_until", "", "TIME_INVALID"),
+            ("data_until", "2026-12-01T11:05:00", "TIME_NOT_AWARE"),
+        ):
+            with self.subTest(field, value=value):
+                self.assert_rejected(data(events=[], model={**model, field: value}), code)
+
+    def test_game_ids_must_be_non_blank_strings(self):
+        def raw(trained, played):
+            return data(model={**data()["model"], "game_ids": ["old", trained]}, events=[event(game_id=played)])
+
+        self.assertEqual(evaluate(raw("122", "123"), example=True)["model_version"], "m1")
+        self.assert_rejected(raw("123", "123"), "GAME_IN_TRAINING")
+        for trained, played in ((123, "123"), ("123", 123), (123, 123)):
+            with self.subTest(trained=trained, played=played):
+                self.assert_rejected(raw(trained, played), "INPUT_INVALID")
+        for bad in (None, True, 1.5, [], "", " \t"):
+            with self.subTest(bad=bad):
+                self.assert_rejected(raw(bad, "123"), "INPUT_INVALID")
+                self.assert_rejected(raw("122", bad), "INPUT_INVALID")
+
+    def test_game_ids_reject_surrounding_whitespace(self):
+        def raw(trained="122", played="123", measured="123"):
+            return data(
+                model={**data()["model"], "game_ids": [trained]},
+                events=[event(game_id=played)], actuals=[actual(game=measured)],
+            )
+
+        self.assertEqual(evaluate(raw(), example=True)["model_version"], "m1")
+        self.assertEqual(evaluate(raw(played="1 23", measured="1 23"), example=True)["model_version"], "m1")
+        self.assert_rejected(raw(measured="124"), "GAME_UNKNOWN")
+        for bad in ("123 ", " 123", "123\n", "\t123", "123\u3000"):
+            for field in ("trained", "played", "measured"):
+                with self.subTest(field, bad=bad):
+                    self.assert_rejected(raw(**{field: bad}), "INPUT_INVALID")
+        for bad in (123, None, ""):
+            with self.subTest("measured", bad=bad):
+                self.assert_rejected(raw(measured=bad), "INPUT_INVALID")
+
     def test_input_times_at_as_of_are_allowed_and_absent_ones_reported(self):
         forecasts = [end(0, observed_until=at(0), received_until=at(0)), end(60)]
         self.assertEqual(run(end_forecasts=forecasts)["input_time_unverified"], 1)

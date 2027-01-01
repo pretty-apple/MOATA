@@ -72,27 +72,41 @@ def assert_nothing_left(w):  # noqa: F811
     assert w.count("trips") == 0 and w.count("order_shares", "cancel_fee > 0") == 0
 
 
+RIDE = ("passenger_count", "pickup_at", "dropoff_areas")
+
+
 @pytest.mark.parametrize("how", ["거절", "무응답"])
 def test_the_next_driver_is_asked_once_after_the_first_is_done(w, monkeypatch, how):  # noqa: F811
     sources = drivers(w, monkeypatch, "V1", "V2")
+    w.sql("update call_conditions set headcount = 3 where call_id = %s", CALL)
+    w.sql("update party_members set dropoff_address = '경기 성남시 분당구 정자동 7' where party_id = 'PA-RSV'")
     assert cycle(w, sources)[JOB]["outcome"] == "APPLIED"
     follow_up(w, 2)
     assert asked(w) == [(1, "V1", True)] and sent(w) == [("S-V1", 1)]  # 답을 기다리는 동안 다른 기사에게 묻지 않는다
-    assert screen(w, "V1")["attempt_no"] == 1 and screen(w, "V2") is None
+    first = screen(w, "V1")
+    assert (first["attempt_no"], first["respond_by"], first["can_respond"]) == (1, w.z("13:04:17"), True) and screen(w, "V2") is None
     if how == "거절":
         assert decline(w)["outcome"] == "APPLIED"
     else:
+        let_time_pass(w, "13:04:16")
+        follow_up(w)
+        assert asked(w) == [(1, "V1", True)]
         let_time_pass(w, "13:04:17")  # 응답 시간은 15초다
     follow_up(w, 2)
     follow_up(w, 2)  # 다시 시작한 워커
     assert asked(w) == [(1, "V1", False), (2, "V2", True)]
     assert sent(w) == [("S-V1", 1), ("S-V2", 2)] and w.count("reservations", "status = 'HELD'") == 1
-    assert screen(w, "V1") is None and screen(w, "V2")["attempt_no"] == 2
+    shown, event = screen(w, "V2"), w.events("dispatch.requested")[-1][4]
+    assert screen(w, "V1") is None and (shown["attempt_no"], shown["can_respond"]) == (2, True)
+    for seen in (first, shown, event):
+        assert tuple(seen[k] for k in RIDE) == (3, w.z("13:12:00"), ["분당구 정자동"]), seen
     pid, body = w.one("select proposal_id from proposals"), {"version": 1, "attempt_no": 2, "decision": "ACCEPTED", "decline_reason": None}
     with pytest.raises(ApiError) as refused:  # 차례가 지난 기사는 남의 차례에 답할 수 없다
         run(w, lambda c: service.reply_driver(c, "D-V1", pid, body, uuid4(), "h", w.supply()))
-    assert refused.value.error == "NOT_REQUESTED_DRIVER"
-    assert w.count("trips") == 0
+    assert refused.value.error == "NOT_REQUESTED_DRIVER" and w.count("trips") == 0
+    w.set("13:04:03" if how == "거절" else "13:04:18")  # 요청과 같은 시각의 답은 받지 않는다
+    done = run(w, lambda c: service.reply_driver(c, "D-V2", pid, body, uuid4(), "h", w.supply({("V2", "A"): "13:08:01"})))
+    assert done["data"]["proposal_status"] == "CONFIRMED" and w.sql("select shift_id from trips") == [("S-V2",)]
 
 
 def test_a_late_turn_ends_with_the_hold(w, monkeypatch):  # noqa: F811
@@ -113,7 +127,7 @@ def test_three_drivers_at_most_and_nothing_is_left(w, monkeypatch):  # noqa: F81
     for _ in range(3):
         assert decline(w)["outcome"] == "APPLIED"
         follow_up(w)
-    assert asked(w) == [(1, "V1", False), (2, "V2", False), (3, "V3", False)]
+    assert asked(w) == [(1, "V1", False), (2, "V2", False), (3, "V3", False)] and sent(w) == [("S-V1", 1), ("S-V2", 2), ("S-V3", 3)]
     assert w.one("select close_reason from proposals") == "NO_DRIVER"
     assert_nothing_left(w)
     assert w.one("select status from calls where call_id = %s", CALL) == "REQUESTED"
@@ -166,10 +180,10 @@ def test_a_car_that_cannot_take_the_reservation_is_never_asked(w, monkeypatch, u
             return w.supply({("V1", "A"): "13:12:01", ("V2", "A"): "13:08:00"})
         monkeypatch.setattr(pipeline.supply, "load", load)
     assert cycle(w, sources)[JOB]["outcome"] == "APPLIED"
-    assert asked(w) == [(1, "V2", True)]
+    assert asked(w) == [(1, "V2", True)] and screen(w, "V1") is None
     assert decline(w)["outcome"] == "APPLIED"
     follow_up(w)
-    assert asked(w) == [(1, "V2", False)] and w.one("select close_reason from proposals") == "NO_DRIVER"
+    assert asked(w) == [(1, "V2", False)] and sent(w) == [("S-V2", 1)] and w.one("select close_reason from proposals") == "NO_DRIVER"
     assert_nothing_left(w)
 
 
@@ -179,11 +193,11 @@ def test_headcount_time_and_dropoff_are_kept_to_the_driver_screen(w, monkeypatch
     for table in ("vehicles", "registrations"):
         w.sql(f"update {table} set capacity = 4")
     w.sql("update call_conditions set headcount = %s where call_id = %s", headcount, CALL)
-    w.sql("update party_members set dropoff_address = '서울 송파구 문정동 100-1' where party_id = 'PA-RSV'")
+    w.sql("update party_members set dropoff_address = '경기 성남시 분당구 정자동 7' where party_id = 'PA-RSV'")
     assert cycle(w, sources)[JOB]["outcome"] == "APPLIED"
     assert w.sql("select start_at, seat_count from reservations") == [(w.at("13:12:00"), headcount)]
     event, = (e[4] for e in w.events("dispatch.requested"))
     shown = run(w, lambda c: views.driver_current(c, "D-V1", engine_adapter.request_viewer(service.request_view), views.trip_view))["pending_request"]
     for seen in (event, shown):
-        assert (seen["passenger_count"], seen["pickup_at"], seen["dropoff_areas"]) == (headcount, w.z("13:12:00"), ["송파구 문정동"])
+        assert (seen["passenger_count"], seen["pickup_at"], seen["dropoff_areas"]) == (headcount, w.z("13:12:00"), ["분당구 정자동"])
     assert shown["can_respond"]

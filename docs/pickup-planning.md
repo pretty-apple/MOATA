@@ -39,7 +39,7 @@
 ## 시작하기 전에 필요한 것
 
 1. `planning_lanes`(진입로 한도)와 `planning_places`(고정 지점 `SITE`, 도로 구간 `CURB`)에 값을 넣는다. `CURB`는 `planning_curbs`에 선과 정차 칸도 넣는다. 현장에서 확인해 `permission`을 `APPROVED`로 바꾸기 전에는 쓰지 않는다.
-2. 예측 워커의 표 `demand_forecasts`와 `demand_forecast_rows`가 있어야 한다. **아직 dev에 없다.** 표가 없으면 계획 회차가 실패하고 통제·종료만 돈다. 격자는 `PLANNING_ORIGINS`와 하나도 다르지 않아야 한다.
+2. 예측 워커의 표 `demand_forecasts`와 `demand_forecast_rows`가 있어야 한다. **아직 dev에 없다.** 표가 없으면 실제 호출만으로 계획한다. 로컬에서는 `tools/fake_forecast.py`로 같은 모양의 가짜 예측(`model_version`이 `FAKE`)을 넣어 볼 수 있다. 격자는 `PLANNING_ORIGINS`와 하나도 다르지 않아야 한다.
 3. `PLANNING_VENUE_ID`, `PLANNING_ORIGINS`, `DISPATCH_ETA_BASE_URL`을 준다.
 
 도보 한도, 회전 시간, 성사율 같은 `planning/contract.py`의 `DEFAULTS`는 현장에서 잰 값이 아니다.

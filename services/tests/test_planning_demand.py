@@ -17,6 +17,7 @@ from test_planning_ledger import p, plan, read_ledger, respond, waiting  # noqa:
 from core import auth, http, permissions
 from planning import admin_api, cycle, demand
 from planning.contract import PlanningError
+from tools import fake_forecast
 
 START = datetime.fromisoformat("2026-12-24T13:15:00+00:00")
 AS_OF = datetime.fromisoformat("2026-12-24T13:04:00+00:00")
@@ -188,6 +189,33 @@ def test_a_forecast_that_cannot_be_trusted_leaves_the_calls(p, change):  # noqa:
     p.sql(f"update {change}")
     plan(p, ask=demand.read)
     assert p.sql("select forecast_id, unknown_cells from planning_runs") == [(None, 2)] and p.one("select sum(team_count) from planning_targets") == 1
+
+
+def test_without_the_forecast_tables_the_calls_are_still_planned(p):  # noqa: F811
+    add_forecast_tables(p)
+    waiting(p)
+    p.sql("alter table public.demand_forecasts rename to gone")
+    try:
+        plan(p, ask=demand.read)
+    finally:
+        p.sql("alter table public.gone rename to demand_forecasts")
+    assert p.sql("select forecast_id, unknown_cells from planning_runs") == [(None, 2)] and p.one("select sum(team_count) from planning_targets") == 1
+
+
+def test_a_fake_forecast_is_planned_and_marked(p):  # noqa: F811
+    add_forecast_tables(p)
+    with psycopg.connect(p.dsn) as conn:
+        fake_forecast.save(conn, "VENUE-1", [ORIGIN], p.at("13:04:01"))
+    plan(p, ask=demand.read)
+    assert p.sql("select model_version, unknown_cells from planning_runs") == [("FAKE", 0)]
+
+
+def test_a_fake_forecast_is_refused_outside_a_local_database(monkeypatch):
+    monkeypatch.setattr(fake_forecast.sys, "argv", ["fake_forecast.py", "VENUE-1", ORIGIN])
+    monkeypatch.setattr(fake_forecast, "database_url", lambda: "postgresql://u:p@db.example.com/nmm")
+    monkeypatch.setattr(fake_forecast.psycopg, "connect", lambda *_, **__: pytest.fail("DB에 연결함"))
+    with pytest.raises(SystemExit, match="로컬"):
+        fake_forecast.main()
 
 
 def test_a_failed_read_is_not_taken_for_a_missing_forecast(p):  # noqa: F811

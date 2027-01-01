@@ -30,9 +30,14 @@ ROWS = "select start_at, origin, status, exits, parties from demand_forecast_row
 async def read(conn: AsyncConnection, venue_id: str, now: datetime) -> dict | None:
     """가장 늦게 발행된 유효한 예측 {forecast_id, model_version, as_of, valid_until, rows}. 없으면 None.
 
-    값을 파이썬으로 옮기지 못하는 예측도 없는 것으로 본다. 연결이나 쿼리의 실패는 그대로 올린다.
+    예측 워커의 표가 아직 없는 환경과 값을 파이썬으로 옮기지 못하는 예측도 없는 것으로 본다. 연결이나 쿼리의 실패는 그대로 올린다.
     """
     async with conn.cursor(row_factory=dict_row) as cur:
+        # 없는 표를 읽어 오류가 나면 같은 트랜잭션에서 더 읽지 못하므로 먼저 본다
+        await cur.execute("select to_regclass('demand_forecasts') is null as is_missing")
+        if (await cur.fetchone())["is_missing"]:
+            log.warning("예측을 쓰지 않음: 예측 표가 없음")
+            return None
         try:
             await cur.execute(LATEST, {"venue": venue_id, "now": now})
             if not (found := await cur.fetchone()):

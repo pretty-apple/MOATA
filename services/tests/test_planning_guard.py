@@ -440,7 +440,7 @@ def test_a_call_that_left_no_longer_keeps_its_spot(p):  # noqa: F811
     p.sql("update calls set status = 'CANCELED' where call_id = 'C-1042'")
 
     async def pinned(conn):
-        return (await cycle._snapshot(conn, "VENUE-1", [ORIGIN]))["pinned"]
+        return (await cycle._snapshot(conn, "VENUE-1", [ORIGIN], forecast()))["pinned"]
     assert run(p, pinned) == {"road": 200}
     p.sql("update calls set status = 'CANCELED'")
     assert run(p, pinned) == {}

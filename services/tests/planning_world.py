@@ -61,12 +61,12 @@ def forecast(teams=(2, 0), size=1, before=None, **changed):
 
 
 def add_forecast_tables(w):
-    """예측 담당과 맞춘 표. 그 마이그레이션이 dev에 들어오면 이 함수를 지운다."""
-    w.sql("""create table if not exists demand_forecasts (
+    """예측 담당과 맞춘 표. 그 마이그레이션이 dev에 들어오면 이 함수를 지운다. 시험 사이에 비우는 public에 둔다."""
+    w.sql("""create table if not exists public.demand_forecasts (
                forecast_id text primary key, event_venue_id text not null references event_venues, model_version text not null, as_of timestamptz not null,
                issued_at timestamptz not null, valid_until timestamptz not null, status text not null, reason text)""")
-    w.sql("""create table if not exists demand_forecast_rows (
-               forecast_id text not null references demand_forecasts on delete cascade, start_at timestamptz not null, origin text not null, status text not null,
+    w.sql("""create table if not exists public.demand_forecast_rows (
+               forecast_id text not null references public.demand_forecasts on delete cascade, start_at timestamptz not null, origin text not null, status text not null,
                reason text, exits int, taxi_people int, parties jsonb, primary key (forecast_id, start_at, origin))""")
 
 

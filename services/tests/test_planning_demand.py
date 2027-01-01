@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from conftest import SECRET
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from planning_world import ORIGIN, add_forecast_tables, connect_to, forecast, offers
@@ -170,6 +171,7 @@ def test_a_call_made_again_is_as_old_as_the_first_one(p):  # noqa: F811
 
 @pytest.fixture
 def client(p, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("JWT_SECRET", SECRET)
     for module in (auth, permissions, admin_api):
         monkeypatch.setattr(module, "db", SimpleNamespace(connection=connect_to(p)))
     app = FastAPI()

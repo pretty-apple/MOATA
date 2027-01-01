@@ -1,4 +1,5 @@
 import { api } from '../auth/api';
+import type { CancelLimit } from '../pickup/actions';
 import type { Place, RideRoute } from '../ride-request/handoff';
 
 export type TaxiType = 'MEDIUM' | 'DELUXE';
@@ -22,7 +23,8 @@ export type Reservation = RideRoute & {
     fare_estimate_krw: number;
     booking_fee_krw: number;
 };
-export type ReservationDetail = Reservation & {
+/** 취소할 수 없는 예약이면 CancelLimit도 모두 null이다. */
+export type ReservationDetail = Reservation & CancelLimit & {
     trip_id: string | null;
     leave_at: string; // 승차장까지 걸을 시간을 뺀 시각
     fail_reason: string | null;
@@ -120,12 +122,13 @@ export function updateReservation(
     });
 }
 
-export async function cancelReservation(
+/** restricted_until은 취소가 많아 새 호출과 예약이 막혔을 때 풀리는 시각이다. */
+export function cancelReservation(
     id: string,
     body: CancellationRequest,
     idempotencyKey: string,
-): Promise<void> {
-    await api.request('POST', `${pathOf(id)}/cancellations`, {
+): Promise<{ restricted_until: string | null }> {
+    return api.request('POST', `${pathOf(id)}/cancellations`, {
         body,
         idempotencyKey,
     });

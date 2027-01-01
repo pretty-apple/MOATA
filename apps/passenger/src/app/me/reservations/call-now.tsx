@@ -28,7 +28,7 @@ import {
 import { TAXI } from '../../../features/reservation/reservation';
 import { useFares } from '../../../features/reservation/useFares';
 import { createCall } from '../../../features/ride-request/api';
-import { createResend } from '../../../features/ride-request/call';
+import { createResend, recoveryOf } from '../../../features/ride-request/call';
 
 export default function CallNowScreen() {
     const { reservationId } = useLocalSearchParams<{ reservationId: string }>();
@@ -42,6 +42,7 @@ function CallNow({ id }: { id: string }) {
     const loading = useTask();
     const sending = useTask();
     const choice = useCards();
+    const [isRestricted, setRestricted] = useState(false);
     const keyOf = useIdempotencyKey();
     const [send] = useState(() =>
         createResend(
@@ -73,9 +74,13 @@ function CallNow({ id }: { id: string }) {
     const handleSend = () =>
         sending.run(async () => {
             if (!old) return;
+            setRestricted(false);
             const found = await send((readyAt) =>
                 buildCallNow(old, choice.cardId, readyAt),
-            );
+            ).catch((e) => {
+                setRestricted(recoveryOf(e) === 'RESTRICTED');
+                throw e;
+            });
             // 기다리다 다른 화면으로 갔으면 그 화면을 바꾸지 않는다
             if (isHere.current) router.replace(followUpHref(found, null));
         });
@@ -94,6 +99,13 @@ function CallNow({ id }: { id: string }) {
                 isReady ? (
                     <>
                         <Failure>{sending.error}</Failure>
+                        {isRestricted ? (
+                            <Button
+                                kind="soft"
+                                title="내 이용 제한 확인하기"
+                                onPress={() => router.push('/me/restrictions')}
+                            />
+                        ) : null}
                         <Button
                             title="택시 부르기"
                             busy={sending.busy}

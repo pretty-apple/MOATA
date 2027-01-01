@@ -210,7 +210,7 @@ function mount(given: Offer = ALL) {
   const { CallActions, rematchOf } = load('./call-actions.tsx', {
     '@moata/shared': { ApiError, Button: 'Button', Check: 'Check', Failure: 'Failure', Note: 'Note', Rows: 'Rows', koreaTime,
       useIdempotencyKey: () => () => 'other-key', useSecondsLeft: () => null, useTask: () => task },
-    'expo-crypto': { randomUUID: () => `key-${++keys}` }, 'expo-router': { useRouter: () => ({ dismissTo: (to: string) => server.left.push(to) }), useFocusEffect: effectOf(true) },
+    'expo-crypto': { randomUUID: () => `key-${++keys}` }, 'expo-router': { useRouter: () => ({ dismissTo: (to: string) => server.left.push(to), push: (to: string) => server.left.push(to) }), useFocusEffect: effectOf(true) },
     react: { useState, useRef: (current: unknown) => useState({ current })[0], useCallback: (run: unknown) => run, useLayoutEffect: effectOf(false), createElement }, '../auth/api': { api: { clock: { now: () => server.now }, inSession: () => request }, useSession: () => ({ session: server.session, tokens: {} }) },
     '../call-recovery/recovery': recovery, './actions': actions, './rematch-panel': { RematchPanel }, './rematch-return': logic,
   });
@@ -254,6 +254,21 @@ test('재탐색 기한이 지나도 무료 취소는 고를 수 있다', async (
   await screen.tap('무료 취소 확정');
   assert.deepEqual(screen.server.posts.map((p) => p.body), [{ decision: 'FREE_CANCEL', state_version: 4 }]);
   assert.deepEqual(screen.server.left, ['/']);
+});
+
+test('취소해서 새 호출이 막혔을 때만 홈 위에 이용 제한을 연다', async () => {
+  for (const until of [null, '2027-01-02T14:00:00Z']) {
+    const screen = mount();
+    screen.server.gets = {
+      '/customer/calls/C1': { call_id: 'C1', trip_id: 'T1', state_version: 4, status: 'CONFIRMED' },
+      '/customer/calls/C1/cancellation-estimate': { can_cancel: true, fee_krw: 0, fee_reason: '', today_cancel_count: 2, will_be_restricted: !!until, restricted_until: until },
+    };
+    screen.server.post = async () => ({ call_id: 'C1', call_status: 'CANCELED', restricted_until: until });
+    await screen.tap('취소 비용 확인');
+    screen.look().checks[0].props.onChange();
+    await screen.tap('0원 확인 후 호출 취소');
+    assert.deepEqual(screen.server.left, until ? ['/', '/me/restrictions'] : ['/']);
+  }
 });
 
 test('성공 응답만으로 화면을 옮기지 않고 배정을 다시 조회하게 한다', async () => {

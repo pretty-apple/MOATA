@@ -1,6 +1,6 @@
 import { Button, Failure, Note, Rows, Screen, useTask, color } from '@moata/shared';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
 import { won } from '../../../features/pay/fare';
@@ -77,7 +77,16 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
         );
     };
     const load = () => run(refresh);
-    useFocusEffect(useCallback(() => void load(), []));
+    const isHere = useRef(false);
+    useFocusEffect(
+        useCallback(() => {
+            isHere.current = true;
+            void load();
+            return () => {
+                isHere.current = false;
+            };
+        }, []),
+    );
 
     const close = () => setOpen(null);
     /** 저장된 것을 먼저 보여 준다. 다시 불러오지 못해도 옛 예약이 남지 않는다. */
@@ -139,9 +148,12 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
                         <CancelReservation
                             reservation={found}
                             onRefuse={refresh}
-                            onDone={() =>
-                                finish({ ...found, status: 'CANCELED' })
-                            }
+                            onDone={(restrictedUntil) => {
+                                finish({ ...found, status: 'CANCELED' });
+                                // 기다리다 다른 화면으로 갔으면 그 화면을 바꾸지 않는다
+                                if (restrictedUntil && isHere.current)
+                                    router.push('/me/restrictions');
+                            }}
                             onClose={close}
                         />
                     ) : null}

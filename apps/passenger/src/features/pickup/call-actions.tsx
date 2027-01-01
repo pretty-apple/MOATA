@@ -5,7 +5,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 import { api, useSession } from '../auth/api';
 import { detailPath } from '../call-recovery/recovery';
-import { available, cancellation, deadlineOf, decisions, reasons, recoveryBody, stale, type Decision, type Estimate, type Snapshot } from './actions';
+import { available, cancellation, deadlineOf, decisions, limitRows, reasons, recoveryBody, stale, type Decision, type Estimate, type Snapshot } from './actions';
 import { RematchPanel, type Progress } from './rematch-panel';
 import { createRematchChoices, isRefused, rematchBody, type Offer } from './rematch-return';
 
@@ -78,8 +78,11 @@ function Actions({ callId, tripId, version, latestVersion, unassignedVersion, pa
   const until = recovery && deadlineOf(recovery, 'DEPART_WITH_REMAINING');
   const isChoosing = progress.step === 'CHOOSING' || progress.step === 'SENDING';
 
-  const dismissCanceled = () => {
-    if (canNavigate?.() !== false) router.dismissTo('/');
+  /** 취소한 뒤 새 호출이 막혀 있으면 홈 위에 이유와 풀리는 시각을 연다. 뒤로 가면 홈이다. */
+  const dismissCanceled = (restrictedUntil?: string | null) => {
+    if (canNavigate?.() === false) return;
+    router.dismissTo('/');
+    if (restrictedUntil) router.push('/me/restrictions');
   };
 
   function load(kind: 'cancel' | 'recover') {
@@ -170,9 +173,9 @@ function Actions({ callId, tripId, version, latestVersion, unassignedVersion, pa
         if ('estimate' in panel && reason) {
           const body = cancellation(panel.call, tripId ?? null, panel.estimate, reason);
           const url = path + '/cancellations';
-          const result = await request<{ call_id: string; call_status: string }>('POST', url, { body, idempotencyKey: key([url, body]) });
+          const result = await request<{ call_id: string; call_status: string; restricted_until: string | null }>('POST', url, { body, idempotencyKey: key([url, body]) });
           if (result.call_id !== callId || result.call_status !== 'CANCELED') stale();
-          return dismissCanceled();
+          return dismissCanceled(result.restricted_until);
         }
         if (recovery && choice) {
           const body = recoveryBody(recovery, choice, api.clock.now());
@@ -209,10 +212,7 @@ function Actions({ callId, tripId, version, latestVersion, unassignedVersion, pa
     {panel && 'estimate' in panel && <>
       <Heading title="호출을 취소할까요?" />
       <Amount label="예상 취소 수수료" {...amount(panel.estimate.fee_krw)} />
-      <Rows items={[
-        ['오늘 취소', Number.isInteger(panel.estimate.today_cancel_count) ? panel.estimate.today_cancel_count + '회' : '확인 중', 'receipt'],
-        ['이용 제한', panel.estimate.will_be_restricted == null ? '확인 중' : panel.estimate.will_be_restricted ? (panel.estimate.restricted_until ? new Date(panel.estimate.restricted_until).toLocaleString('ko-KR') + '까지' : '제한 예정') : '없음', 'lock'],
-      ]} />
+      <Rows items={limitRows(panel.estimate)} />
       {(Object.keys(reasons) as (keyof typeof reasons)[]).map(r => <Check key={r} label={reasons[r]} checked={r === reason} disabled={task.busy} onChange={() => select(r)} />)}
       <Note tone="bad" title="취소하면 되돌릴 수 없어요." />
       <Button kind="danger" title={money(panel.estimate.fee_krw) + ' 확인 후 호출 취소'} busy={task.busy} disabled={!reason} onPress={confirm} />

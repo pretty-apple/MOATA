@@ -94,7 +94,8 @@ def test_the_ride_is_kept_when_it_can_still_go_on(ride, change):  # noqa: F811
     assert ride.w.sql("select p.kind, r.status from reservations r join proposals p using (proposal_id) order by 1") == [("CHANGE", "RELEASED"), ("INITIAL", "RESERVED")]
 
 
-def test_a_party_that_did_not_show_up_gets_its_benefits_back(ride, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("is_partly_absent", [False, True], ids=["남은 일행 모두 대기", "남은 일행도 일부 미탑승"])
+def test_a_party_that_did_not_show_up_gets_its_benefits_back(ride, monkeypatch, is_partly_absent):  # noqa: F811
     """한 일행이 미탑승으로 끝난 뒤 기사가 답하지 않으면, 남은 일행만 다시 찾고 미탑승 일행의 쿠폰과 포인트는 돌려준다."""
     returned, give_back = [], repo.return_benefits
 
@@ -105,6 +106,8 @@ def test_a_party_that_did_not_show_up_gets_its_benefits_back(ride, monkeypatch):
     proposal = unanswered(ride)
     ride.w.sql("update trip_passengers set status = 'NO_SHOW' where participant_id = 'P3'")
     ride.w.sql("update calls set status = 'NO_SHOW' where call_id = 'C-1043'")
+    if is_partly_absent:
+        ride.w.sql("update trip_passengers set status = 'NO_SHOW' where participant_id = 'P1'")
     expire(ride, proposal)
     sweep(ride)
     assert calls(ride) == [("REQUESTED",), ("NO_SHOW",)] and ride.w.sql("select status from trips") == [("CANCELED",)]

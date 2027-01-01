@@ -75,8 +75,8 @@ def venue(seconds=120, walk="OK", route="OK", venue_id="VENUE-1", turn="OK"):
 
     async def calculate(req, traffic):
         if req.waypoints:  # 경유지에 도착한 방향 때문에 돌아가는 길
-            legs = [{"from": a, "to": b, "distance_meters": m, "duration_seconds": s} for a, b, m, s in (("after", "VIA", 5200, 900), ("VIA", "STOP-1", 7000, 1200))]
-            return RouteOut(status=turn, distance_meters=12200, duration_seconds=2100, legs=legs) if turn == "OK" else RouteOut(status=turn)
+            legs = [{"from": a, "to": b, "distance_meters": m, "duration_seconds": s} for a, b, m, s in (("POINT-02", "VIA", 5300, 910), ("VIA", "STOP-1", 7000, 1200))]
+            return RouteOut(status=turn, distance_meters=12300, duration_seconds=2110, legs=legs) if turn == "OK" else RouteOut(status=turn)
         return RouteOut(status=route, distance_meters=5200, duration_seconds=900) if route == "OK" else RouteOut(status=route)
 
     async def current():
@@ -116,7 +116,7 @@ def test_waypoint_of_a_reservation_is_kept_to_the_trip(w, monkeypatch):
     assert cycle(w, venue())[JOB]["outcome"] == "APPLIED"
     plan, quote = w.sql("select snapshot -> 'route_plan', snapshot -> 'quote' from dispatch_context")[0]
     assert [(leg["from"], leg["to"], len(leg["on_board"])) for leg in plan["legs"]] == [("POINT-02", "VIA", 1), ("VIA", "STOP-1", 1)]
-    assert (plan["passenger_times"][0]["solo_seconds"], plan["legs"][1]["distance_m"]) == (2100, 7000)
+    assert [plan["passenger_times"][0]["solo_seconds"], *(leg["distance_m"] for leg in plan["legs"])] == [2110, 5300, 7000]  # 한 번에 계산한 두 구간
     assert len(quote["leg_fares_krw"]) == 2 and sum(quote["leg_fares_krw"]) == quote["estimated_income_krw"]
     event, = (e[4] for e in w.events("dispatch.requested"))
     shown = run(w, lambda c: views.driver_current(c, "D-V1", engine_adapter.request_viewer(service.request_view), views.trip_view))["pending_request"]

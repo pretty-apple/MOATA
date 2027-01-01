@@ -122,8 +122,10 @@ async def secure(conn: AsyncConnection, job_id: str, candidate: dict, bay_id: st
             return service.rejected(error)
         pickup_at = fixed.scheduled_at
         end_at = pickup_at + timedelta(seconds=place["policy"]["stop_seconds"])
-        if blocked := await repo.find_block(conn, place, pickup_at, end_at, now):  # PLACE_CLOSED는 구역이나 칸이 닫힌 것이다
-            return service.rejected("BAY_TAKEN" if blocked == "PLACE_CLOSED" and place["status"] == "OPEN" else "ZONE_BLOCKED")
+        if await repo.find_block(conn, {**place, "bay": {"status": "OPEN"}}, pickup_at, end_at, now):  # 구역부터 보고 칸은 따로 본다
+            return service.rejected("ZONE_BLOCKED")
+        if not place["bay"] or place["bay"]["status"] != "OPEN":
+            return service.rejected("BAY_TAKEN")
         if holders := await repo.find_bay_holders(conn, bay_id, pickup_at, end_at):
             return await service._blocked(conn, "BAY_TAKEN", holders)
         secure_by = pickup_at - timedelta(seconds=place["policy"]["cutoff_lead_seconds"])

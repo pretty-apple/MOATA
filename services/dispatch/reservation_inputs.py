@@ -91,7 +91,7 @@ def _queries(snap: dict, pickups: list[dict]) -> tuple[list[dict], dict, list[di
         pickups = [min(pickups, key=lambda p: (p["walk_seconds"], p["zone_id"]))]
     ids, queries = solo_inputs._queries(snap, pickups)
     if snap["call"]["via"]:
-        queries[-1]["after"] = queries[0]["origin"]
+        queries[-1]["after"] = {"point_id": queries[0]["from"], **queries[0]["origin"]}
     return pickups, ids, queries
 
 

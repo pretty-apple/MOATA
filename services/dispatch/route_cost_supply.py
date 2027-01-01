@@ -63,18 +63,23 @@ def legs_source(supply: Callable[..., Awaitable[list]] | None, cost_version: Cal
 def route_supply(calculate: Callable[[RouteIn], Awaitable[RouteOut]]) -> Callable[[list[dict], datetime], Awaitable[list[dict]]]:
     """calculate는 navigation.service.calculate_route처럼 한 구간을 계산한다. 지도를 읽은 프로세스에서 넘긴다.
 
-    after가 있는 방향은 그곳에서 from을 거쳐 온 뒤의 구간이다. 따로 물으면 도착한 방향과 회전 제한이 사라져 갈 수 없는 길이 나온다.
+    after = {point_id, lat, lng}가 있는 방향은 그곳에서 from을 거쳐 온 뒤의 구간이다. 따로 물으면 도착한 방향과 회전 제한이 사라지고
+    그사이 바뀐 교통이 섞이므로, 한 번에 계산한 경로에서 앞 구간(after → from)과 이 구간을 함께 쓴다.
     """
     async def supply(queries: list[dict], depart_at: datetime) -> list[dict]:
-        rows = []
+        def ask(query: dict, *before: RoutePoint) -> Awaitable[RouteOut]:
+            first, *rest = [*before, RoutePoint(point_id=query["from"], **query["origin"])]
+            return calculate(RouteIn(depart_at=depart_at, origin=first, waypoints=rest,
+                                     destination=RoutePoint(point_id=query["to"], **query["destination"])))
+
+        rows, joined = [], {}
         for query in queries:
-            start = RoutePoint(point_id=query["from"], **query["origin"])
-            before = [RoutePoint(point_id="after", **query["after"])] if "after" in query else []
-            first, *rest = [*before, start]
-            found = await calculate(RouteIn(depart_at=depart_at, origin=first, waypoints=rest,
-                                            destination=RoutePoint(point_id=query["to"], **query["destination"])))
-            if before and found.status == "OK":
-                found = found.model_copy(update={name: getattr(found.legs[-1], name) for name in ("distance_meters", "duration_seconds")})
+            if after := query.get("after"):
+                found = await ask(query, RoutePoint(**after))
+                for n, way in enumerate(((after["point_id"], query["from"]), (query["from"], query["to"]))):
+                    joined[way] = found.model_copy(update={k: getattr(found.legs[n], k) for k in ("distance_meters", "duration_seconds")}) if found.status == "OK" else found
+        for query in queries:
+            found = joined.get((query["from"], query["to"])) or await ask(query)
             rows.append({**query, "depart_at": depart_at, "status": found.status, "distance_meters": found.distance_meters,
                          "duration_seconds": found.duration_seconds,
                          **{name: getattr(found, name, None) for name in ("route_cost_version", "issued_at", "valid_until")}})

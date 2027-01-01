@@ -112,14 +112,19 @@ def test_change_while_waiting_for_the_quote_holds_nothing(w, change, error):
     ("update zones set location = 'SRID=4326;POINT(127.08 37.52)'", "BASIS_CHANGED"),
     ("update dispatch_pickup_policy set pickup_point_id = 'POINT-9' || zone_id", "BASIS_CHANGED"),
     ("update zones set status = 'CLOSED'", "ZONE_BLOCKED"), ("update bays set status = 'CLOSED'", "BAY_TAKEN"),
-], ids=["승차 정책", "지점 위치", "지점 교체", "구역 닫힘", "칸 닫힘"])
+    ("update bays set status = 'CLOSED' && insert into zone_controls (zone_id, operator_id, starts_at, ends_at, reason, status)"
+     " select zone_id, '{operator}', timestamptz '2000-01-01', null, '행사 통제', 'ACTIVE' from zones", "ZONE_BLOCKED"),
+], ids=["승차 정책", "지점 위치", "지점 교체", "구역 닫힘", "칸 닫힘", "통제와 칸 닫힘"])
 def test_a_place_that_changes_after_the_last_route_holds_nothing(w, monkeypatch, change, error):
     """길을 마지막으로 물은 뒤 저장하기 직전에 바뀐 지점을 옛 길과 보행 시간으로 확보하지 않는다."""
     prepare(w)
     secure = reservation_quote.secure
 
+    operator = w.add("operators", auth_subject=str(uuid4()), password_hash="x", display_name="운영자", role="ADMIN")
+
     async def changed(*args):
-        w.sql(change)
+        for one in change.format(operator=operator).split(" && "):
+            w.sql(one)
         return await secure(*args)
     monkeypatch.setattr(reservation_quote, "secure", changed)
     assert said(do(w)) == ("REJECTED", error)

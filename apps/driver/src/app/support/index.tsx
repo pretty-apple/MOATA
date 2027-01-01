@@ -1,4 +1,4 @@
-import { Button, color, Failure, Field, Note, Screen, useIdempotencyKey, useTask, Text } from '@moata/shared';
+import { Button, color, Failure, Field, Note, Screen, useIdempotencyKey, useTask, size, Text } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
@@ -72,8 +72,8 @@ export default function Support() {
 
 const styles = StyleSheet.create({
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  header: { fontSize: 16, fontWeight: '700', color: color.ink },
+  header: { fontSize: size.body, fontWeight: '700', color: color.ink },
   case: { padding: 16, gap: 6, borderWidth: 1, borderColor: color.line, borderRadius: 12 },
-  name: { fontSize: 15, fontWeight: '600', color: color.ink },
-  sub: { fontSize: 13, color: color.sub },
+  name: { fontSize: size.body, fontWeight: '600', color: color.ink },
+  sub: { fontSize: size.note, color: color.sub },
 });

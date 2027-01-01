@@ -137,6 +137,30 @@ def test_arrival_needs_the_right_place(api):
     arrive(api, x, accuracy_meters=50, **place(api, 99))
 
 
+NO_PLACE = {"lat": None, "lng": None, "accuracy_meters": None}
+
+
+@pytest.mark.parametrize("where, reason", [(NO_PLACE, "MANUAL"), ({"accuracy_meters": 900}, "MANUAL"), ({}, None)])
+def test_driver_confirms_arrival_without_gps(api, where, reason):
+    x = make_trip(api, [2])
+    data = arrive(api, x, is_manual=True, **where)
+    assert api.sql("select reason from trip_events where trip_id = %s and event_type = 'ARRIVED'", x.id) == [(reason,)]
+    assert arrive(api, x, is_manual=True, **where) == data
+    board(api, x, x.calls[0])
+
+
+def test_manual_arrival_does_not_skip_other_checks(api):
+    x, other = make_trip(api, [2]), make_trip(api, [2])
+    before = snapshot(api, x)
+    arrive(api, x, 422, "TOO_FAR_FROM_PICKUP", is_manual=True, **place(api, 101))
+    arrive(api, x, 409, "WRONG_PICKUP_BAY", is_manual=True, **NO_PLACE | {"bay_id": other.bay})
+    arrive(api, x, 409, "STATE_VERSION_CONFLICT", is_manual=True, **NO_PLACE | {"state_version": VERSION - 1})
+    arrive(api, x, 403, "NOT_ASSIGNED_DRIVER", token=other.driver.token, is_manual=True, **NO_PLACE)
+    arrive(api, x, 400, "INVALID_REQUEST", **NO_PLACE)
+    arrive(api, x, 400, "INVALID_REQUEST", is_manual=True, lat=None)
+    assert snapshot(api, x) == before
+
+
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "-1", '"가"'])
 def test_arrival_refuses_bad_accuracy(api, bad):
     refuse_raw(api, f'"lat": 37.5154, "lng": 127.0731, "accuracy_meters": {bad}')
@@ -637,6 +661,66 @@ def test_completion(api):
     complete(api, x, 13000, 409, "STATE_VERSION_CONFLICT")
     interrupt(api, x, 13000, 409, "INVALID_TRIP_STATUS")
     assert snapshot(api, x) == before
+
+
+def route_of(monkeypatch, *meters, status="OK"):
+    from navigation.schemas import Leg, RouteOut
+    asked = []
+
+    async def calculate(body, now=None):
+        asked.append([p.point_id for p in (body.origin, *body.waypoints, body.destination)])
+        return RouteOut(status=status, legs=[Leg(from_="a", to="b", distance_meters=m, duration_seconds=1) for m in meters[:len(asked[-1]) - 1]] if status == "OK" else [])
+    monkeypatch.setattr("navigation.service.calculate_route", calculate)
+    return asked
+
+
+def test_one_meter_reading_is_split_by_distance(api, monkeypatch):
+    asked = route_of(monkeypatch, 3000, 1000, 2000)
+    x = riding(api, [2], [3], [4])
+    a, b, c = x.people
+    alight(api, x, [a], 2, None)
+    alight(api, x, [b], 3, 9000, 422, "INVALID_METER_TOTAL")
+    alight(api, x, [b], 3, None)
+    complete(api, x, 10001, 409, "PASSENGER_STILL_ON_BOARD")
+    alight(api, x, [c], 4, None)
+    before = snapshot(api, x)
+    complete(api, x, 0, 422, "INVALID_METER_TOTAL")
+    assert snapshot(api, x) == before
+    same, seen = key(), version(api, x)
+    data = complete(api, x, 10001, headers=same)
+    assert data["total_fare_krw"] == 10001 and sum(p["fare_krw"] for p in data["parties"]) == 10001
+    assert [s[3] for s in segments(api, x)] == [5000, 1667, 3334]
+    assert [s["meter_fare_krw"] for s in ended(api, x)[0][2]["segments"]] == [5000, 1667, 3334]
+    assert asked[-1] == [x.stops[n] for n in (1, 2, 3, 4)]
+    assert api("GET", f"/driver/trips/{x.id}", x.driver.token)["meter_total_krw"] == 10001
+    before = snapshot(api, x)
+    assert complete(api, x, 10001, headers=same, state_version=seen) == data
+    assert snapshot(api, x) == before
+
+
+def test_split_uses_straight_distance_without_a_route(api, monkeypatch):
+    route_of(monkeypatch, status="TIMEOUT")
+    x = riding(api, [2], [3])
+    for n, meters in ((2, 1000), (3, 4000)):
+        at = place(api, meters)
+        api.sql("update trip_stops set location = st_setsrid(st_makepoint(%s, %s), 4326)::geography where stop_id = %s", at["lng"], at["lat"], x.stops[n])
+    alight(api, x, x.people[:1], 2, None)
+    alight(api, x, x.people[1:], 3, None)
+    complete(api, x, 12000)
+    assert [s[3] for s in segments(api, x)] == [3000, 9000]
+
+
+def test_interruption_splits_the_one_reading(api, monkeypatch):
+    route_of(monkeypatch, 1000, 3000)
+    x = riding(api, [2], [3])
+    alight(api, x, x.people[:1], 2, None)
+    interrupt(api, x, 8000)
+    assert [s[3] for s in segments(api, x)] == [2000, 6000]
+    y = riding(api, [2])
+    route_of(monkeypatch, 1000, 0)
+    alight(api, y, y.people, 2, None)
+    interrupt(api, y, 7000)
+    assert [s[3] for s in segments(api, y)] == [7000]
 
 
 def test_settlement_skips_a_party_that_left(api):

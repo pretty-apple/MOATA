@@ -19,8 +19,10 @@ const keepAwake = createKeepAwake(() => activateKeepAwakeAsync(AWAKE_TAG), () =>
 
 const placesOf = (trip: Trip): Places => Object.fromEntries(trip.stops.map((stop) => [stop.stop_id, stop.name]));
 
-export function useGuidance(trip: Trip, active: boolean) {
-  const { trip_id, outdated = false, moved } = trip;
+type ReadRoute = (position: Position) => Promise<Directions>;
+
+export function useGuidance(trip: Trip, active: boolean, read: ReadRoute = (position) => readRoute(trip.trip_id, position)) {
+  const { outdated = false, moved } = trip;
   const moves = moved?.count ?? 0;
   const goal = nextGoal(trip);
   const goals = goalsOf(trip);
@@ -77,7 +79,7 @@ export function useGuidance(trip: Trip, active: boolean) {
     if (!waiting) return;
     let ended = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    readRoute(trip_id, position!).then((route) => {
+    read(position!).then((route) => {
       if (ended) return;
       const action = { type: 'route' as const, route, goal: goal!, places: placesOf(trip), position: position!, moves };
       const matches = !needsRoute(guidanceReducer(null, action), goals);
@@ -98,7 +100,7 @@ export function useGuidance(trip: Trip, active: boolean) {
     };
   }, [waiting, goals.join(), attempt, viaPassed, moves]);
 
-  const [rerouter] = useState(() => createRerouter<Directions>({ request: ({ position }) => readRoute(trip_id, position!), dispatch }));
+  const [rerouter] = useState(() => createRerouter<Directions>({ request: ({ position }) => read(position!), dispatch }));
   useEffect(() => {
     if (state && on) rerouter.update(state);
     else rerouter.stop();

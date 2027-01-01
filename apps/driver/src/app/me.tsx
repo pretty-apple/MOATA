@@ -18,7 +18,7 @@ export default function MyInfo() {
   return (
     <Screen
       label="기사 정보" title={me ? `${me.name} 기사` : '기사 정보'} badge={me?.approval_status === 'APPROVED' ? '승인 완료' : undefined} subtitle={vehicle?.plate_number}
-      onBack={() => router.dismissTo('/')} bar={<MainBar active="정보" />} footer={me ? <EndShift key={me.shift?.shift_id ?? me.driver_id} /> : null}>
+      onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))} bar={<MainBar active="정보" />} footer={me ? <EndShift key={me.shift?.shift_id ?? me.driver_id} /> : null}>
       {error ? (
         <>
           <Failure>{error}</Failure>

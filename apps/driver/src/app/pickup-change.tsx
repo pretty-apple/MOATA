@@ -86,8 +86,8 @@ export default function PickupChange() {
 
 const styles = StyleSheet.create({
   title: { fontSize: size.title, fontWeight: '800', color: color.ink },
-  detail: { marginTop: 6, fontSize: size.item, lineHeight: 22, color: color.sub },
-  hint: { fontSize: size.item, textAlign: 'center', color: color.sub },
+  detail: { marginTop: 6, fontSize: size.text, lineHeight: 22, color: color.sub },
+  hint: { fontSize: size.text, textAlign: 'center', color: color.sub },
   part: { paddingTop: 18, borderTopWidth: 1, borderTopColor: color.line },
   bad: { fontSize: size.body, fontWeight: '700', color: color.bad },
   time: { fontSize: size.lead, fontWeight: '700', color: color.primaryText },

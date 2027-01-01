@@ -142,7 +142,6 @@ def test_boards_one_by_one(api, ride):
 def test_boarding_is_refused(api, ride):
     x, other = ride(), ride()
     board(api, x, x.people, 409, "PIN_MISMATCH", pin=wrong(x.pin))
-    board(api, x, x.people, 409, "PIN_MISMATCH", pin=None)
     board(api, x, x.people, 400, "INVALID_REQUEST", pin="12")
     board(api, x, x.people, 400, "INVALID_REQUEST", pin="１２３４")
     board(api, x, [], 400, "INVALID_REQUEST")
@@ -158,6 +157,12 @@ def test_boarding_is_refused(api, ride):
     assert api.sql("select count(*) from trip_passengers where status <> 'WAITING' and trip_party_id = any(%s)",
                    [x.trip.party, early.trip.party]) == [(0,)]
     assert events(api, x.call.id, early.call.id) == []
+
+
+def test_driver_boards_without_a_pin(api, ride):
+    x = ride()
+    data = board(api, x, x.people, pin=None)
+    assert data["call_status"] == "BOARDED" and {p["status"] for p in data["passengers"]} == {"BOARDED"}
 
 
 def test_pin_tries_are_limited(api, ride, redis_):

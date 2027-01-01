@@ -130,16 +130,48 @@ def test_missing_material_shows_nothing(w, changes):
     assert current(w, shown)["pending_request"] is None and shown == []
 
 
+def solo(w, seats, **changes):
+    """C-1042를 대표 P1 한 명만 저장한 단독 호출로 바꾼다."""
+    ask(w)
+    material(w, **{"seat_count": seats, "route_plan": {"stops": [{"alight": ["P1"]}]}, **changes})
+    w.sql("delete from offer_parties where proposal_id = %s and call_id <> 'C-1042'", w.proposal)
+    w.sql("delete from party_members where party_id = (select party_id from calls where call_id = 'C-1042') and participant_id <> 'P1'")
+    w.sql("update calls set mode = 'SOLO' where call_id = 'C-1042'")
+    w.sql("update call_conditions set headcount = %s where call_id = 'C-1042'", seats)
+    w.sql("update reservations set seat_count = %s", seats)
+
+
 @needs_db
 @pytest.mark.parametrize("seats", [1, 2, 4])
 def test_call_of_one_stored_rider_is_shown_with_its_headcount(w, seats):
-    ask(w)
-    material(w, seat_count=seats, route_plan={"stops": [{"alight": ["P1"]}]})
-    w.sql("delete from offer_parties where proposal_id = %s and call_id <> 'C-1042'", w.proposal)
-    w.sql("delete from party_members where party_id = (select party_id from calls where call_id = 'C-1042') and participant_id <> 'P1'")
+    solo(w, seats)
     shown = []
     assert current(w, shown)["pending_request"]["proposal_id"] == w.proposal
     assert shown[0][0]["snapshot"]["seat_count"] == seats
+
+
+@needs_db
+@pytest.mark.parametrize("change", [
+    "update dispatch_context set snapshot = snapshot || '{\"seat_count\": 3}'", "update reservations set seat_count = 1",
+    "update call_conditions set headcount = 4 where call_id = 'C-1042'", "delete from call_conditions where call_id = 'C-1042'",
+    "update party_members set invite_status = 'DECLINED' where participant_id = 'P1'",
+], ids=["제안 좌석", "확보 좌석", "신청 인원", "조건 없음", "수락하지 않은 참여자"])
+def test_solo_request_that_does_not_match_what_was_held_is_not_shown(w, change):
+    solo(w, 2)
+    assert current(w, [])["pending_request"]
+    w.sql(change)
+    shown = []
+    assert current(w, shown)["pending_request"] is None and shown == []
+
+
+@needs_db
+@pytest.mark.parametrize("change", ["update reservations set seat_count = 2", "update party_members set invite_status = 'DECLINED' where participant_id = 'P2'"],
+                         ids=["확보 좌석", "수락하지 않은 참여자"])
+def test_pool_request_that_does_not_match_what_was_held_is_not_shown(w, change):
+    ask(w)
+    material(w)
+    w.sql(change)
+    assert current(w, [])["pending_request"] is None
 
 
 @needs_db

@@ -55,7 +55,7 @@ def request_viewer(request_view):
 async def load_request(conn: AsyncConnection, proposal_id: str, attempt_no: int) -> tuple[dict, dict] | None:
     """#106 request_view가 읽는 것만 잠금 없이 읽는다. 하나라도 없으면 None."""
     found = await repo.row(
-        conn, "select p.version, p.pickup_at, p.entrance, x.snapshot, q.attempt_no, q.expires_at, z.zone_id, z.name, b.bay_id, b.bay_no,"
+        conn, "select p.version, p.pickup_at, p.entrance, x.snapshot, q.attempt_no, q.expires_at, r.seat_count as held_seats, z.zone_id, z.name, b.bay_id, b.bay_no,"
         " st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng"
         " from proposals p join dispatch_context x using (proposal_id) join driver_requests q using (proposal_id)"
         " join reservations r using (proposal_id) join bays b on b.bay_id = r.bay_id join zones z on z.zone_id = b.zone_id"
@@ -63,8 +63,9 @@ async def load_request(conn: AsyncConnection, proposal_id: str, attempt_no: int)
     if not found:
         return None
     people = await repo.rows(
-        conn, "select c.call_id, c.via::text as via, c.via_address, m.participant_id, m.dropoff_address from offer_parties o join calls c using (call_id)"
-        " join party_members m on m.party_id = c.party_id where o.proposal_id = %s", proposal_id)
+        conn, "select c.call_id, c.mode, k.headcount, c.via::text as via, c.via_address, m.participant_id, m.dropoff_address"
+        " from offer_parties o join calls c using (call_id) left join call_conditions k on k.call_id = c.call_id"
+        " join party_members m on m.party_id = c.party_id and m.invite_status = 'ACCEPTED' where o.proposal_id = %s", proposal_id)
     calls = {}
     for person in people:
         calls.setdefault(person["call_id"], {"via": person["via"], "via_address": person["via_address"], "people": []})["people"].append(
@@ -75,8 +76,9 @@ async def load_request(conn: AsyncConnection, proposal_id: str, attempt_no: int)
         stops = [s["alight"] for s in plan["stops"]]
         riders = [i for alight in stops for i in alight]
         is_whole = all(stops) and len(riders) == len(set(riders)) and set(riders) <= {p["participant_id"] for p in people}
-        # 단독 호출은 대표 한 명만 저장하고 좌석은 저장한 인원이라 하차하는 사람 수와 다를 수 있다
-        is_whole = is_whole and (len(riders) == seats or len(people) == 1)
+        # 단독 호출은 대표 한 명만 저장하므로 하차하는 사람 수 대신 신청한 인원과 비교한다
+        is_solo = [p["mode"] for p in people] == ["SOLO"]
+        is_whole = is_whole and seats == found["held_seats"] == (people[0]["headcount"] if is_solo else len(riders))
     except (KeyError, TypeError):
         return None
     if not (is_whole and _is_count(seats) and seats and _is_count(income)):

@@ -1,22 +1,63 @@
 """기준 시각까지 알 수 있는 정보만으로 회차별 종료 시각 분포를 만든다."""
 
 import json
+import logging
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
+log = logging.getLogger(__name__)
 KST = timezone(timedelta(hours=9))
 KINDS = {"BASEBALL", "CONCERT", "FAN_MEETING", "OTHER"}
 NOT_HELD = {"CANCELLED", "CANCELED", "POSTPONED"}
 STATE = ("inning", "bottom", "outs", "bases", "home", "away", "balls", "strikes", "pitch_no")
 PACE_WINDOW = 20
 PACE_MIN = 10
+FEATURES = 18  # features()가 내는 값의 수
+BANDS = {str(i) for i in range(1, 10)}
+LIMIT = 1000  # 계수·평균·오차(분)의 절댓값 상한. 유한해도 날짜 계산이 넘치는 값을 막는다
+
+
+def _numbers(values):
+    # NaN과 무한대는 비교가 거짓이라 함께 걸러진다
+    return isinstance(values, list) and all(type(v) in (int, float) and abs(v) <= LIMIT for v in values)
+
+
+def _linear_ok(part, size):
+    return (
+        isinstance(part, dict) and _numbers([part.get("bias")])
+        and all(_numbers(part.get(k)) and len(part[k]) == size for k in ("mean", "coef"))
+        and isinstance(part.get("errors"), dict) and part["errors"].keys() <= BANDS
+        and all(_numbers(e) and e for e in part["errors"].values())
+    )
+
+
+def _date_ok(text):
+    try:
+        return date.fromisoformat(text).isoformat() == text  # 문자열로 비교하므로 YYYY-MM-DD만 받는다
+    except (TypeError, ValueError):
+        return False
+
+
+def checked(pack):
+    """예측에 필요한 구조·개수·유한성을 갖춘 계수만 그대로 돌려준다."""
+    if not (
+        _linear_ok(pack, FEATURES) and pack["errors"].keys() == BANDS and _date_ok(pack.get("trained_through"))
+        and (pack.get("pace") is None or _linear_ok(pack["pace"], 1))
+    ):
+        raise ValueError("MODEL_PACK")
+    return pack
 
 
 @lru_cache
 def model():
-    return json.loads(Path(__file__).with_name("event_pitch.json").read_text(encoding="utf-8"))
+    text = Path(__file__).with_name("event_pitch.json").read_text(encoding="utf-8")
+    try:
+        pack = json.loads(text)
+    except RecursionError as e:  # 지나치게 중첩된 JSON. 해석 밖의 재귀 오류는 숨기지 않는다
+        raise ValueError("MODEL_PACK") from e
+    return checked(pack)
 
 
 def features(state, park):
@@ -110,10 +151,22 @@ def _extra(session, key):
     return timedelta(minutes=value)
 
 
-def _pitch_samples(session, pitch, as_of, delay):
-    pack, start = model(), session["starts_at"]
-    if pitch["observed_at"] < start:
-        raise ValueError("PITCH_CLOCK")
+def ends_after(start, minutes, observed_at):
+    """관측 순간에는 경기가 진행 중이었으므로 그 이전 종료 후보만 버린다. 학습 평가도 같이 쓴다."""
+    return [t for m in minutes if (t := start + timedelta(minutes=m)) > observed_at]
+
+
+def _pack():
+    """계수 파일을 읽지 못하거나 손상됐으면 None. 실패는 캐시되지 않아 파일이 복구되면 다시 쓴다."""
+    try:
+        return model()
+    except (OSError, ValueError):  # JSON·인코딩 오류와 MODEL_PACK은 모두 ValueError다
+        log.warning("event_pitch.json을 쓸 수 없어 투구 예측을 건너뜁니다", exc_info=True)
+        return None
+
+
+def _pitch_samples(pack, session, pitch, as_of, delay):
+    start = session["starts_at"]
     if start.astimezone(KST).date().isoformat() <= pack["trained_through"]:
         raise ValueError("MODEL_AFTER_EVENT")
     history = [
@@ -121,8 +174,7 @@ def _pitch_samples(session, pitch, as_of, delay):
         if _timed(p) and p["received_at"] <= as_of and type(p.get("pitch_no")) is int
     ]
     minutes, method = durations(pack, pitch, session.get("park", "잠실"), history)
-    # 관측 순간에는 경기가 진행 중이었으므로 그 이전 후보만 버린다
-    ends = [t for m in minutes if (t := start + delay + timedelta(minutes=m)) > pitch["observed_at"]]
+    ends = ends_after(start + delay, minutes, pitch["observed_at"])
     if not ends:
         raise ValueError("DURATION_OUT_OF_SUPPORT")
     return ends, method
@@ -142,14 +194,22 @@ def predict(session, as_of):
     delay, encore = _extra(session, "delay_min"), _extra(session, "encore_min")
     if kind != "BASEBALL" or (pitch and pitch.get("cancelled")):
         pitch = None
-    if pitch and not _timed(pitch):
-        raise ValueError("PITCH_CLOCK")
 
     # 기준 시각 뒤의 확정 종료와 투구는 아직 모르는 정보라 없는 것으로 본다
-    if confirmed and confirmed <= as_of:
+    if confirmed and confirmed > as_of:
+        confirmed = None
+    if confirmed or (pitch and _aware(pitch.get("received_at")) and pitch["received_at"] > as_of):
+        pitch = None
+    # 실제로 쓸 투구만 검증한다. 모델보다 먼저 봐서 잘못된 입력이 모델 손상에 가려지지 않게 한다
+    if pitch:
+        if not _timed(pitch) or pitch["observed_at"] < start:
+            raise ValueError("PITCH_CLOCK")
+        features(pitch, session.get("park", "잠실"))
+
+    if confirmed:
         ends, method = [confirmed], "CONFIRMED"
-    elif pitch and pitch["received_at"] <= as_of:
-        ends, method = _pitch_samples(session, pitch, as_of, delay)
+    elif pitch and (pack := _pack()):
+        ends, method = _pitch_samples(pack, session, pitch, as_of, delay)
     elif expected:
         ends, method = [expected + delay + encore], "SCHEDULE"
     else:

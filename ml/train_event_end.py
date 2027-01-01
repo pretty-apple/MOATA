@@ -5,6 +5,8 @@
 python ml/train_event_end.py DATA --out pitch.json
 DATA에는 kbo_times.csv와 p2026.csv.gz가 있어야 한다. 투구 파일에 시간대가 있는
 observed_at 열이 있으면 그 표본으로만 최근 투구 속도 계수를 더 학습한다.
+kbo_times.csv에 시간대가 있는 starts_at(duration_min을 재기 시작한 실제 시작 시각) 열도 있으면
+시험 평가에서 운영 예측처럼 관측 시각 이전의 종료 후보를 버린다. 보고서의 filtered가 그 표본 수다.
 """
 
 import csv
@@ -20,7 +22,9 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
-from prediction.event_end import NOT_HELD, PACE_WINDOW, band, durations, features, linear, pace  # noqa: E402
+from prediction.event_end import (  # noqa: E402
+    NOT_HELD, PACE_WINDOW, band, checked, durations, ends_after, features, linear, pace,
+)
 
 COLUMNS = {"inning": "inn", "bottom": "bot", "outs": "outs", "bases": "bases",
            "home": "h", "away": "a", "balls": "balls", "strikes": "strikes"}
@@ -28,10 +32,17 @@ PACE_GAMES = 30  # 속도 계수를 학습할 최소 경기 수
 PACE_ERRORS = 20  # 이닝별 오차 분포로 쓸 최소 표본 수
 
 
+def clock(text):
+    at = datetime.fromisoformat(text) if text else None
+    if at and at.utcoffset() is None:
+        raise ValueError("CLOCK")
+    return at
+
+
 def load(data):
     with (data / "kbo_times.csv").open(encoding="utf-8-sig") as f:
         games = {
-            r["game_id"]: r for r in csv.DictReader(f)
+            r["game_id"]: {**r, "starts_at": clock(r.get("starts_at"))} for r in csv.DictReader(f)
             if r["duration_min"] and r.get("status") not in NOT_HELD
         }
     pitches = defaultdict(list)
@@ -40,11 +51,8 @@ def load(data):
             if r["idd"] not in games:
                 continue
             seq = pitches[r["idd"]]
-            at = datetime.fromisoformat(r["observed_at"]) if r.get("observed_at") else None
-            if at and at.utcoffset() is None:
-                raise ValueError("CLOCK")
             seq.append({**{k: int(r[c]) for k, c in COLUMNS.items()},
-                        "pitch_no": len(seq) + 1, "observed_at": at})
+                        "pitch_no": len(seq) + 1, "observed_at": clock(r.get("observed_at"))})
     if games.keys() != pitches.keys():
         raise ValueError("MISSING_PITCHES")
     return games, pitches
@@ -90,6 +98,26 @@ def score(errors):
     }
 
 
+def evaluate(pack, games, pitches, rows):
+    """중앙값 오차. 시작·관측 시각이 모두 있으면 predict()가 반환할 후보만 쓴다.
+
+    filtered는 그 기준을 적용한 표본 수, no_prediction은 그중 predict()가 오류를 내서 뺀 수다.
+    """
+    errors, filtered, missing = [], 0, 0
+    for k, s in rows:
+        game, at = games[k], s.get("observed_at")
+        start = game.get("starts_at")
+        minutes, _ = durations(pack, s, game["stadium"], recent(pitches[k], s))
+        if start and at:
+            filtered += 1
+            minutes = [(t - start).total_seconds() / 60 for t in ends_after(start, minutes, at)]
+            if at < start or not minutes:
+                missing += 1
+                continue
+        errors.append(60 * (statistics.median(minutes) - float(game["duration_min"])))
+    return {**score(errors), "filtered": filtered, "no_prediction": missing}
+
+
 def build(games, pitches, cal_from="20260801", test_from="20260827"):
     """경기 날짜로 학습·보정·시험을 나눠 같은 경기가 섞이지 않게 한다."""
     fit = [k for k in games if k[:8] < cal_from]
@@ -130,11 +158,7 @@ def build(games, pitches, cal_from="20260801", test_from="20260827"):
             for s in first_halves(pitches[k]) if s["inning"] >= inning
         ]
         report[name] = {
-            label: score([
-                60 * (statistics.median(durations(p, s, games[k]["stadium"], recent(pitches[k], s))[0])
-                      - float(games[k]["duration_min"]))
-                for k, s in rows
-            ])
+            label: evaluate(p, games, pitches, rows)
             for label, p in (("base", plain), ("selected", pack))
         }
     return pack, report
@@ -148,5 +172,6 @@ if __name__ == "__main__":
     parser.add_argument("--test-from", default="20260827")
     args = parser.parse_args()
     pack, report = build(*load(args.data), args.cal_from, args.test_from)
-    args.out.write_text(json.dumps(pack, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    # 운영에서 거부될 계수는 쓰지 않는다
+    args.out.write_text(json.dumps(checked(pack),ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))

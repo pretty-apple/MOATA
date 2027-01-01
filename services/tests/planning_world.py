@@ -1,4 +1,4 @@
-"""승차 지점 계획 시험의 세계. J17 세계(지금은 13:04:02)에 지점 A·B와 재생을 더한다. 계획 구간은 13:15부터 5분씩 두 번이다."""
+"""승차 지점 계획 시험의 세계. J17 세계(지금은 13:04:02)에 지점 A·B를 더한다. 계획 구간은 13:15부터 5분씩 두 번이다."""
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,26 +20,26 @@ def kit(name):
     return json.loads((KIT / f"{name}.json").read_text())
 
 
+def add_place(w, place_id, zone, **changed):
+    place = {"place_id": place_id, "event_venue_id": "VENUE-1", "area_id": zone, "zone_id": zone, "approach_heading": 90, "side": "right", "lane": zone,
+             "waiting_people": 300, "permission": "APPROVED", "policy_revision": 1, **WINDOW, **changed}
+    w.sql("insert into planning_lanes values (%s, %s, 15) on conflict do nothing", place["event_venue_id"], place["lane"])
+    w.add("planning_places", **place)
+
+
 def add_sites(w, zones="AB", **changed):
     for zone in zones:
-        w.add("planning_sites", **{
-            "candidate_id": zone, "event_venue_id": "VENUE-1", "area_id": zone, "zone_id": zone, "walk_point": "SRID=4326;POINT(127.0731 37.5154)",
-            "approach_heading": 90, "side": "right", "lane": zone, "waiting_people": 300, "permission": "APPROVED", "policy_revision": 1, **WINDOW, **changed})
+        add_place(w, zone, zone, **{"kind": "SITE", "walk_point": "SRID=4326;POINT(127.0731 37.5154)", **changed})
 
 
 def add_curb(w, **changed):
     """길이 약 354m의 동쪽 방향 도로. 구역 R의 정차 칸 두 개가 구간 안에서 자리를 옮긴다."""
     w.zone("R", "POINT-R", "R-1")
     w.add("bays", bay_id="R-2", zone_id="R", bay_no="2", status="OPEN")
+    add_place(w, "road", "R", kind="CURB")
     w.add("planning_curbs", **{
-        "curb_id": "road", "event_venue_id": "VENUE-1", "area_id": "R", "zone_id": "R", "curb_line": "SRID=4326;LINESTRING(127.071 37.511, 127.075 37.511)",
-        "sidewalk_line": "SRID=4326;LINESTRING(127.071 37.51103, 127.075 37.51103)", "approach_heading": 90, "side": "right", "lane": "R", "bays": 2,
-        "bay_meters": 8, "margin_meters": 6, "min_teams": 1, "waiting_people": 300, "permission": "APPROVED", "policy_revision": 1, **WINDOW, **changed})
-
-
-def replay(w):
-    return w.add("event_replays", scenario_id="demo", event_venue_id="VENUE-1", story_started_at=w.at("12:00:00"), started_at=w.at("13:00:00"),
-                 created_at=w.at("13:00:00"))
+        "place_id": "road", "curb_line": "SRID=4326;LINESTRING(127.071 37.511, 127.075 37.511)",
+        "sidewalk_line": "SRID=4326;LINESTRING(127.071 37.51103, 127.075 37.51103)", "bays": 2, "bay_meters": 8, "margin_meters": 6, "min_teams": 1, **changed})
 
 
 def control(w, zone, starts="13:00:00", ends=None, status="ACTIVE"):

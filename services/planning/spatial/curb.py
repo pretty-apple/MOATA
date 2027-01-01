@@ -24,8 +24,8 @@ def split_candidate_id(value: str) -> tuple[str, int] | None:
     return (road_id, int(offset)) if mark and offset.isascii() and offset.isdigit() else None
 
 
-def is_permitted(site: Mapping, mode: str) -> bool:
-    return site["permission"] == "APPROVED" or mode == "REPLAY" and site["permission"] == "SIM_ONLY"
+def is_permitted(site: Mapping) -> bool:
+    return site["permission"] == "APPROVED"
 
 
 def is_blocked(offset: float, half: float, blocked: list) -> bool:
@@ -73,9 +73,9 @@ def locate(segment: Mapping, demand: Mapping[str, int], previous: int | None = N
 
 
 def generate(forecast: Mapping, geo: Mapping, previous: Mapping[str, int] | None = None) -> list[dict]:
-    """구간 전체를 승인받은 도로만 쓴다. 시험 도로(SIM_ONLY)는 재생에서만 함께 쓴다."""
+    """구간 전체를 승인받은 도로만 쓴다."""
     demand: dict[str, int] = {}
     for row in forecast["rows"]:
         demand[row["origin"]] = demand.get(row["origin"], 0) + len(row["parties"])
-    found = (locate(s, demand, (previous or {}).get(s["road_id"])) for s in geo.get("curbs", []) if is_permitted(s, forecast["context"]["mode"]))
+    found = (locate(s, demand, (previous or {}).get(s["road_id"])) for s in geo.get("curbs", []) if is_permitted(s))
     return [site for site in found if site]

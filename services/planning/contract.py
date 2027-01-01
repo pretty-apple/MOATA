@@ -9,14 +9,19 @@ from collections.abc import Iterable
 from datetime import datetime, timedelta
 
 from core.http import utc_z
+from dispatch import rules
 
 VERSION = "moata.v4.1"
 SLOT_SECONDS = 300
 SLOT_COUNT = 2
+LIFETIME_SECONDS = 120  # 이보다 오래된 계획으로는 추천하지 않는다
 CALL_SOURCES = ("WAITING", "RESERVED")  # 실제 호출. ESTIMATE(예측 일행)는 배차 요청이 될 수 없다
+WAITING_PER_CAR = 4  # 차 한 대를 기다리는 사람 수. 현장에서 잰 값이 아니다
 TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", re.ASCII)
-REQUIRED = ("venue_id", "plan_id", "generation", "control_version", "fleet_id", "model_version", "map_version",
+REQUIRED = ("venue_id", "plan_id", "forecast_id", "generation", "control_version", "fleet_id", "model_version", "map_version",
             "issued_at", "bucket_at", "valid_until")
+# 현장에서 재기 전의 가정값이다. 도보·회전·동승 성사율은 측정한 뒤 바꾼다
+DEFAULTS = {"pool_success": 0.0, "walk_limit_s": 360, "bays": 2, "turn_sec": 60, "max_pool_seats": rules.MAX_POOL_SEATS, "is_walk_aligned": True}
 
 
 class PlanningError(ValueError):
@@ -52,12 +57,14 @@ def check_document(doc, stage: str) -> dict:
     context = doc["context"]
     if not all(context.get(k) for k in REQUIRED) or any(type(context[k]) is not int or context[k] < 1 for k in ("generation", "control_version")):
         raise PlanningError("CONTEXT")
-    if (doc.get("stage"), context.get("version"), context.get("dispatch_enabled")) != (stage, VERSION, False):
+    if (doc.get("stage"), context.get("version")) != (stage, VERSION) or context.get("dispatch_enabled") is not False:
         raise PlanningError("CONTRACT")
-    if context.get("mode") not in ("REPLAY", "SHADOW") or (context["mode"] == "REPLAY") != bool(context.get("replay_id")):
-        raise PlanningError("MODE")
-    if not parse(context["issued_at"]) < parse(context["valid_until"]) <= parse(context["bucket_at"]):
+    issued, until = parse(context["issued_at"]), parse(context["valid_until"])
+    if not issued < until <= min(parse(context["bucket_at"]), issued + timedelta(seconds=LIFETIME_SECONDS)):
         raise PlanningError("CLOCK")
+    # 회차를 싣는 것은 예측의 선택이지만, 실었다면 관중 수가 빠진 채 0명으로 읽히면 안 된다
+    if not all(isinstance(e, dict) and e.get("id") and is_count(e.get("attendance")) and parse(e.get("end")) for e in doc.get("events", [])):
+        raise PlanningError("EVENT")
     return context
 
 

@@ -3,7 +3,7 @@
   "candidates": [
     {
       "zone_id": "A",
-      "permission": "SIM_ONLY",
+      "permission": "APPROVED",
       "closed": false,
       "blocked_windows": [],
       "valid_from": "2024-08-03T11:50:00Z",
@@ -27,7 +27,7 @@
     },
     {
       "zone_id": "B",
-      "permission": "SIM_ONLY",
+      "permission": "APPROVED",
       "closed": false,
       "blocked_windows": [],
       "valid_from": "2024-08-03T11:50:00Z",
@@ -51,7 +51,7 @@
     },
     {
       "zone_id": "C",
-      "permission": "SIM_ONLY",
+      "permission": "APPROVED",
       "closed": false,
       "blocked_windows": [],
       "valid_from": "2024-08-03T11:50:00Z",
@@ -142,7 +142,7 @@
       ],
       "route_anchor": "B",
       "revision": 1,
-      "permission": "SIM_ONLY",
+      "permission": "APPROVED",
       "approach": "in_B",
       "side": "right",
       "lane": "AB",

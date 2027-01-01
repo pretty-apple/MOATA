@@ -2,7 +2,7 @@
 import asyncio
 
 import pytest
-from planning_world import ORIGIN, SLOTS, add_curb, add_sites, connect_to, control, estimate, forecast, offers, replay, walk
+from planning_world import ORIGIN, SLOTS, add_curb, add_sites, connect_to, control, estimate, forecast, offers, walk
 from test_dispatch_store import dsn, run, w  # noqa: F401
 
 from planning import cycle
@@ -12,10 +12,9 @@ from planning.supply import calls, controls, ledger
 
 @pytest.fixture
 def p(w):  # noqa: F811
-    """승차 지점 A·B(각 정차 칸 하나)와 진행 중인 재생. V1은 B에서 기다리고 V2·V3은 빈 차다."""
+    """승차 지점 A·B(각 정차 칸 하나). V1은 B에서 기다리고 V2·V3은 빈 차다."""
     w.sql("update calls set status = 'CANCELED'")
     add_sites(w)
-    w.replay_id = replay(w)
     w.sql("update dispatch_presence set phase = 'NEARBY', zone_id = null, arrived_at = null")
     w.driver("V2")
     w.driver("V3")
@@ -53,7 +52,7 @@ def trip(p, vehicle="V1"):
 
 # 한 회차
 
-def test_a_replay_asks_only_as_many_cars_as_are_missing(p):
+def test_a_plan_asks_only_as_many_cars_as_are_missing(p):
     zones, made = plan(p)
     assert zones["context"]["bucket_at"] == SLOTS[0]
     assert len(offers(p)) == 2 and {o[2] for o in offers(p)} == {"OFFERED"}
@@ -63,13 +62,6 @@ def test_a_replay_asks_only_as_many_cars_as_are_missing(p):
     plan(p)
     assert len(offers(p)) == 2
     assert p.sql("select sum(secured_count), sum(pending_count) from planning_targets join planning_runs using (plan_id) where is_published") == [(1, 1)]
-
-
-def test_a_shadow_plan_is_recorded_without_asking_anyone(p):
-    p.sql("update event_replays set ended_at = %s", p.at("13:04:00"))
-    zones, made = plan(p)
-    assert zones["context"]["mode"] == "SHADOW" and made.offers and offers(p) == []
-    assert p.sql("select mode, generation, is_published from planning_runs") == [("SHADOW", 1, True)]
 
 
 def test_nothing_real_is_dispatched_or_sent(p):
@@ -92,7 +84,7 @@ def test_each_plan_replaces_the_previous_one(p):
 
 
 def test_a_generated_spot_keeps_its_place_between_plans(p):
-    p.sql("delete from planning_sites")
+    p.sql("delete from planning_places")
     add_curb(p)
     apply_controls(p)
     first = plan(p)[0]["rows"][0]["selected"][0]
@@ -113,7 +105,7 @@ def test_a_new_plan_does_not_count_an_unanswered_recommendation(p):
 
 
 def test_a_small_change_does_not_move_a_generated_spot(p):
-    p.sql("delete from planning_sites")
+    p.sql("delete from planning_places")
     add_curb(p)
     apply_controls(p)
     offset = int(plan(p, ask=forecast((1, 0)))[0]["rows"][0]["selected"][0]["candidate_id"].split("@")[1])
@@ -144,7 +136,7 @@ def test_a_control_counts_from_now_until_the_slot_ends(p, starts, ends, is_stopp
 
 
 def test_a_control_on_a_curb_stops_the_spots_made_on_it(p):
-    p.sql("delete from planning_sites")
+    p.sql("delete from planning_places")
     add_curb(p)
     apply_controls(p)
     plan(p)
@@ -255,13 +247,10 @@ def test_an_actual_dispatch_ends_the_recommendation_without_waiting_for_a_plan(p
     assert finish(p) == 1 and closed(p) == {driver: "ACTUAL_DISPATCH"}
 
 
-@pytest.mark.parametrize("change, reason", [
-    ("update shifts set duty_status = 'OFFLINE', offline_at = clock_timestamp()", "SHIFT_CLOSED"),
-    ("update event_replays set ended_at = clock_timestamp()", "REPLAY_ENDED")])
-def test_the_end_of_a_shift_or_replay_ends_the_recommendation(p, change, reason):
+def test_the_end_of_a_shift_ends_the_recommendation(p):
     plan(p, ask=forecast((1, 0)))
-    p.sql(change)
-    assert finish(p) == 1 and set(closed(p).values()) == {reason}
+    p.sql("update shifts set duty_status = 'OFFLINE', offline_at = clock_timestamp()")
+    assert finish(p) == 1 and set(closed(p).values()) == {"SHIFT_CLOSED"}
 
 
 # 공급과 동시성
@@ -306,12 +295,12 @@ def test_two_workers_planning_at_once_never_book_a_car_twice(p):
 
 def test_a_car_waiting_at_the_site_needs_no_recommendation(p):
     p.sql("update dispatch_presence set phase = 'WAITING', zone_id = 'A', arrived_at = recorded_at where shift_id = 'S-V1'")
-    p.sql("delete from planning_sites where candidate_id = 'B'")
+    p.sql("delete from planning_places where place_id = 'B'")
     plan(p, ask=forecast((2, 0)))
     assert len(offers(p)) == 1 and p.sql("select sum(secured_count) from planning_targets") == [(1,)]
 
 
-@pytest.mark.parametrize("changed", [{"control_version": 9}, {"generation": 7}, {"fleet_id": "x"}, {"replay_id": "x"}, {"map_version": "x"}])
+@pytest.mark.parametrize("changed", [{"control_version": 9}, {"generation": 7}, {"fleet_id": "x"}, {"map_version": "x"}])
 def test_a_forecast_for_another_moment_is_refused(p, changed):
     with pytest.raises(PlanningError, match="FORECAST_MISMATCH"):
         plan(p, ask=forecast(**changed))
@@ -344,7 +333,7 @@ def test_a_waiting_call_is_handed_over_in_its_slot(p, ready, slot):
 
 def promise(p, site="A", version=1, call="C-1042"):
     waiting(p, call)
-    p.add("planning_call_holds", call_id=call, candidate_id=site, version=version, status="HELD", control_version=1, updated_at=p.at("13:00:00"))
+    p.add("planning_call_holds", call_id=call, event_venue_id="VENUE-1", slot_at=p.at("13:15:00"), candidate_id=site, version=version, status="HELD", control_version=1, updated_at=p.at("13:00:00"))
 
 
 def hold(p):
@@ -412,22 +401,11 @@ def test_a_confirmed_call_is_not_asked_here(p):
     apply_controls(p)
     plan(p)
     p.sql("update calls set status = 'CONFIRMED' where call_id = 'C-1042'")
-    with pytest.raises(PlanningError, match="CLOSED"):
+    with pytest.raises(PlanningError, match="CALL_ENDED"):
         answer(p, 1, "ACCEPT")
 
 
-def test_a_shadow_plan_does_not_touch_promises(p):
-    p.sql("update event_replays set ended_at = %s", p.at("13:04:00"))
-    promise(p)
-    control(p, "A")
-    apply_controls(p)
-    zones, _ = plan(p)
-    assert zones["review"] and hold(p) == ("A", None, 1, "HELD")
-
-
-def test_stopping_considers_the_area_the_zone_and_the_spot():
-    blocks = {"zones": [["road", None, None]], "curbs": {"road": {"half": 8, "blocked_m": [[0, 20]]}}}
-    offer = {"zone_id": "R", "area_id": "R", "candidate_id": "road@95", "slot": SLOTS[0]}
-    assert controls.is_stopped(offer, blocks, "2026-12-24T13:04:02Z")
-    assert not controls.is_stopped(offer, {**blocks, "zones": []}, "2026-12-24T13:04:02Z")
-    assert controls.is_stopped({**offer, "candidate_id": "road@25"}, {**blocks, "zones": []}, "2026-12-24T13:04:02Z")
+def test_a_place_stops_by_its_zone_and_a_generated_spot_also_by_its_curb():
+    now, curbs = "2026-12-24T13:04:02Z", {"road": {"half": 8, "blocked_m": [[0, 20]]}}
+    assert controls.is_stopped("R", SLOTS[0], [["R", None, None]], now) and not controls.is_stopped("R", SLOTS[0], [["road", None, None]], now)
+    assert [controls.is_off_curb(c, curbs) for c in ("road@25", "road@28", "gone@28", "A", None)] == [True, False, True, False, False]

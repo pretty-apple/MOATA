@@ -24,9 +24,9 @@ def zones(first=None, second=None):
     return doc
 
 
-def car(name, state="IDLE", at=None, start=SLOT, seen=NOW, seats=4, **etas):
+def car(name, state="IDLE", at=None, seen=NOW, seats=4, **etas):
     return {"driver_id": name, "vehicle_id": f"v{name}", "shift_id": f"s{name}", "state": state, "seats": seats, "observed_at": seen, "received_at": seen,
-            "candidate_id": at, "start": start, "routes": {k: {"approach": f"in_{k}", "eta_sec": n, "distance_m": n * 5} for k, n in etas.items()}}
+            "candidate_id": at, "routes": {k: {"approach": f"in_{k}", "eta_sec": n, "distance_m": n * 5} for k, n in etas.items()}}
 
 
 def fleet(*cars):
@@ -133,31 +133,89 @@ def test_the_earlier_slot_is_filled_first():
     assert sent(made) == {"x": "A"} and row(made, "B", NEXT)["no_candidate"] == 1
 
 
+def party(size, pool_id=None, source="WAITING", pool=False):
+    return {"id": f"{size}-{pool_id}", "size": size, "source": source, "pool_id": pool_id, "pool": pool}
+
+
+def with_parties(target, *parties, **site):
+    doc = zones({"A": target})
+    doc["rows"][0]["selected"][0].update(parties=list(parties), **site)
+    return doc
+
+
+def test_only_as_many_large_cars_as_large_parties_are_needed():
+    doc = with_parties(3, party(4), party(1), party(1))
+    made = decide(doc, fleet(car("x", A=10, seats=3), car("y", A=20, seats=3), car("z", A=30, seats=4)), [], NOW)
+    assert sent(made) == {"x": "A", "y": "A", "z": "A"}
+    made = decide(doc, fleet(*(car(n, A=10, seats=3) for n in "xyz")), [], NOW)
+    assert len(made.offers) == 2 and row(made, "A")["no_candidate"] == 1
+    made = decide(doc, fleet(*(car(n, A=10, seats=3) for n in "xyz")), [held(n, "A") for n in "xyz"], NOW)  # 세 대가 와도 4인 일행은 못 탄다
+    assert row(made, "A")["secured"] == 2
+
+
+def test_a_driver_who_turned_pooling_off_does_not_cover_an_agreed_pair():
+    doc = with_parties(1, party(1, "p"), party(2, "p"), pair_savings=1)
+    x = {**car("x", A=10), "can_pool": False}
+    assert not decide(doc, fleet(x), [], NOW).offers and sent(decide(doc, fleet(x, car("y", A=20)), [], NOW)) == {"y": "A"}
+    assert sent(decide(with_parties(1, party(3)), fleet(x), [], NOW)) == {"x": "A"}
+
+
+def test_a_predicted_pair_needs_seats_for_both_parties():
+    doc = with_parties(1, party(1, source="ESTIMATE", pool=True), party(2, source="ESTIMATE", pool=True), pair_savings=1)
+    assert [bool(decide(doc, fleet(car("x", A=10, seats=n)), [], NOW).offers) for n in (2, 3)] == [False, True]
+
+
+def test_the_car_of_a_recommendation_closed_now_can_be_chosen_again():
+    made = decide(zones({"B": 1}), fleet(car("x", A=10, B=20)), [held("x", "A", "OFFERED")], NOW)
+    assert made.closed == [{"id": "rx", "reason": "RECHECK"}] and sent(made) == {"x": "B"}
+
+
+def test_an_inbound_car_counts_in_the_first_slot_it_can_reach():
+    made = decide(zones({"A": 1}, {"A": 1}), fleet(car("x", "INBOUND", "A", A=700)), [], NOW)
+    assert row(made, "A")["secured"] == 0 and row(made, "A", NEXT)["secured"] == 1
+
+
+def test_equally_urgent_places_are_filled_in_the_least_total_time():
+    made = decide(zones({"A": 1, "B": 1}), fleet(car("x", A=400, B=50)), [], NOW)
+    assert sent(made) == {"x": "B"}
+
+
+def test_an_accepted_car_that_never_came_is_released_when_its_slot_ends():
+    past = held("x", "A", slot="2024-08-03T11:45:00Z")
+    assert decide(zones({"A": 1}), fleet(car("x", A=100)), [past], NOW).closed == [{"id": "rx", "reason": "WINDOW_END"}]
+    assert decide(zones({"A": 1}), fleet({**car("x", A=10), "near": "A"}), [past], NOW).moved == [{"id": "rx", "slot": SLOT}]
+
+
 @pytest.mark.parametrize("at", ["2024-08-03T11:49:59Z", "2024-08-03T11:52:00Z"])
 def test_a_plan_outside_its_lifetime_is_refused(at):
     with pytest.raises(PlanningError, match="STALE_PLAN"):
         decide(zones({"A": 1}), fleet(), [], at)
 
 
-def brute_force(needs, costs):
-    """자리의 우선순위대로 최대한 채우고, 그중 시간이 가장 짧은 배분을 모두 세어 찾는다."""
-    cars, best = sorted({v for c in costs.values() for v in c}), None
+def brute_force(levels, costs):
+    """급한 묶음부터 최대한 채우고, 그중 시간이 가장 짧은 배분을 모두 세어 찾는다. (묶음마다 못 채운 수, 시간의 합)"""
+    needs, cars = [(n, i) for i, level in enumerate(levels) for n in level], sorted({v for c in costs.values() for v in c})
+    scores = []
     for pick in itertools.product([None, *cars], repeat=len(needs)):
-        used = [p for p in pick if p]
-        if len(set(used)) != len(used) or any(p and p not in costs[n] for n, p in zip(needs, pick)):
-            continue
-        score = tuple(p is None for p in pick), sum(costs[n][p] for n, p in zip(needs, pick) if p)
-        best = score if best is None else min(best, score)
-    return best
+        used = [v for v in pick if v]
+        if len(set(used)) == len(used) and all(v is None or v in costs[n] for (n, _), v in zip(needs, pick)):
+            missed = Counter(i for (_, i), v in zip(needs, pick) if v is None)
+            scores.append((tuple(missed[i] for i in range(len(levels))), sum(costs[n][v] for (n, _), v in zip(needs, pick) if v)))
+    return min(scores)
 
 
-def test_the_assignment_matches_an_exhaustive_search():
-    rnd = random.Random(1)
-    for _ in range(300):
+@pytest.mark.parametrize("size", [1, 2, 3])
+def test_the_assignment_matches_an_exhaustive_search(size):
+    rnd = random.Random(size)
+    for _ in range(150):
         places, cars = range(rnd.randint(1, 3)), range(rnd.randint(1, 5))
         costs = {p: {v: rnd.randint(1, 20) for v in map(str, cars) if rnd.random() < .55} for p in places}
         needs = [rnd.choice(places) for _ in range(rnd.randint(1, 4))]
-        missed, seconds = brute_force(needs, costs)
-        found = assign(needs, costs)
-        assert Counter(found.values()) == Counter(n for n, is_missed in zip(needs, missed) if not is_missed)
-        assert sum(costs[p][v] for v, p in found.items()) == seconds
+        levels = [needs[i:i + size] for i in range(0, len(needs), size)]
+        missed, seconds = brute_force(levels, costs)
+        found = assign(levels, costs)
+        left, short = Counter(found.values()), []
+        for level in levels:
+            counted = [n for n in level if left[n] <= 0 or left.subtract([n])]
+            short.append(len(counted))
+        assert tuple(short) == missed and sum(costs[p][v] for v, p in found.items()) == seconds

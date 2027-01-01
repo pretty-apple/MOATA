@@ -2,23 +2,26 @@
 from collections.abc import Hashable, Mapping, Sequence
 
 
-def assign[Site: Hashable](needs: Sequence[Site], costs: Mapping[Site, Mapping[str, int]]) -> dict[str, Site]:
-    """{차량: 지점}. needs는 채울 자리를 급한 순서로 적은 것이고 같은 지점이 여러 번 나온다. costs = {지점: {차량: 비용}}.
+def assign[Site: Hashable](levels: Sequence[Sequence[Site]], costs: Mapping[Site, Mapping[str, int]]) -> dict[str, Site]:
+    """{차량: 지점}. levels는 채울 자리를 급한 순서로 묶은 것이고 같은 묶음의 자리는 똑같이 급하다. costs = {지점: {차량: 비용}}.
 
-    앞의 자리부터 채우되, 이미 붙인 차를 다른 지점으로 옮겨서 채울 수 있으면 옮긴다. 채운 자리 수는 가장 많고 비용의 합은 가장 작다.
+    앞의 묶음부터 채우되, 이미 붙인 차를 다른 지점으로 옮겨서 채울 수 있으면 옮긴다. 채운 자리 수는 가장 많고 비용의 합은 가장 작다.
     """
     held: dict[str, Site] = {}
-    for need in needs:
-        steps = _cheapest(need, costs, held)
-        if steps is None:
-            continue  # 이 자리를 채우려면 앞의 자리를 비워야 한다
-        for vehicle, site in steps:
-            held[vehicle] = site
+    for level in levels:
+        left = list(level)
+        while left:
+            found = [(change, need) for need in dict.fromkeys(left) if (change := _cheapest(need, costs, held))]
+            if not found:
+                break  # 이 자리를 채우려면 앞의 자리를 비워야 한다
+            (_, steps), need = min(found, key=lambda f: (f[0][0], str(f[1])))
+            held.update(steps)
+            left.remove(need)
     return held
 
 
-def _cheapest(need, costs: Mapping, held: Mapping) -> list[tuple] | None:
-    """need에 한 대를 더하는 가장 싼 변경 [(차량, 새 지점)]. 자리를 뺏긴 지점은 다른 차로 다시 채운다."""
+def _cheapest(need, costs: Mapping, held: Mapping) -> tuple[int, list[tuple]] | None:
+    """need에 한 대를 더하는 가장 싼 변경 (늘어나는 비용, [(차량, 새 지점)]). 자리를 뺏긴 지점은 다른 차로 다시 채운다."""
     best = {need: 0}
     came: dict = {}
     for _ in range(len(costs)):  # 옮기는 비용이 음수일 수 있어 벨만-포드로 찾는다
@@ -37,9 +40,9 @@ def _cheapest(need, costs: Mapping, held: Mapping) -> list[tuple] | None:
             for vehicle, cost in costs.get(site, {}).items() if vehicle not in held]
     if not ends:
         return None
-    _, vehicle, site = min(ends, key=lambda e: (e[0], e[1], str(e[2])))
+    added, vehicle, site = min(ends, key=lambda e: (e[0], e[1], str(e[2])))
     steps = [(vehicle, site)]
     while site != need:
         vehicle, site = came[site]
         steps.append((vehicle, site))
-    return steps
+    return added, steps

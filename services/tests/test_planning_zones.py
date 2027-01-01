@@ -1,11 +1,14 @@
 """승차 지점과 목표 대수의 순수 계산. planning_kit은 v4.1 인계 규격의 고정 입력과 기대값이다."""
 import copy
+import itertools
+import random
+from collections import Counter
 
 import pytest
 from planning_world import SETTINGS, kit
 
 from planning.contract import PlanningError
-from planning.spatial import curb
+from planning.spatial import curb, placement
 from planning.spatial.consent import resolve
 from planning.spatial.site_map import grid_corner
 from planning.spatial.zones import build_zones, count_cars
@@ -23,9 +26,19 @@ def goals(doc):
     return [{s["candidate_id"]: s["target_cars"] for s in r["selected"]} for r in doc["rows"]]
 
 
+def walked(doc):
+    return sum(p["walk_sec"] for r in doc["rows"] for s in r["selected"] for p in s["parties"])
+
+
 def test_the_handoff_examples_are_reproduced():
     assert without_id(plan()) == without_id(kit("zones"))
-    assert without_id(plan(closed=["B"], generation=2, control_version=2)) == without_id(kit("closed"))
+    # B가 닫히면 약속한 일행이 먼저 자리를 얻는다. 걷는 시간의 합이 같은 다른 배치여서 어느 일행이 A로 가는지만 다르다
+    made, expected = plan(closed=["B"], generation=2, control_version=2), kit("closed")
+    assert made["context"] | {"plan_id": 0} == expected["context"] | {"plan_id": 0} and made["rows"][1] == expected["rows"][1]
+    assert [p["id"] for p in made["review"]] == [p["id"] for p in expected["review"]] and made["rows"][0]["unplaced"] == expected["rows"][0]["unplaced"]
+    for key in ("target_cars", "teams"):
+        assert sum(s[key] for s in made["rows"][0]["selected"]) == sum(s[key] for s in expected["rows"][0]["selected"])
+    assert walked(made) == walked(expected)
 
 
 def test_the_plan_id_follows_everything_that_changes_the_plan():
@@ -48,10 +61,12 @@ def test_a_spot_stays_until_moving_brings_it_twenty_meters_closer():
     assert curb.locate(segment | {"blocked_m": [[80, 110]]}, {middle: 40}, 90)["offset_m"] not in range(72, 118)  # 이어 쓰던 자리도 막히면 떠난다
 
 
-@pytest.mark.parametrize("permission, mode, is_used", [
-    ("APPROVED", "SHADOW", True), ("SIM_ONLY", "REPLAY", True), ("SIM_ONLY", "SHADOW", False), ("UNKNOWN", "REPLAY", False), ("BLOCKED", "REPLAY", False)])
-def test_only_permitted_curbs_are_used(permission, mode, is_used):
-    assert curb.is_permitted({"permission": permission}, mode) is is_used
+@pytest.mark.parametrize("permission, is_used", [("APPROVED", True), ("UNKNOWN", False), ("BLOCKED", False)])
+def test_only_approved_curbs_are_used(permission, is_used):
+    geo = kit("geo")
+    for segment in geo["curbs"]:
+        segment.update(permission=permission, min_teams=1)
+    assert bool(curb.generate(kit("peak"), geo)) is is_used
 
 
 def test_a_point_on_a_bent_line_follows_the_line():
@@ -114,8 +129,9 @@ def test_with_every_spot_closed_nobody_is_silently_dropped():
 
 
 @pytest.mark.parametrize("window, is_open", [
-    ([None, None], False), (["2024-08-03T12:05:00Z", None], True), ([None, "2024-08-03T12:00:00Z"], True), (["2024-08-03T12:04:59Z", None], False)])
-def test_a_control_window_closes_only_the_slots_it_touches(window, is_open):
+    ([None, None], False), (["2024-08-03T12:05:00Z", None], True), ([None, "2024-08-03T11:50:00Z"], True), ([None, "2024-08-03T11:50:01Z"], False),
+    (["2024-08-03T12:04:59Z", None], False)])
+def test_a_control_closes_the_slots_that_end_after_it_starts(window, is_open):
     geo = kit("geo")
     for site in geo["candidates"]:
         site["blocked_windows"] = [window]
@@ -127,7 +143,9 @@ def test_a_control_window_closes_only_the_slots_it_touches(window, is_open):
     (lambda f: f["rows"].pop(), "GRID_ROWS"), (lambda f: f["rows"].append(copy.deepcopy(f["rows"][0])), "GRID_ROWS"),
     (lambda f: f["rows"][0].update(exits=None), "EXITS"), (lambda f: f["rows"][0]["parties"][0].update(size=True), "PARTY"),
     (lambda f: f.update(rows=[]), "EMPTY_INPUT"), (lambda f: f["context"].update(dispatch_enabled=True), "CONTRACT"),
-    (lambda f: f["context"].update(map_version="x"), "MAP"), (lambda f: f["context"].update(mode="LIVE"), "MODE")])
+    (lambda f: f["context"].update(map_version="x"), "MAP"),
+    (lambda f: f["context"].update(forecast_id=None), "CONTEXT"), (lambda f: f["context"].update(dispatch_enabled=None), "CONTRACT"),
+    (lambda f: f["context"].update(valid_until="2099-01-01T00:00:00Z"), "CLOCK"), (lambda f: f.update(events=[{"id": "e", "end": "2024-08-03T12:00:00Z"}]), "EVENT")])
 def test_a_broken_forecast_is_refused_instead_of_read_as_zero(break_it, reason):
     doc = kit("forecast")
     break_it(doc)
@@ -151,3 +169,94 @@ def test_a_grid_id_is_read_as_a_national_point_number():
     for wrong in ("다사6200457", "XX62004575", "다사6200457٣", ""):
         with pytest.raises(ValueError):
             grid_corner(wrong)
+
+
+# 배치
+
+def brute_force(groups, rooms):
+    """모든 배치를 세어 (우선순위마다 못 태운 일행 수, 걷는 비용)이 가장 작은 것을 찾는다."""
+    units = [g for g in groups for _ in range(g.count)]
+    levels, scores = sorted({g.priority for g in groups}), []
+    for pick in itertools.product(*([None, *g.costs] for g in units)):
+        used, lanes = Counter(n for n in pick if n), Counter(rooms.lane(n) for n in pick if n)
+        if all(c <= rooms.capacity[n] for n, c in used.items()) and all(c <= rooms.lane_limits[lane[1]] for lane, c in lanes.items()):
+            missed = Counter(g.priority for g, n in zip(units, pick) if n is None)
+            scores.append((tuple(missed[i] for i in levels), sum(g.costs[n] for g, n in zip(units, pick) if n)))
+    return min(scores)
+
+
+def test_the_placement_matches_an_exhaustive_search():
+    rnd = random.Random(7)
+    for _ in range(250):
+        nodes = [(slot, k) for slot in (0, 1) for k in "AB"]
+        rooms = placement.Rooms({n: rnd.randint(0, 2) for n in nodes}, {"A": "L", "B": rnd.choice("LM")}, {"L": rnd.randint(1, 3), "M": 2})
+        groups = [placement.Group(i, rnd.randint(1, 2), rnd.randint(0, 2), {n: rnd.randint(0, 9) for n in nodes if rnd.random() < .6})
+                  for i in range(rnd.randint(1, 4))]
+        placed = placement.place(groups, rooms, 0)
+        missed = Counter()
+        for g in groups:
+            missed[g.priority] += g.count - sum(placed[g.key].values())
+        cost = sum(g.costs[n] * c for g in groups for n, c in placed[g.key].items())
+        used = Counter()
+        for counts in placed.values():
+            used.update(counts)
+        assert all(0 <= c <= rooms.capacity[n] for n, c in used.items())
+        assert (tuple(missed[i] for i in sorted({g.priority for g in groups})), cost) == brute_force(groups, rooms)
+
+
+def one_by_one(*sites, **changed):
+    """한 대만 들어가는 지점들"""
+    geo = kit("geo")
+    geo["curbs"], geo["lane_limits"] = [], changed
+    for site in geo["candidates"]:
+        site.update(waiting_space_people=4, lane=site["candidate_id"], closed=site["candidate_id"] not in sites)
+    return geo
+
+
+def asking(*parties):
+    """parties = (구간, 일행). 첫 격자에만 일행이 있는 예측"""
+    doc = kit("forecast")
+    for r in doc["rows"]:
+        r.update(exits=0, parties=[p for slot, p in parties if slot == r["slot"] and r["origin"] == doc["context"]["origins"][0]])
+    return doc
+
+
+def test_a_promise_keeps_its_place_from_forecasts_walking_over_from_the_slot_before():
+    geo = one_by_one("A")
+    for site in geo["candidates"]:
+        site["walk_sec"] = dict.fromkeys(site["walk_sec"], 200)
+    promise = party(1, "WAITING", id="call", hold="A", version=1)
+    doc = build_zones(asking((0, party(1, id="walks")), (1, promise)), {**SETTINGS, "is_walk_aligned": True}, geo)
+    assert [p["id"] for p in doc["rows"][1]["selected"][0]["parties"]] == ["call"] and doc["rows"][1]["unplaced"] == ["walks"] and not doc["review"]
+
+
+def test_a_shared_lane_limits_both_spots():
+    parties = [(0, party(1, id=str(n))) for n in range(4)]
+    for limit, count in ((2, 2), (1, 1)):
+        geo = one_by_one("A", "B", AB=limit)
+        for site in geo["candidates"]:
+            site["lane"] = "AB"
+        assert sum(s["teams"] for s in build_zones(asking(*parties), SETTINGS, geo)["rows"][0]["selected"]) == count
+
+
+def test_a_party_with_only_closed_spots_is_unplaced_not_out_of_range():
+    doc = build_zones(asking((0, party(1, id="x"))), {**SETTINGS, "is_walk_aligned": True}, one_by_one())
+    assert doc["rows"][1]["unplaced"] == ["x"] and not doc["later"]
+
+
+def test_a_pair_agreed_for_another_slot_is_refused():
+    broken = kit("pair_forecast")
+    for p in (p for r in broken["rows"] for p in r["parties"] if p.get("pool_id")):
+        p["slot"] = 1
+    with pytest.raises(PlanningError, match="PARTY_SLOT"):
+        build_zones(broken, SETTINGS, kit("geo"))
+
+
+def test_the_same_alternative_is_kept_while_it_is_about_as_near():
+    geo = one_by_one("A", "B", "C")
+    geo["candidates"][1]["closed"] = True
+    for site, seconds in zip(geo["candidates"], (200, 100, 280)):
+        site["walk_sec"] = dict.fromkeys(site["walk_sec"], seconds)
+    first = asking((0, party(1, "WAITING", id="call", hold="B", version=1)))
+    picks = [build_zones(first, SETTINGS, geo, asked={"call": k} if k else {})["review"][0]["alternative"] for k in (None, "A", "C")]
+    assert picks == ["A", "A", "C"]

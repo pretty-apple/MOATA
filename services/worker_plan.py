@@ -15,10 +15,13 @@ from core.config import database_url
 from planning import cycle
 from planning.contract import PlanningError
 from planning.supply import ledger
-from worker_dispatch import eta_source, navigation_lifecycle
+from worker_dispatch import eta_source
 
 INTERVAL = 1
 PLAN_SECONDS = 60
+PLAN_LIMIT_SECONDS = 90  # 계획의 수명보다 짧아야 한다. 늦게 끝난 계획은 어차피 저장하지 못한다
+RETRY_SECONDS = 5
+RETRIED = ("BUSY", "STALE_MAP")  # 잠깐 겹친 것이라 1분을 기다리지 않는다. 통제가 바뀐 것은 통제 반복이 깨운다
 log = logging.getLogger("uvicorn.error")
 
 
@@ -42,8 +45,8 @@ async def _every(stop: asyncio.Event, wake: asyncio.Event, interval: float, step
 
 
 async def run(connect, stop: asyncio.Event, venue_id: str, origins: list[str], *, forecast: cycle.Forecast | None = None, estimate=None,
-              walk=None, settings=None, interval: float = INTERVAL, plan_interval: float = PLAN_SECONDS) -> None:
-    """stop이 켜지면 돌던 회차를 마치고 끝낸다."""
+              walk=None, settings=None, interval: float = INTERVAL, plan_interval: float = PLAN_SECONDS, plan_limit: float = PLAN_LIMIT_SECONDS) -> None:
+    """stop이 켜지면 통제·종료는 돌던 회차를 마치고, 계산하던 계획은 버리고 끝낸다."""
     ticks = [asyncio.Event() for _ in range(3)]
     seen = {}
 
@@ -60,8 +63,23 @@ async def run(connect, stop: asyncio.Event, venue_id: str, origins: list[str], *
             await ledger.close_finished(conn, venue_id)
 
     async def plan():
-        if forecast and estimate:
-            await cycle.run(connect, venue_id, origins, forecast, estimate, walk=walk, settings=settings)
+        if not (forecast and estimate):
+            return
+        work = asyncio.create_task(cycle.run(connect, venue_id, origins, forecast, estimate, walk=walk, settings=settings))
+        leave = asyncio.create_task(stop.wait())
+        try:
+            done, _ = await asyncio.wait({work, leave}, timeout=plan_limit, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            leave.cancel()
+            if not work.done():  # 답하지 않는 예측 하나가 다음 계획과 종료를 막지 않게 한다
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
+        if work in done:
+            if str(work.exception()) in RETRIED:
+                asyncio.get_running_loop().call_later(RETRY_SECONDS, ticks[2].set)
+            work.result()
+        elif not stop.is_set():
+            raise PlanningError("TIMEOUT")
 
     async def end():
         await stop.wait()
@@ -81,7 +99,7 @@ async def main():
     for name in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(name, stop.set)
     async with AsyncConnectionPool(database_url(), min_size=1, max_size=4, open=False) as db:
-        async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate, navigation_lifecycle():
+        async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate:
             print("승차 지점 계획 워커 시작", flush=True)
             await run(db.connection, stop, venue_id, origins, forecast=forecast_source(), estimate=estimate)
 

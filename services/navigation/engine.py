@@ -132,8 +132,9 @@ def _snap_end(graph: Graph, destination: LatLng,
 
 def _facing(graph: Graph, point: LatLng, ends: dict[int, float],
             heading: int) -> dict[int, float]:
+    """fraction이 0인 도로는 달리지 않고 끝나므로, 그 도로의 방향으로 들어왔다고 볼 수 없다."""
     return {edge_id: fraction for edge_id, fraction in ends.items()
-            if abs((_project(graph.edges.points(edge_id), point)[2] - heading + 180) % 360 - 180)
+            if fraction > 0 and abs((_project(graph.edges.points(edge_id), point)[2] - heading + 180) % 360 - 180)
             <= MAX_ARRIVAL_TURN_DEGREES}
 
 

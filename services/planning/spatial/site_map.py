@@ -1,7 +1,7 @@
 """DB의 지점·도로 구간·정차 칸·정책을 계산에 쓸 지도로 만든다. 보행 시간은 navigation.walking이 실제 보행망에서 구한다."""
 import asyncio
 import math
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import timedelta
 
 from psycopg import AsyncConnection
@@ -9,10 +9,10 @@ from psycopg import AsyncConnection
 from core.http import utc_z
 from dispatch import repository as repo
 from planning.contract import SLOT_COUNT, SLOT_SECONDS, fingerprint
-from planning.spatial.curb import point_at
+from planning.spatial.curb import point_at, split_candidate_id
 from planning.supply.controls import windows
 
-ANCHOR_METERS = 40  # 도로 구간에서 보행 시간을 재는 간격. 그 사이는 보도를 따라 걷는다고 본다
+ANCHOR_METERS = 40  # 도로 구간에서 승차 위치를 고를 때 보행 시간을 재는 간격
 NEAR_CURB_METERS = 12  # 도로 구간에 이만큼 가까운 고정 승차장의 칸은 그 구간에서 뺀다
 CELL_METERS = 250
 LETTERS = "가나다라마바사아자차카타파하"
@@ -21,27 +21,32 @@ Walk = Callable[[dict, dict], Awaitable[dict | None]]
 Point = tuple[float, float]  # (경도, 위도)
 
 PLACE = """
-    p.area_id, p.zone_id, p.approach_heading, p.side, p.lane, p.waiting_people, p.permission, p.valid_from, p.valid_to, z.status,
+    p.place_id, p.area_id, p.zone_id, p.approach_heading, p.side, p.lane, p.waiting_people, p.permission, p.valid_from, p.valid_to, z.status,
     p.policy_revision = d.revision as is_current, p.policy_revision, d.stop_seconds, d.cutoff_lead_seconds,
     (select count(*) from bays b where b.zone_id = p.zone_id and b.status = 'OPEN') as open_bays"""
 SITES = f"""
-    select p.candidate_id, {PLACE}, st_x(z.location::geometry) as lng, st_y(z.location::geometry) as lat,
+    select {PLACE}, st_x(z.location::geometry) as lng, st_y(z.location::geometry) as lat,
            st_x(p.walk_point::geometry) as walk_lng, st_y(p.walk_point::geometry) as walk_lat
-      from planning_sites p join zones z using (zone_id) left join dispatch_pickup_policy d using (zone_id)
-     where p.event_venue_id = %s order by p.candidate_id"""
+      from planning_places p join zones z using (zone_id) left join dispatch_pickup_policy d using (zone_id)
+     where p.kind = 'SITE' and p.event_venue_id = %s order by p.place_id"""
+# 위경도에서는 1도의 길이가 방향마다 달라 꺾인 선의 위치가 어긋난다. 길이와 위치를 같은 미터 좌표(EPSG:5179)에서 잰다
 CURBS = f"""
-    select p.curb_id, {PLACE}, p.bays, p.bay_meters::float, p.margin_meters::float, p.min_teams, p.blocked_meters,
-           st_length(p.curb_line) as length_m, st_asgeojson(p.curb_line, 7)::jsonb -> 'coordinates' as curb,
-           st_asgeojson(p.sidewalk_line, 7)::jsonb -> 'coordinates' as sidewalk,
-           array(select jsonb_build_array(st_linelocatepoint(p.curb_line::geometry, o.location::geometry) * st_length(p.curb_line),
-                   (select count(*) from bays b where b.zone_id = o.zone_id)) from planning_sites s join zones o on o.zone_id = s.zone_id
-                  where s.event_venue_id = p.event_venue_id and st_dwithin(o.location, p.curb_line, {NEAR_CURB_METERS})) as fixed
-      from planning_curbs p join zones z using (zone_id) left join dispatch_pickup_policy d using (zone_id)
-     where p.event_venue_id = %s order by p.curb_id"""
-# 확정했거나 잡아 둔 운행이 쓰는 칸은 빼고 센다
+    select {PLACE}, c.bays, c.bay_meters::float, c.margin_meters::float, c.min_teams, c.blocked_meters,
+           st_length(m.line) as length_m, st_asgeojson(c.curb_line, 7)::jsonb -> 'coordinates' as curb,
+           st_asgeojson(c.sidewalk_line, 7)::jsonb -> 'coordinates' as sidewalk,
+           array(select jsonb_build_array(st_linelocatepoint(m.line, st_transform(o.location::geometry, 5179)) * st_length(m.line),
+                   (select count(*) from bays b where b.zone_id = o.zone_id)) from planning_places s join zones o on o.zone_id = s.zone_id
+                  where s.kind = 'SITE' and s.event_venue_id = p.event_venue_id and st_dwithin(o.location, c.curb_line, {NEAR_CURB_METERS})
+                  order by o.zone_id) as fixed
+      from planning_places p join planning_curbs c using (place_id) join zones z using (zone_id) left join dispatch_pickup_policy d using (zone_id)
+      cross join lateral (select st_transform(c.curb_line::geometry, 5179) as line) m
+     where p.event_venue_id = %s order by p.place_id"""
+LANES = "select lane, max_cars from planning_lanes where event_venue_id = %s order by lane"
+# 확정했거나 잡아 둔 운행이 쓰는 칸은 빼고 센다. 아직 기다리는 일행이 스스로 잡은 칸은 그 일행이 탈 자리라 남겨 둔다
 FREE_BAYS = """
     select b.zone_id, count(*) as free from bays b where b.zone_id = any(%s) and b.status = 'OPEN' and not exists (
-        select 1 from reservations r where r.bay_id = b.bay_id and r.status <> 'RELEASED' and r.start_at < %s and r.end_at > %s) group by b.zone_id"""
+        select 1 from reservations r where r.bay_id = b.bay_id and r.status <> 'RELEASED' and r.start_at < %s and r.end_at > %s
+           and r.proposal_id <> all(%s)) group by b.zone_id"""
 # 국가지점번호의 격자는 EPSG:5179의 10m 단위다
 CENTERS = "select st_x(p), st_y(p) from (select st_transform(st_setsrid(st_makepoint(%s, %s), 5179), 4326) as p) c"
 
@@ -63,63 +68,104 @@ async def read_centers(conn: AsyncConnection, origins: Sequence[str]) -> dict[st
     return found
 
 
-async def read(conn: AsyncConnection, venue_id: str, start, blocks: Mapping) -> dict:
-    """한 시점의 지점과 구간별 빈 칸. map_version은 모양·정책만 따른다. 통제와 빈 칸은 자주 바뀌어 넣지 않는다."""
-    sites, curbs = await repo.rows(conn, SITES, venue_id), await repo.rows(conn, CURBS, venue_id)
-    zone_ids, free = [p["zone_id"] for p in sites + curbs], []
-    for slot in range(SLOT_COUNT):
-        begin = start + timedelta(seconds=SLOT_SECONDS * slot)
-        found = await repo.rows(conn, FREE_BAYS, zone_ids, begin + timedelta(seconds=SLOT_SECONDS), begin)
-        free.append({r["zone_id"]: r["free"] for r in found})
+async def _read_places(conn: AsyncConnection, venue_id: str) -> dict:
+    """map_version은 모양·정책·한도만 따른다. 통제와 빈 칸은 자주 바뀌어 넣지 않는다."""
+    sites, curbs, lanes = [await repo.rows(conn, q, venue_id) for q in (SITES, CURBS, LANES)]
     fixed = [{k: str(v) for k, v in p.items() if k not in ("status", "open_bays")} for p in sites + curbs]
-    return {"map_version": f"map-{fingerprint(fixed)}", "sites": sites, "curbs": curbs, "free": free, "blocks": blocks}
+    return {"map_version": f"map-{fingerprint([fixed, lanes])}", "sites": sites, "curbs": curbs, "lanes": {r["lane"]: r["max_cars"] for r in lanes}}
+
+
+async def read_version(conn: AsyncConnection, venue_id: str) -> str:
+    return (await _read_places(conn, venue_id))["map_version"]
+
+
+async def count_free(conn: AsyncConnection, zone_ids: Sequence[str], begin, own: Sequence[str] = ()) -> dict[str, int]:
+    """begin부터 한 구간 동안 비어 있는 칸. own은 빼고 세지 않을 제안이다."""
+    found = await repo.rows(conn, FREE_BAYS, zone_ids, begin + timedelta(seconds=SLOT_SECONDS), begin, list(own))
+    return {r["zone_id"]: r["free"] for r in found}
+
+
+async def read(conn: AsyncConnection, venue_id: str, start, blocks: Sequence, own: Sequence[str] = ()) -> dict:
+    """한 시점의 지점과 구간별 빈 칸."""
+    found = await _read_places(conn, venue_id)
+    zone_ids = [p["zone_id"] for p in found["sites"] + found["curbs"]]
+    free = [await count_free(conn, zone_ids, start + timedelta(seconds=SLOT_SECONDS * n), own) for n in range(SLOT_COUNT)]
+    return {**found, "free": free, "blocks": blocks}
+
+
+def place_key(place: Mapping) -> str:
+    """승객에게 보여 준 지점을 가리키는 값. 이름이 같아도 자리·방향·정책이 바뀌면 달라진다."""
+    return fingerprint([place[k] for k in ("driver_point", "passenger_point", "approach", "side", "policy_revision")])
+
+
+async def read_place_key(conn: AsyncConnection, venue_id: str, candidate_id: str) -> str | None:
+    """지금 DB의 값으로 만든 place_key. 지점이 없어졌으면 None."""
+    found, spot = await _read_places(conn, venue_id), split_candidate_id(candidate_id)
+    for p in found["curbs"] if spot else found["sites"]:
+        if p["place_id"] == (spot[0] if spot else candidate_id):
+            ratio = spot and spot[1] / p["length_m"]
+            points = [point_at(p["curb"], ratio), point_at(p["sidewalk"], ratio)] if spot else [[p["lng"], p["lat"]], [p["walk_lng"], p["walk_lat"]]]
+            return place_key({"driver_point": points[0], "passenger_point": points[1], "approach": _approach(p), "side": p["side"],
+                              "policy_revision": p["policy_revision"]})
+    return None
+
+
+async def _walk_from_all(centers: Mapping[str, Point], to: Point, walk: Walk) -> dict[str, int]:
+    """{격자: 초}. 길이 없거나 모르는 격자는 뺀다. 0초나 직선거리로 채우지 않는다."""
+    async def seconds(origin: str) -> int | None:
+        found = await walk(_place(centers[origin]), _place(to))
+        return found["walk_seconds"] if found and found["status"] == "OK" else None
+
+    times = await asyncio.gather(*(seconds(o) for o in centers))
+    return {o: t for o, t in zip(centers, times, strict=True) if t is not None}
 
 
 async def build(raw: Mapping, centers: Mapping[str, Point], walk: Walk) -> dict:
     """read의 결과에 격자부터의 보행 시간을 더해 zones가 받는 지도로 만든다. DB 연결을 쥐지 않고 부른다."""
-    async def seconds(origin: str, to: Point) -> int | None:
-        found = await walk(_place(centers[origin]), _place(to))
-        return found["walk_seconds"] if found and found["status"] == "OK" else None
-
-    async def from_all(to: Point) -> dict[str, int]:
-        times = await asyncio.gather(*(seconds(o, to) for o in centers))
-        return {o: t for o, t in zip(centers, times, strict=True) if t is not None}
-
     candidates = []
     for p in raw["sites"]:
-        walks = await from_all((p["walk_lng"], p["walk_lat"]))
-        candidates.append({**_common(p, p["candidate_id"], raw, walks), "candidate_id": p["candidate_id"], "bays": p["open_bays"], "walk_sec": walks,
+        walks = await _walk_from_all(centers, (p["walk_lng"], p["walk_lat"]), walk)
+        candidates.append({**_common(p, raw, walks), "candidate_id": p["place_id"], "bays": p["open_bays"], "walk_sec": walks,
                            "passenger_point": [p["walk_lng"], p["walk_lat"]], "driver_point": [p["lng"], p["lat"]],
                            "bays_by_slot": [free.get(p["zone_id"], 0) for free in raw["free"]]})
-    curbs = [c for c in [await _segment(p, raw, from_all) for p in raw["curbs"]] if not c.pop("closed")]
-    return {"map_version": raw["map_version"], "candidates": candidates, "curbs": curbs, "lane_limits": {}}
+    curbs = [c for c in [await _segment(p, raw, centers, walk) for p in raw["curbs"]] if not c.pop("closed")]
+    return {"map_version": raw["map_version"], "candidates": candidates, "curbs": curbs, "lane_limits": raw["lanes"]}
+
+
+async def measure(spots: Iterable[dict], centers: Mapping[str, Point], walk: Walk) -> None:
+    """도로 구간에서 고른 자리까지 다시 걸어 본다. 고를 때의 시간은 보도를 곧장 따라 걷는다고 본 어림값이다."""
+    for spot in spots:
+        spot["walk_sec"] = await _walk_from_all(centers, tuple(spot["passenger_point"]), walk)
 
 
 def _place(point: Point) -> dict:
     return {"lat": point[1], "lng": point[0]}
 
 
-def _common(p: Mapping, candidate_id: str, raw: Mapping, walks: Mapping[str, int]) -> dict:
+def _approach(p: Mapping) -> str:
+    return f"heading-{p['approach_heading']}"
+
+
+def _common(p: Mapping, raw: Mapping, walks: Mapping[str, int]) -> dict:
     return {"zone_id": p["area_id"], "dispatch_zone_id": p["zone_id"], "permission": p["permission"], "policy_revision": p["policy_revision"],
-            "closed": p["status"] != "OPEN" or not p["is_current"] or not p["stop_seconds"], "blocked_windows": windows(raw["blocks"], p["zone_id"], candidate_id),
+            "closed": p["status"] != "OPEN" or not p["is_current"] or not p["stop_seconds"], "blocked_windows": windows(raw["blocks"], p["zone_id"]),
             "valid_from": utc_z(p["valid_from"]), "valid_to": utc_z(p["valid_to"]) if p["valid_to"] else None, "turn_sec": p["stop_seconds"] or 0,
             "cutoff_lead_seconds": p["cutoff_lead_seconds"] or 0, "waiting_space_people": p["waiting_people"], "lane": p["lane"], "side": p["side"],
-            "heading": p["approach_heading"], "approach": f"heading-{p['approach_heading']}", "access_origin": min(walks, key=walks.get, default=None)}
+            "heading": p["approach_heading"], "approach": _approach(p), "access_origin": min(walks, key=walks.get, default=None)}
 
 
-async def _segment(p: Mapping, raw: Mapping, from_all) -> dict:
+async def _segment(p: Mapping, raw: Mapping, centers: Mapping[str, Point], walk: Walk) -> dict:
     """격자마다 가장 빨리 닿는 지점을 보도의 접근점으로 삼는다."""
     length = p["length_m"]
     count = max(1, math.ceil(length / ANCHOR_METERS))
     access: dict[str, float] = {}
     walks: dict[str, int] = {}
     for n in range(count + 1):
-        for origin, seconds in (await from_all(tuple(point_at(p["sidewalk"], n / count)))).items():
+        for origin, seconds in (await _walk_from_all(centers, tuple(point_at(p["sidewalk"], n / count)), walk)).items():
             if seconds < walks.get(origin, math.inf):
                 access[origin], walks[origin] = length * n / count, seconds
     fixed = [[at - n * p["bay_meters"] / 2, at + n * p["bay_meters"] / 2] for at, n in p["fixed"] if n]
-    common = _common(p, p["curb_id"], raw, walks)
-    return {**common, "road_id": p["curb_id"], "length_m": length, "bay_m": p["bay_meters"], "bays": p["bays"], "margin_m": p["margin_meters"],
-            "min_teams": p["min_teams"], "blocked_m": p["blocked_meters"] + fixed, "access_m": access, "walk_to_access_s": walks,
-            "curb_lonlat": p["curb"], "sidewalk_lonlat": p["sidewalk"], "revision": p["policy_revision"],
+    return {**_common(p, raw, walks), "road_id": p["place_id"], "length_m": length, "bay_m": p["bay_meters"], "bays": p["bays"],
+            "margin_m": p["margin_meters"], "min_teams": p["min_teams"], "blocked_m": p["blocked_meters"] + fixed, "access_m": access,
+            "walk_to_access_s": walks, "curb_lonlat": p["curb"], "sidewalk_lonlat": p["sidewalk"], "revision": p["policy_revision"],
             "bays_by_slot": [min(p["bays"], free.get(p["zone_id"], 0)) for free in raw["free"]]}

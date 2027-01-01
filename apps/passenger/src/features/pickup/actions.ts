@@ -45,6 +45,9 @@ export function limitRows({ today_cancel_count, will_be_restricted, restricted_u
   return [['오늘 취소', today_cancel_count == null ? '확인 중' : `${today_cancel_count}회`, 'receipt'], ['취소 뒤 이용 제한', limit, 'lock']];
 }
 
+/** 취소 응답의 시각이 아직 지나지 않았는지. 답을 놓치고 늦게 다시 보내면 이미 풀린 시각이 온다. */
+export const isRestricted = (until: string | null | undefined, now: number | null) => !!until && available(until, now ?? 0);
+
 export function cancellation(call: Snapshot, tripId: string | null, estimate: Estimate, reason: keyof typeof reasons) {
   if (!estimate.can_cancel || !count(estimate.fee_krw) || !count(call.state_version) || call.trip_id !== tripId ||
       !(tripId ? call.status === 'CONFIRMED' : ['REQUESTED', 'PROVISIONAL'].includes(call.status))) stale();

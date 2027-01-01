@@ -256,18 +256,23 @@ test('재탐색 기한이 지나도 무료 취소는 고를 수 있다', async (
   assert.deepEqual(screen.server.left, ['/']);
 });
 
-test('취소해서 새 호출이 막혔을 때만 홈 위에 이용 제한을 연다', async () => {
-  for (const until of [null, '2027-01-02T14:00:00Z']) {
+test('취소해서 새 호출이 막혔고 화면에 머물러 있을 때만 홈 위에 이용 제한을 연다', async () => {
+  const later = new Date(NOW + 1000).toISOString();
+  for (const [until, leave, isOpened] of [
+    [null, null, false], [later, null, true], [new Date(NOW).toISOString(), null, false],
+    [later, (screen: Screen) => screen.focus(false), false], [later, (screen: Screen) => screen.remount(), false],
+  ] as const) {
     const screen = mount();
     screen.server.gets = {
       '/customer/calls/C1': { call_id: 'C1', trip_id: 'T1', state_version: 4, status: 'CONFIRMED' },
       '/customer/calls/C1/cancellation-estimate': { can_cancel: true, fee_krw: 0, fee_reason: '', today_cancel_count: 2, will_be_restricted: !!until, restricted_until: until },
     };
-    screen.server.post = async () => ({ call_id: 'C1', call_status: 'CANCELED', restricted_until: until });
+    screen.server.post = async () => (leave?.(screen), { call_id: 'C1', call_status: 'CANCELED', restricted_until: until });
     await screen.tap('취소 비용 확인');
     screen.look().checks[0].props.onChange();
     await screen.tap('0원 확인 후 호출 취소');
-    assert.deepEqual(screen.server.left, until ? ['/', '/me/restrictions'] : ['/']);
+    await new Promise(setImmediate); // 화면이 내려가면 tap이 앞 화면의 요청을 기다리지 않는다
+    assert.deepEqual(screen.server.left, isOpened ? ['/', '/me/restrictions'] : ['/']);
   }
 });
 

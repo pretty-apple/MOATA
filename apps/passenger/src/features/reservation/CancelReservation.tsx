@@ -17,7 +17,7 @@ import { REASONS } from './reservation';
 
 type Props = {
     reservation: ReservationDetail;
-    onRefuse: () => Promise<void>;
+    onRefuse: () => Promise<unknown>;
     onDone: (restrictedUntil: string | null) => void;
     onClose: () => void;
 };

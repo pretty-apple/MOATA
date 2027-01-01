@@ -501,6 +501,16 @@ def test_unknown_canceler_does_not_block(w):  # noqa: F811
     assert leave(w, trip_id=trip)["restricted_until"] is None and restrictions(w) == []
 
 
+def test_unknown_canceler_does_not_hide_a_restriction(w):  # noqa: F811
+    """횟수를 셀 수 없어도 이미 막혀 있으면 안내와 취소 응답이 풀리는 시각을 준다."""
+    trip = to_confirmed(w)
+    call, _ = canceled_earlier(w, w.at("03:00:00"))
+    w.sql("update trip_parties set current_rep_id = null where call_id = %s", call)
+    limited(w, "ACTIVE")
+    assert limit(w) == (None, True, w.z("14:00:00"))
+    assert leave(w, trip_id=trip)["restricted_until"] == w.z("14:00:00") and len(restrictions(w)) == 1
+
+
 def test_only_the_one_who_canceled_is_counted(w):  # noqa: F811
     """대표를 이어받은 사람이 취소했으면 처음 대표의 횟수가 아니다. 누구인지 모르면 0회라고 하지 않는다."""
     to_confirmed(w)

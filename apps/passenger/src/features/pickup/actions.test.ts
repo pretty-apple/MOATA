@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { arrivalBody, cancellation, limitRows, recoveryBody, verifyArrival, type Recovery } from './actions.ts';
+import { arrivalBody, cancellation, isRestricted, limitRows, recoveryBody, verifyArrival, type Recovery } from './actions.ts';
 
 test('확인한 금액과 순번만 전송하며 배정 교체, 수수료 누락과 출발 후 취소는 차단한다', () => {
   const call = { call_id: 'C', trip_id: 'T', status: 'CONFIRMED', state_version: 0 };
@@ -18,6 +18,12 @@ test('취소하기 전에 오늘 취소한 횟수와 막히는 시각을 알리�
   assert.deepEqual(shown(0, false, null), ['0회', '없음']);
   assert.deepEqual(shown(2, true, '2027-01-02T14:00:00Z'), ['2회', '23:00까지']);
   assert.deepEqual(shown(null, null, null), ['확인 중', '확인 중']);
+  assert.deepEqual(shown(null, true, '2027-01-02T14:00:00Z'), ['확인 중', '23:00까지']);
+});
+
+test('풀리는 시각이 지났으면 막혔다고 보지 않는다', () => {
+  const at = new Date(5000).toISOString();
+  assert.deepEqual([isRestricted(at, 4999), isRestricted(at, 5000), isRestricted(at, null), isRestricted(null, 1)], [true, false, true, false]);
 });
 
 test('복구 선택지와 마감, 남은 인원 및 요금 상한을 고정한다', () => {

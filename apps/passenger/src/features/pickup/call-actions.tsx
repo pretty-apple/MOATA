@@ -5,7 +5,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 import { api, useSession } from '../auth/api';
 import { detailPath } from '../call-recovery/recovery';
-import { available, cancellation, deadlineOf, decisions, limitRows, reasons, recoveryBody, stale, type Decision, type Estimate, type Snapshot } from './actions';
+import { available, cancellation, deadlineOf, decisions, isRestricted, limitRows, reasons, recoveryBody, stale, type Decision, type Estimate, type Snapshot } from './actions';
 import { RematchPanel, type Progress } from './rematch-panel';
 import { createRematchChoices, isRefused, rematchBody, type Offer } from './rematch-return';
 
@@ -78,11 +78,12 @@ function Actions({ callId, tripId, version, latestVersion, unassignedVersion, pa
   const until = recovery && deadlineOf(recovery, 'DEPART_WITH_REMAINING');
   const isChoosing = progress.step === 'CHOOSING' || progress.step === 'SENDING';
 
-  /** 취소한 뒤 새 호출이 막혀 있으면 홈 위에 이유와 풀리는 시각을 연다. 뒤로 가면 홈이다. */
+  /** 취소한 뒤 새 호출이 막혀 있으면 홈 위에 이유와 풀리는 시각을 연다. 뒤로 가면 홈이다. 기다리다 화면을 떠났으면 열지 않는다. */
   const dismissCanceled = (restrictedUntil?: string | null) => {
     if (canNavigate?.() === false) return;
+    const isHere = isMounted.current && isFocused.current; // 홈으로 가면 바뀐다
     router.dismissTo('/');
-    if (restrictedUntil) router.push('/me/restrictions');
+    if (isHere && isRestricted(restrictedUntil, api.clock.now())) router.push('/me/restrictions');
   };
 
   function load(kind: 'cancel' | 'recover') {

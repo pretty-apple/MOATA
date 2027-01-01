@@ -209,18 +209,17 @@ async def _count_self_cancels(conn: AsyncConnection, member_id: str, call_id: st
 
 
 async def read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None) -> dict:
-    """당일 자진 취소 횟수와, 지금 취소하면 새 호출이 막히는지. 셀 수 없으면 모두 None이다."""
+    """당일 자진 취소 횟수와, 지금 취소하면 새 호출이 막히는지. 셀 수 없으면 횟수는 None이고, 이미 막혀 있을 때만 막힌다고 답한다."""
     now = await repo.clock(conn)
     found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
-    if not found:
-        return {"today_cancel_count": None, "will_be_restricted": None, "restricted_until": None}
     until = await _blocked_until(conn, member_id, found, now)
-    return {"today_cancel_count": found[0], "will_be_restricted": until is not None, "restricted_until": until and utc_z(until)}
+    return {"today_cancel_count": found and found[0], "will_be_restricted": until is not None if found or until else None,
+            "restricted_until": until and utc_z(until)}
 
 
-async def _blocked_until(conn: AsyncConnection, member_id: str, found: tuple[int, int], now: datetime) -> datetime | None:
-    """이 취소 뒤에 새 호출이 막히는 시각. 횟수에 들지 않는 취소는 새로 막지 않으므로 이미 걸려 있는 제한만 본다."""
-    return cancel_rules.restricted_until(sum(found), now) if found[1] else await limited_until(conn, member_id, now)
+async def _blocked_until(conn: AsyncConnection, member_id: str, found: tuple[int, int] | None, now: datetime) -> datetime | None:
+    """이 취소 뒤에 새 호출이 막히는 시각. 횟수에 들지 않거나 셀 수 없는 취소는 새로 막지 않으므로 이미 걸려 있는 제한만 본다."""
+    return cancel_rules.restricted_until(sum(found), now) if found and found[1] else await limited_until(conn, member_id, now)
 
 
 async def limited_until(conn: AsyncConnection, member_id: str, now: datetime) -> datetime | None:
@@ -237,8 +236,8 @@ async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id:
     부르는 쪽은 배차 잠금과 회원 행을 쥐고 now를 읽어야 한다. 그래야 취소가 겹치지 않고, 제한이 시작된 뒤에 접수되는 호출이나 예약이 없다.
     """
     found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
-    until = found and await _blocked_until(conn, member_id, found, now)
-    if until and found[1] and not await limited_until(conn, member_id, now):
+    until = await _blocked_until(conn, member_id, found, now)
+    if until and found and found[1] and not await limited_until(conn, member_id, now):
         await conn.execute("insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
                            " values (%s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %s, %s, %s)", (member_id, f"당일 자진 취소 {sum(found)}회", now, until))
     return until

@@ -3,7 +3,9 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
+import { api } from '../../../features/auth/api';
 import { won } from '../../../features/pay/fare';
+import { isRestricted } from '../../../features/pickup/actions';
 import {
     getReservation,
     type ReservationDetail,
@@ -75,8 +77,14 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
                 ? null
                 : old,
         );
+        return next;
     };
-    const load = () => run(refresh);
+    const load = () => run(async () => void (await refresh()));
+    /** 화면을 켜 둔 사이 바뀌었을 수 있는 수수료와 취소 횟수를 새로 읽고 연다. */
+    const openCancel = () =>
+        run(async () => {
+            if (canCancel(await refresh())) setOpen('CANCEL');
+        });
     const isHere = useRef(false);
     useFocusEffect(
         useCallback(() => {
@@ -151,7 +159,13 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
                             onDone={(restrictedUntil) => {
                                 finish({ ...found, status: 'CANCELED' });
                                 // 기다리다 다른 화면으로 갔으면 그 화면을 바꾸지 않는다
-                                if (restrictedUntil && isHere.current)
+                                if (
+                                    isHere.current &&
+                                    isRestricted(
+                                        restrictedUntil,
+                                        api.clock.now(),
+                                    )
+                                )
                                     router.push('/me/restrictions');
                             }}
                             onClose={close}
@@ -179,7 +193,8 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
                         <Button
                             kind="plain"
                             title="예약 취소"
-                            onPress={() => setOpen('CANCEL')}
+                            busy={busy}
+                            onPress={openCancel}
                         />
                     ) : null}
                     {canCallNow(found) ? (

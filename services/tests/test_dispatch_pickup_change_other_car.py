@@ -1,9 +1,13 @@
 """기사가 승차장 변경을 거절하거나 답하지 않으면 승객의 신청은 남고 다른 차를 찾는다 (#364, RE-06)."""
 import asyncio
 import os
+import subprocess
+import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
+import psycopg
 import pytest
 from test_dispatch_customer_api import client  # noqa: F401
 from test_dispatch_driver_api import call
@@ -11,7 +15,7 @@ from test_dispatch_pickup_change import answer, drive, make_dearer, proposed, ri
 from test_dispatch_pipeline import connect, recover, w  # noqa: F401
 from test_dispatch_store import dsn, run  # noqa: F401
 
-from dispatch import cancel, group_rematch, pickup_change, pipeline
+from dispatch import cancel, group_rematch, match_state, pickup_change, pipeline, supply
 from matching import proposals
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
@@ -104,6 +108,35 @@ def test_calls_not_matched_again_end_free_at_the_first_wait_limit(ride):  # noqa
     assert calls(ride) == [("UNMATCHED",)] * 2
 
 
+@pytest.mark.parametrize("module", ["api", "worker_dispatch"])
+def test_each_process_starts_on_its_own(module):
+    """먼저 부른 모듈이 없는 새 프로세스에서도 서로 부르는 모듈이 막히지 않는다."""
+    done = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_location_report_and_a_refusal_do_not_block_each_other(ride):  # noqa: F811
+    """위치 보고는 기사 → 근무 순으로 잠근다. 기사를 쥔 사이 거절이 근무를 먼저 쥐면 서로 기다린다."""
+    proposal, _ = proposed(ride)
+    body = {"version": 1, "attempt_no": 1, "decision": "DECLINED", "decline_reason": "UNAVAILABLE"}
+
+    async def refuse(conn):
+        return await pickup_change.respond_as_driver(conn, "D-V1", proposal, body, uuid.uuid4(), "h")
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(ride.w.dsn) as report:
+        report.execute("set lock_timeout = '5s'")
+        report.execute("select 1 from drivers where driver_id = 'D-V1' for update")
+        refused = pool.submit(run, ride.w, refuse)
+        for _ in range(200):
+            if ride.w.one("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("거절이 기사 행을 기다리지 않는다")
+        report.execute("select 1 from shifts where shift_id = 'S-V1' for update")
+        report.commit()
+        assert refused.result(30)["duty_status"] == "ONLINE"
+
+
 def test_the_refusing_driver_is_not_asked_again(ride):  # noqa: F811
     """통제된 곳이 풀려 거절한 기사가 가장 가까워도 다른 기사에게만 묻는다."""
     w = ride.w  # noqa: F811
@@ -127,14 +160,22 @@ def test_the_refusing_driver_is_not_asked_again(ride):  # noqa: F811
     assert w.count("proposals", "kind = 'INITIAL'") == 1  # 거절한 기사뿐이면 확보하지 않는다
 
     w.driver("V2", zone="B", phase="WAITING", arrived="13:04:00", seen="13:04:28")
+    w.set("13:05:00")  # 태울 차가 없던 작업의 마감 30초가 지나면 새로 찾는다
+    for vehicle in ("V1", "V2"):
+        w.seen(vehicle, "13:05:00")
     found = search()
     new = w.sql("select proposal_id from proposals where kind = 'INITIAL' and status = 'REP_PENDING'")
     assert len(new) == 1, found
+
+    async def state(conn):  # 그 기사만 닿는 승차장을 먼저 고르지 않게 매칭에도 보이지 않는다
+        job_id = w.one("select job_id from dispatch_jobs order by received_at desc limit 1")
+        return await match_state.load_state(conn, job_id, await supply.load(conn, ["A", "B"]))
+    assert {v["vehicle_id"] for v in run(w, state)["vehicles"]} == {"V2"}
     for rep in ("P2", "P3"):
         asyncio.run(proposals.respond(w.member(rep), new[0][0], "ACCEPTED", 1, uuid.uuid4(), "h"))
     recover(ride.connect)
     assert w.sql("select driver_id from driver_requests where proposal_id = %s", new[0][0]) == [("D-V2",)]
-    w.set("13:04:30")
+    w.set("13:05:02")
     body = {"version": 1, "attempt_no": 1, "decision": "ACCEPTED"}
     done = asyncio.run(pipeline.driver_respond(ride.connect, "D-V2", new[0][0], body, uuid.uuid4(), "h", time.monotonic()))
     assert done["data"] and done["data"]["proposal_status"] == "CONFIRMED", done

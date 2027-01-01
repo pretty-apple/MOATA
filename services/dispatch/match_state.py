@@ -24,7 +24,9 @@ async def load_state(conn: AsyncConnection, job_id: str, supply: dict) -> dict:
         zones = await repo.rows(
             conn, "select zone_id, pickup_point_id, stop_seconds, status from zones join dispatch_pickup_policy using (zone_id)"
             " where pickup_point_id = any(%s) order by zone_id", list(windows))
-        drivers = await repo.load_drivers(conn)
+        # shortcut: 한 호출이라도 거절한 기사는 이 작업에서 모두 뺀다. 한 작업에 여러 조를 함께 담게 되면(#539) 조마다 나눠 본다
+        refused = await repo.find_refused(conn, [c["call_id"] for c in request["calls"]])
+        drivers = [d for d in await repo.load_drivers(conn) if d["driver_id"] not in refused]
         stop = max((z["stop_seconds"] for z in zones), default=1)
         vehicles = _vehicles(zones, drivers, supply, windows, now)
         bays = []

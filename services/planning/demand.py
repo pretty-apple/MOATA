@@ -38,11 +38,13 @@ async def read(conn: AsyncConnection, venue_id: str, now: datetime) -> dict | No
         if (await cur.fetchone())["is_missing"]:
             log.warning("예측을 쓰지 않음: 예측 표가 없음")
             return None
+        await cur.execute(ROWS, (None,))  # 행 표만 없는 것은 예측이 없는 것이 아니라 고장이다. 쓸 예측이 있는지 보기 전에 멈춘다
         try:
             await cur.execute(LATEST, {"venue": venue_id, "now": now})
-            found = await cur.fetchone()
-            await cur.execute(ROWS, (found and found["forecast_id"],))  # 쓸 예측이 없어도 읽는다. 이 표만 없는 것은 예측이 없는 것이 아니라 고장이다
-            return found and {**found, "rows": await cur.fetchall()}
+            if not (found := await cur.fetchone()):
+                return None
+            await cur.execute(ROWS, (found["forecast_id"],))
+            return {**found, "rows": await cur.fetchall()}
         except Exception as e:  # 값을 옮기다 나는 오류는 종류가 많아(infinity 날짜, 긴 숫자, 깊은 JSON) 하나씩 세지 않는다
             if isinstance(e, Error) and (e.sqlstate or not isinstance(e, DataError)):  # sqlstate가 있으면 DB가 쿼리에서 낸 오류다
                 raise

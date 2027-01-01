@@ -219,9 +219,10 @@ def test_a_fake_forecast_is_refused_outside_a_local_database(monkeypatch):
         fake_forecast.main()
 
 
-@pytest.mark.parametrize("status", ["OK", "UNKNOWN"])
-def test_a_failed_read_is_not_taken_for_a_missing_forecast(p, status):  # noqa: F811
-    store(p, status=status)
+@pytest.mark.parametrize("change", ["status = 'OK'", "status = 'UNKNOWN', reason = 'SOURCE_STALE'", "as_of = '-infinity'"])
+def test_a_failed_read_is_not_taken_for_a_missing_forecast(p, change):  # noqa: F811
+    store(p)
+    p.sql(f"update demand_forecasts set {change}")
     p.sql("alter table public.demand_forecast_rows rename to gone")
     try:
         with pytest.raises(psycopg.errors.UndefinedTable):

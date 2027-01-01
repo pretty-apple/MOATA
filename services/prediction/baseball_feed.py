@@ -12,6 +12,7 @@ API-SPORTS는 이닝 점수만 주고 투구나 관측 시각은 주지 않는�
 """
 
 import argparse
+import asyncio
 import hashlib
 import json
 import logging
@@ -35,13 +36,13 @@ for _name in ("httpx", "httpcore"):
 URL = "https://v1.baseball.api-sports.io/games"
 LEAGUE = 5  # KBO
 KOREA = timezone(timedelta(hours=9))
-TIMEOUT = 10
-TOTAL_SECONDS = 30
+TIMEOUT = 10  # 연결, 읽기 한 조각마다
+TOTAL_SECONDS = 30  # 한 번 부를 때 연결부터 본문 끝까지
 MAX_BYTES = 16 * 1024 * 1024  # 한 시즌 840경기가 한 번에 온다
 ATTEMPTS = 2  # 다시 부를 때마다 하루 한도를 쓴다
 RETRY_WAIT = 2
 STORE_WITHIN = timedelta(hours=36)  # 이보다 먼저 시작한 경기는 운영 DB에 넣지 않는다
-transport: httpx.BaseTransport | None = None  # 시험에서 바꾼다
+transport: httpx.AsyncBaseTransport | None = None  # 시험에서 바꾼다
 
 LINE_FIELDS = {
     "source", "source_event_id", "game_id", "kind",
@@ -148,15 +149,35 @@ def get_api_key():
     return key
 
 
-def _read_content(answer):
-    content, until = bytearray(), time.monotonic() + TOTAL_SECONDS
-    for part in answer.iter_bytes():
+async def _read_content(answer):
+    content = bytearray()
+    async for part in answer.aiter_bytes():
         content += part
         if len(content) > MAX_BYTES:
             raise FeedError("API-SPORTS 응답이 너무 큼")
-        if time.monotonic() > until:
-            raise httpx.ReadTimeout("응답이 너무 느림")
     return bytes(content)
+
+
+async def _request(key, params):
+    """한 번 부른다. (상태, 헤더, 본문)
+
+    httpx의 timeout은 조각마다 새로 세어, 조금씩 오는 응답을 끊지 못한다. 그래서 연결부터
+    헤더와 본문까지 한 번에 TOTAL_SECONDS로 묶는다.
+    """
+    async with (
+        asyncio.timeout(TOTAL_SECONDS),
+        httpx.AsyncClient(
+            timeout=TIMEOUT,
+            follow_redirects=False,
+            trust_env=False,  # 환경 변수의 프록시로 키를 보내지 않는다
+            transport=transport,
+        ) as client,
+        client.stream(
+            "GET", URL, params=params, headers={"x-apisports-key": key}
+        ) as answer,
+    ):
+        content = await _read_content(answer) if answer.status_code == 200 else b""
+        return answer.status_code, answer.headers, content
 
 
 def fetch_games(key, params):
@@ -166,17 +187,8 @@ def fetch_games(key, params):
         if attempt:
             time.sleep(RETRY_WAIT)
         try:
-            with (
-                httpx.Client(
-                    timeout=TIMEOUT, follow_redirects=False, transport=transport
-                ) as client,
-                client.stream(
-                    "GET", URL, params=params, headers={"x-apisports-key": key}
-                ) as answer,
-            ):
-                status, headers = answer.status_code, answer.headers
-                content = _read_content(answer) if status == 200 else b""
-        except httpx.HTTPError as e:
+            status, headers, content = asyncio.run(_request(key, params))
+        except (httpx.HTTPError, TimeoutError) as e:
             problem = type(e).__name__
             continue
         if status == 499 or status >= 500:  # 499는 API-SPORTS 쪽 시간 초과

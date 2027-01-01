@@ -1,5 +1,6 @@
 """경기 점수와 실측 투구 입력. 값은 모두 시험용으로 지어냈고 운영 DB에 넣지 않는다."""
 
+import asyncio
 import copy
 import json
 import sys
@@ -74,7 +75,7 @@ def sports(monkeypatch):
         found = state.answers[number]
         if isinstance(found, Exception):
             raise found
-        return found
+        return found() if callable(found) else found
 
     monkeypatch.setenv("API_SPORTS_KEY", KEY)
     monkeypatch.setattr(feed, "transport", httpx.MockTransport(answer))
@@ -344,6 +345,55 @@ def test_outage_is_retried_a_limited_number_of_times(
     assert feed.main(["live", "--games-map", games_map]) == 1
     assert len(sports.requests) == feed.ATTEMPTS
     assert KEY not in capsys.readouterr().err
+
+
+async def answer_with_slow_headers():
+    await asyncio.sleep(5)
+    return make_answer(GAME)
+
+
+async def answer_with_slow_body():
+    content = make_answer(GAME).content
+
+    async def drip():
+        for n in range(len(content)):
+            yield content[n : n + 1]
+            await asyncio.sleep(0.02)  # 조각은 계속 오지만 끝나지 않는다
+
+    return httpx.Response(200, content=drip())
+
+
+@pytest.mark.parametrize("slow", [answer_with_slow_headers, answer_with_slow_body])
+def test_time_limit_covers_headers_and_body(
+    sports, games_map, monkeypatch, capsys, slow
+):
+    monkeypatch.setattr(feed, "TOTAL_SECONDS", 0.2)
+    sports.answers = [slow]
+    assert feed.main(["live", "--games-map", games_map]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "TimeoutError" in err and KEY not in err
+    assert len(sports.requests) == feed.ATTEMPTS
+
+
+def test_each_attempt_has_its_own_time_limit(sports, games_map, monkeypatch, capsys):
+    monkeypatch.setattr(feed, "TOTAL_SECONDS", 0.2)
+    sports.answers = [answer_with_slow_headers, make_answer(GAME)]
+    assert feed.main(["live", "--games-map", games_map]) == 0
+    assert len(sports.requests) == 2 and sports.waits == [feed.RETRY_WAIT]
+    assert len(read_lines(capsys.readouterr().out)) == 1
+
+
+def test_client_ignores_redirects_and_environment(sports, games_map, monkeypatch):
+    made, real = [], httpx.AsyncClient
+
+    def make_client(**options):
+        made.append(options)
+        return real(**options)
+
+    monkeypatch.setattr(feed.httpx, "AsyncClient", make_client)
+    assert feed.main(["live", "--games-map", games_map]) == 0
+    (options,) = made
+    assert (options["follow_redirects"], options["trust_env"]) == (False, False)
 
 
 def test_too_large_answer_is_refused(sports, games_map, monkeypatch):

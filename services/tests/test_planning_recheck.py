@@ -173,7 +173,8 @@ def test_a_locked_recommendation_does_not_keep_the_others_open(p):  # noqa: F811
     ("update planning_curbs set blocked_meters = '[[0, 50]]'", True), ("update planning_curbs set blocked_meters = '[]'", False),
     ("update calls set status = 'CANCELED' where call_id = 'C-1042'", False),
     ("update calls set scheduled_at = '2026-12-24T13:21:00Z' where call_id = 'C-1042'", False),
-    ("update call_conditions set ready_at = ready_at + interval '6 minutes' where call_id = 'C-1042' /* calls */", False)])
+    ("update call_conditions set ready_at = ready_at + interval '6 minutes' where call_id = 'C-1042' /* calls */", False),
+    ("update call_conditions set walk_limit = 3 where call_id = 'C-1042' /* calls */", False)])
 def test_what_wakes_the_next_plan(p, change, is_urgent):  # noqa: F811
     add_curb(p)
     waiting(p)

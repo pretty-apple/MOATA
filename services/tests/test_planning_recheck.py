@@ -186,15 +186,15 @@ def test_what_wakes_the_next_plan(p, change, is_urgent):  # noqa: F811
 
 # 기사가 달라진 경우
 
-@pytest.mark.parametrize("is_accepted, change, secured", [
-    (False, move_to("127.0790 37.5153"), 0), (True, move_to("127.0790 37.5153"), 1), (True, "update drivers set status = 'SUSPENDED'", 0)])
-def test_only_an_accepted_car_is_still_counted_after_moving_while_planning(p, is_accepted, change, secured):  # noqa: F811
+@pytest.mark.parametrize("is_accepted, change, counted", [
+    (False, move_to("127.0790 37.5153"), (0, 1)), (True, move_to("127.0790 37.5153"), (1, 0)), (True, "update drivers set status = 'SUSPENDED'", (0, 0))])
+def test_a_recommended_car_is_still_counted_after_moving_while_planning(p, is_accepted, change, counted):  # noqa: F811
     p.sql("delete from dispatch_presence where shift_id <> 'S-V1'")
     plan(p, ask=forecast((1, 0)))
     if is_accepted:
         respond(p, "D-V1", "ACCEPTED")
     plan(p, ask=forecast((1, 0), before=doing(p, change)))
-    assert totals(p) == (secured, 0) and [o[2] for o in offers(p)] == ["ACCEPTED" if is_accepted else "CLOSED"]
+    assert totals(p) == counted and [o[2] for o in offers(p)] == ["ACCEPTED" if is_accepted else "OFFERED"]
 
 
 @pytest.mark.parametrize("leaves", [True, False])
@@ -692,9 +692,11 @@ def test_many_changes_are_gathered_into_one_plan(p):  # noqa: F811
     count = []
 
     def keep_changing():
+        made = p.count("planning_runs")
+        if not made or len(count) > 60:  # 첫 계획 뒤에 바꾸기 시작하고, 모은 변경까지 계산한 뒤에 멈춘다
+            return made > 1
         p.sql("update calls set status = case when status = 'CANCELED' then 'REQUESTED' else 'CANCELED' end where call_id = 'C-1042'")
         count.append(1)
-        return len(count) > 60
     waiting(p)
     work(p, keep_changing, read_forecast=forecast((1, 0)), gather_seconds=.5)
     assert 2 <= p.count("planning_runs") <= 8

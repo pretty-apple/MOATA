@@ -82,7 +82,7 @@ def compose(found: Mapping | None, start: datetime, origins: Sequence[str], ledg
 
 def _find_problem(found: Mapping, starts: Sequence[datetime], origins: Sequence[str], calls: Collection[str]) -> str | None:
     """예측을 믿을 수 없는 이유. 이번에 쓰지 않는 구간도 함께 본다."""
-    if not found["forecast_id"] or not found["model_version"]:
+    if not found["forecast_id"].strip() or not found["model_version"].strip():
         return "HEADER"
     rows = found["rows"]
     given = sorted({r["start_at"] for r in rows})

@@ -115,11 +115,11 @@ def test_an_accepted_car_that_can_no_longer_be_seen_is_replaced_but_not_closed()
 
 @pytest.mark.parametrize("state, status, secured", [
     ({"unknown": ["A"]}, "ACCEPTED", 1), ({"has_moved": True}, "ACCEPTED", 1), ({"unknown": ["B"]}, "ACCEPTED", 0), ({}, "ACCEPTED", 0),
-    ({"unknown": ["A"], "observed_at": "2024-08-03T11:48:00Z"}, "ACCEPTED", 0), ({"has_moved": True}, "OFFERED", 0)],
+    ({"unknown": ["A"], "observed_at": "2024-08-03T11:48:00Z"}, "ACCEPTED", 0), ({"has_moved": True}, "OFFERED", 1)],
     ids=["내비가 답하지 못함", "계산하는 동안 움직임", "다른 지점만 모름", "길이 없음", "위치가 오래됨", "수락 전"])
-def test_an_accepted_car_keeps_its_place_while_only_its_arrival_time_is_unknown(state, status, secured):
+def test_a_car_keeps_its_place_while_only_its_arrival_time_is_unknown(state, status, secured):
     made = decide(zones({"A": 1}), fleet({**car("x"), **state}, car("y", A=20)), [held("x", "A", status)], NOW)
-    assert row(made, "A")["secured"] == secured and sent(made) == ({} if secured else {"y": "A"})
+    assert row(made, "A")["secured" if status == "ACCEPTED" else "pending"] == secured and sent(made) == ({} if secured else {"y": "A"})
 
 
 @pytest.mark.parametrize("state, secured", [({"unknown": ["A"]}, 1), ({}, 0)])

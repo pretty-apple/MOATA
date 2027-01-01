@@ -13,13 +13,17 @@ from planning.supply import ledger
 
 
 def held_up(p, first, step):  # noqa: F811
-    """first를 커밋하지 않은 채 step을 시작하고 잠시 뒤 커밋한다. step의 결과 또는 오류를 준다."""
+    """first를 커밋하지 않은 채 step을 시작하고, step이 first의 잠금에 막히면 커밋한다. step의 결과 또는 오류를 준다."""
+    blocked = "select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))"
+
     async def main():
         async with await psycopg.AsyncConnection.connect(p.dsn) as other, await psycopg.AsyncConnection.connect(p.dsn) as conn:
             await other.execute(first)
             task = asyncio.create_task(step(conn))
-            await asyncio.sleep(.3)
-            assert not task.done()  # 실제로 기다리고 있어야 겹친 것이다
+            async with asyncio.timeout(20):
+                while not await (await other.execute(blocked)).fetchone():
+                    assert not task.done()  # 실제로 기다리고 있어야 겹친 것이다
+                    await asyncio.sleep(.02)
             await other.commit()
             return (await asyncio.gather(task, return_exceptions=True))[0]
     return asyncio.run(main())

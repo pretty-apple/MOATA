@@ -115,10 +115,13 @@ class _Supply:
         """구간이 시작하기 전에 맞는 방향으로 닿는지. 경로를 모르면 닿지 못하는 것으로 본다."""
         return self._has_route(driver, key) and parse(shift(self.at, margin)) <= parse(self.leave_by(driver, key))
 
+    def is_unknown(self, driver: Mapping, key: Key) -> bool:
+        """위치는 보이는데 도착 시간만 모르는지. 내비가 답하지 못했거나 계산하는 동안 멀리 움직였다."""
+        return bool(driver.get("has_moved")) or key[1] in driver.get("unknown", ())
+
     def may_reach(self, driver: Mapping, key: Key) -> bool:
         """수락한 차가 아직 올 수 있는지. 위치는 보이는데 도착 시간만 모르면 오는 것으로 본다. 그때마다 다른 차를 부르면 한 팀에 두 대가 간다."""
-        is_unknown = driver.get("has_moved") or key[1] in driver.get("unknown", ())
-        return self.reaches(driver, key) or bool(key in self.goals and is_unknown and self._is_fresh(driver))
+        return self.reaches(driver, key) or key in self.goals and self.is_unknown(driver, key) and self._is_fresh(driver)
 
     def may_come(self, driver: Mapping, key: Key) -> bool:
         """늦더라도 구간이 끝나기 전에는 올 수 있는지. 확보로 세지는 않아도 그 자리에 다른 차를 더 부르지 않는다."""
@@ -286,7 +289,7 @@ def _review(offer: dict, drivers: Mapping, supply: _Supply, busy: set[str], lost
         if not is_early:
             return close("EXCESS")
     elif found := [k for k in keys if driver is None and offer["shift_id"] in lost or driver and driver["state"] == "IDLE" and (
-            k[1] in driver.get("unknown", ()) or supply.reaches(driver, k) and parse(supply.at) < parse(supply.leave_by(driver, k)))]:
+            supply.is_unknown(driver, k) or supply.reaches(driver, k) and parse(supply.at) < parse(supply.leave_by(driver, k)))]:
         claims.pending[vehicle_id] = found  # 확인하지 못했을 뿐인 차도 보낼 때 정한 시한까지 그대로 둔다
     else:
         return close("RECHECK")

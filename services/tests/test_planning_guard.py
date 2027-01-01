@@ -317,7 +317,7 @@ def test_a_slot_that_moves_on_does_not_bring_a_second_car_for_the_same_call(p): 
         p.seen(vehicle, "13:05:59")
     plan(p, ask=forecast((0, 0)))
     assert [o[:1] + o[2:3] for o in offers(p)] == [(driver, "ACCEPTED")] and totals(p) == (1, 0)
-    assert p.one("select slot_at from zone_recommendations") == p.at("13:20:00")
+    assert p.one("select slot_at from zone_recommendations") == p.at("13:15:00")  # 수락한 구간은 끝날 때까지 그대로 둔다
     plan(p, ask=forecast((1, 0)))  # 예측한 다른 사람에게는 새 차가 간다
     assert [o[2] for o in offers(p)] == ["ACCEPTED", "OFFERED"]
 

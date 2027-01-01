@@ -122,9 +122,10 @@ def test_a_forecast_that_knows_neither_slot_is_no_forecast():
     assert (made["forecast_id"], made["valid_until"], made["unknown_cells"]) == (None, None, 2) and calls_in(made) == ["C"]
 
 
+@pytest.mark.parametrize("value", ["", "   "])
 @pytest.mark.parametrize("name", ["forecast_id", "model_version"])
-def test_a_forecast_without_a_name_is_thrown_away(name):
-    made = compose({**saved(cell(0, team("a")), cell(1)), name: ""}, call())
+def test_a_forecast_without_a_name_is_thrown_away(name, value):
+    made = compose({**saved(cell(0, team("a")), cell(1)), name: value}, call())
     assert made["forecast_id"] is made["model_version"] is None and calls_in(made) == ["C"]
 
 

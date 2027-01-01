@@ -28,6 +28,6 @@ def test_a_car_is_listed_at_every_point_it_can_reach(monkeypatch):
     monkeypatch.setattr(match_state.rules, "rank_drivers", lambda need, drivers, *a: (drivers, []))
     monkeypatch.setattr(match_state.rules, "eta_of", lambda need, *a: at(300 if need["zone_id"] == "A" else 360))
     zones = [{"zone_id": z, "pickup_point_id": f"P{z}"} for z in "AB"]
-    cars = [{"vehicle_id": "V1", "taxi_type": "MEDIUM", "capacity": 3, "vehicle_capacity": 3}]
-    rows = match_state._vehicles(zones, cars, {}, {"PA": (at(0), at(600)), "PB": (at(0), at(600))}, at(0))
-    assert [(r["vehicle_id"], r["pickup_point_id"]) for r in rows] == [("V1", "PA"), ("V1", "PB")]
+    cars = [{"driver_id": "D1", "vehicle_id": "V1", "taxi_type": "MEDIUM", "capacity": 3, "vehicle_capacity": 3}]
+    rows = match_state._vehicles(zones, cars, {}, {"PA": (at(0), at(600)), "PB": (at(0), at(600))}, at(0), {"D1": ["C-1"]})
+    assert [(r["vehicle_id"], r["pickup_point_id"], r["refused_calls"]) for r in rows] == [("V1", "PA", ["C-1"]), ("V1", "PB", ["C-1"])]

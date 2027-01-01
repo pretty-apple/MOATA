@@ -155,7 +155,8 @@ def test_call_of_one_stored_rider_is_shown_with_its_headcount(w, seats):
     "update dispatch_context set snapshot = snapshot || '{\"seat_count\": 3}'", "update reservations set seat_count = 1",
     "update call_conditions set headcount = 4 where call_id = 'C-1042'", "delete from call_conditions where call_id = 'C-1042'",
     "update party_members set invite_status = 'DECLINED' where participant_id = 'P1'",
-], ids=["제안 좌석", "확보 좌석", "신청 인원", "조건 없음", "수락하지 않은 참여자"])
+    "update dispatch_context set snapshot = jsonb_set(snapshot, '{route_plan,stops}', '[]')",
+], ids=["제안 좌석", "확보 좌석", "신청 인원", "조건 없음", "수락하지 않은 참여자", "하차지 없음"])
 def test_solo_request_that_does_not_match_what_was_held_is_not_shown(w, change):
     solo(w, 2)
     assert current(w, [])["pending_request"]

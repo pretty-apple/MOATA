@@ -75,7 +75,7 @@ async def load_request(conn: AsyncConnection, proposal_id: str, attempt_no: int)
         plan, seats, income = snapshot["route_plan"], snapshot["seat_count"], snapshot["quote"]["estimated_income_krw"]
         stops = [s["alight"] for s in plan["stops"]]
         riders = [i for alight in stops for i in alight]
-        is_whole = all(stops) and len(riders) == len(set(riders)) and set(riders) <= {p["participant_id"] for p in people}
+        is_whole = bool(riders) and all(stops) and len(riders) == len(set(riders)) and set(riders) <= {p["participant_id"] for p in people}
         # 단독 호출은 대표 한 명만 저장하므로 하차하는 사람 수 대신 신청한 인원과 비교한다
         is_solo = [p["mode"] for p in people] == ["SOLO"]
         is_whole = is_whole and seats == found["held_seats"] == (people[0]["headcount"] if is_solo else len(riders))

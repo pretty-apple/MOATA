@@ -963,6 +963,11 @@ def test_the_uturn_at_the_stop_stays_in_the_faster_route(use_map, monkeypatch, s
     turns = [sum(m.modifier == "uturn" for m in out.route.maneuvers) for out in (waiting, left)]
     assert turns == [len(stops), len(stops) - 1]
     assert compare(waiting.route.track, 0).status == "SAME"
+    monkeypatch.setattr(service.traffic, "_current", slowed(graph, 4, 9000))
+    again, gone = (compare(waiting.route.track, along) for along in (0, 100))
+    assert (again.status, gone.status) == ("FASTER", "FASTER")
+    turns = [sum(m.modifier == "uturn" for m in out.route.maneuvers) for out in (again, gone)]
+    assert turns == [len(stops), len(stops) - 1]
 
 
 def test_never_turns_back_where_the_ways_part(use_map, monkeypatch):

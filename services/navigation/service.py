@@ -172,7 +172,8 @@ def _add_track(graph: Graph, stops: list[RoutePoint], paths: list[Path],
     legs = [TrackLeg(to=stop.point_id, lat=stop.lat, lng=stop.lng, begin=path.begin,
                      finish=path.end.fraction, states=path.states)
             for stop, path in zip(stops[1:], paths)]
-    return TrackedRoute(**dict(route), track=Track(map_version=graph.map_version, legs=legs))
+    return TrackedRoute(**dict(route), track=Track(
+        map_version=graph.map_version, legs=legs, turns_at_start=paths[0].turns_at_start))
 
 
 def _make_legs(stops: list[RoutePoint], paths: list[Path]) -> list[Leg]:
@@ -235,7 +236,7 @@ def _follow(goals: list[RoutePoint], track: Track, along_meters: float,
     if ([(leg.to, *_where(leg)) for leg in legs[done:]]
             != [(goal.point_id, *_where(goal)) for goal in goals]):
         return None
-    start, end, is_turned = 0.0, None, False
+    start, end, is_turned = 0.0, None, track.turns_at_start and done == 0
     for number, leg in enumerate(legs):
         if not is_drivable(graph, leg.states, leg.begin, leg.finish, deadline):
             return None

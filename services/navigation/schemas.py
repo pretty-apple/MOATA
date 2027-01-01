@@ -60,6 +60,7 @@ class TrackLeg(Coordinate):
 class Track(BaseModel):
     map_version: str
     legs: Annotated[list[TrackLeg], Field(max_length=30)]
+    turns_at_start: bool = False
 
 
 class TrackedRoute(RouteOut):

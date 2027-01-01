@@ -49,6 +49,18 @@ def test_keeps_every_person(weights):
         assert all(1 <= p["size"] <= 4 for p in parties)
 
 
+@pytest.mark.parametrize("people, share, expected", [
+    (50, 0.29, 15), (25, 0.58, 15), (49, 0.29, 14), (50, 0.28, 14), (3, 0, 0), (3, 1, 3), (50_000, 1e-05, 1),
+    (1, 0.49999999999999994, 0), (1, 0.5, 1)])
+def test_shares_round_half_up_exactly(people, share, expected):
+    """부동소수점이면 50 × 0.29는 14.5보다 작고, 0.49999999999999994 + 0.5는 1이 된다."""
+    parties = predict(make_ctx(app_share=share), {CELLS[0]: people}, [])[CELLS[0]]
+    assert sum(p["size"] for p in parties) == expected
+    alone = make_ctx(app_share=1, party_weights=[1, 0, 0, 0], pool_rate=share)  # 한 명씩이라 팀 수 = 인원
+    parties = predict(alone, {CELLS[0]: people}, [])[CELLS[0]]
+    assert len(parties) == people and sum(p["pool"] for p in parties) == expected
+
+
 def test_unknown_is_not_zero():
     result = predict(make_ctx(), {CELLS[0]: 0, CELLS[1]: None}, [])
     assert result[CELLS[0]] == []
@@ -68,17 +80,29 @@ def test_leaving_time_boundary(leaves_at, start):
 
 
 def test_converted_call_counts_once_in_any_order():
-    """기준 시각 뒤에 전환했어도 처음 요청은 그 전이다. 읽는 쪽은 빼지 않으므로 여기서 새 위치로 뺀다."""
+    """기준 시각까지 전환된 일행은 마지막 호출의 위치와 인원으로 한 번만 뺀다."""
     first = AS_OF - 3 * MINUTE
     calls = [
         make_call("a", requested_at=first, status="UNMATCHED"),
         make_call("b", parent_call_id="a", first_requested_at=first, status="CANCELED"),
-        make_call("c", parent_call_id="b", first_requested_at=first, requested_at=AS_OF + TICK, status="CONFIRMED",
+        make_call("c", parent_call_id="b", first_requested_at=first, requested_at=AS_OF, status="CONFIRMED",
                   size=3, origin=THERE, leaves_at=STARTS[1]),
         make_call("d", size=1),
     ]
     for order in permutations(calls):
         assert find_deducted(order) == {(STARTS[1], THERE): 3, (STARTS[0], HERE): 1}
+
+
+@pytest.mark.parametrize("at, expected", [
+    (AS_OF, {(STARTS[1], THERE): 3}), (AS_OF + TICK, {(STARTS[0], HERE): 2})])
+def test_child_after_as_of_is_ignored(at, expected):
+    """기준 시각 뒤에 온 자식은 아직 모르는 미래다. 그때 유효한 부모의 위치와 인원으로 뺀다."""
+    calls = [
+        make_call("a", requested_at=AS_OF, size=2),
+        make_call("b", parent_call_id="a", first_requested_at=AS_OF, requested_at=at, size=3, origin=THERE,
+                  leaves_at=STARTS[1]),
+    ]
+    assert find_deducted(calls) == find_deducted(calls[::-1]) == expected
 
 
 def test_active_parent_and_child_are_one_party():
@@ -123,6 +147,27 @@ def test_rejects_bad_profile(name, value):
 def test_rejects_bad_context(name, value, code):
     with pytest.raises(ValueError, match=f"^{code}$"):
         predict({**make_ctx(), name: value}, {}, [])
+
+
+@pytest.mark.parametrize("ctx", [None, [], "ctx", 1])
+def test_rejects_context_that_is_not_a_dict(ctx):
+    with pytest.raises(ValueError, match="^CONTEXT$"):
+        predict(ctx, {}, [])
+
+
+@pytest.mark.parametrize("as_of, minutes", [
+    (AS_OF, 10), (AS_OF - TICK, 10), (AS_OF - 5 * MINUTE + TICK, 10), (AS_OF + TICK, 15), (AS_OF + MINUTE, 15),
+    (AS_OF.astimezone(timezone(timedelta(hours=9))), 10)])
+def test_first_start_is_ten_minutes_later_rounded_up(as_of, minutes):
+    """minutes는 11:05부터 센 올바른 첫 구간이다. 앞뒤로 1분이나 한 구간만 어긋나도 거부한다."""
+    def run(shift):
+        first = AS_OF + MINUTE * (minutes + shift)
+        return predict({**make_ctx(), "as_of": as_of, "starts": [first + 5 * MINUTE * i for i in range(3)]}, {}, [])
+
+    assert len(run(0)) == 6
+    for shift in (-5, -1, 1, 5):
+        with pytest.raises(ValueError, match="^STARTS$"):
+            run(shift)
 
 
 @pytest.mark.parametrize("taxi_people, code", [

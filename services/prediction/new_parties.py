@@ -2,17 +2,18 @@
 
     새 인원 = 택시 인원 × 앱 비율 - 같은 구간, 같은 격자에서 떠날 실제 일행의 인원
 
-기준 시각까지 처음 요청한 일행만 뺀다. 그 뒤에 온 호출은 예측을 읽는 쪽이 뺀다.
+기준 시각까지 요청된 호출만 뺀다. 그 뒤에 온 호출은 전환된 자식이라도 여기서 빼지 않는다.
 모르는 칸은 None, 새 팀이 없는 칸은 []이다. 실제 호출의 ID와 내용은 내보내지 않는다.
 """
 
+import math
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 
-from prediction.contract import round_half_up
-
 SLOT = timedelta(minutes=5)
+LEAD = timedelta(minutes=10)
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 ACTIVE = {"REQUESTED", "PROVISIONAL", "CONFIRMED"}
 ENDED = {"BOARDED", "COMPLETED", "CANCELED", "NO_SHOW", "UNMATCHED"}
 CALL_FIELDS = {
@@ -39,9 +40,9 @@ def predict(ctx, taxi_people, calls):
             result[cell] = None
             continue
         _need(type(people) is int and people >= 0, "TAXI_PEOPLE")
-        new = max(0, round_half_up(people * profile["app_share"]) - known[cell])
+        new = max(0, _take_share(people, profile["app_share"]) - known[cell])
         sizes = _split(new, profile["party_weights"])
-        pooled = round_half_up(len(sizes) * profile["pool_rate"])
+        pooled = _take_share(len(sizes), profile["pool_rate"])
         result[cell] = [
             {"id": f"{ctx['forecast_id']}:{i}:{cell[1]}:{k}", "size": size, "pool": k < pooled}
             for k, size in enumerate(sizes)
@@ -49,8 +50,13 @@ def predict(ctx, taxi_people, calls):
     return result
 
 
+def _take_share(count, share):
+    """count × share의 반올림(0.5는 올림). 곱셈도 0.5를 더하는 것도 분수로 해 오차가 없다."""
+    return math.floor(count * Fraction(str(share)) + Fraction(1, 2))
+
+
 def _count_known_people(calls, as_of, starts):
-    """부모로 이어진 호출은 한 일행이다. 지금 유효한 마지막 호출의 위치와 인원으로 한 번만 센다."""
+    """부모로 이어진 호출은 한 일행이다. 기준 시각까지 온 유효한 마지막 호출로 한 번만 센다."""
     _need(isinstance(calls, (list, tuple)), "CALLS")  # 조회하지 못한 None은 호출 0건이 아니다
     by_id = {}
     for call in calls:
@@ -60,7 +66,7 @@ def _count_known_people(calls, as_of, starts):
     for call_id, call in by_id.items():
         root, depth = _find_root(call, by_id)
         _need(call["first_requested_at"] == root["first_requested_at"], "CALL_TIME")
-        if call["status"] in ACTIVE and call["first_requested_at"] <= as_of:
+        if call["status"] in ACTIVE and call["requested_at"] <= as_of:  # 최초 요청은 이보다 늦을 수 없다
             chains[root["call_id"]].append((call["requested_at"], depth, call_id))
     known = Counter()
     for chain in chains.values():
@@ -115,14 +121,21 @@ def _is_number(value, most):
 
 
 def _check_context(ctx):
-    starts, origins, profile = ctx.get("starts"), ctx.get("origins"), ctx.get("profiles")
+    _need(isinstance(ctx, dict), "CONTEXT")
+    as_of, starts = ctx.get("as_of"), ctx.get("starts")
+    origins, profile = ctx.get("origins"), ctx.get("profiles")
     _need(_is_text(ctx.get("forecast_id")), "FORECAST_ID")
-    _need(_is_time(ctx.get("as_of")), "AS_OF")
+    _need(_is_time(as_of), "AS_OF")
     _need(
         isinstance(starts, list) and len(starts) == 3 and all(map(_is_time, starts))
         and starts[1] - starts[0] == starts[2] - starts[1] == SLOT,
         "STARTS",
     )  # fmt: skip
+    # 첫 구간은 기준 시각 + 10분을 5분 경계로 올림한 시각이다
+    _need(
+        LEAD <= starts[0] - as_of < LEAD + SLOT and not (starts[0] - EPOCH) % SLOT,
+        "STARTS",
+    )
     _need(
         isinstance(origins, list) and origins and all(map(_is_text, origins))
         and len(set(origins)) == len(origins),

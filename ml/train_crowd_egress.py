@@ -13,6 +13,7 @@ import csv
 import json
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 
 import numpy as np
 from scipy.optimize import nnls
@@ -22,6 +23,17 @@ STEP = 15
 OFFSETS = range(-60, 120, STEP)
 BINS = len(OFFSETS)
 HOUR = timedelta(hours=1)
+# 운영 예측기가 쓰는 잠실 출발 격자. 하나라도 빠진 모델은 만들지 않는다
+GRIDS = (
+    "다사62254600", "다사62254625", "다사62004600", "다사62004625",
+    "다사62504600", "다사62504625", "다사62254575", "다사62004575",
+)
+
+
+def aware(at):
+    if at.utcoffset() is None:
+        raise ValueError("TIMEZONE_MISSING")
+    return at
 
 
 def exposure(minutes):
@@ -32,8 +44,10 @@ def exposure(minutes):
 def fit_flow(hours, events, cut, smooth):
     quiet, busy = defaultdict(list), []
     for row in hours:
-        at = datetime.fromisoformat(row["at"])
-        if not row["outflow"] or at + HOUR > cut:
+        at = aware(datetime.fromisoformat(row["at"]))
+        # 조기 퇴장은 종료 60분 전부터라 cut 직전 한 시간은 cut 뒤에 끝난 행사와 겹칠 수 있다.
+        # 그 행사를 알아야만 평시인지 가릴 수 있으므로 행사 유무와 관계없이 뺀다
+        if not row["outflow"] or at + HOUR > cut - HOUR:
             continue
         x, known = np.zeros(2 * BINS), True
         for e in events:
@@ -77,25 +91,39 @@ def fit_flow(hours, events, cut, smooth):
     return {"per_10k": game.tolist(), "show": show.tolist(), "training_hours": len(busy), "cut": cut.isoformat()}
 
 
-def fit_grids(population, events):
+def fit_grids(population, events, grids=None):
+    """grids를 주면 그 격자가 모두 관측된 행사만 쓰고, 없으면 학습 대상 자료에서 목록을 만든다."""
     usable = {e["id"] for e in events if e["usable"]}
-    grids = list(dict.fromkeys(row["origin"] for row in population))
+    # cut 뒤 행사에만 나온 격자가 과거 학습을 막지 않도록 격자 목록도 학습 대상에서만 만든다
+    population = [row for row in population if row["event_id"] in usable]
+    if grids is None:
+        grids = dict.fromkeys(row["origin"] for row in population)
+    grids = list(grids)
+    population = [row for row in population if row["origin"] in grids]
     seen = defaultdict(dict)
     for row in population:
-        if row["event_id"] in usable and row["population"]:
-            seen[row["event_id"]][row["origin"]] = float(row["population"])
+        if not row["population"]:
+            continue
+        n = float(row["population"])
+        if not isfinite(n) or n < 0:
+            raise ValueError("POPULATION_INVALID")
+        seen[row["event_id"]][row["origin"]] = n
     # 일부 격자만 관측된 행사를 섞으면 격자 비중이 틀어진다
     full = [[r[g] for g in grids] for r in seen.values() if len(r) == len(grids)]
     if not full:
         raise ValueError("GRID_UNOBSERVED")
-    return grids, np.mean(full, axis=0).tolist()
+    means = np.mean(full, axis=0).tolist()
+    if not isfinite(sum(means)) or not sum(means) > 0:
+        raise ValueError("POPULATION_INVALID")
+    return grids, means
 
 
-def train(hours, events, population, cut, smooth=0.01):
+def train(hours, events, population, cut, smooth=0.01, grids=None):
     """crowd_egress.py가 읽는 flow, grids, spatial.post.bias를 만든다."""
+    aware(cut)
     parsed = []
     for e in events:
-        end = datetime.fromisoformat(e["ended_at"])
+        end = aware(datetime.fromisoformat(e["ended_at"]))
         parsed.append({
             "id": e["event_id"],
             "game": e["kind"] == "BASEBALL",
@@ -103,7 +131,7 @@ def train(hours, events, population, cut, smooth=0.01):
             "attendance": float(e["attendance"]) if e["attendance"] else None,
             "usable": end + 2 * HOUR <= cut,  # 곡선과 다음 한 시간 인구가 모두 cut 전에 끝난다
         })
-    grids, means = fit_grids(population, parsed)
+    grids, means = fit_grids(population, parsed, grids)
     return {
         "grids": grids,
         "flow": fit_flow(hours, parsed, cut, smooth),
@@ -116,13 +144,17 @@ def read(path):
         return list(csv.DictReader(f))
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("hours", "events", "population", "out"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--cut", required=True, type=datetime.fromisoformat, help="이 시각 전 자료만 학습한다")
     parser.add_argument("--smooth", type=float, default=0.01)
-    args = parser.parse_args()
-    result = train(read(args.hours), read(args.events), read(args.population), args.cut, args.smooth)
+    args = parser.parse_args(argv)
+    result = train(read(args.hours), read(args.events), read(args.population), args.cut, args.smooth, GRIDS)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
+
+
+if __name__ == "__main__":
+    main()

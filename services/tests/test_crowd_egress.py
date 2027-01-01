@@ -1,4 +1,6 @@
+import csv
 import importlib.util
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -100,13 +102,126 @@ def test_observed_exit_delay_only_shifts_time():
     assert reason(ctx(0, exit_delay_sec={GRIDS[0]: -1}), event()) == "EXIT_DELAY_INVALID"
 
 
-def test_training_recovers_the_curve_that_made_the_rows():
+def naive(at):
+    return at.replace(tzinfo=None)
+
+
+def test_times_without_a_zone_are_rejected():
+    good, bad_end = ctx(0), event(ends=(END, naive(END)))
+    bad_starts = {**good, "starts": [naive(s) for s in good["starts"]]}
+    assert reason(bad_starts, event()) == "TIMEZONE_MISSING"
+    assert reason(bad_starts, event(ends=(naive(END),))) == "TIMEZONE_MISSING"
+    assert reason(bad_starts) == "TIMEZONE_MISSING"
+    assert reason({**good, "as_of": naive(good["as_of"])}, event()) == "TIMEZONE_MISSING"
+    assert reason(good, bad_end) == "TIMEZONE_MISSING"
+    # 시간대가 UTC가 아니어도 같은 순간이면 결과가 같다
+    kst = END.astimezone(timezone(timedelta(hours=9)))
+    assert predict(good, [event(ends=(kst,))]) == predict(good, [event()])
+
+
+@pytest.fixture
+def ml():
     pytest.importorskip("scipy")
     path = Path(__file__).parents[2] / "ml/train_crowd_egress.py"
     spec = importlib.util.spec_from_file_location("train_crowd_egress", path)
-    ml = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ml)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
+
+def fit_grids(ml, *rows):
+    """행사 a는 학습 대상이고 b는 cut 뒤의 행사다."""
+    events = [{"id": "a", "usable": True}, {"id": "b", "usable": False}]
+    return ml.fit_grids([dict(zip(("event_id", "origin", "population"), r, strict=True)) for r in rows], events)
+
+
+def test_training_ignores_grids_seen_only_after_the_cut(ml):
+    past = [("a", "x", "1"), ("a", "y", "3")]
+    assert fit_grids(ml, *past, ("b", "z", "5")) == (["x", "y"], [1, 3])
+    # 학습 대상 행사의 빈 격자는 여전히 미관측이다
+    with pytest.raises(ValueError, match="GRID_UNOBSERVED"):
+        fit_grids(ml, *past, ("a", "z", ""))
+
+
+def test_cli_writes_a_model_only_with_all_production_grids(ml, tmp_path, monkeypatch):
+    monkeypatch.setattr(ml, "fit_flow", lambda *args: {})  # 격자 검사만 본다
+    cut, out = END + timedelta(hours=3), tmp_path / "model.json"
+
+    def run(population):
+        tables = {
+            "hours": [("at", "outflow")],
+            "events": [("event_id", "kind", "ended_at", "attendance"),
+                       ("a", "BASEBALL", END.isoformat(), "20000"),
+                       ("b", "BASEBALL", (END + timedelta(days=10)).isoformat(), "20000")],
+            "population": [("event_id", "origin", "population"), *population],
+        }
+        argv = ["--cut", cut.isoformat(), "--out", str(out)]
+        for name, rows in tables.items():
+            path = tmp_path / f"{name}.csv"
+            with path.open("w", encoding="utf-8", newline="") as f:
+                csv.writer(f).writerows(rows)
+            argv += [f"--{name}", str(path)]
+        ml.main(argv)
+
+    assert list(ml.GRIDS) == GRIDS and len(set(GRIDS)) == 8
+    # 여덟 번째 격자가 cut 뒤 행사에만 있으면 7칸 모델을 쓰지 않고 실패한다
+    with pytest.raises(ValueError, match="GRID_UNOBSERVED"):
+        run([("a", g, 1) for g in GRIDS[:7]] + [("b", g, 1) for g in GRIDS])
+    assert not out.exists()
+
+    # 행 순서가 달라도 비중은 운영 격자 순서를 따르고, 그 밖의 격자는 넣지 않는다
+    run([("a", "다사00000000", 99), *(("a", g, i + 1) for i, g in reversed(list(enumerate(GRIDS))))])
+    model = json.loads(out.read_text(encoding="utf-8"))
+    assert model["grids"] == GRIDS
+    assert model["spatial"]["post"]["bias"] == [1, 2, 3, 4, 5, 6, 7, 8]
+
+
+def test_event_ending_after_the_cut_does_not_change_training(ml):
+    cut = datetime(2026, 9, 6, tzinfo=timezone(timedelta(hours=9)))
+    last, week = cut - timedelta(hours=1), timedelta(days=7)  # 토요일 23시
+    # 같은 요일 23시에 평시, 공연, 야구가 한 번씩 있고 마지막 주만 평시보다 유출이 많다
+    hours = [{"at": (last - n * week).isoformat(), "outflow": y}
+             for n, y in ((3, "1000"), (2, "12000"), (1, "13000"), (0, "9000"))]
+    events = [{"event_id": "show", "kind": "CONCERT", "ended_at": (last - 2 * week).isoformat(), "attendance": ""},
+              {"event_id": "game", "kind": "BASEBALL", "ended_at": (last - week).isoformat(), "attendance": "10000"}]
+    late = {"event_id": "late", "kind": "CONCERT", "ended_at": (cut + 30 * MIN).isoformat(), "attendance": ""}
+    population = [{"event_id": "game", "origin": "x", "population": "1"}]
+
+    known = ml.train(hours, events, population, cut)
+    assert ml.train(hours, [*events, late], population, cut) == known
+    assert known["flow"]["training_hours"] == 2
+    # 한 시간 뒤를 기준으로 하면 그 23시도 평시에 들어가 행사 몫이 줄어든다
+    later = ml.train(hours, events, population, cut + timedelta(hours=1))
+    assert sum(later["flow"]["per_10k"]) < sum(known["flow"]["per_10k"])
+
+
+def test_training_rejects_population_the_predictor_would_reject(ml):
+    for bad in ("-1", "nan", "inf"):
+        with pytest.raises(ValueError, match="POPULATION_INVALID"):
+            fit_grids(ml, ("a", "x", "1"), ("a", "y", bad))
+    with pytest.raises(ValueError, match="POPULATION_INVALID"):
+        fit_grids(ml, ("a", "x", "0"), ("a", "y", "0"))
+    # 관측된 0은 미관측이 아니다
+    assert fit_grids(ml, ("a", "x", "0"), ("a", "y", "3")) == (["x", "y"], [0, 3])
+
+
+def test_training_rejects_times_without_a_zone(ml):
+    def train(at=END, end=END, cut=END + timedelta(hours=3)):
+        with pytest.raises(ValueError) as e:
+            ml.train([{"at": at.isoformat(), "outflow": "1"}],
+                     [{"event_id": "a", "kind": "BASEBALL", "ended_at": end.isoformat(), "attendance": "1"}],
+                     [{"event_id": "a", "origin": "x", "population": "1"}], cut)
+        return str(e.value)
+
+    cut = naive(END + timedelta(hours=3))
+    assert train() == "FLOW_UNOBSERVED"  # 시간대가 모두 있으면 시각 검사를 지나 자료 부족으로 끝난다
+    assert train(at=naive(END)) == "TIMEZONE_MISSING"
+    assert train(end=naive(END)) == "TIMEZONE_MISSING"
+    assert train(cut=cut) == "TIMEZONE_MISSING"
+    assert train(naive(END), naive(END), cut) == "TIMEZONE_MISSING"
+
+
+def test_training_recovers_the_curve_that_made_the_rows(ml):
     base, hour = datetime(2026, 3, 2, tzinfo=timezone.utc), timedelta(hours=1)
     flow, events, hours = MODEL["flow"], [], []
     for day in range(14):  # 앞 7일은 야구, 뒤 7일은 공연. 나머지 14일은 행사가 없다

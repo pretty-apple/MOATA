@@ -40,6 +40,11 @@ def valid(values):
     return all(isinstance(v, (int, float)) and isfinite(v) and v >= 0 for v in values)
 
 
+def require_timezone(times):
+    if any(t.utcoffset() is None for t in times):
+        raise ValueError("TIMEZONE_MISSING")
+
+
 def grid_weights(ctx):
     weights = ctx["profiles"].get("direction")
     if weights is None:
@@ -63,6 +68,7 @@ def audience(event):
 
 def predict(ctx, events):
     """{(start_at, origin): 인원}. 계산할 수 없으면 사유 코드를 담은 ValueError."""
+    require_timezone([ctx["as_of"], *ctx["starts"]])
     weights = grid_weights(ctx)
     # 선택값: 출구에서 격자까지 관측한 지연(초). 승차장까지의 시간은 넣지 않는다
     delays = ctx["profiles"].get("exit_delay_sec") or {}
@@ -78,6 +84,7 @@ def predict(ctx, events):
         ends = event.get("end_samples")
         if not ends:
             raise ValueError("EVENT_END_UNKNOWN")
+        require_timezone(ends)
         bins = MODEL["flow"]["per_10k" if event["kind"] == "BASEBALL" else "show"]
         left = {t: sum(left_share(bins, end, t) for end in ends) / len(ends) for t in edges}
         if len(set(left.values())) == 1:

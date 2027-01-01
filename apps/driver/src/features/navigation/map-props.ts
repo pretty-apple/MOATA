@@ -22,8 +22,8 @@ export function placeOnScreen({ lat, lng }: LatLng, camera: { latitude: number; 
 
 // 길 안내 중에는 차 뒤쪽 위에서 비스듬히 내려다본다. 차는 화면 아래쪽에 두어 앞길을 넓게 보인다
 export const FOLLOW = { zoom: 17.2, tilt: 55 };
-// 자동차 그림에는 보라색 테두리의 하얀 원이 함께 들어 있다
-export const CAR_3D = 92;
+// 자동차 그림에는 보라색 테두리의 하얀 원이 함께 들어 있다. 길 안내용은 기울인 지도에 맞춰 바닥에 눕힌 원이다
+export const CAR_3D = 123;
 export const CAR = 72;
 // 길 안내 중에는 전체 보기보다 경로선을 굵게 그린다
 export const ROUTE = { guiding: 24, overview: 12, outline: 4, outlineColor: '#43309A', arrowGap: 64 };

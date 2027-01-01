@@ -31,13 +31,14 @@ def window_start(now: datetime) -> datetime:
     return at if not over else at + timedelta(seconds=SLOT_SECONDS - over)
 
 
-# 승객이 약속했거나 기사가 가고 있는 도로 구간의 자리. 수요가 움직여도 옮기지 않는다
+# 승객이 약속했거나 기사가 가고 있는 도로 구간의 자리. 수요가 움직여도 옮기지 않는다. 떠난 승객과 이미 늦은 질문의 자리는 지키지 않는다
 PINNED = """
+    with h as (select h.* from planning_call_holds h join calls c using (call_id) where h.event_venue_id = %(venue)s and c.status in ('REQUESTED', 'PROVISIONAL'))
     select place_id, offset_m from (
       select split_part(candidate_id, '@', 1) as place_id, split_part(candidate_id, '@', 2)::int as offset_m, sum(weight) as weight from (
-        select candidate_id, 100 as weight from planning_call_holds where event_venue_id = %(venue)s and status = 'HELD'
-        union all select candidate_id, 10 from zone_recommendations where event_venue_id = %(venue)s and closed_at is null and status = 'ACCEPTED'
-        union all select alternative_id, 1 from planning_call_holds where event_venue_id = %(venue)s and alternative_id is not null) c
+        select candidate_id, 100 as weight from h where status = 'HELD'
+        union all select candidate_id, 10 from zone_recommendations where event_venue_id = %(venue)s and closed_at is null and status = 'ACCEPTED' and plan_id is not null
+        union all select alternative_id, 1 from h where alternative_id is not null and slot_at + interval '5 minutes' > clock_timestamp()) c
        where candidate_id like '%%@%%' group by 1, 2) w order by weight, offset_m"""
 
 
@@ -55,10 +56,9 @@ async def _snapshot(conn, venue_id: str, origins: list[str]) -> dict:
         start, centers = window_start(now), await site_map.read_centers(conn, origins)
         found = await site_map.read_places(conn, venue_id)
         ledger = await calls.read_ledger(conn, venue_id, start, centers, found)
-        own = await calls.read_proposals(conn, [c["call"] for c in ledger])
         return {"now": now, "start": start, "control_version": saved["control_version"], "generation": last["generation"] + 1 if last else 1,
                 "centers": centers, "previous": dict(filter(None, (split_candidate_id(p["candidate_id"]) for p in points))), "pinned": dict(pinned),
-                "map": await site_map.read(conn, found, start, saved["blocks"], own), "fleet": await fleet.read(conn, now),
+                "map": await site_map.read(conn, found, start, saved["blocks"], calls.proposals_of(ledger)), "fleet": await fleet.read(conn, now),
                 "ledger": ledger, "assigned": await calls.read_assigned(conn, venue_id), "asked": await calls.read_asked(conn, venue_id)}
 
 
@@ -68,7 +68,7 @@ def _request(venue_id: str, s: Mapping) -> dict:
             "fleet_id": s["fleet"]["snapshot_id"], "issued_at": utc_z(s["now"]), "bucket_at": utc_z(s["start"]), "origins": list(s["centers"])}
 
 
-async def run(connect, venue_id: str, origins: list[str], forecast: Forecast, estimate, *, walk=None, settings: Mapping | None = None,
+async def run(connect, venue_id: str, origins: list[str], forecast: Forecast, estimate, *, walk=site_map.find_walk, settings: Mapping | None = None,
               is_dropped: Callable[[], bool] = lambda: False):
     """(zones 문서, Decision, 계산한 뒤 달라진 것이 있었는지). 저장하지 못할 이유가 있으면 PlanningError이고 아무것도 저장하지 않는다.
 
@@ -79,13 +79,11 @@ async def run(connect, venue_id: str, origins: list[str], forecast: Forecast, es
     settings = {**DEFAULTS, **(settings or {})}  # 부른 쪽이 계산하는 동안 고쳐도 바뀌지 않게 지금 값을 쓴다
     if unknown := set(settings) - set(DEFAULTS):
         raise ValueError(f"모르는 설정: {sorted(unknown)}")
-    if walk is None:
-        from navigation.walking import find_walk_route as walk
     async with connect() as conn:
         s = await _snapshot(conn, venue_id, origins)
     asked = _request(venue_id, s)
     # 받은 쪽이 고쳐도 비교할 원본이 바뀌지 않게 사본을 넘긴다
-    doc = copy.deepcopy(await forecast(copy.deepcopy({"context": asked, "ledger": s["ledger"], "assigned": s["assigned"]})))
+    doc = copy.deepcopy(await forecast(copy.deepcopy({"context": asked, "ledger": calls.hide(s["ledger"]), "assigned": s["assigned"]})))
     context = check_document(doc, "forecast")
     if any(context.get(k) != v for k, v in asked.items()):
         raise PlanningError("FORECAST_MISMATCH")
@@ -93,6 +91,8 @@ async def run(connect, venue_id: str, origins: list[str], forecast: Forecast, es
     geo = await site_map.build(s["map"], s["centers"], walk)
     spots = generate(doc, geo, s["previous"], s["pinned"])
     await site_map.measure(spots, s["centers"], walk)
+    walks = await site_map.measure_calls({c["call"]: c["point"] for c in s["ledger"]}, geo, spots, walk)
+    doc["rows"] = [{**r, "parties": [{**p, "walks": walks[p["id"]]} if p["id"] in walks else p for p in r["parties"]]} for r in doc["rows"]]
     # 팀이 많으면 몇 초가 걸린다. 그동안 통제 반영이 멈추지 않게 다른 스레드에서 돌린다
     zones = await asyncio.to_thread(build_zones, doc, settings, geo, generated=spots, asked=s["asked"])
     supply = await fleet.locate(s["fleet"], zones, estimate, s["now"])

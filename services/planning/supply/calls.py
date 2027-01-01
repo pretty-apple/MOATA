@@ -17,27 +17,38 @@ from planning.supply import controls, places
 NEAR_METERS = 1_000  # 지점에서 이보다 먼 호출은 이 행사장의 수요가 아니다
 SLOT = timedelta(seconds=SLOT_SECONDS)
 GONE = "-"  # 물을 때 이미 지도에 없던 지점. 같은 이름의 지점이 다시 생겨도 그 약속으로 되돌리지 않는다
-# 행사장이 가까이 있어도 호출은 한 행사장에만 속한다. 두 곳이 함께 세면 차를 두 번 부른다. 이미 약속하거나 물은 행사장이 먼저고, 없으면 가장 가까운 곳이다
+# 호출은 한 행사장에만 속한다. 두 곳이 함께 세면 차를 두 번 부른다. 약속하거나 물은 곳, 희망 구역이 있는 곳, 이미 센 곳, 가장 가까운 곳 순서다
 CALLS = """
-    select c.call_id, c.status, c.mode, k.ready_at, c.scheduled_at, c.wait_limit_at, k.headcount, k.taxi_type, k.walk_limit,
-           st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, p.proposal_id, p.version as pool_version, p.pickup_at, s.place_id as site_id,
+    select c.call_id, c.status, c.mode, c.requested_at, k.ready_at, c.scheduled_at, c.wait_limit_at, k.wait_limit, k.headcount, k.taxi_type, k.walk_limit,
+           k.zone_id as only_zone, st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, p.proposal_id, p.version as pool_version, p.pickup_at,
+           coalesce(s.place_id, x.zone_id) as agreed_at, (s.place_id is null or z.location::text is distinct from x.snapshot ->> 'location'
+             or d.revision::text is distinct from x.snapshot ->> 'policy_revision') as is_agreed_moved,
            h.candidate_id as hold, h.place_key, h.version, h.status as hold_status
       from calls c join call_conditions k using (call_id)
       left join proposals p on p.proposal_id = c.active_proposal_id and p.status = 'DRIVER_PENDING' and p.expires_at > clock_timestamp()
-      left join dispatch_context x on x.proposal_id = p.proposal_id
+      left join dispatch_context x on x.proposal_id = p.proposal_id left join zones z on z.zone_id = x.zone_id
+      left join dispatch_pickup_policy d on d.zone_id = x.zone_id
       left join planning_places s on s.zone_id = x.zone_id and s.kind = 'SITE' and s.event_venue_id = %(venue)s
+      left join planning_places w on w.zone_id = k.zone_id
       left join planning_call_holds h on h.call_id = c.call_id
       left join lateral (
-        select n.event_venue_id, st_distance(coalesce(u.curb_line, z.location), c.origin) as meters
-          from planning_places n join zones z using (zone_id) left join planning_curbs u using (place_id)
-         where st_dwithin(coalesce(u.curb_line, z.location), c.origin, %(near)s) order by 2, 1 limit 1) n on h.call_id is null
-     where c.status in ('REQUESTED', 'PROVISIONAL', 'CONFIRMED') and coalesce(h.event_venue_id, n.event_venue_id) = %(venue)s order by c.call_id"""
+        select n.event_venue_id, st_distance(coalesce(u.curb_line, g.location), c.origin) as meters
+          from planning_places n join zones g using (zone_id) left join planning_curbs u using (place_id)
+          left join planning_call_venues o on o.call_id = c.call_id and o.event_venue_id = n.event_venue_id
+         where st_dwithin(coalesce(u.curb_line, g.location), c.origin, %(near)s) order by o.call_id is null, 2, 1 limit 1) n
+        on h.call_id is null and w.place_id is null
+     where c.status in ('REQUESTED', 'PROVISIONAL', 'CONFIRMED') and coalesce(h.event_venue_id, w.event_venue_id, n.event_venue_id) = %(venue)s
+     order by c.call_id"""
+CLAIM = """
+    insert into planning_call_venues (call_id, event_venue_id) select unnest(%s::text[]), %s
+    on conflict (call_id) do update set event_venue_id = excluded.event_venue_id where planning_call_venues.event_venue_id <> excluded.event_venue_id"""
 TRIPS = """
     select t.trip_id, s.driver_id, s.vehicle_id, t.shift_id, array(select call_id from trip_parties y where y.trip_id = t.trip_id and y.left_at is null
            order by call_id) as calls
       from trips t join shifts s using (shift_id) join dispatch_context x on x.proposal_id = t.final_proposal_id join zones z on z.zone_id = x.zone_id
      where t.status in ('ASSIGNED', 'IN_PROGRESS') and z.event_venue_id = %s order by t.trip_id"""
-# 이미 있는 약속의 place_key는 승객이 동의한 때의 것이라 바꾸지 않는다. 지점의 내용이 달라지면 버전을 올린다. 승객이 본 적 없는 지점에 동의한 것으로 받지 않기 위해서다. 승차 구간만 밀린 것은 같은 질문이다
+# 이미 있는 약속의 place_key는 승객이 동의한 때의 것이라 바꾸지 않는다. 지점의 내용이 달라졌거나 지난 질문의 구간이 끝났으면 버전을 올린다.
+# 승객이 본 적 없는 지점이나 이미 늦은 질문에 대한 답을 새 질문의 동의로 받지 않기 위해서다. 구간만 밀린 것은 같은 질문이다
 ASK = """
     insert into planning_call_holds as h (call_id, event_venue_id, candidate_id, place_key, slot_at, alternative_id, alternative_key, version, status,
            control_version, updated_at)
@@ -45,12 +56,17 @@ ASK = """
            %(slot)s, %(other)s, %(key)s, %(version)s, 'RECONSENT_REQUIRED', %(control)s, %(now)s)
     on conflict (call_id) do update set slot_at = excluded.slot_at, alternative_id = excluded.alternative_id, alternative_key = excluded.alternative_key,
            status = excluded.status, updated_at = excluded.updated_at, control_version = excluded.control_version,
-           version = h.version + (h.status = 'RECONSENT_REQUIRED' and h.alternative_key is distinct from excluded.alternative_key)::int
+           version = h.version + (h.status = 'RECONSENT_REQUIRED' and h.alternative_key is distinct from excluded.alternative_key
+             or h.status = 'RECONSENT_REQUIRED' and h.slot_at + interval '5 minutes' <= excluded.updated_at)::int
      where h.version = excluded.version and h.candidate_id = excluded.candidate_id and h.status <> 'PAUSED'
     returning version"""
 RESTORE = """
     update planning_call_holds set status = 'HELD', alternative_id = null, alternative_key = null, slot_at = %s, version = version + 1, updated_at = %s
      where call_id = %s and candidate_id = %s and version = %s and status = 'RECONSENT_REQUIRED' returning version"""
+# 기다리는 호출은 계획할 때마다 탈 구간이 밀린다. 재동의에서 남은 자리를 셀 때 그 구간의 약속으로 세야 한다
+SYNC = """
+    update planning_call_holds h set slot_at = v.slot_at from (select unnest(%s::text[]) as call_id, unnest(%s::timestamptz[]) as slot_at) v
+     where h.call_id = v.call_id and h.status = 'HELD' and h.slot_at <> v.slot_at"""
 # 그 구간에 (그 지점, 같은 진입로)를 이미 약속한 차량 수. 함께 타기로 한 지점이 그대로인 두 팀만 한 대다. 정차 칸을 잡은 제안은 빈 칸에서 이미 뺐다
 PROMISED = """
     select count(distinct car) filter (where candidate_id = %(spot)s and not has_bay), count(distinct car) from (
@@ -72,31 +88,38 @@ async def read_ledger(conn: AsyncConnection, venue_id: str, start: datetime, cen
     """
     made = []
     for c in await _read_calls(conn, venue_id):
-        fixed_at, origin = c["pickup_at"] or c["scheduled_at"], _nearest(c, centers)
-        slot = (fixed_at or max(c["ready_at"], start)) - start
-        slot = slot // SLOT
-        last = slot if fixed_at else -((start - c["wait_limit_at"]) // SLOT) - 1 if c["wait_limit_at"] else SLOT_COUNT - 1
-        if not 0 <= slot <= min(last, SLOT_COUNT - 1) or origin is None:
+        fixed_at, deadline = c["pickup_at"] or c["scheduled_at"], repo.deadline_of(c)
+        slot = ((fixed_at or max(c["ready_at"], start)) - start) // SLOT
+        last = SLOT_COUNT - 1 if deadline is None else -((start - deadline) // SLOT) - 1  # 마감보다 먼저 시작하는 마지막 구간
+        if fixed_at:
+            last = slot if deadline is None or deadline >= fixed_at else min(slot, last)
+        if not 0 <= slot <= min(last, SLOT_COUNT - 1):
             continue
-        hold = c["hold"] or c["site_id"]
-        place = site_map.find(found, c["hold"]) if c["hold"] else None
+        hold = c["hold"] or c["agreed_at"]
+        if c["hold"]:
+            place = site_map.find(found, c["hold"])
+            is_moved = place is None or site_map.place_key(place) != c["place_key"]
+        else:
+            is_moved = bool(hold) and c["is_agreed_moved"]
         # 답을 기다리는 동안에는 원래 약속이 살아 있다. 규격의 hold_state는 HELD와 PAUSED뿐이다
         state = "PAUSED" if c["hold_status"] == "PAUSED" else "HELD"
-        is_pool = c["mode"] == "EXTERNAL_POOL" and c["proposal_id"] is not None and state == "HELD" and hold is not None and hold == c["site_id"]
+        is_pool = c["mode"] == "EXTERNAL_POOL" and c["proposal_id"] is not None and state == "HELD" and hold is not None and hold == c["agreed_at"]
         made.append({
-            "call": c["call_id"], "origin": origin, "slot": slot, "size": c["headcount"], "hold": hold, "hold_state": state,
+            "call": c["call_id"], "origin": _nearest(c, centers), "slot": slot, "size": c["headcount"], "hold": hold, "hold_state": state,
             "status": "ASSIGNED" if c["status"] == "CONFIRMED" else "RESERVED" if c["scheduled_at"] else "WAITING",
             "pool": c["mode"] == "EXTERNAL_POOL", "version": c["version"] or 1, "pool_id": c["proposal_id"] if is_pool else None,
             "pool_version": c["pool_version"] or 1, "consent": is_pool, "route_ok": is_pool, "zone": hold if is_pool else None,
-            "taxi_type": c["taxi_type"], "walk_limit_s": c["walk_limit"] * 60, "last_slot": min(last, SLOT_COUNT - 1),
-            "is_hold_moved": c["place_key"] is not None and (place is None or site_map.place_key(place) != c["place_key"])})
+            "taxi_type": c["taxi_type"], "walk_limit_s": None if c["walk_limit"] is None else c["walk_limit"] * 60, "only_zone": c["only_zone"],
+            "last_slot": min(last, SLOT_COUNT - 1), "is_hold_moved": is_moved, "is_overdue": fixed_at is None and c["ready_at"] < start,
+            "point": [c["lng"], c["lat"]], "proposal_id": c["proposal_id"]})
     return _split_broken_pools(made)
 
 
 async def _read_calls(conn: AsyncConnection, venue_id: str) -> list[dict]:
     cur = await conn.execute(CALLS, {"venue": venue_id, "near": NEAR_METERS})
     names = [c.name for c in cur.description]
-    return [dict(zip(names, row, strict=True)) for row in await cur.fetchall()]
+    found = [dict(zip(names, row, strict=True)) for row in await cur.fetchall()]
+    return [{**c, "limits": {"wait_limit": c["wait_limit"]}} for c in found]
 
 
 async def read_signal(conn: AsyncConnection, venue_id: str) -> str | None:
@@ -117,16 +140,22 @@ def _split_broken_pools(found: list[dict]) -> list[dict]:
     return found
 
 
-def _nearest(call: Mapping, centers: Mapping[str, tuple]) -> int | None:
+def _nearest(call: Mapping, centers: Mapping[str, tuple]) -> int:
+    """예측 문서에서 이 호출을 적을 격자. 걷는 시간은 격자가 아니라 부른 곳에서 잰다."""
     far = [distance_meters((call["lat"], call["lng"]), (lat, lng)) for lng, lat in centers.values()]
-    return far.index(min(far)) if far and min(far) <= NEAR_METERS else None
+    return far.index(min(far))
 
 
 def as_party(c: Mapping) -> dict | None:
     """ledger의 호출을 일행으로 바꾼다. 이미 배차됐거나 제안을 거절한 호출은 세지 않는다."""
     if c["status"] == "ASSIGNED" or c["hold_state"] != "HELD":
         return None
-    return {"id": c["call"], "source": c["status"], **{k: v for k, v in c.items() if k not in ("call", "status", "origin")}}
+    return {"id": c["call"], "source": c["status"], **{k: v for k, v in c.items() if k not in ("call", "status", "origin", "point", "proposal_id")}}
+
+
+def hide(ledger: Sequence[Mapping]) -> list[dict]:
+    """예측에 넘길 원장. 승객이 부른 정확한 위치와 제안은 수요를 세는 데 필요하지 않다."""
+    return [{k: v for k, v in c.items() if k not in ("point", "proposal_id")} for c in ledger]
 
 
 def put_back(doc: dict, ledger: Sequence[Mapping]) -> dict:
@@ -150,11 +179,9 @@ async def read_assigned(conn: AsyncConnection, venue_id: str) -> list[dict]:
     return await repo.rows(conn, TRIPS, venue_id)
 
 
-async def read_proposals(conn: AsyncConnection, call_ids: Sequence[str]) -> list[str]:
-    """아직 기다리는 호출이 쥔 제안. 이 제안이 잡은 정차 칸은 그 일행이 탈 자리다."""
-    return [r["active_proposal_id"] for r in await repo.rows(
-        conn, "select distinct active_proposal_id from calls where call_id = any(%s) and status in ('REQUESTED', 'PROVISIONAL')"
-        " and active_proposal_id is not null order by 1", list(call_ids))]
+def proposals_of(ledger: Sequence[Mapping]) -> list[str]:
+    """약속한 지점에서 기사를 찾는 제안. 이 제안이 잡은 정차 칸은 그 일행이 탈 자리라 빈 칸으로 센다."""
+    return sorted({c["proposal_id"] for c in ledger if c["proposal_id"] and c["status"] != "ASSIGNED"})
 
 
 async def read_asked(conn: AsyncConnection, venue_id: str) -> dict[str, str]:
@@ -194,12 +221,13 @@ async def save_review(conn: AsyncConnection, doc: dict, found: Mapping, now: dat
     context, asked = doc["context"], 0
     starts = [parse(s) for s in slot_starts(context)]
     for p in sorted((p for p in doc["review"] if p["source"] in CALL_SOURCES), key=lambda p: p["id"]):
-        place = site_map.find(found, p["hold"])
+        place = None if p.get("is_hold_moved") else site_map.find(found, p["hold"])
         cur = await conn.execute(ASK, {"call": p["id"], "venue": context["venue_id"], "hold": p["hold"], "hold_key": site_map.place_key(place) if place else GONE,
                                        "slot": starts[p["slot"]], "other": p["alternative"], "key": p["alternative_key"], "version": p["version"],
                                        "control": context["control_version"], "now": now})
         if saved := await cur.fetchone():
             p["version"], asked = saved[0], asked + 1
+    await conn.execute(CLAIM, ([i for i, _ in _placed(doc)], context["venue_id"]))
     for row, start in zip(doc["rows"], starts, strict=True):
         for site in row["selected"]:
             for p in site["parties"]:
@@ -207,7 +235,26 @@ async def save_review(conn: AsyncConnection, doc: dict, found: Mapping, now: dat
                     cur = await conn.execute(RESTORE, (start, now, p["id"], site["candidate_id"], p["version"]))
                     if saved := await cur.fetchone():
                         p["version"] = saved[0]
+    await conn.execute(SYNC, ([i for i, _ in _placed(doc)], [starts[slot] for _, slot in _placed(doc)]))
     return asked
+
+
+def _placed(doc: Mapping) -> list[tuple[str, int]]:
+    """(실제 호출, 탈 구간)"""
+    return [(p["id"], n) for n, row in enumerate(doc["rows"]) for s in row["selected"] for p in s["parties"] if p["source"] in CALL_SOURCES]
+
+
+# 이 질문을 만든 뒤 예약이나 제안이 바뀌었을 수 있어 지금의 승차 시각을 함께 읽는다
+NOW = """
+    select c.status, c.mode, c.requested_at, c.scheduled_at, c.wait_limit_at, k.wait_limit, c.active_proposal_id, p.pickup_at
+      from calls c left join call_conditions k using (call_id) left join proposals p on p.proposal_id = c.active_proposal_id
+       and p.status = 'DRIVER_PENDING' and p.expires_at > clock_timestamp() where c.call_id = %s"""
+MOVE = """
+    update planning_call_holds set candidate_id = %(hold)s, place_key = alternative_key, alternative_id = null, alternative_key = null, version = %(version)s,
+           status = %(state)s, updated_at = %(now)s where call_id = %(call)s and clock_timestamp() < %(until)s"""
+PAUSE = """
+    update planning_call_holds set alternative_id = null, alternative_key = null, version = %(version)s, status = %(state)s, updated_at = %(now)s
+     where call_id = %(call)s"""
 
 
 async def answer(conn: AsyncConnection, call_id: str, version: int, decision: str) -> dict:
@@ -221,25 +268,24 @@ async def answer(conn: AsyncConnection, call_id: str, version: int, decision: st
     if not seen:
         raise PlanningError("NOT_FOUND")
     async with controls.locked(conn):
+        await controls.lock_map(conn)
         await lock(conn, [call_id])
         await controls.lock_zones(conn, [seen["zone_id"]] if seen["zone_id"] else [])
         await controls.lock_venue(conn, seen["event_venue_id"])
-        call = await repo.row(conn, "select status, scheduled_at, wait_limit_at, active_proposal_id from calls where call_id = %s", call_id)
+        call = await repo.row(conn, NOW, call_id)
         h = await repo.row(conn, "select * from planning_call_holds where call_id = %s for update", call_id)
         if call["status"] not in ("REQUESTED", "PROVISIONAL"):
             raise PlanningError("CALL_ENDED")
-        other = h["alternative_id"]
-        is_open = bool(other) and decision == "ACCEPT" and await _has_room(conn, h, call["active_proposal_id"], seen["zone_id"])
-        now = await repo.clock(conn)
-        limit = call["scheduled_at"] or call["wait_limit_at"]
-        if h["slot_at"] + SLOT <= now or limit and limit <= now:  # 확인하는 동안 구간이나 기다리는 마감이 끝났다
-            is_open = False
+        other, fixed_at = h["alternative_id"], call["pickup_at"] or call["scheduled_at"]
+        is_open = (bool(other) and decision == "ACCEPT" and (fixed_at is None or h["slot_at"] <= fixed_at < h["slot_at"] + SLOT)
+                   and await _has_room(conn, h, call["active_proposal_id"], seen["zone_id"]))
         after = resolve({"hold": h["candidate_id"], "version": h["version"], "state": h["status"], "alternative": other}, version, decision,
                         [other] if is_open else [])
-        await conn.execute("update planning_call_holds set candidate_id = %s, place_key = %s, alternative_id = %s, alternative_key = null, version = %s,"
-                           " status = %s, updated_at = %s where call_id = %s",
-                           (after["hold"], h["alternative_key"] if is_open else h["place_key"], after["alternative"], after["version"], after["state"],
-                            now, call_id))
+        until = min(filter(None, (h["slot_at"] + SLOT, repo.deadline_of({**call, "limits": {"wait_limit": call["wait_limit"]}}))))
+        # 확인하거나 저장을 기다리는 동안 구간이나 호출의 마감이 끝났으면 옮기지 않는다
+        saved = await conn.execute(MOVE if is_open else PAUSE, {"call": call_id, "until": until, "now": await repo.clock(conn), **after})
+        if not saved.rowcount:
+            raise PlanningError("CLOSED")
     return {"call_id": call_id, **after}
 
 

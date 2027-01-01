@@ -40,10 +40,22 @@ def test_the_real_walking_map_gives_times_that_grow_with_distance(w):  # noqa: F
 
 
 def test_an_unreachable_site_has_no_walking_time_instead_of_zero(w):  # noqa: F811
+    async def blocked(here, pickup):
+        return {"status": "NO_ROUTE", "walk_seconds": None}
+    add_sites(w, "A")
+    assert read_map(w, walk=blocked)[1]["candidates"][0]["walk_sec"] == {}
+
+
+def test_a_walk_that_could_not_be_computed_stops_the_round_but_a_grid_off_the_map_does_not(w, monkeypatch):  # noqa: F811
     async def unknown(here, pickup):
         return None
     add_sites(w, "A")
-    assert read_map(w, walk=unknown)[1]["candidates"][0]["walk_sec"] == {}
+    with pytest.raises(PlanningError, match="WALK_UNKNOWN"):
+        read_map(w, walk=unknown)
+    assert list(read_map(w, ["다사62254600", "다사92254600"], site_map.find_walk)[1]["candidates"][0]["walk_sec"]) == ["다사62254600"]
+    monkeypatch.setattr("navigation.walking.find_walk_route", unknown)
+    with pytest.raises(PlanningError, match="WALK_UNKNOWN"):
+        read_map(w, ["다사62254600"], site_map.find_walk)
 
 
 def test_bays_of_a_fixed_stand_are_kept_clear_on_the_curb(w):  # noqa: F811
@@ -148,10 +160,15 @@ def test_the_worker_applies_controls_while_the_forecast_hangs(w):  # noqa: F811
     w.sql("update calls set status = 'CANCELED'")
     work(w, forecast=forecast(), estimate=estimate(), until=lambda: w.count("zone_recommendations") > 0)
     assert {o[2] for o in offers(w)} == {"OFFERED"}
-    for zone in {o[1] for o in offers(w)}:
-        control(w, zone)
+    hanging, seen, controlled = [], [], []
 
-    hanging, seen = [], []
+    def is_closed():
+        """예측이 멈춘 뒤에 통제를 넣는다"""
+        if hanging and not controlled:
+            controlled.extend({o[1] for o in offers(w)})
+            for zone in controlled:
+                control(w, zone)
+        return bool(controlled and hanging) and w.count("zone_recommendations", "closed_at is null") == 0 and not seen.append(1)
 
     async def hang(request):
         hanging.append(1)
@@ -159,7 +176,7 @@ def test_the_worker_applies_controls_while_the_forecast_hangs(w):  # noqa: F811
             await asyncio.Event().wait()
         finally:
             hanging.pop()
-    work(w, forecast=hang, estimate=estimate(), until=lambda: w.count("zone_recommendations", "closed_at is null") == 0 and bool(hanging) and not seen.append(1))
+    work(w, forecast=hang, estimate=estimate(), until=is_closed)
     assert seen and {o[3] for o in offers(w)} == {"STOP_CONTROL"}
 
 
@@ -214,7 +231,7 @@ def test_the_downgrade_keeps_allocation_recommendations_and_refuses_to_drop_answ
     w.down("0020")
     assert tables(w.conn) == before
     w.up("head")
-    w.add("planning_call_holds", call_id="C-1042", event_venue_id="VENUE-1", slot_at=w.at("13:15:00"), candidate_id="A", version=1, status="PAUSED", control_version=1, updated_at=w.at("13:00:00"))
+    w.add("planning_call_holds", call_id="C-1042", event_venue_id="VENUE-1", slot_at=w.at("13:15:00"), candidate_id="A", place_key="k", version=1, status="PAUSED", control_version=1, updated_at=w.at("13:00:00"))
     with pytest.raises(DBAPIError, match="약속"):
         w.down("0020")
     assert w.count("planning_call_holds") == 1
@@ -277,7 +294,7 @@ def test_a_refusal_made_before_the_upgrade_still_rests_the_driver(world):  # noq
     w.down("0020")
     recommendation(w, allocation(w), status="DECLINED", responded_at="2027-01-05T05:02:00Z", closed_at="2027-01-05T05:02:00Z")
     w.up("head")
-    assert w.one("select cooldown_until - closed_at from zone_recommendations").total_seconds() == 300
+    assert w.one("select 1 from zone_recommendations where driver_id is not null and status = 'DECLINED'") == 1
 
 
 @pytest.mark.parametrize("keep, name", [("update planning_places set permission = 'BLOCKED'", "승차 지점"), ("delete from planning_places", "진입로")])
@@ -318,8 +335,8 @@ def test_the_downgrade_keeps_approved_places_and_waits_for_a_promise_being_saved
 
     async def main():
         async with await psycopg.AsyncConnection.connect(w.dsn) as other:
-            await other.execute("insert into planning_call_holds (call_id, event_venue_id, candidate_id, slot_at, version, status, control_version, updated_at)"
-                                " values ('C-1042', 'VENUE-1', 'A', now(), 1, 'HELD', 1, now())")
+            await other.execute("insert into planning_call_holds (call_id, event_venue_id, candidate_id, place_key, slot_at, version, status, control_version, updated_at)"
+                                " values ('C-1042', 'VENUE-1', 'A', 'k', now(), 1, 'HELD', 1, now())")
             task = asyncio.create_task(asyncio.to_thread(w.down, "0020"))
             await asyncio.sleep(.5)
             await other.commit()

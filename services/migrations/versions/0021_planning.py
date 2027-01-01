@@ -21,10 +21,20 @@ KEPT = {
     "추천의 종료 사유": "zone_recommendations where close_reason is not null"}
 
 
+ANY = "insert or update or delete or truncate"
+MAP_CHANGES = ((ANY, "planning_places"), (ANY, "planning_curbs"), (ANY, "planning_lanes"), ("update of location, event_venue_id", "zones"),
+               ("insert or delete or update of zone_id", "bays"))
+# 잠금을 기다린 뒤에도 처음 시점의 값만 보이면, 그사이 커밋된 기록을 없다고 보고 지운다
+READ_COMMITTED = """
+    do $$ begin
+      if current_setting('transaction_isolation') <> 'read committed' then raise exception '격리 수준이 READ COMMITTED인 연결에서 실행하세요'; end if;
+    end $$"""
+
+
 def upgrade():
+    op.execute(READ_COMMITTED)
     # 추천을 쓰는 쪽은 추천 표부터 잠근다. calls·zones를 먼저 잠그고 기다리면 호출까지 막힌다
     op.execute("lock table zone_recommendations in access exclusive mode")
-    op.execute("alter table zones add constraint zones_venue unique (event_venue_id, zone_id)")
     # 배분의 행사장과 구역이 어긋나면 어느 행사장의 통제도 그 추천을 찾지 못한다. 고칠 값을 사람이 정해야 해서 멈춘다
     op.execute("""
         do $$ begin
@@ -32,7 +42,61 @@ def upgrade():
             raise exception '배분의 행사장과 구역의 행사장이 다릅니다';
           end if;
         end $$""")
-    op.execute("alter table zone_allocations add constraint zone_allocations_place foreign key (event_venue_id, zone_id) references zones (event_venue_id, zone_id)")
+    op.execute("""
+        alter table zone_recommendations
+          alter allocation_id drop not null,
+          add plan_id         text,
+          add event_venue_id  text,
+          add driver_id       text,
+          add vehicle_id      text,
+          add zone_id         text,
+          add area_id         text,
+          add candidate_id    text,
+          add place_key       text,
+          add slot_at         timestamptz,
+          add slot_end        timestamptz check (slot_end > slot_at),
+          add seat_count      int check (seat_count > 0),
+          add is_pool         boolean,
+          add taxi_type       text,
+          add control_version bigint,
+          add policy_revision bigint,
+          add close_reason    text""")
+    op.execute("""
+        update zone_recommendations r set driver_id = s.driver_id, vehicle_id = s.vehicle_id, event_venue_id = a.event_venue_id, zone_id = a.zone_id,
+               slot_at = a.bucket_at, slot_end = a.bucket_at + interval '10 minutes', expires_at = least(r.expires_at, '2199-12-31')
+          from shifts s, zone_allocations a where s.shift_id = r.shift_id and a.allocation_id = r.allocation_id""")
+    # 끝난 근무에 열려 남은 추천은 같은 기사의 새 추천을 막는다
+    op.execute("""
+        update zone_recommendations r set status = 'CLOSED', closed_at = clock_timestamp(), close_reason = 'SHIFT_CLOSED'
+          from shifts s where s.shift_id = r.shift_id and s.offline_at is not null and r.closed_at is null""")
+    op.execute("""
+        create function fill_zone_recommendation() returns trigger language plpgsql as $$ begin
+          select coalesce(new.driver_id, s.driver_id), coalesce(new.vehicle_id, s.vehicle_id) into new.driver_id, new.vehicle_id
+            from shifts s where s.shift_id = new.shift_id;
+          if new.allocation_id is not null then
+            select a.event_venue_id, a.zone_id, a.bucket_at, a.bucket_at + interval '10 minutes'
+              into new.event_venue_id, new.zone_id, new.slot_at, new.slot_end
+              from zone_allocations a where a.allocation_id = new.allocation_id;
+          end if;
+          return new;
+        end $$""")
+    op.execute("create trigger zone_recommendations_fill before insert on zone_recommendations for each row execute function fill_zone_recommendation()")
+    op.execute(f"""
+        alter table zone_recommendations {", ".join(f"alter {c} set not null" for c in SHARED)},
+          add constraint zone_recommendations_basis check (num_nonnulls(allocation_id, plan_id) = 1),
+          add constraint zone_recommendations_planned check (plan_id is null or num_nonnulls({", ".join(PLANNED)}) = {len(PLANNED)}),
+          add constraint zone_recommendations_time check (least(created_at, slot_at, closed_at, responded_at) >= '2000-01-01'
+            and greatest(expires_at, slot_end, closed_at, responded_at) <= '2200-01-01')""")
+    # 0020의 근무당 한 건에 더해, 근무를 새로 열어도 같은 차와 기사가 두 곳에 잡히지 않게 한다
+    op.execute("create unique index zone_recommendations_open_driver on zone_recommendations (driver_id) where closed_at is null")
+    op.execute("create unique index zone_recommendations_open_vehicle on zone_recommendations (vehicle_id) where closed_at is null")
+    for target in ["(event_venue_id) where closed_at is null", "(event_venue_id, created_at)", "(closed_at) where status in ('DECLINED', 'EXPIRED')"]:
+        op.execute(f"create index on zone_recommendations {target}")
+    # 여기부터 배차와 호출이 쓰는 표를 잠근다. 오래 걸리는 추천 이력은 위에서 먼저 끝냈다
+    op.execute("alter table zones add constraint zones_venue unique (event_venue_id, zone_id)")
+    op.execute("""
+        alter table zone_allocations add constraint zone_allocations_place foreign key (event_venue_id, zone_id) references zones (event_venue_id, zone_id),
+          add constraint zone_allocations_slot unique (allocation_id, event_venue_id, zone_id, bucket_at)""")
     op.execute("""
         create table planning_lanes (
           event_venue_id text not null references event_venues,
@@ -68,11 +132,11 @@ def upgrade():
         create table planning_curbs (
           place_id       text primary key,
           kind           text not null default 'CURB' check (kind = 'CURB'),
-          curb_line      geography(linestring, 4326) not null,
-          sidewalk_line  geography(linestring, 4326) not null,
+          curb_line      geography(linestring, 4326) not null check (st_length(curb_line) between 1 and 100000),
+          sidewalk_line  geography(linestring, 4326) not null check (st_length(sidewalk_line) between 1 and 100000),
           bays           int not null check (bays between 1 and 100),
-          bay_meters     numeric not null check (bay_meters > 0 and bay_meters <= 100),
-          margin_meters  numeric not null check (margin_meters >= 0 and margin_meters <= 1000),
+          bay_meters     numeric(5, 2) not null check (bay_meters between 1 and 100),
+          margin_meters  numeric(6, 2) not null check (margin_meters between 0 and 1000),
           min_teams      int not null check (min_teams > 0),
           blocked_meters jsonb not null default '[]'
                          check (jsonb_typeof(blocked_meters) = 'array' and not jsonb_path_exists(blocked_meters, '{BAD_RANGE}')),
@@ -132,7 +196,7 @@ def upgrade():
           call_id         text primary key references calls,
           event_venue_id  text not null references event_venues,
           candidate_id    text not null,
-          place_key       text,
+          place_key       text not null,
           slot_at         timestamptz not null,
           alternative_id  text,
           alternative_key text,
@@ -144,67 +208,42 @@ def upgrade():
           check (alternative_id <> candidate_id or alternative_key is distinct from place_key),
           check (alternative_id is null or status = 'RECONSENT_REQUIRED')
         )""")
+    # 호출을 센 행사장. 옆 행사장의 지도가 바뀌어도 담당이 넘어가지 않아 같은 승객에게 차를 두 번 부르지 않는다
+    op.execute("""
+        create table planning_call_venues (
+          call_id        text primary key references calls,
+          event_venue_id text not null references event_venues
+        )""")
+    for target in ["planning_places (event_venue_id)", "planning_call_holds (event_venue_id)", "planning_call_venues (event_venue_id)"]:
+        op.execute(f"create index on {target}")
+    # 배분을 고치거나 추천을 다른 배분으로 옮기면 추천에 적어 둔 구역이 낡는다. 배분의 값과 함께 묶어 막는다
     op.execute("""
         alter table zone_recommendations
-          alter allocation_id drop not null,
-          add plan_id         text references planning_runs,
-          add event_venue_id  text references event_venues,
-          add driver_id       text,
-          add vehicle_id      text,
-          add zone_id         text references zones,
-          add area_id         text,
-          add candidate_id    text,
-          add place_key       text,
-          add slot_at         timestamptz,
-          add slot_end        timestamptz check (slot_end > slot_at),
-          add seat_count      int check (seat_count > 0),
-          add is_pool         boolean,
-          add taxi_type       text,
-          add control_version bigint,
-          add policy_revision bigint,
-          add close_reason    text,
-          add cooldown_until  timestamptz check (cooldown_until >= closed_at)""")
-    op.execute("""
-        update zone_recommendations r set driver_id = s.driver_id, vehicle_id = s.vehicle_id, event_venue_id = a.event_venue_id, zone_id = a.zone_id,
-               slot_at = a.bucket_at, slot_end = a.bucket_at + interval '10 minutes',
-               cooldown_until = case when r.status in ('DECLINED', 'EXPIRED') then r.closed_at + interval '5 minutes' end
-          from shifts s, zone_allocations a where s.shift_id = r.shift_id and a.allocation_id = r.allocation_id""")
-    # 끝난 근무에 열려 남은 추천은 같은 기사의 새 추천을 막는다
-    op.execute("""
-        update zone_recommendations r set status = 'CLOSED', closed_at = clock_timestamp(), close_reason = 'SHIFT_CLOSED'
-          from shifts s where s.shift_id = r.shift_id and s.offline_at is not null and r.closed_at is null""")
-    op.execute("""
-        create function fill_zone_recommendation() returns trigger language plpgsql as $$ begin
-          select coalesce(new.driver_id, s.driver_id), coalesce(new.vehicle_id, s.vehicle_id) into new.driver_id, new.vehicle_id
-            from shifts s where s.shift_id = new.shift_id;
-          if new.allocation_id is not null then
-            select a.event_venue_id, a.zone_id, a.bucket_at, a.bucket_at + interval '10 minutes'
-              into new.event_venue_id, new.zone_id, new.slot_at, new.slot_end
-              from zone_allocations a where a.allocation_id = new.allocation_id;
-          end if;
-          return new;
-        end $$""")
-    op.execute("create trigger zone_recommendations_fill before insert on zone_recommendations for each row execute function fill_zone_recommendation()")
-    op.execute(f"""
-        alter table zone_recommendations {", ".join(f"alter {c} set not null" for c in SHARED)},
-          add constraint zone_recommendations_basis check (num_nonnulls(allocation_id, plan_id) = 1),
-          add constraint zone_recommendations_planned check (plan_id is null or num_nonnulls({", ".join(PLANNED)}) = {len(PLANNED)}),
+          add constraint zone_recommendations_plan foreign key (plan_id) references planning_runs,
           add constraint zone_recommendations_shift foreign key (shift_id, driver_id, vehicle_id) references shifts (shift_id, driver_id, vehicle_id),
-          add constraint zone_recommendations_place foreign key (event_venue_id, zone_id) references zones (event_venue_id, zone_id)""")
-    # 0020의 근무당 한 건에 더해, 근무를 새로 열어도 같은 차와 기사가 두 곳에 잡히지 않게 한다
-    op.execute("create unique index zone_recommendations_open_driver on zone_recommendations (driver_id) where closed_at is null")
-    op.execute("create unique index zone_recommendations_open_vehicle on zone_recommendations (vehicle_id) where closed_at is null")
-    for target in ["zone_recommendations (event_venue_id) where closed_at is null", "zone_recommendations (cooldown_until) where cooldown_until is not null",
-                   "planning_places (event_venue_id)", "planning_call_holds (event_venue_id)"]:
-        op.execute(f"create index on {target}")
+          add constraint zone_recommendations_place foreign key (event_venue_id, zone_id) references zones (event_venue_id, zone_id),
+          add constraint zone_recommendations_slot foreign key (allocation_id, event_venue_id, zone_id, slot_at)
+            references zone_allocations (allocation_id, event_venue_id, zone_id, bucket_at)""")
+    # 지도를 바꾸는 문장은 행을 잠그기 전에 지도 잠금부터 잡는다. 수락과 계획은 같은 잠금을 함께 쥐고 확인한다.
+    # 도로 위의 자리는 옆 구역의 고정 승차장에도 걸려 있어 그 구역만 잠가서는 막을 수 없다
+    op.execute("""
+        create function lock_planning_map() returns trigger language plpgsql as $$ begin
+          perform pg_advisory_xact_lock(hashtext('planning-map'), 0);
+          return null;
+        end $$""")
+    for event, table in MAP_CHANGES:
+        op.execute(f"create trigger planning_map before {event} on {table} for each statement execute function lock_planning_map()")
 
 
 def downgrade():
+    op.execute(READ_COMMITTED)
     # 확인한 뒤 지우기 전에 들어온 답까지 잃지 않도록 먼저 잠근다
     op.execute("lock table zone_recommendations, planning_call_holds, planning_places, planning_lanes, planning_runs in access exclusive mode")
     # 기사의 답, 승객의 약속, 현장 확인과 막아 둔 곳, 그때의 예측으로 만든 목표는 다시 만들 수 없다. 백업하고 비우는 일은 사람이 정한다
     for name, rows in KEPT.items():
         op.execute(f"do $$ begin if exists (select 1 from {rows}) then raise exception '{name} 기록이 있어 되돌리지 않습니다'; end if; end $$")
+    op.execute("drop trigger planning_map on zones")
+    op.execute("drop trigger planning_map on bays")
     op.execute("drop trigger zone_recommendations_fill on zone_recommendations")
     op.execute("drop function fill_zone_recommendation()")
     op.execute("drop index zone_recommendations_open_vehicle, zone_recommendations_open_driver")
@@ -212,10 +251,11 @@ def downgrade():
         alter table zone_recommendations
           drop constraint zone_recommendations_place, drop constraint zone_recommendations_shift,
           drop constraint zone_recommendations_planned, drop constraint zone_recommendations_basis,
-          drop cooldown_until, drop close_reason, drop policy_revision, drop control_version, drop taxi_type,
+          drop constraint zone_recommendations_time, drop constraint zone_recommendations_slot, drop close_reason, drop policy_revision, drop control_version, drop taxi_type,
           drop is_pool, drop seat_count, drop slot_end, drop slot_at, drop place_key, drop candidate_id, drop area_id,
           drop zone_id, drop vehicle_id, drop driver_id, drop event_venue_id, drop plan_id,
           alter allocation_id set not null""")
-    op.execute("drop table planning_call_holds, planning_targets, planning_runs, planning_controls, planning_curbs, planning_places, planning_lanes")
-    op.execute("alter table zone_allocations drop constraint zone_allocations_place")
+    op.execute("drop table planning_call_venues, planning_call_holds, planning_targets, planning_runs, planning_controls, planning_curbs, planning_places, planning_lanes")
+    op.execute("drop function lock_planning_map()")
+    op.execute("alter table zone_allocations drop constraint zone_allocations_slot, drop constraint zone_allocations_place")
     op.execute("alter table zones drop constraint zones_venue")

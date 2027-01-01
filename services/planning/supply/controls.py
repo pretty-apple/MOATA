@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 
 from core.http import utc_z
 from dispatch import repository as repo
-from planning.contract import PlanningError, parse
+from planning.contract import PlanningError
 
 LOCK_WAIT = "1s"  # 배차가 쥔 행을 오래 기다리지 않는다
 HOLD_SECONDS = 5  # 잠금을 쥔 트랜잭션 전체의 한도
@@ -31,14 +31,12 @@ ZONE_ROWS = (
     "select 1 from zones where zone_id = any(%s) order by zone_id for update",
     "select 1 from dispatch_pickup_policy where zone_id = any(%s) order by zone_id for share",
     "select 1 from bays where zone_id = any(%s) order by bay_id for share",
-    "select 1 from zone_controls where zone_id = any(%s) order by zone_id, starts_at for share",
-    "select 1 from planning_places where zone_id = any(%s) order by place_id for share",
-    "select 1 from planning_curbs join planning_places using (place_id) where zone_id = any(%s) order by place_id for share of planning_curbs")
+    "select 1 from zone_controls where zone_id = any(%s) order by zone_id, starts_at for share")
 
 
 @asynccontextmanager
 async def locked(conn: AsyncConnection):
-    """이 장소의 계획·통제·추천·약속을 바꾸는 트랜잭션. 잠금 순서는 계획 → 호출 → 기사·근무 → 구역 → 장소다. 앞의 셋은 배차와 같다.
+    """이 장소의 계획·통제·추천·약속을 바꾸는 트랜잭션. 잠금 순서는 계획 → 지도 → 호출 → 기사·근무 → 구역 → 장소다. 호출부터 구역까지는 배차와 같다.
 
     장소 잠금을 마지막에 잡아야, 배차가 쥔 행을 기다리는 동안 통제 반영이 멈추지 않는다.
     오래 기다리지 않고 BUSY로 물러난다. 저장한 것이 없으므로 다시 하면 된다. 이미 열린 트랜잭션 안에서는 커밋되지 않으므로 받지 않는다.
@@ -60,6 +58,11 @@ async def lock_plans(conn: AsyncConnection, venue_id: str) -> None:
     await conn.execute("select pg_advisory_xact_lock(hashtext('planning-run'), hashtext(%s))", (venue_id,))
 
 
+async def lock_map(conn: AsyncConnection) -> None:
+    """끝날 때까지 어느 행사장의 지도도 바뀌지 않게 한다. 함께 쥘 수 있어 수락끼리는 기다리지 않는다. 지도를 고치는 문장은 DB의 트리거가 이 잠금을 잡는다."""
+    await conn.execute("select pg_advisory_xact_lock_shared(hashtext('planning-map'), 0)")
+
+
 async def lock_venue(conn: AsyncConnection, venue_id: str) -> None:
     """추천·약속·통제 버전을 바꾸기 직전에 잡는다. 잡은 뒤에는 다른 행 잠금을 기다리지 않는다."""
     await conn.execute("select pg_advisory_xact_lock(hashtext('planning'), hashtext(%s))", (venue_id,))
@@ -70,32 +73,24 @@ async def lock_zones(conn: AsyncConnection, zone_ids: Sequence[str]) -> None:
         await conn.execute(query, (sorted(set(zone_ids)),))
 
 
-def _whole_second(at: datetime | None, *, up: bool) -> str | None:
-    """초 아래를 잘라 내면 아직 막힌 곳이 열린다. 시작은 내리고 끝은 올린다."""
-    if at is None:
-        return None
-    at = at.astimezone(timezone.utc)
-    return utc_z(at + timedelta(seconds=1) if up and at.microsecond else at)
-
-
 async def read_blocks(conn: AsyncConnection, venue_id: str, now: datetime) -> list[list]:
-    """[[구역, 시작, 끝]]. 구역마다 겹치는 시간을 합쳐, 같은 통제를 두 번 적어도 내용이 같다."""
+    """[[구역, 시작, 끝]]. 구역마다 겹치는 시간을 합쳐, 같은 통제를 두 번 적어도 내용이 같다. 초 아래도 그대로 둔다."""
     found: dict[str, list] = {}
     cur = await conn.execute(CONTROLS, {"venue": venue_id, "ended": list(repo.CONTROL_ENDED), "now": now})
     for zone_id, a, b in await cur.fetchall():
-        found.setdefault(zone_id, []).append((_whole_second(a, up=False), _whole_second(b, up=True)))
-    return [[zone_id, a, b] for zone_id in sorted(found) for a, b in _merge(found[zone_id])]
+        found.setdefault(zone_id, []).append((a, b))
+    return [[zone_id, *(t and t.astimezone(timezone.utc).isoformat() for t in r)] for zone_id in sorted(found) for r in _merge(found[zone_id])]
 
 
-def _merge(ranges: list[tuple]) -> list[tuple]:
+def _merge(ranges: list[tuple]) -> list[list]:
     """None은 처음부터 또는 끝없이다."""
     merged: list[list] = []
-    for a, b in sorted(ranges, key=lambda r: r[0] or ""):
+    for a, b in sorted(ranges, key=lambda r: (r[0] is not None, r[0])):
         if merged and (merged[-1][1] is None or a is None or a <= merged[-1][1]):
             merged[-1][1] = None if None in (b, merged[-1][1]) else max(b, merged[-1][1])
         else:
             merged.append([a, b])
-    return [tuple(r) for r in merged]
+    return merged
 
 
 async def sync(conn: AsyncConnection, venue_id: str, now: datetime) -> dict:
@@ -114,6 +109,15 @@ def windows(blocks: Sequence, zone_id: str) -> list[list]:
     return [[a, b] for i, a, b in blocks if i == zone_id]
 
 
+def whole_windows(blocks: Sequence, zone_id: str) -> list[list]:
+    """초 단위로 적는 문서에 실을 통제. 초 아래를 잘라 내면 아직 막힌 곳이 열리므로 시작은 내리고 끝은 올린다."""
+    def whole(at: str | None, *, up: bool) -> str | None:
+        at = at and datetime.fromisoformat(at)
+        return at and utc_z(at + timedelta(seconds=1) if up and at.microsecond else at)
+    return [[whole(a, up=False), whole(b, up=True)] for a, b in windows(blocks, zone_id)]
+
+
 def is_stopped(ranges: Sequence, end: datetime, now: datetime) -> bool:
     """지금부터 승차 구간이 끝날 때까지 통제에 걸리는지. 구간이 지났으면 지금만 본다. 계획·수락·종료가 모두 이 기준을 쓴다."""
-    return any((b is None or parse(b) > now) and (a is None or parse(a) < end or parse(a) <= now) for a, b in ranges)
+    times = [[t and datetime.fromisoformat(t) for t in r] for r in ranges]
+    return any((b is None or b > now) and (a is None or a < end or a <= now) for a, b in times)

@@ -14,6 +14,7 @@ from psycopg_pool import AsyncConnectionPool
 from core.config import database_url
 from planning import cycle
 from planning.contract import PlanningError
+from planning.spatial import site_map
 from planning.supply import ledger
 from worker_dispatch import eta_source
 
@@ -21,12 +22,14 @@ INTERVAL = 1
 PLAN_SECONDS = 60
 PLAN_LIMIT_SECONDS = 90  # 계획의 수명보다 짧아야 한다. 늦게 끝난 계획은 어차피 저장하지 못한다
 CANCEL_SECONDS = 2  # 취소한 예측을 기다려 주는 시간
+MAX_STUCK = 3  # 취소해도 끝나지 않는 예측이 이만큼 쌓이면 하나가 끝날 때까지 예측을 부르지 않는다
+STEP_SECONDS = 15  # 통제·종료 반영이 DB를 기다리는 한도. 넘기면 끊고 다음 회차에 다시 한다
+WATCH_SECONDS = 3  # 변경 확인의 한도. 읽기만 하므로 짧게 끊어 종료를 늦추지 않는다
 GATHER_SECONDS = 15  # 호출과 기사의 답은 이만큼 모아서 다시 계산한다
 RETRY_SECONDS = 5
 # 잠깐 겹친 것이라 1분을 기다리지 않는다. 통제가 바뀐 것은 통제 반복이 깨운다
 RETRIED = ("BUSY", "STALE_MAP", "STALE_CONTROL", "STALE_PLAN")
 log = logging.getLogger("uvicorn.error")
-_stuck: set[asyncio.Task] = set()  # 취소해도 끝나지 않는 예측. 저장은 막았고, 프로세스가 끝날 때만 문제가 된다
 
 
 def forecast_source() -> cycle.Forecast | None:
@@ -34,12 +37,13 @@ def forecast_source() -> cycle.Forecast | None:
     return None
 
 
-async def _every(stop: asyncio.Event, wake: asyncio.Event, interval: float, step) -> None:
-    """interval마다, 또는 wake가 켜지면 바로 돈다."""
+async def _every(stop: asyncio.Event, wake: asyncio.Event, interval: float, step, limit: float | None = STEP_SECONDS) -> None:
+    """interval마다, 또는 wake가 켜지면 바로 돈다. limit을 넘긴 회차는 끊는다."""
     while not stop.is_set():
         wake.clear()
         try:
-            await step()
+            async with asyncio.timeout(limit):
+                await step()
         except PlanningError as e:
             log.warning("승차 지점 계획을 저장하지 않음: %s", e)
         except Exception as e:  # 남은 일은 DB에 있다. 다음 회차에 다시 한다
@@ -49,10 +53,11 @@ async def _every(stop: asyncio.Event, wake: asyncio.Event, interval: float, step
 
 
 async def run(connect, stop: asyncio.Event, venue_id: str, origins: list[str], *, forecast: cycle.Forecast | None = None, estimate=None,
-              walk=None, settings=None, interval: float = INTERVAL, plan_interval: float = PLAN_SECONDS, plan_limit: float = PLAN_LIMIT_SECONDS,
-              gather_seconds: float = GATHER_SECONDS) -> None:
-    """stop이 켜지면 통제·종료는 돌던 회차를 마치고, 계산하던 계획은 버리고 끝낸다."""
-    ticks = [asyncio.Event() for _ in range(3)]
+              walk=site_map.find_walk, settings=None, interval: float = INTERVAL, plan_interval: float = PLAN_SECONDS, plan_limit: float = PLAN_LIMIT_SECONDS,
+              gather_seconds: float = GATHER_SECONDS) -> bool:
+    """stop이 켜지면 통제·종료는 돌던 회차를 마치고, 계산하던 계획은 버리고 끝낸다. 끝나지 않는 예측이 남았는지를 준다."""
+    ticks = [asyncio.Event() for _ in range(4)]
+    stuck: set[asyncio.Task] = set()  # 취소해도 끝나지 않는 예측. 저장은 막았다
     is_read = asyncio.Event()  # 통제를 한 번 읽기 전에는 계획할 수 없다
     seen: dict[str, tuple] = {}
 
@@ -67,13 +72,17 @@ async def run(connect, stop: asyncio.Event, venue_id: str, origins: list[str], *
     async def apply_controls():
         async with connect() as conn:
             await ledger.apply_controls(conn, venue_id)
+        is_read.set()
+
+    async def watch():
+        """무엇이 바뀌었는지 보고 계획을 앞당긴다. 호출 표가 잠겨 기다려도 통제 반영은 멈추지 않는다."""
+        async with connect() as conn:
             fixed, moving = await ledger.read_signal(conn, venue_id)
         if seen and seen["fixed"] != fixed:
             wake_plan(0)
         elif seen and seen["moving"] != moving:
             wake_plan(gather_seconds)
         seen.update(fixed=fixed, moving=moving)
-        is_read.set()
 
     async def close_finished():
         async with connect() as conn:
@@ -82,6 +91,8 @@ async def run(connect, stop: asyncio.Event, venue_id: str, origins: list[str], *
     async def plan():
         if not (forecast and estimate):
             return
+        if len(stuck) >= MAX_STUCK:
+            raise PlanningError("FORECAST_STUCK")
         dropped = asyncio.Event()
         work = asyncio.create_task(cycle.run(connect, venue_id, origins, forecast, estimate, walk=walk, settings=settings, is_dropped=dropped.is_set))
         leave = asyncio.create_task(stop.wait())
@@ -91,7 +102,7 @@ async def run(connect, stop: asyncio.Event, venue_id: str, origins: list[str], *
             leave.cancel()
             if not work.done():  # 답하지 않는 예측 하나가 다음 계획과 종료를 막지 않게 한다
                 dropped.set()
-                await _drop(work)
+                await _drop(work, stuck)
         if dropped.is_set():
             if not stop.is_set():
                 raise PlanningError("TIMEOUT")
@@ -110,20 +121,22 @@ async def run(connect, stop: asyncio.Event, venue_id: str, origins: list[str], *
 
     async def plans():
         await is_read.wait()
-        await _every(stop, ticks[2], plan_interval, plan)
+        await _every(stop, ticks[2], plan_interval, plan, None)
 
-    await asyncio.gather(_every(stop, ticks[0], interval, apply_controls), _every(stop, ticks[1], interval, close_finished), plans(), end())
+    await asyncio.gather(_every(stop, ticks[0], interval, apply_controls), _every(stop, ticks[1], interval, close_finished),
+                         _every(stop, ticks[3], interval, watch, WATCH_SECONDS), plans(), end())
+    return bool(stuck)
 
 
-async def _drop(work: asyncio.Task) -> None:
+async def _drop(work: asyncio.Task, stuck: set) -> None:
     work.cancel()
     await asyncio.wait({work}, timeout=CANCEL_SECONDS)
-    if work.done():
-        work.cancelled() or work.exception()
-    else:
+    # 꺼내 읽지 않은 예외는 asyncio가 내용까지 로그에 남긴다. 예측의 오류 글에는 승객 정보가 있을 수 있다
+    work.add_done_callback(lambda t: t.cancelled() or t.exception())
+    if not work.done():
         log.warning("예측이 취소에 응하지 않음")
-        _stuck.add(work)
-        work.add_done_callback(_stuck.discard)
+        stuck.add(work)
+        work.add_done_callback(stuck.discard)
 
 
 async def main():
@@ -137,12 +150,11 @@ async def main():
     async with AsyncConnectionPool(database_url(), min_size=1, max_size=4, open=False) as db:
         async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate:
             print("승차 지점 계획 워커 시작", flush=True)
-            await run(db.connection, stop, venue_id, origins, forecast=forecast_source(), estimate=estimate)
+            return await run(db.connection, stop, venue_id, origins, forecast=forecast_source(), estimate=estimate)
 
 
 async def _main():
-    await main()
-    if _stuck:  # asyncio.run은 남은 작업이 끝나기를 끝없이 기다린다
+    if await main():  # asyncio.run은 남은 예측이 끝나기를 끝없이 기다린다
         os._exit(0)
 
 

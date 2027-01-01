@@ -21,7 +21,7 @@ def plan(name="forecast", closed=(), geo=None, previous=None, **settings):
 
 def without_id(doc):
     """규격의 기대값에 없는 칸을 뺀 문서"""
-    rows = [{**r, "selected": [{k: v for k, v in s.items() if k != "max_pool_seats"} for s in r["selected"]]} for r in doc["rows"]]
+    rows = [{**r, "selected": [{k: v for k, v in s.items() if k not in ("max_pool_seats", "crowd")} for s in r["selected"]]} for r in doc["rows"]]
     return {**doc, "rows": rows, "context": {k: v for k, v in doc["context"].items() if k != "plan_id"}}
 
 

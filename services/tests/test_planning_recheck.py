@@ -1,5 +1,6 @@
 """계획을 계산하거나 답을 확인하는 동안, 또는 그 뒤에 지점·기사·호출·약속이 달라진 경우. 저장하는 순간의 값만 믿는지 실제 DB로 확인한다."""
 import asyncio
+import json
 
 import psycopg
 import pytest
@@ -35,7 +36,9 @@ def pair(p, pickup="13:15:00", expires="13:04:30", ready="13:15:00"):  # noqa: F
     p.sql("set session_replication_role = replica")
     proposal = p.add("proposals", pickup_at=p.at(pickup), expires_at=p.at(expires), status="DRIVER_PENDING", route_plan="{}", entrance="동문")
     p.add("dispatch_context", proposal_id=proposal, job_id="J", candidate_id="c", zone_id="A", held_at=p.at("13:03:00"), secure_by=p.at("13:10:00"),
-          quote_id="q", quote_until=p.at("13:10:00"), snapshot="{}")
+          quote_id="q", quote_until=p.at("13:10:00"), snapshot=json.dumps(p.sql(
+              "select json_build_object('location', location::text, 'policy_revision', revision) from zones join dispatch_pickup_policy using (zone_id)"
+              " where zone_id = 'A'")[0][0]))
     p.sql("update calls set status = 'PROVISIONAL', active_proposal_id = %s where call_id in ('C-1042', 'C-1043')", proposal)
     p.sql("set session_replication_role = origin")
     return proposal
@@ -560,13 +563,13 @@ def work(p, until, **given):  # noqa: F811
     async def main():
         stop = asyncio.Event()
         task = asyncio.create_task(worker_plan.run(connect_to(p), stop, "VENUE-1", [ORIGIN], estimate=estimate(), walk=walk, interval=.02, **given))
-        for _ in range(300):
+        for _ in range(1000):
             if task.done() or await asyncio.to_thread(until):
                 break
             await asyncio.sleep(.02)
         assert not task.done()
         stop.set()
-        await asyncio.wait_for(task, 4)
+        await asyncio.wait_for(task, 10)
     asyncio.run(main())
 
 

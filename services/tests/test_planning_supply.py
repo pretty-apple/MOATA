@@ -9,7 +9,7 @@ from planning_world import kit
 
 from planning.contract import PlanningError
 from planning.supply.assignment import Assignment
-from planning.supply.decide import decide
+from planning.supply.decide import Need, decide
 
 NOW = "2024-08-03T11:50:00Z"
 SLOT = "2024-08-03T12:00:00Z"
@@ -115,7 +115,7 @@ def test_an_accepted_car_that_can_no_longer_be_seen_is_replaced_but_not_closed()
 
 def test_a_car_left_waiting_when_its_slot_ends_covers_the_next_one():
     made = decide(zones({"A": 1}), fleet(car("x", "WAITING", "A", A=0)), [held("x", "A", slot="2024-08-03T11:45:00Z")], NOW)
-    assert made.moved == [{"id": "rx", "slot": SLOT}] and row(made, "A")["secured"] == 1 and not made.offers
+    assert made.moved == [{"id": "rx", "slot": SLOT, "need": Need(False, 1)}] and row(made, "A")["secured"] == 1 and not made.offers
     made = decide(zones({"B": 1}), fleet(car("x", "WAITING", "A", A=0)), [held("x", "A", slot="2024-08-03T11:45:00Z")], NOW)
     assert made.closed == [{"id": "rx", "reason": "WINDOW_END"}]
 
@@ -184,7 +184,7 @@ def test_equally_urgent_places_are_filled_in_the_least_total_time():
 def test_an_accepted_car_that_never_came_is_released_when_its_slot_ends():
     past = held("x", "A", slot="2024-08-03T11:45:00Z")
     assert decide(zones({"A": 1}), fleet(car("x", A=100)), [past], NOW).closed == [{"id": "rx", "reason": "WINDOW_END"}]
-    assert decide(zones({"A": 1}), fleet({**car("x", A=10), "near": ["A"]}), [past], NOW).moved == [{"id": "rx", "slot": SLOT}]
+    assert decide(zones({"A": 1}), fleet({**car("x", A=10), "near": ["A"]}), [past], NOW).moved == [{"id": "rx", "slot": SLOT, "need": Need(False, 1)}]
 
 
 @pytest.mark.parametrize("at", ["2024-08-03T11:49:59Z", "2024-08-03T11:52:00Z"])
@@ -279,3 +279,48 @@ def test_the_assignment_matches_an_exhaustive_search(fixed_count):
         assert (sum(v in plan.held for v in fixed), seated, len(plan.held)) == (most_seated, most_seated, most)
         assert fixed or evenness(counts) == even
         assert cheapest is None or sum(costs[n][v] for v, n in plan.held.items()) == cheapest
+
+
+def test_waiting_cars_fill_the_earlier_slot_before_the_next_one():
+    """3인승이 1인 자리를 먼저 차지해도, 옮겨 앉혀 2인승까지 첫 구간에 넣는다."""
+    doc = zones({"A": 2}, {"A": 1})
+    for r, sizes in zip(doc["rows"], ((1, 3), (1,))):
+        r["selected"][0]["parties"] = [{"id": f"{r['start']}-{n}", "size": n, "source": "WAITING", "pool": False} for n in sizes]
+    cars = [{**car("a", "WAITING", "A", A=0, seats=3), "near": ["A"]}, {**car("b", "WAITING", "A", A=0, seats=2), "near": ["A"]}]
+    past = [held(n, "A", slot="2024-08-03T11:45:00Z") for n in "ab"]
+    made = decide(doc, fleet(*cars), past, NOW)
+    assert (row(made, "A")["secured"], row(made, "A", NEXT)["secured"]) == (2, 0) and {m["slot"] for m in made.moved} == {SLOT}
+
+
+def test_a_closed_dispatch_zone_cannot_have_a_target():
+    doc = zones({"A": 1})
+    doc["rows"][0]["selected"][0]["dispatch_zone_id"] = "Z"
+    doc["closed"] = ["Z"]
+    with pytest.raises(PlanningError, match="TARGET"):
+        decide(doc, fleet(car("x", A=10)), [], NOW)
+
+
+@pytest.mark.parametrize("overdue, secured", [(0, 0), (1, 1), (3, 2)])
+def test_cars_already_coming_for_an_earlier_slot_take_only_the_calls_pushed_to_this_one(overdue, secured):
+    """앞 구간으로 오는 수락한 차 두 대. 밀려 온 호출 수만큼만 이 계획의 확보로 센다. 나머지는 그대로 온다."""
+    doc = zones({"A": 3})
+    doc["rows"][0]["selected"][0]["parties"] = [{"id": n, "size": 1, "source": "WAITING", "pool": False, "is_overdue": n < overdue} for n in range(3)]
+    book = [held(n, "A", slot="2024-08-03T11:55:00Z") for n in "ab"]
+    made = decide(doc, fleet(car("a", A=100), car("b", A=100)), book, NOW)
+    assert row(made, "A")["secured"] == secured == len(made.moved) and len(made.unverified) == 2 - secured and not made.closed
+
+
+def test_an_early_offer_that_has_to_be_withdrawn_is_not_also_reported_as_unverified():
+    doc = zones({"A": 1})
+    doc["rows"][0]["selected"][0]["parties"] = [{"id": "c", "size": 1, "source": "WAITING", "pool": False, "is_overdue": True}]
+    made = decide(doc, fleet(car("a", "INBOUND", "A", A=100)), [held("a", "A", "OFFERED", slot="2024-08-03T11:55:00Z")], NOW)
+    assert made.closed == [{"id": "ra", "reason": "RECHECK"}] and not made.unverified
+
+
+def test_an_early_offer_without_room_in_this_plan_is_left_alone():
+    """와 있는 차가 자리를 채웠어도, 앞 구간의 일행에게 보낸 제안을 거두지 않는다."""
+    doc = zones({"A": 2})
+    doc["rows"][0]["selected"][0]["parties"] = [{"id": n, "size": 1, "source": "WAITING", "pool": False, "is_overdue": True} for n in range(2)]
+    book = [held("a", "A", slot="2024-08-03T11:55:00Z"), held("b", "A", "OFFERED", slot="2024-08-03T11:55:00Z")]
+    made = decide(doc, fleet(car("a", A=100), car("b", A=100), car("x", "WAITING", "A", A=0)), book, NOW)
+    assert row(made, "A")["secured"] == 2 and made.unverified == ["rb"] and not made.closed and not made.kept

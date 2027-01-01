@@ -4,7 +4,7 @@
 넘겨받은 연결만 쓴다. 잠금 순서는 controls.locked를 따른다. 잠금을 기다리는 동안 바뀔 수 있는 것은 모두 잠근 뒤에 다시 읽는다.
 """
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 
 from psycopg import AsyncConnection
@@ -14,7 +14,7 @@ from dispatch import repository as repo
 from dispatch import rules
 from planning.contract import SLOT_SECONDS, PlanningError, check_document, fingerprint, parse
 from planning.spatial import site_map
-from planning.spatial.zones import refit
+from planning.spatial.zones import count_capacity, refit
 from planning.supply import calls, controls, fleet, places
 from planning.supply.decide import COOLDOWN_SECONDS, Decision, decide
 
@@ -29,8 +29,12 @@ OPEN = """
            expires_at, policy_revision, seat_count, is_pool, taxi_type from zone_recommendations"""
 # 잠긴 추천은 건너뛰고 다음 회차에 다시 한다. 한 건 때문에 나머지를 못 닫으면 안 된다
 CLOSE = """
-    update zone_recommendations set status = %s, close_reason = %s, closed_at = %s, cooldown_until = %s where recommendation_id = (
-      select recommendation_id from zone_recommendations where recommendation_id = %s and closed_at is null for update skip locked)"""
+    update zone_recommendations r set status = case x.reason when 'EXPIRED' then 'EXPIRED' else 'CLOSED' end, close_reason = x.reason, closed_at = %s
+      from (select o.recommendation_id, v.reason from unnest(%s::text[], %s::text[]) as v(id, reason)
+              join zone_recommendations o on o.recommendation_id = v.id where o.closed_at is null for update of o skip locked) x
+     where r.recommendation_id = x.recommendation_id returning r.recommendation_id"""
+# 통제를 반영할 때는 지도를 읽지 않는다. 지도가 잘못됐거나 바뀌는 중이어도 막힌 곳의 추천은 닫는다
+ENDS = "select recommendation_id as id, zone_id, slot_end from zone_recommendations where event_venue_id = %s and closed_at is null order by 1"
 # 실제 배차가 추천보다 우선한다. 추천한 뒤 운행이 생겼으면 그사이 취소됐어도 끝낸다.
 # 계획이 멈춰 있어도 구간이 끝나고 한 구간이 더 지나면 수락한 차를 놓아준다
 FINISHED = f"""
@@ -43,17 +47,22 @@ FINISHED = f"""
       from zone_recommendations r join shifts s using (shift_id) where r.event_venue_id = %(venue)s and r.closed_at is null"""
 # 다른 장소나 배분에서 추천받은 차와 거절·무응답 유예 중인 차. 근무를 다시 열거나 행사장을 옮겨도 유예는 이어진다
 BLOCKED = """
-    select driver_id, vehicle_id, shift_id from zone_recommendations
-     where closed_at is null and (event_venue_id <> %s or plan_id is null) or cooldown_until > %s"""
+    select driver_id, vehicle_id, shift_id from zone_recommendations where closed_at is null and (event_venue_id <> %s or plan_id is null)
+    union select driver_id, vehicle_id, shift_id from zone_recommendations where status in ('DECLINED', 'EXPIRED') and closed_at > %s"""
 # 계획이 스스로 닫은 추천은 뺀다. 넣으면 계획이 다음 계획을 끝없이 부른다
 ANSWERED = """
-    select max(closed_at) as answered_at from zone_recommendations
-     where event_venue_id = %s and close_reason not in ('EXCESS', 'RECHECK', 'POLICY_CHANGED', 'WINDOW_END')"""
+    select count(*) as answers, max(closed_at) as closed_at from zone_recommendations
+     where event_venue_id = %s and created_at > clock_timestamp() - interval '1 hour'
+       and (responded_at is not null or close_reason not in ('EXCESS', 'RECHECK', 'POLICY_CHANGED', 'WINDOW_END'))"""
+# 저장한 계획에 센 것 가운데 가장 먼저 끝나는 시각
+DEADLINE = """
+    select least(%s, (select min(expires_at) from zone_recommendations where plan_id = %s and status = 'OFFERED' and closed_at is null),
+                 (select min(expires_at) from proposals where proposal_id = any(%s))) as until"""
 # 마지막 쓰기를 기다리는 동안 시한이 지날 수 있어 저장하는 순간의 시각으로 다시 본다
 ACCEPT = """
     update zone_recommendations set status = 'ACCEPTED', responded_at = %s where recommendation_id = %s and expires_at > clock_timestamp()"""
 DECLINE = """
-    update zone_recommendations set status = 'DECLINED', responded_at = %s, closed_at = %s, close_reason = 'DECLINED', cooldown_until = %s
+    update zone_recommendations set status = 'DECLINED', responded_at = %s, closed_at = %s, close_reason = 'DECLINED'
      where recommendation_id = %s and expires_at > clock_timestamp()"""
 
 
@@ -73,31 +82,74 @@ async def read_signal(conn: AsyncConnection, venue_id: str) -> tuple[tuple, tupl
     """(통제와 지도, 호출과 기사의 응답). 앞의 것이 바뀌면 바로, 뒤의 것이 바뀌면 잠시 모아 다시 계산한다."""
     version = await repo.row(conn, "select control_version from planning_controls where event_venue_id = %s", venue_id)
     answered = await repo.row(conn, ANSWERED, venue_id)
-    return ((version and version["control_version"], await site_map.read_version(conn, venue_id)),
-            (await calls.read_signal(conn, venue_id), answered["answered_at"]))
+    return ((version and version["control_version"], await site_map.read_signal(conn, venue_id)),
+            (await calls.read_signal(conn, venue_id), *answered.values()))
 
 
-async def _close(conn: AsyncConnection, recommendation_id: str, reason: str, now: datetime) -> int:
-    is_expired = reason == "EXPIRED"
-    return await repo.change(conn, CLOSE, "EXPIRED" if is_expired else "CLOSED", reason, now, now + COOLDOWN if is_expired else None, recommendation_id)
+async def _close(conn: AsyncConnection, reasons: Mapping[str, str], now: datetime) -> list[str]:
+    """{추천: 사유}를 닫고 닫은 것을 준다."""
+    found = await conn.execute(CLOSE, (now, list(reasons), list(reasons.values())))
+    return [r[0] for r in await found.fetchall()]
+
+
+async def _close_all(conn: AsyncConnection, venue_id: str, find: Callable[[AsyncConnection, datetime], Awaitable[dict]], *, is_map_read: bool = False) -> int:
+    """find가 찾은 추천을 모두 닫는다. 시간 안에 다 못 닫으면 한 건씩 커밋한다. 통째로 되돌리기를 되풀이하면 하나도 닫지 못한다."""
+    async def close_some(size: int | None) -> tuple[int, bool]:
+        async with controls.locked(conn):
+            if is_map_read:
+                await controls.lock_map(conn)
+            await controls.lock_venue(conn, venue_id)
+            now = await repo.clock(conn)
+            found = {i: reason for i, reason in (await find(conn, now)).items() if i not in tried}
+            part = dict(list(found.items())[:size])
+            tried.update(part)
+            return len(await _close(conn, part, now)), len(part) < len(found)
+
+    tried: set[str] = set()
+    try:
+        return (await close_some(None))[0]
+    except PlanningError as e:
+        if str(e) != "BUSY":
+            raise
+    tried.clear()
+    count, is_left = 0, True
+    while is_left:
+        closed, is_left = await close_some(1)
+        count += closed
+    return count
 
 
 async def apply_controls(conn: AsyncConnection, venue_id: str) -> int:
     """새 통제를 저장하고, 막혔거나 더는 쓸 수 없는 지점의 추천을 수락한 것까지 닫는다. 공급·예측 조회가 끊겨도 돈다."""
     async with controls.locked(conn):
         await controls.lock_venue(conn, venue_id)
-        now = await repo.clock(conn)
-        blocks = (await controls.sync(conn, venue_id, now))["blocks"]
-        lost = await places.find_lost(conn, venue_id, await read_open(conn, venue_id), blocks, now)
-        return sum([await _close(conn, r["id"], reason, now) for r, reason in lost])
+        await controls.sync(conn, venue_id, await repo.clock(conn))
+
+    async def find_stopped(conn, now):
+        return await _find_stopped(conn, venue_id, now)
+
+    async def find_lost(conn, now):
+        return dict.fromkeys(await places.find_lost(conn, await site_map.read_places(conn, venue_id), await read_open(conn, venue_id)), "PLACE_CHANGED")
+    return await _close_all(conn, venue_id, find_stopped) + await _close_all(conn, venue_id, find_lost, is_map_read=True)
 
 
 async def close_finished(conn: AsyncConnection, venue_id: str) -> int:
     """실배차·근무 종료·만료를 반영한다. 새 계획이나 공급 조회를 기다리지 않는다."""
-    async with controls.locked(conn):
-        await controls.lock_venue(conn, venue_id)
-        now = await repo.clock(conn)
-        return sum([await _close(conn, i, reason, now) for i, reason in (await _find_finished(conn, venue_id, now)).items()])
+    async def find(conn, now):
+        return await _find_finished(conn, venue_id, now)
+    return await _close_all(conn, venue_id, find)
+
+
+async def _find_stopped(conn: AsyncConnection, venue_id: str, now: datetime) -> dict[str, str]:
+    blocks = await controls.read_blocks(conn, venue_id, now)
+    return {r["id"]: "STOP_CONTROL" for r in await repo.rows(conn, ENDS, venue_id)
+            if controls.is_stopped(controls.windows(blocks, r["zone_id"]), r["slot_end"], now)}
+
+
+async def _find_ended(conn: AsyncConnection, venue_id: str, offers: Sequence[dict], found: Mapping, now: datetime) -> dict[str, str]:
+    """{추천: 끝내야 하는 이유}. 종료 반복이 아직 닫지 못한 것을 확보나 제안으로 세지 않기 위해 계획과 수락도 같은 기준으로 본다."""
+    return {**dict.fromkeys(await places.find_lost(conn, found, offers), "PLACE_CHANGED"), **await _find_stopped(conn, venue_id, now),
+            **await _find_finished(conn, venue_id, now)}
 
 
 async def _find_finished(conn: AsyncConnection, venue_id: str, now: datetime) -> dict[str, str]:
@@ -112,10 +164,11 @@ async def publish(conn: AsyncConnection, doc: dict, supply: dict, basis: Mapping
     아무것도 저장하지 않는다. 그사이 달라진 호출과 정차 칸은 빼고 저장한다.
     """
     context = check_document(doc, "zones")
-    chosen = {o["shift_id"] for o in (await _decide_now(conn, doc, supply, basis, None))["made"].offers}
-    await conn.commit()  # 여기까지는 잠그지 않고 고른 것이다
+    async with conn.transaction():  # 잠그지 않고 먼저 골라 잠글 차를 정한다
+        chosen = _chosen((await _decide_now(conn, doc, supply, basis, None))["made"])
     async with controls.locked(conn):
         await controls.lock_plans(conn, context["venue_id"])
+        await controls.lock_map(conn)
         await _check_generation(conn, context)
         await calls.lock(conn, calls.ids_in(doc))
         for left in reversed(range(TRIES)):
@@ -128,13 +181,18 @@ async def publish(conn: AsyncConnection, doc: dict, supply: dict, basis: Mapping
         doc, made = now["doc"], now["made"]
         await _save_run(conn, doc, fingerprint(doc))
         await _save_targets(conn, doc, made)
-        for recommendation_id, reason in now["finished"].items():
-            await _close(conn, recommendation_id, reason, now["at"])
+        await _close(conn, now["ended"] | {c["id"]: c["reason"] for c in made.closed}, now["at"])
         await _save_offers(conn, doc, made, now["at"])
         await calls.save_review(conn, doc, now["map"], now["at"])
-        if await repo.clock(conn) >= min([parse(context["valid_until"]), *(parse(o["expires_at"]) for o in made.offers)]):
-            raise PlanningError("STALE_PLAN")  # 저장하는 동안 시한이 지났다
+        pools = {p["pool_id"] for row in doc["rows"] for s in row["selected"] for p in s["parties"] if p.get("pool_id")}
+        until = await repo.row(conn, DEADLINE, context["valid_until"], context["plan_id"], list(pools))
+        if await repo.clock(conn) >= until["until"]:
+            raise PlanningError("STALE_PLAN")  # 저장하는 동안 계획, 동승, 제안 가운데 하나의 시한이 지났다
     return doc, made, now["is_partial"]
+
+
+def _chosen(made: Decision) -> set[str]:
+    return {o["shift_id"] for o in made.offers}
 
 
 async def _check_generation(conn: AsyncConnection, context: dict) -> None:
@@ -147,20 +205,23 @@ async def _check_generation(conn: AsyncConnection, context: dict) -> None:
 async def _decide_locked(conn: AsyncConnection, doc: dict, supply: dict, basis: Mapping, chosen: set[str], *, can_retry: bool) -> dict:
     """고른 차와 구역을 잠근 뒤 다시 읽은 값으로 정한다.
 
+    이미 추천했거나 지점에 와 있는 차도 함께 잠근다. 나머지 잠금을 기다리는 동안 위치나 자격이 바뀌면 확보를 잘못 센다.
     그 값으로 고른 차가 잠근 차와 다르면 _Lost로 잠금을 풀고 다시 잠근다. 잠근 채 더 잠그면 배차와 순서가 엇갈려 서로 기다린다.
     """
     context = doc["context"]
-    await repo.lock_drivers(conn, sorted(chosen))
+    offers = await read_open(conn, context["venue_id"])
+    there = {d["shift_id"] for d in supply["drivers"] if d["state"] != "IDLE"}
+    await repo.lock_drivers(conn, sorted({*chosen, *there, *(o["shift_id"] for o in offers)}))
+    drivers = await repo.load_drivers(conn)  # 모든 근무를 읽어 오래 걸린다. 통제를 넣는 쪽이 기다리지 않게 구역보다 먼저 읽는다
     await controls.lock_zones(conn, [s["dispatch_zone_id"] for row in doc["rows"] for s in row["selected"]])
-    drivers = await repo.load_drivers(conn)
     await controls.lock_venue(conn, context["venue_id"])
     if (await controls.sync(conn, context["venue_id"], await repo.clock(conn)))["control_version"] != context["control_version"]:
         raise PlanningError("STALE_CONTROL")
     now = await _decide_now(conn, doc, supply, basis, drivers)
-    if {o["shift_id"] for o in now["made"].offers} <= chosen:
+    if _chosen(now["made"]) <= chosen:
         return now
     if can_retry:
-        raise _Lost({o["shift_id"] for o in now["made"].offers})
+        raise _Lost(_chosen(now["made"]))
     return await _decide_now(conn, doc, supply, basis, drivers, only=chosen)
 
 
@@ -173,19 +234,21 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     _check_places(doc, found, await controls.read_blocks(conn, venue_id, at), at)
     latest = await calls.read_ledger(conn, venue_id, basis["start"], basis["centers"], found)
     gone = calls.find_gone(basis["ledger"], latest)
-    own = await calls.read_proposals(conn, [c["call"] for c in latest])
+    # 이 계획이 태우는 일행의 제안만 빈 칸으로 센다. 계산하는 동안 새로 생긴 제안의 칸은 남의 자리다
+    own = calls.proposals_of([c for c in basis["ledger"] if c["call"] not in gone])
     capacity = await _read_capacity(conn, doc, found, basis, own)
     refitted = refit(doc, gone, capacity, basis["settings"])
     fresh = fleet.refresh(supply, refitted, drivers, at)
-    blocked = {i for r in await repo.rows(conn, BLOCKED, venue_id, at) for i in r.values()}
+    blocked = {i for r in await repo.rows(conn, BLOCKED, venue_id, at - COOLDOWN) for i in r.values()}
     if only is not None:
         blocked |= {d["shift_id"] for d in supply["drivers"]} - only
-    finished, offered = await _find_finished(conn, venue_id, at), await read_open(conn, venue_id)
+    offered = await read_open(conn, venue_id)
+    ended = await _find_ended(conn, venue_id, offered, found, at)
     # 지금 만료시킬 추천의 유예는 아직 저장 전이라 BLOCKED에 없다
-    blocked |= {r[k] for r in offered if finished.get(r["id"]) == "EXPIRED" for k in ("driver_id", "vehicle_id", "shift_id")}
-    book = [r for r in offered if r["plan_id"] and r["id"] not in finished]
+    blocked |= {r[k] for r in offered if ended.get(r["id"]) == "EXPIRED" for k in ("driver_id", "vehicle_id", "shift_id")}
+    book = [r for r in offered if r["plan_id"] and r["id"] not in ended]
     made = await asyncio.to_thread(decide, refitted, fresh, book, utc_z(at), blocked=blocked)  # 차가 많으면 오래 걸려 통제 반복을 멈추게 한다
-    return {"doc": refitted, "made": made, "finished": finished, "at": at, "map": found,
+    return {"doc": refitted, "made": made, "ended": ended, "at": at, "map": found,
             "is_partial": refitted["rows"] != doc["rows"] or refitted["review"] != doc["review"]}
 
 
@@ -203,17 +266,14 @@ def _check_places(doc: dict, found: Mapping, blocks: Sequence, now: datetime) ->
 
 
 async def _read_capacity(conn: AsyncConnection, doc: dict, found: Mapping, basis: Mapping, own: Sequence[str]) -> dict[tuple[int, str], int]:
-    """계산한 뒤 다른 운행이 정차 칸을 잡은 지점의 줄어든 대수."""
-    capacity = {}
+    """지금 빈 칸으로 다시 센 지점별 대수. 계획을 만들 때와 같은 식을 쓴다."""
+    capacity, settings = {}, basis["settings"]
     for slot, row in enumerate(doc["rows"]):
         free = await site_map.count_free(conn, [s["dispatch_zone_id"] for s in row["selected"]], basis["start"] + SLOT * slot, own)
         for s in row["selected"]:
             place = site_map.find(found, s["candidate_id"])
-            limit = min(basis["settings"]["bays"], place.get("bays", basis["settings"]["bays"]))
-            fewer = min(limit, basis["free"][slot].get(s["dispatch_zone_id"], 0)) - min(limit, free.get(s["dispatch_zone_id"], 0))
-            if fewer > 0:
-                turns = SLOT_SECONDS // max(basis["settings"]["turn_sec"], place["stop_seconds"])
-                capacity[slot, s["candidate_id"]] = max(0, s["capacity"] - fewer * turns)
+            bays = min(free.get(place["zone_id"], 0), place.get("bays", settings["bays"]))
+            capacity[slot, s["candidate_id"]] = count_capacity(settings, bays, place["stop_seconds"], s["crowd"], place["waiting_people"])
     return capacity
 
 
@@ -246,18 +306,17 @@ async def _save_targets(conn: AsyncConnection, doc: dict, made: Decision) -> Non
 async def _save_offers(conn: AsyncConnection, doc: dict, made: Decision, now: datetime) -> None:
     context = doc["context"]
     keys = {s["candidate_id"]: site_map.place_key(s) for row in doc["rows"] for s in row["selected"]}
-    for r in made.closed:
-        await _close(conn, r["id"], r["reason"], now)
     for r in made.moved:
-        await conn.execute("update zone_recommendations set slot_at = %s, slot_end = %s, plan_id = %s, control_version = %s where recommendation_id = %s",
-                           (r["slot"], parse(r["slot"]) + SLOT, context["plan_id"], context["control_version"], r["id"]))
+        await conn.execute("update zone_recommendations set slot_at = %s, slot_end = %s, seat_count = %s, is_pool = %s, taxi_type = %s, plan_id = %s,"
+                           " control_version = %s where recommendation_id = %s", (
+                               r["slot"], parse(r["slot"]) + SLOT, r["need"].seats, r["need"].is_pool, r["need"].taxi_type, context["plan_id"],
+                               context["control_version"], r["id"]))
     for r in made.kept:  # 도착 시간이 늘었으면 떠나야 할 때가 지난 뒤에 수락하지 못하게 만료도 당긴다
-        await conn.execute("update zone_recommendations set plan_id = %s, control_version = %s, drive_seconds = %s, distance_meters = %s,"
-                           " expires_at = least(expires_at, %s) where recommendation_id = %s and status = 'OFFERED'",
-                           (context["plan_id"], context["control_version"], r["eta_sec"], r["distance_m"], r["until"], r["id"]))
-    # 경로를 확인하지 못해 그대로 둔 제안도 이 계획의 수명을 넘기지 않는다
-    await conn.execute("update zone_recommendations set expires_at = least(expires_at, %s) where event_venue_id = %s and status = 'OFFERED'"
-                       " and plan_id is not null and closed_at is null", (context["valid_until"], context["venue_id"]))
+        await conn.execute("update zone_recommendations set slot_at = %s, slot_end = %s, seat_count = %s, is_pool = %s, taxi_type = %s, plan_id = %s,"
+                           " control_version = %s, drive_seconds = coalesce(%s, drive_seconds), distance_meters = coalesce(%s, distance_meters),"
+                           " expires_at = least(expires_at, %s) where recommendation_id = %s and status = 'OFFERED'", (
+                               r["slot"], parse(r["slot"]) + SLOT, r["need"].seats, r["need"].is_pool, r["need"].taxi_type, context["plan_id"],
+                               context["control_version"], r["eta_sec"], r["distance_m"], r["until"], r["id"]))
     for o in made.offers:
         o["id"] = (await repo.row(
             conn, "insert into zone_recommendations (plan_id, event_venue_id, shift_id, driver_id, vehicle_id, zone_id, area_id, candidate_id, place_key,"
@@ -282,6 +341,7 @@ async def respond(conn: AsyncConnection, recommendation_id: str, driver_id: str,
     if not mine:
         raise PlanningError("NOT_FOUND")
     async with controls.locked(conn):
+        await controls.lock_map(conn)
         await repo.lock_drivers(conn, [mine["shift_id"]])
         await controls.lock_zones(conn, [mine["zone_id"]])
         await controls.lock_venue(conn, mine["event_venue_id"])
@@ -297,10 +357,10 @@ async def respond(conn: AsyncConnection, recommendation_id: str, driver_id: str,
         if not failure and now >= r["expires_at"]:
             failure = "EXPIRED"  # 위에서 확인하는 동안 시한이 지났다
         if not failure and not (await repo.change(conn, ACCEPT, now, recommendation_id) if decision == "ACCEPTED" else
-                                await repo.change(conn, DECLINE, now, now, now + COOLDOWN, recommendation_id)):
+                                await repo.change(conn, DECLINE, now, now, recommendation_id)):
             failure, now = "EXPIRED", await repo.clock(conn)
         if failure:
-            await _close(conn, recommendation_id, failure, now)
+            await _close(conn, {recommendation_id: failure}, now)
     if failure:  # 닫은 기록은 커밋한 뒤 알린다
         raise PlanningError("EXPIRED" if failure == "EXPIRED" else "CLOSED")
     return decision
@@ -309,9 +369,7 @@ async def respond(conn: AsyncConnection, recommendation_id: str, driver_id: str,
 async def _find_end(conn: AsyncConnection, venue_id: str, r: dict, decision: str) -> str | None:
     """답을 받을 수 없는 이유. 추천은 남겨 두고 이 답만 거절할 때는 PlanningError다."""
     now = await repo.clock(conn)
-    if reason := (await _find_finished(conn, venue_id, now)).get(r["id"]):
-        return reason
-    for _, reason in await places.find_lost(conn, venue_id, [r], await controls.read_blocks(conn, venue_id, now), now):
+    if reason := (await _find_ended(conn, venue_id, [r], await site_map.read_places(conn, venue_id), now)).get(r["id"]):
         return reason
     if decision == "ACCEPTED":
         driver = await repo.load_driver(conn, r["shift_id"])

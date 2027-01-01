@@ -19,6 +19,7 @@ SAME_QUESTION_SECONDS = 120  # 이미 물은 대체 지점을 이만큼 가깝�
 PROMISED, ASKED, CALLED, EXPECTED = range(4)
 COPIED = ("passenger_point", "driver_point", "approach", "side", "policy_revision")
 OPTIONAL = ("dispatch_zone_id", "heading")
+HIDDEN = ("exit_slot", "walks")  # 계산에만 쓰고 문서에 싣지 않는다
 ROW_COUNTS = ("exits", "taxi_people", "app_people", "background", "new_people")
 
 
@@ -41,15 +42,23 @@ def pair_up(parties: list[dict], max_seats: int) -> list[list[dict]]:
     return pairs
 
 
+def count_capacity(settings: Mapping, bays: int, turn_seconds: int, crowd: int, waiting_people: int) -> int:
+    """한 구간에 처리할 수 있는 차량 수. crowd는 같은 출구로 나오는 사람 수다."""
+    cars = min(settings["bays"], bays) * (SLOT_SECONDS // max(settings["turn_sec"], turn_seconds)) - crowd // CROWD_PER_TURN
+    return max(0, min(cars, waiting_people // WAITING_PER_CAR))
+
+
 class _Planner:
     def __init__(self, context: dict, settings: Mapping, geo: Mapping, sites: list[dict], closed: Collection[str], rows: list[dict]):
         self.settings, self.sites, self.now = settings, {s["candidate_id"]: s for s in sites}, context["issued_at"]
         self.open: list[dict[str, dict]] = []
         self.capacity: list[dict[str, int]] = []
+        self.crowd: list[dict[str, int]] = []
         for slot, start in enumerate(slot_starts(context)):
             crowd = {r["origin"]: r["exits"] for r in rows if r["slot"] == slot}
             found = {k: s for k, s in self.sites.items() if self._is_open(s, slot, start, closed)}
             self.open.append(found)
+            self.crowd.append({k: crowd.get(s["access_origin"], 0) for k, s in found.items()})
             self.capacity.append({k: self._capacity(s, slot, crowd) for k, s in found.items()})
         limits = geo["lane_limits"] if "lane_limits" in geo else {"AB": settings["shared_limit"]}
         self.rooms = Rooms({(n, k): c for n, found in enumerate(self.capacity) for k, c in found.items()},
@@ -64,9 +73,7 @@ class _Planner:
                 and not any((a is None or parse(a) < end) and (b is None or parse(b) > parse(self.now)) for a, b in site.get("blocked_windows", [])))
 
     def _capacity(self, site: dict, slot: int, crowd: Mapping[str, int]) -> int:
-        turns = SLOT_SECONDS // max(self.settings["turn_sec"], site["turn_sec"])
-        cars = min(self.settings["bays"], _bays(site, slot)) * turns - crowd.get(site["access_origin"], 0) // CROWD_PER_TURN
-        return max(0, min(cars, site["waiting_space_people"] // WAITING_PER_CAR))
+        return count_capacity(self.settings, _bays(site, slot), site["turn_sec"], crowd.get(site["access_origin"], 0), site["waiting_space_people"])
 
     def _delay(self, unit: list[dict], walk: int) -> int:
         """격자를 떠난 구간보다 몇 구간 늦게 승차 지점에 닿는지. 구간 한가운데에 떠난다고 본다. 호출한 승객은 승차 시각으로 온다."""
@@ -77,16 +84,16 @@ class _Planner:
     def reach(self, unit: list[dict], *, is_released: bool = False) -> dict[str, tuple[int, int]]:
         """{지점: (닿는 구간, 걷는 시간의 합)}. 지점이 열려 있는지는 보지 않는다.
 
-        이미 약속한 지점은 걷는 시간으로 다시 거르지 않는다. 격자 가운데에서 잰 어림값 때문에 약속을 깨면 안 된다.
+        이미 약속한 지점은 걷는 시간으로 다시 거르지 않는다. 승객이 희망 구역을 정했으면 묻지 않고 다른 구역에 넣지 않는다.
         """
         found = {}
         for k, site in self.sites.items():
             is_promised = not is_released and all(p["hold"] == k and not p.get("is_hold_moved") for p in unit)
-            walks = [site["walk_sec"].get(p["origin"]) for p in unit]
+            walks = [_walk(site, p) for p in unit]
             if is_promised:
                 walks = [w or 0 for w in walks]
-            elif (not is_released and any(p["hold"] for p in unit)
-                  or any(w is None or not 0 <= w <= min(self.settings["walk_limit_s"], p.get("walk_limit_s", w)) for w, p in zip(walks, unit, strict=True))):
+            elif (not is_released and any(p["hold"] or p.get("only_zone") not in (None, site.get("dispatch_zone_id")) for p in unit)
+                  or any(w is None or not 0 <= w <= _walk_limit(self.settings, p) for w, p in zip(walks, unit, strict=True))):
                 continue
             found[k] = unit[0]["exit_slot"] + self._delay(unit, max(walks)), sum(walks)
         return found
@@ -142,6 +149,15 @@ def _assign(planner: _Planner, work: list[tuple[str, int, dict]]) -> dict[str, t
         nodes = [n for n, _ in sorted(key[1], key=lambda o: (o[0][0], o[1], o[0][1])) for _ in range(counts[n])]
         found |= dict(zip(sorted(same[key]), nodes, strict=False))
     return found
+
+
+def _walk(site: Mapping, party: Mapping) -> int | None:
+    return party["walks"].get(site["candidate_id"]) if "walks" in party else site["walk_sec"].get(party["origin"])
+
+
+def _walk_limit(settings: Mapping, party: Mapping) -> int:
+    own = party.get("walk_limit_s")
+    return settings["walk_limit_s"] if own is None else min(own, settings["walk_limit_s"])
 
 
 def _bays(site: Mapping, slot: int) -> int:
@@ -231,7 +247,7 @@ def _is_left(planner: _Planner, unit: list[dict], node: tuple[int, str] | None, 
 def _ask_again(planner: _Planner, unit: list[dict], node: tuple[int, str] | None, context: dict, closed: list[str]) -> list[dict]:
     """약속한 지점에 태울 수 없는 일행에게 물을 내용. 대체 지점의 자리는 답을 받을 때까지 비워 둔다."""
     alternative = node and node[1]
-    return [{**{k: v for k, v in p.items() if k != "exit_slot"}, "state": "RECONSENT_REQUIRED", "alternative": alternative, "version": p["version"],
+    return [{**{k: v for k, v in p.items() if k not in HIDDEN}, "state": "RECONSENT_REQUIRED", "alternative": alternative, "version": p["version"],
              "alternative_key": place_key(planner.sites[alternative]) if alternative else None,
              "reason": "REVIEW" if alternative else "NO_ALTERNATIVE", "control_version": context["control_version"],
              "generation": context["generation"], "closed": closed} for p in unit]
@@ -239,10 +255,10 @@ def _ask_again(planner: _Planner, unit: list[dict], node: tuple[int, str] | None
 
 def _view(planner: _Planner, slot: int, site_id: str, placed: list[dict], settings: Mapping, max_seats: int) -> dict:
     site = planner.sites[site_id]
-    parties = [{**{k: v for k, v in p.items() if k != "exit_slot"}, "walk_sec": site["walk_sec"].get(p["origin"])} for p in placed]
+    parties = [{**{k: v for k, v in p.items() if k not in HIDDEN}, "walk_sec": _walk(site, p)} for p in placed]
     return {"zone": site["zone_id"], "candidate_id": site_id, "cutoff_lead_seconds": site.get("cutoff_lead_seconds", 0),
             "capacity": planner.capacity[slot][site_id], "parties": parties, **count_cars(parties, settings["pool_success"], max_seats),
-            "max_pool_seats": max_seats, **{k: site[k] for k in COPIED}, **{k: site[k] for k in OPTIONAL if k in site}}
+            "max_pool_seats": max_seats, "crowd": planner.crowd[slot][site_id], **{k: site[k] for k in COPIED}, **{k: site[k] for k in OPTIONAL if k in site}}
 
 
 def refit(doc: dict, gone: Collection[str], capacity: Mapping[tuple[int, str], int], settings: Mapping) -> dict:

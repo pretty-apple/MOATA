@@ -337,7 +337,15 @@ def test_a_waiting_call_is_handed_over_in_its_slot(p, ready, slot):
 
 def promise(p, site="A", version=1, call="C-1042"):
     waiting(p, call)
-    p.add("planning_call_holds", call_id=call, event_venue_id="VENUE-1", slot_at=p.at("13:15:00"), candidate_id=site, version=version, status="HELD", control_version=1, updated_at=p.at("13:00:00"))
+    keep(p, call, site, version)
+
+
+def keep(p, call, site, version=1):
+    """승객이 지금 있는 그대로의 지점에 동의했다."""
+    async def key(conn):
+        return site_map.place_key(site_map.find(await site_map.read_places(conn, "VENUE-1"), site))
+    p.add("planning_call_holds", call_id=call, event_venue_id="VENUE-1", slot_at=p.at("13:15:00"), candidate_id=site, place_key=run(p, key), version=version,
+          status="HELD", control_version=1, updated_at=p.at("13:00:00"))
 
 
 def hold(p):

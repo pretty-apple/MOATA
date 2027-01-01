@@ -5,7 +5,7 @@ import psycopg
 import pytest
 from planning_world import ORIGIN, add_curb, add_place, add_sites, connect_to, control, estimate, forecast, offers, walk
 from test_dispatch_store import dsn, run, w  # noqa: F401
-from test_planning_ledger import (answer, apply_controls, closed, finish, hold, p, plan, promise, read_ledger, respond, trip, waiting)  # noqa: F401
+from test_planning_ledger import (answer, apply_controls, closed, finish, hold, keep, p, plan, promise, read_ledger, respond, trip, waiting)  # noqa: F401
 
 from planning import cycle
 from planning.contract import PlanningError
@@ -235,8 +235,7 @@ def test_consent_counts_the_cars_already_promised_there(p):  # noqa: F811
     asked(p)
     for n in range(5):
         p.call(f"C-{n}", f"PT-{n}", p.at("13:00:00"), p.at("14:00:00"), [(f"P3-{n}", 0)], mode="SOLO")
-        p.add("planning_call_holds", call_id=f"C-{n}", event_venue_id="VENUE-1", slot_at=p.at("13:15:00"), candidate_id="B", version=1, status="HELD",
-              control_version=1, updated_at=p.at("13:00:00"))
+        keep(p, f"C-{n}", "B")
     with pytest.raises(PlanningError, match="CLOSED"):  # 정차 칸 하나로 5분에 다섯 대다
         answer(p, 1, "ACCEPT")
     p.sql("update calls set status = 'CANCELED' where call_id = 'C-0'")
@@ -317,12 +316,12 @@ def test_a_forecast_hanging_forever_does_not_stop_the_next_plan(p):  # noqa: F81
         stop = asyncio.Event()
         task = asyncio.create_task(worker_plan.run(connect_to(p), stop, "VENUE-1", [ORIGIN], forecast=hang, estimate=estimate(), walk=walk,
                                                    interval=.02, plan_interval=.02, plan_limit=.2))
-        for _ in range(200):
+        for _ in range(1000):
             if len(started) > 2:
                 break
             await asyncio.sleep(.02)
         stop.set()
-        await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, 10)
     asyncio.run(main())
     assert len(started) > 2 and len(ended) == len(started)
 

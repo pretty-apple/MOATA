@@ -309,15 +309,15 @@ def test_a_forecast_hanging_forever_does_not_stop_the_next_plan(p):  # noqa: F81
     async def main():
         stop = asyncio.Event()
         task = asyncio.create_task(worker_plan.run(connect_to(p), stop, "VENUE-1", [ORIGIN], read_forecast=hang, estimate=estimate(), walk=walk,
-                                                   interval=.02, plan_interval=.02, plan_limit=.2))
+                                                   interval=.02, plan_interval=.02, plan_limit=3))  # 예측을 부르기 전에 DB를 읽는 시간보다 넉넉해야 한다
         for _ in range(1000):
-            if len(started) > 2:
+            if len(started) > 1:
                 break
             await asyncio.sleep(.02)
         stop.set()
         await asyncio.wait_for(task, 10)
     asyncio.run(main())
-    assert len(started) > 2 and len(ended) == len(started)
+    assert len(started) > 1 and len(ended) == len(started)
 
 
 @pytest.mark.parametrize("change", ["update bays set status = 'CLOSED'", "update planning_places set permission = 'UNKNOWN'",

@@ -60,3 +60,4 @@ def test_share_and_stop_and_cancellation_together(api, me):  # noqa: F811
             assert {s.result(15).status_code for s in starts} <= {201, 409} and {s.result(15).status_code for s in stops} == {200}
         assert api.sql("select status from trips where trip_id = %s", x.trip.id) == [("CANCELED",)]
         api.sql("update order_shares set status = 'VOIDED' where ride_id = %s", x.ride)
+        api.sql("update sanctions set status = 'REVOKED' where member_id = %s", me.id)  # 세 번째부터 걸리는 당일 취소 제한

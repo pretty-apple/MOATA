@@ -9,7 +9,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from accounts.customer import KOREA, unpaid_amount
+from accounts.customer import KOREA, call_restricted, unpaid_amount
 from boarding.guide import WALK_METERS_PER_SECOND
 from calls.follow_up import find_follow_up, follow_up_exists
 from core.auth import unauthorized
@@ -193,8 +193,10 @@ async def _check_member(
         now,
         now,
     )
-    if sanction or status != "ACTIVE":
+    if status != "ACTIVE":
         raise ApiError(403, "CALL_RESTRICTED", "이용이 제한된 상태입니다.")
+    if sanction:
+        raise await call_restricted(conn, member_id, now, "이용이 제한된 상태입니다.")
     if await unpaid_amount(conn, member_id):
         raise ApiError(
             409, "UNPAID_SHARE_EXISTS", "미결제 금액을 먼저 결제해 주세요."

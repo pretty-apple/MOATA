@@ -186,15 +186,15 @@ def test_what_wakes_the_next_plan(p, change, is_urgent):  # noqa: F811
 
 # 기사가 달라진 경우
 
-@pytest.mark.parametrize("is_accepted, change", [
-    (False, move_to("127.0790 37.5153")), (True, move_to("127.0790 37.5153")), (True, "update drivers set status = 'SUSPENDED'")])
-def test_a_recommended_car_that_moved_or_lost_its_license_while_planning_is_not_counted(p, is_accepted, change):  # noqa: F811
+@pytest.mark.parametrize("is_accepted, change, secured", [
+    (False, move_to("127.0790 37.5153"), 0), (True, move_to("127.0790 37.5153"), 1), (True, "update drivers set status = 'SUSPENDED'", 0)])
+def test_only_an_accepted_car_is_still_counted_after_moving_while_planning(p, is_accepted, change, secured):  # noqa: F811
     p.sql("delete from dispatch_presence where shift_id <> 'S-V1'")
     plan(p, ask=forecast((1, 0)))
     if is_accepted:
         respond(p, "D-V1", "ACCEPTED")
     plan(p, ask=forecast((1, 0), before=doing(p, change)))
-    assert totals(p) == (0, 0) and [o[2] for o in offers(p)] == ["ACCEPTED" if is_accepted else "CLOSED"]
+    assert totals(p) == (secured, 0) and [o[2] for o in offers(p)] == ["ACCEPTED" if is_accepted else "CLOSED"]
 
 
 @pytest.mark.parametrize("leaves", [True, False])
@@ -281,6 +281,22 @@ def test_a_car_lost_in_another_city_does_not_stop_the_plan(p, is_logged_out):  #
         p.sql("update dispatch_presence set recorded_at = recorded_at - interval '5 minutes' where shift_id = 'S-V3'")
     plan(p)
     assert p.one("select idle_taxi_count from planning_runs") == 0 and not offers(p)
+
+
+def test_an_accepted_car_on_its_way_is_not_replaced_for_one_missing_arrival_time(p):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    driver = offers(p)[0][0]
+    respond(p, driver, "ACCEPTED")
+
+    async def eta(pickup, cars, depart_at, *, deadline=None):
+        return [{"driver_id": c["driver_id"], "vehicle_id": c["vehicle_id"], "status": "TIMEOUT" if c["driver_id"] == driver else "OK",
+                 "duration_seconds": 300, "distance_meters": 1000} for c in cars]
+
+    async def move():
+        p.sql("update dispatch_presence set position = st_translate(position::geometry, 0.003, 0)::geography where shift_id = %s", driver.replace("D-", "S-"))
+    plan(p, ask=forecast((1, 0)), eta=eta)
+    plan(p, ask=forecast((1, 0), before=move))
+    assert [o[:3:2] for o in offers(p)] == [(driver, "ACCEPTED")]
 
 
 def test_an_unknown_route_does_not_withdraw_an_offer_but_ends_it_with_the_plan(p):  # noqa: F811

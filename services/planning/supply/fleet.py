@@ -116,11 +116,12 @@ def refresh(supply: Mapping, doc: Mapping, rows: Collection[Mapping], now: datet
         seen = latest.get(d["shift_id"])
         if seen and reasons[d["shift_id"]] is None:
             has_left = d["state"] == "WAITING" and (seen["phase"], seen["zone_id"]) != ("WAITING", d["zone_id"])
-            is_here = not has_left and distance_meters((d["lat"], d["lng"]), (seen["lat"], seen["lng"])) <= MOVED_METERS
+            has_moved = not has_left and distance_meters((d["lat"], d["lng"]), (seen["lat"], seen["lng"])) > MOVED_METERS
             observed_at = utc_z(seen["recorded_at"])
             latest_place = {**{k: seen[k] for k in ("lat", "lng", "phase", "zone_id", "recorded_at")}, "observed_at": observed_at,
                             "received_at": max(d["received_at"], observed_at)}
-            drivers.append(_stand({**d, **_ability(seen), **latest_place}, sites, *((d["routes"], d["unknown"]) if is_here else ({}, []))))
+            drivers.append(_stand({**d, **_ability(seen), **latest_place, "has_moved": has_moved}, sites,
+                                  *(({}, []) if has_left or has_moved else (d["routes"], d["unknown"]))))
     return {**supply, "drivers": drivers, "lost": sorted(i for i, reason in reasons.items() if reason == "LOCATION_STALE")}
 
 

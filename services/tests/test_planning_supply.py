@@ -113,6 +113,29 @@ def test_an_accepted_car_that_can_no_longer_be_seen_is_replaced_but_not_closed()
     assert made.unverified == ["rx"] and not made.closed and sent(made) == {"y": "A"}
 
 
+@pytest.mark.parametrize("state, status, secured", [
+    ({"unknown": ["A"]}, "ACCEPTED", 1), ({"has_moved": True}, "ACCEPTED", 1), ({"unknown": ["B"]}, "ACCEPTED", 0), ({}, "ACCEPTED", 0),
+    ({"unknown": ["A"], "observed_at": "2024-08-03T11:48:00Z"}, "ACCEPTED", 0), ({"has_moved": True}, "OFFERED", 0)],
+    ids=["내비가 답하지 못함", "계산하는 동안 움직임", "다른 지점만 모름", "길이 없음", "위치가 오래됨", "수락 전"])
+def test_an_accepted_car_keeps_its_place_while_only_its_arrival_time_is_unknown(state, status, secured):
+    made = decide(zones({"A": 1}), fleet({**car("x"), **state}, car("y", A=20)), [held("x", "A", status)], NOW)
+    assert row(made, "A")["secured"] == secured and sent(made) == ({} if secured else {"y": "A"})
+
+
+@pytest.mark.parametrize("state, moved", [({"unknown": ["A"]}, 1), ({}, 0)])
+def test_a_call_pushed_to_this_slot_keeps_the_accepted_car_whose_arrival_time_is_unknown(state, moved):
+    doc = zones({"A": 1})
+    doc["rows"][0]["selected"][0]["parties"] = [{"id": "c", "size": 1, "source": "WAITING", "pool": False, "is_overdue": True}]
+    made = decide(doc, fleet({**car("x"), **state}, car("y", A=20)), [held("x", "A", slot="2024-08-03T11:55:00Z")], NOW)
+    assert len(made.moved) == moved and len(made.offers) == 1 - moved
+
+
+def test_an_accepted_car_standing_at_the_place_goes_on_when_its_arrival_time_is_unknown():
+    here = {**car("x"), "near": ["A"], "unknown": ["A"]}
+    made = decide(zones({"A": 1}), fleet(here, car("y", A=20)), [held("x", "A", slot="2024-08-03T11:45:00Z")], NOW)
+    assert [m["id"] for m in made.moved] == ["rx"] and not made.offers and not made.closed
+
+
 def test_a_car_left_waiting_when_its_slot_ends_covers_the_next_one():
     made = decide(zones({"A": 1}), fleet(car("x", "WAITING", "A", A=0)), [held("x", "A", slot="2024-08-03T11:45:00Z")], NOW)
     assert made.moved == [{"id": "rx", "slot": SLOT, "need": Need(False, 1)}] and row(made, "A")["secured"] == 1 and not made.offers

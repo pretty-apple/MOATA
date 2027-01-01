@@ -119,6 +119,11 @@ class _Supply:
             return False
         return is_count(route["eta_sec"]) and is_count(route["distance_m"]) and parse(shift(self.at, margin)) <= parse(self.leave_by(driver, key))
 
+    def may_reach(self, driver: Mapping, key: Key) -> bool:
+        """수락한 차가 아직 올 수 있는지. 위치는 보이는데 도착 시간만 모르면 오는 것으로 본다. 그때마다 다른 차를 부르면 한 팀에 두 대가 간다."""
+        is_unknown = driver.get("has_moved") or key[1] in driver.get("unknown", ())
+        return self.reaches(driver, key) or bool(key in self.goals and is_unknown and self._is_fresh(driver))
+
     def slots_at(self, driver: Mapping, candidate_id: str | None) -> list[Key]:
         """driver가 그 지점에서 태울 수 있는 구간. 이른 것부터 준다."""
         return [key for key in sorted(self.goals) if key[1] == candidate_id and self.reaches(driver, key)]
@@ -227,23 +232,25 @@ def _review(offer: dict, drivers: Mapping, supply: _Supply, busy: set[str], lost
         return close("ACTUAL_DISPATCH")
     if parse(shift(offer["slot"], SLOT_SECONDS)) <= parse(supply.at):
         # 구간이 끝나도 손님을 못 태운 채 그 지점에 와 있는 차만 다음 구간으로 잇는다. 오지 않은 차를 계속 확보로 세면 빈자리가 가려진다
-        later = driver and offer["status"] == "ACCEPTED" and key[1] in driver.get("near", ()) and supply.slots_at(driver, key[1])
+        later = driver and offer["status"] == "ACCEPTED" and key[1] in driver.get("near", ()) and [
+            k for k in sorted(supply.goals) if k[1] == key[1] and supply.may_reach(driver, k)]
         if not later:
             return close("WINDOW_END")
         claims.secured[vehicle_id] = later
         claims.ended.add(vehicle_id)
         return None
+    reaches = supply.may_reach if offer["status"] == "ACCEPTED" else supply.reaches
     if is_early := parse(offer["slot"]) < parse(supply.starts[0]):
         # 계획의 시작이 밀리면 그 구간을 기다리던 호출도 첫 구간으로 넘어온다. 그 수만큼만 이 차가 맡는다. 더 부르면 한 승객에게 두 대가 간다
         key = supply.starts[0], key[1]
-        if not (driver and supply.reaches(driver, key) and supply.take_overdue(key)):
+        if not (driver and reaches(driver, key) and supply.take_overdue(key)):
             made.unverified.append(offer["id"])
             return None
     if (goal := supply.goals.get(key)) and (goal["policy_revision"], goal["zone"]) != (offer["policy_revision"], offer["zone"]):
         return close("POLICY_CHANGED")
     is_coming = driver and (driver["state"] == "IDLE" or driver["state"] in ("WAITING", "INBOUND") and driver.get("candidate_id") == key[1])
     if offer["status"] == "ACCEPTED":
-        if not (is_coming and supply.reaches(driver, key)):
+        if not (is_coming and reaches(driver, key)):
             made.unverified.append(offer["id"])
             return None
         claims.secured[vehicle_id] = [key]

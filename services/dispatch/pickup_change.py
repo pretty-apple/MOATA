@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 
 from core.http import ApiError, utc_z
 from core.idempotency import once
-from dispatch import pickup_change_apply, pickup_compare
+from dispatch import pickup_change_apply, pickup_change_failure, pickup_compare
 from dispatch import repository as repo
 from dispatch.pickup_reconsent import ON_BOARD, judge
 from fares import quotes
@@ -255,6 +255,8 @@ async def _close(conn: AsyncConnection, change: dict, reason: str, actor: str, n
     await conn.execute("update driver_requests set closed_at = %s, close_reason = %s where proposal_id = %s and closed_at is null", (now, reason, pid))
     change |= {"status": "CLOSED", "close_reason": reason}
     await _tell(conn, change, actor, now)
+    if reason == "NO_DRIVER":  # 기사가 거절했거나 답하지 않았다. 승객의 신청은 남기고 이 기사만 뺀다
+        await pickup_change_failure.find_other_car(conn, change["target_trip_id"], actor, now)
 
 
 def _result(change: dict, decision: str, now: datetime) -> str:

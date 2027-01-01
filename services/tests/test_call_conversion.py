@@ -788,6 +788,14 @@ def test_everyone_is_checked_again(api, connected, who, make, status, error):
     refuse(api, g, body, status, error)
 
 
+def test_own_self_cancel_limit_tells_when_it_ends(api, connected):
+    g = searching(api)
+    body, ends_at = agree(estimate(api, g)), datetime.now(timezone.utc) + timedelta(hours=1)
+    add(api, "sanctions", member_id=g.rep.id, source_type="AUTO", action="CALL_LIMIT", status="ACTIVE", reason="당일 자진 취소 3회", ends_at=ends_at)
+    told = send(api, g, body, key()).json()
+    assert told["error"] == "CALL_RESTRICTED" and f"{ends_at + timedelta(hours=9):%H:%M}까지" in told["message"]
+
+
 # --- 다시 보내기와 경합
 
 def test_same_key_gives_the_first_answer(api, connected, redis_):

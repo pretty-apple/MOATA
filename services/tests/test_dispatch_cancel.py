@@ -397,11 +397,15 @@ def test_limit_does_not_pass_eleven_or_midnight(w):  # noqa: F811
 
 
 def test_waiting_call_does_not_add_to_the_count(w):  # noqa: F811
-    """배차 전 신청 취소는 세지 않는다. 이미 세 번 취소했으면 이 취소와 상관없이 막혀 있다."""
+    """배차 전 신청 취소는 세지 않는다. 새로 막지 않으므로, 이미 막혀 있는지만 알려 준다."""
     register(w)
-    for past, expected in ((1, (1, False, None)), (2, (2, False, None)), (3, (3, True, w.z("14:00:00")))):
+    for past in (1, 2, 3):
         canceled_earlier(w, w.at("03:00:00"))
-        assert limit(w) == expected, past
+        assert limit(w) == (past, False, None)
+    limited(w, "REVOKED")
+    assert limit(w) == (3, False, None)
+    limited(w, "ACTIVE")
+    assert limit(w) == (3, True, w.z("14:00:00"))
 
 
 @pytest.mark.parametrize("how", [{"before": "REQUESTED"}, {"before": "PROVISIONAL"}, {"actor": "DRIVER"}, {"other": "CANCELED"}, {"other": "NO_SHOW"}])
@@ -412,6 +416,11 @@ def test_cancellations_that_are_not_the_passengers_own_are_left_out(w, how):  # 
     if "other" in how:  # 남은 인원으로 가겠다고 고른 뒤에 취소했으면 상대 때문이 아니다
         w.add("trip_events", trip_id=trip, event_type="DEPART_WITH_REMAINING", reason=call, actor="CUSTOMER")
         assert limit(w) == (1, False, None)
+
+
+def limited(w, status, until="14:00:00"):  # noqa: F811
+    w.add("sanctions", member_id=w.member("P2"), source_type="AUTO", action="CALL_LIMIT", status=status, reason="당일 자진 취소 3회",
+          starts_at=w.at("03:00:00"), ends_at=w.at(until))
 
 
 def restrictions(w):  # noqa: F811
@@ -450,20 +459,20 @@ def test_cancellation_caused_by_the_partner_does_not_block(w):  # noqa: F811
     trip = to_confirmed(w)
     for _ in range(3):
         canceled_earlier(w, w.at("03:00:00"))
-    w.add("sanctions", member_id=w.member("P2"), source_type="AUTO", action="CALL_LIMIT", status="REVOKED", reason="당일 자진 취소 3회",
-          starts_at=w.at("03:00:00"), ends_at=w.at("14:00:00"))
+    limited(w, "REVOKED")
     leave(w, "P3", "C-1043", trip_id=trip)
+    assert limit(w) == (3, False, None)
     assert leave(w, trip_id=trip)["restricted_until"] is None and [r[3] for r in restrictions(w)] == ["REVOKED"]
 
 
-@pytest.mark.parametrize("status, left", [("ACTIVE", ["ACTIVE"]), ("REVOKED", ["REVOKED", "ACTIVE"])])
-def test_another_cancellation_keeps_one_restriction(w, status, left):  # noqa: F811
+@pytest.mark.parametrize("status, until, left", [
+    ("ACTIVE", "14:00:00", ["ACTIVE"]), ("ACTIVE", "15:00:00", ["ACTIVE"]), ("ACTIVE", "13:00:00", ["ACTIVE", "ACTIVE"]), ("REVOKED", "14:00:00", ["REVOKED", "ACTIVE"])])
+def test_another_cancellation_keeps_one_restriction(w, status, until, left):  # noqa: F811
     trip = to_confirmed(w)
     for _ in range(3):
         canceled_earlier(w, w.at("03:00:00"))
-    w.add("sanctions", member_id=w.member("P2"), source_type="AUTO", action="CALL_LIMIT", status=status, reason="당일 자진 취소 3회",
-          starts_at=w.at("03:00:00"), ends_at=w.at("14:00:00"))
-    assert leave(w, trip_id=trip)["restricted_until"] == w.z("14:00:00") and [r[3] for r in restrictions(w)] == left
+    limited(w, status, until)
+    assert leave(w, trip_id=trip)["restricted_until"] == w.z(max(until, "14:00:00")) and [r[3] for r in restrictions(w)] == left
 
 
 def test_failed_cancellation_leaves_no_restriction(w, monkeypatch):  # noqa: F811
@@ -538,6 +547,12 @@ def test_estimate_leaves_out_a_partly_absent_partner(w):  # noqa: F811
 
 @pytest.mark.parametrize("past", [0, 2])
 def test_canceled_reservation_is_counted(w, monkeypatch, past):  # noqa: F811
+    """취소 시각은 접수가 잠그는 회원 행을 잠근 뒤에 읽는다. 그 전에 읽으면 제한이 시작된 뒤의 시각으로 새 예약이 접수된다."""
+    clock, is_locked = repo.clock, []
+
+    async def read_clock(conn):
+        is_locked.append(not w.sql("select 1 from members where member_id = %s for update skip locked", w.member("P2")))
+        return await clock(conn)
     monkeypatch.setattr(cancellation, "db", proposals.db)
     hold_alone(w)
     w.sql("update calls set mode = 'SOLO', scheduled_at = %s where call_id = 'C-1042'", w.at("13:15:00"))
@@ -546,10 +561,12 @@ def test_canceled_reservation_is_counted(w, monkeypatch, past):  # noqa: F811
     w.add("trip_passengers", trip_party_id=w.one("select trip_party_id from trip_parties where trip_id = %s", trip), participant_id="P2")
     for _ in range(past):
         canceled_earlier(w, w.at("03:00:00"))
-    done = asyncio.run(cancellation.cancel_reservation(
-        w.member("P2"), w.one("select reservation_id from calls where call_id = 'C-1042'"),
-        CancellationIn(reason="CHANGE_OF_PLAN", confirmed_fee_krw=2000), uuid.uuid4(), "hash"))
-    assert done["call_status"] == "CANCELED"
+    with monkeypatch.context() as m:
+        m.setattr(repo, "clock", read_clock)
+        done = asyncio.run(cancellation.cancel_reservation(
+            w.member("P2"), w.one("select reservation_id from calls where call_id = 'C-1042'"),
+            CancellationIn(reason="CHANGE_OF_PLAN", confirmed_fee_krw=2000), uuid.uuid4(), "hash"))
+    assert done["call_status"] == "CANCELED" and is_locked == [True]
     assert [(r[0], r[5]) for r in restrictions(w)] == ([(w.member("P2"), w.at("14:00:00"))] if past else [])
     w.call("C-new", "PA-new", w.at("13:05:00"), None, [("P2-new", 0)], members={"P2-new": w.member("P2")})
     assert limit(w, call="C-new") == (past + 1, past > 0, w.z("14:00:00") if past else None)

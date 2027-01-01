@@ -214,24 +214,32 @@ async def _read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_
     found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
     if not found:
         return {"today_cancel_count": None, "will_be_restricted": None, "restricted_until": None}
-    until = cancel_rules.restricted_until(sum(found), now)
+    # 횟수에 들지 않는 취소는 새로 막지 않는다. 이미 막혀 있는지만 알려 준다
+    until = cancel_rules.restricted_until(sum(found), now) if found[1] else await _limited_until(conn, member_id, now)
     return {"today_cancel_count": found[0], "will_be_restricted": until is not None, "restricted_until": until and utc_z(until)}
+
+
+async def _limited_until(conn: AsyncConnection, member_id: str, now: datetime) -> datetime | None:
+    """지금 걸려 있는 당일 자진 취소 제한이 풀리는 시각."""
+    found = await repo.row(conn, "select max(ends_at) as until from sanctions where member_id = %s and source_type = 'AUTO' and action = 'CALL_LIMIT'"
+                                 " and status = 'ACTIVE' and starts_at <= %s and ends_at > %s", member_id, now, now)
+    return found["until"]
 
 
 async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str, now: datetime) -> datetime | None:
     """확정된 호출의 취소를 저장하기 직전에 부른다. 이 취소로 횟수가 차면 새 호출을 막고 풀리는 시각을 준다.
 
     취소 전에 보여 준 것과 같은 기준으로 센다. 면제되는 취소는 이미 횟수가 찼어도 제한을 만들지 않는다. 운영자가 푼 제한을 되살리지 않기 위해서다.
-    부르는 쪽이 배차 잠금을 쥐고 있어 같은 사람의 취소가 겹치지 않는다.
+    부르는 쪽은 배차 잠금과 회원 행을 쥐고 now를 읽어야 한다. 그래야 취소가 겹치지 않고, 제한이 시작된 뒤에 접수되는 호출이나 예약이 없다.
     """
     found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
     until = cancel_rules.restricted_until(sum(found), now) if found and found[1] else None
-    if until:
-        await conn.execute(
-            "insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
-            " select %(member)s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %(reason)s, %(now)s, %(until)s where not exists (select 1 from sanctions"
-            " where member_id = %(member)s and source_type = 'AUTO' and action = 'CALL_LIMIT' and status = 'ACTIVE' and ends_at = %(until)s)",
-            {"member": member_id, "reason": f"당일 자진 취소 {sum(found)}회", "now": now, "until": until})
+    if not until:
+        return None
+    if limited := await _limited_until(conn, member_id, now):
+        return limited
+    await conn.execute("insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
+                       " values (%s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %s, %s, %s)", (member_id, f"당일 자진 취소 {sum(found)}회", now, until))
     return until
 
 

@@ -70,6 +70,10 @@ async def cancel_reservation(
                 "CANCEL_FEE_CHANGED",
                 "취소 수수료가 바뀌었습니다. 다시 확인해 주세요.",
             )
+        if trip:  # 새 호출과 예약의 접수도 이 줄을 잠그고 제한을 본다. 취소 시각은 잠근 뒤에 읽는다
+            await conn.execute(
+                "select 1 from members where member_id = %s for update", (member_id,)
+            )
         now = await repo.clock(conn)
         if trip:
             await restrict(conn, member_id, call["call_id"], trip["trip_id"], now)

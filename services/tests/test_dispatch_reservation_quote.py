@@ -98,7 +98,8 @@ def test_two_runs_at_once_hold_once(w):
 @pytest.mark.parametrize("change, error", [
     ("update calls set version = 2 where call_id = 'C-R'", "CALL_CHANGED"),
     ("update calls set status = 'CANCELED' where call_id = 'C-R'", "NOT_REQUESTED"),
-    ("update bays set status = 'CLOSED'", "NO_PICKUP_AT_SCHEDULED_TIME"),
+    ("update bays set status = 'CLOSED'", "BAY_TAKEN"),
+    ("update zones set status = 'CLOSED'", "ZONE_BLOCKED"),
 ])
 def test_change_while_waiting_for_the_quote_holds_nothing(w, change, error):
     prepare(w)

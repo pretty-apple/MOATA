@@ -344,7 +344,7 @@ async def _legs(legs, cost_version, queries: list[dict], now: datetime) -> tuple
     try:
         return await legs(queries, now), await cost_version()
     except Exception as e:
-        raise _held("COST_FAILED") from e
+        raise _held("COST_STALE" if isinstance(e, planning.CostsUnavailable) and str(e) == "STALE" else "COST_FAILED") from e
 
 
 def _costs(pairs: list[tuple], answers, ids: dict, now: datetime, current) -> dict:

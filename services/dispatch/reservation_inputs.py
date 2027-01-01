@@ -51,7 +51,12 @@ async def enter(conn: AsyncConnection, job_id: str, area: dict, walks, legs, cos
 
 
 def _open(snap: dict, until: datetime) -> list[tuple[dict, list[str]]]:
-    """[T, T+정차) 동안 비어 있는 (구역, 칸들). 시작·끝이 맞닿는 통제와 점유는 겹치지 않는다."""
+    """[T, T+정차) 동안 비어 있는 (구역, 칸들)."""
+    return [(zone, bays) for zone, bays in _uncontrolled(snap, until) if bays]
+
+
+def _uncontrolled(snap: dict, until: datetime) -> list[tuple[dict, list[str]]]:
+    """[T, T+정차) 동안 통제되지 않는 (구역, 비어 있는 칸들). 시작·끝이 맞닿는 통제와 점유는 겹치지 않는다."""
     at, now, found = snap["call"]["scheduled_at"], snap["now"], []
     for zone in snap["zones"]:
         if zone["status"] != "OPEN":
@@ -64,9 +69,27 @@ def _open(snap: dict, until: datetime) -> list[tuple[dict, list[str]]]:
         bays = [bay["bay_id"] for bay in snap["bays"] if bay["zone_id"] == zone["zone_id"] and bay["status"] == "OPEN"
                 and not any(r["bay_id"] == bay["bay_id"] and (r["status"] == "OCCUPIED" or r["start_at"] < end and r["end_at"] > at)
                             for r in snap["reservations"])]
-        if bays:
-            found.append((zone, bays))
+        found.append((zone, bays))
     return found
+
+
+def _why_none(snap: dict, until: datetime) -> str:
+    """탈 곳이 없는 까닭. 모두 통제됐는지, 빈 칸이 없는지, 걸어서 갈 수 없는지."""
+    open_zones = _uncontrolled(snap, until)
+    return "ZONE_BLOCKED" if not open_zones else "NO_PICKUP_AT_SCHEDULED_TIME" if any(bays for _, bays in open_zones) else "BAY_TAKEN"
+
+
+def _queries(snap: dict, pickups: list[dict]) -> tuple[list[dict], dict, list[dict]]:
+    """(물을 승차 지점, 하차지 ID, 방향들). 경유지 뒤의 구간은 어디서 왔는지에 따라 달라 승차 지점 한 곳만 묻는다.
+
+    shortcut: 경유 예약은 가장 가까운 한 곳만 본다. 접수가 구역을 정해 대개 한 곳이며, 여러 곳을 견주려면 지점마다 경유지 ID를 나눈다.
+    """
+    if snap["call"]["via"]:
+        pickups = [min(pickups, key=lambda p: (p["walk_seconds"], p["zone_id"]))]
+    ids, queries = solo_inputs._queries(snap, pickups)
+    if snap["call"]["via"]:
+        queries[-1]["after"] = queries[0]["origin"]
+    return pickups, ids, queries
 
 
 def _reachable(snap: dict, until: datetime, walked: dict) -> list[dict]:
@@ -128,7 +151,7 @@ async def _collect(conn, job_id, area, walks, legs, cost_version) -> dict:
     reachable = _reachable(before, area["until"], walked)
     queries, answers, current = [], [], None
     if reachable:
-        ids, queries = solo_inputs._queries(before, reachable)
+        _, _, queries = _queries(before, reachable)
         answers, current = await solo_inputs._legs(legs, cost_version, queries, before["call"]["scheduled_at"])
 
     job_after, after = await _read(conn, job_id, area)
@@ -137,8 +160,8 @@ async def _collect(conn, job_id, area, walks, legs, cost_version) -> dict:
         raise solo_inputs._Stop("CHANGED", "BASIS_CHANGED")
     reachable = _reachable(after, area["until"], walked)
     if not reachable:
-        raise solo_inputs._Stop("EMPTY", "NO_PICKUP_AT_SCHEDULED_TIME")
-    ids, pairs = solo_inputs._queries(after, reachable)
+        raise solo_inputs._Stop("EMPTY", _why_none(after, area["until"]))
+    reachable, ids, pairs = _queries(after, reachable)
     costs = solo_inputs._costs([(q["from"], q["to"]) for q in pairs], answers, ids, after["now"], current)
     via = {"via_id": pairs[-1]["from"]} if after["call"]["via"] else {}
     routed = solo_inputs._routed(costs, ids, **via)

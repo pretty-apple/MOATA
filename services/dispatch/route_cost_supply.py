@@ -61,12 +61,20 @@ def legs_source(supply: Callable[..., Awaitable[list]] | None, cost_version: Cal
 
 
 def route_supply(calculate: Callable[[RouteIn], Awaitable[RouteOut]]) -> Callable[[list[dict], datetime], Awaitable[list[dict]]]:
-    """calculate는 navigation.service.calculate_route처럼 한 구간을 계산한다. 지도를 읽은 프로세스에서 넘긴다."""
+    """calculate는 navigation.service.calculate_route처럼 한 구간을 계산한다. 지도를 읽은 프로세스에서 넘긴다.
+
+    after가 있는 방향은 그곳에서 from을 거쳐 온 뒤의 구간이다. 따로 물으면 도착한 방향과 회전 제한이 사라져 갈 수 없는 길이 나온다.
+    """
     async def supply(queries: list[dict], depart_at: datetime) -> list[dict]:
         rows = []
         for query in queries:
-            found = await calculate(RouteIn(depart_at=depart_at, origin=RoutePoint(point_id=query["from"], **query["origin"]),
+            start = RoutePoint(point_id=query["from"], **query["origin"])
+            before = [RoutePoint(point_id="after", **query["after"])] if "after" in query else []
+            first, *rest = [*before, start]
+            found = await calculate(RouteIn(depart_at=depart_at, origin=first, waypoints=rest,
                                             destination=RoutePoint(point_id=query["to"], **query["destination"])))
+            if before and found.status == "OK":
+                found = found.model_copy(update={name: getattr(found.legs[-1], name) for name in ("distance_meters", "duration_seconds")})
             rows.append({**query, "depart_at": depart_at, "status": found.status, "distance_meters": found.distance_meters,
                          "duration_seconds": found.duration_seconds,
                          **{name: getattr(found, name, None) for name in ("route_cost_version", "issued_at", "valid_until")}})

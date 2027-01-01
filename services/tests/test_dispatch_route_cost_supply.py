@@ -164,6 +164,23 @@ def test_each_direction_is_asked_of_navigation_as_it_was_queried():
     assert (asked[0].origin.lat, asked[0].destination.lng) == (P["lat"], D["lng"])
 
 
+def test_a_leg_after_a_waypoint_keeps_the_way_it_was_reached():
+    """경유지 뒤의 구간은 앞 지점부터 이어서 물어 마지막 구간만 쓴다."""
+    asked, answers = [], iter([
+        RouteOut(status="OK", distance_meters=12200, duration_seconds=2100, legs=[
+            {"from": "after", "to": "VIA", "distance_meters": 5200, "duration_seconds": 900},
+            {"from": "VIA", "to": "S1", "distance_meters": 7000, "duration_seconds": 1200}]),
+        RouteOut(status="NO_ROUTE")])
+
+    async def calculate(req):
+        asked.append([p.point_id for p in (req.origin, *req.waypoints, req.destination)])
+        return next(answers)
+    query = {"from": "VIA", "to": "S1", "origin": P, "destination": D, "after": {"lat": 37.5, "lng": 127.0}}
+    got = [asyncio.run(route_supply(calculate)([query], NOW))[0] for _ in range(2)]
+    assert [(r["from"], r["status"], r["distance_meters"], r["duration_seconds"]) for r in got] == [("VIA", "OK", 7000, 1200), ("VIA", "NO_ROUTE", None, None)]
+    assert asked == [["after", "VIA", "S1"]] * 2
+
+
 @pytest.mark.parametrize("status, reason", [("OK", "INVALID"), ("NO_ROUTE", "INVALID"), ("TIMEOUT", "SUPPLY_FAILED")])
 def test_todays_navigation_answer_has_no_issue_basis_so_it_is_held_back(status, reason):
     answer = RouteOut(status=status, distance_meters=5200, duration_seconds=900, traffic_at="2026-12-29T10:00:00Z")

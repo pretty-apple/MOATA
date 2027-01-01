@@ -116,15 +116,15 @@ def refresh(supply: Mapping, doc: Mapping, rows: Collection[Mapping], now: datet
         seen = latest.get(d["shift_id"])
         if seen and reasons[d["shift_id"]] is None:
             has_left = d["state"] == "WAITING" and (seen["phase"], seen["zone_id"]) != ("WAITING", d["zone_id"])
-            has_moved = not has_left and distance_meters((d["lat"], d["lng"]), (seen["lat"], seen["lng"])) > MOVED_METERS
+            has_moved = has_left or distance_meters((d["lat"], d["lng"]), (seen["lat"], seen["lng"])) > MOVED_METERS  # 계산해 둔 도착 시간을 쓸 수 없다
             observed_at = utc_z(seen["recorded_at"])
             latest_place = {**{k: seen[k] for k in ("lat", "lng", "phase", "zone_id", "recorded_at")}, "observed_at": observed_at,
                             "received_at": max(d["received_at"], observed_at)}
             drivers.append(_stand({**d, **_ability(seen), **latest_place, "has_moved": has_moved}, sites,
-                                  *(({}, []) if has_left or has_moved else (d["routes"], d["unknown"]))))
+                                  *(({}, []) if has_moved else (d["routes"], d["unknown"]))))
     counted = {d["shift_id"] for d in drivers}
     return {**supply, "drivers": drivers, "lost": sorted(i for i, reason in reasons.items() if reason == "LOCATION_STALE"),
-            "uncounted": sorted(i for i, d in latest.items() if i not in counted and check({**d, "asked_by": None}, now) is None)}
+            "uncounted": {i: _ability(d) for i, d in latest.items() if i not in counted and check({**d, "asked_by": None}, now) is None}}
 
 
 def _stand(driver: Mapping, sites: Mapping[str, dict], routes: Mapping, unknown: list) -> dict:

@@ -13,7 +13,7 @@ from psycopg import AsyncConnection
 from core.http import utc_z
 from dispatch import repository as repo
 from planning import demand
-from planning.contract import DEFAULTS, LIFETIME_SECONDS, SLOT_SECONDS, VERSION, PlanningError, check_document
+from planning.contract import DEFAULTS, LEAD, LIFETIME_SECONDS, SLOT_SECONDS, VERSION, PlanningError, check_document
 from planning.spatial import site_map
 from planning.spatial.curb import generate, split_candidate_id
 from planning.spatial.zones import build_zones
@@ -21,7 +21,6 @@ from planning.supply import calls, fleet, ledger
 
 log = logging.getLogger("uvicorn.error")
 LIFETIME = timedelta(seconds=LIFETIME_SECONDS)  # 계획의 유효 기간. 예측이 먼저 만료되면 그때까지다
-LEAD = timedelta(minutes=10)  # 추천받은 차가 올 시간. 이보다 가까운 구간은 이미 앞에서 계산했다
 
 ReadForecast = Callable[[AsyncConnection, str, datetime], Awaitable[dict | None]]
 

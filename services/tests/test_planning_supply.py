@@ -122,12 +122,12 @@ def test_an_accepted_car_keeps_its_place_while_only_its_arrival_time_is_unknown(
     assert row(made, "A")["secured"] == secured and sent(made) == ({} if secured else {"y": "A"})
 
 
-@pytest.mark.parametrize("state, moved", [({"unknown": ["A"]}, 1), ({}, 0)])
-def test_a_call_pushed_to_this_slot_keeps_the_accepted_car_whose_arrival_time_is_unknown(state, moved):
+@pytest.mark.parametrize("state, secured", [({"unknown": ["A"]}, 1), ({}, 0)])
+def test_a_call_pushed_to_this_slot_keeps_the_accepted_car_whose_arrival_time_is_unknown(state, secured):
     doc = zones({"A": 1})
     doc["rows"][0]["selected"][0]["parties"] = [{"id": "c", "size": 1, "source": "WAITING", "pool": False, "is_overdue": True}]
     made = decide(doc, fleet({**car("x"), **state}, car("y", A=20)), [held("x", "A", slot="2024-08-03T11:55:00Z")], NOW)
-    assert len(made.moved) == moved and len(made.offers) == 1 - moved
+    assert row(made, "A")["secured"] == secured and len(made.offers) == 1 - secured and not made.moved
 
 
 def test_an_accepted_car_standing_at_the_place_goes_on_when_its_arrival_time_is_unknown():
@@ -137,9 +137,9 @@ def test_an_accepted_car_standing_at_the_place_goes_on_when_its_arrival_time_is_
 
 
 def test_a_car_left_waiting_when_its_slot_ends_covers_the_next_one():
-    made = decide(zones({"A": 1}), fleet(car("x", "WAITING", "A", A=0)), [held("x", "A", slot="2024-08-03T11:45:00Z")], NOW)
+    made = decide(zones({"A": 1}), fleet({**car("x", "WAITING", "A", A=0), "near": ["A"]}), [held("x", "A", slot="2024-08-03T11:45:00Z")], NOW)
     assert made.moved == [{"id": "rx", "slot": SLOT, "need": Need(False, 1)}] and row(made, "A")["secured"] == 1 and not made.offers
-    made = decide(zones({"B": 1}), fleet(car("x", "WAITING", "A", A=0)), [held("x", "A", slot="2024-08-03T11:45:00Z")], NOW)
+    made = decide(zones({"B": 1}), fleet({**car("x", "WAITING", "A", A=0), "near": ["A"]}), [held("x", "A", slot="2024-08-03T11:45:00Z")], NOW)
     assert made.closed == [{"id": "rx", "reason": "WINDOW_END"}]
 
 
@@ -330,7 +330,7 @@ def test_cars_already_coming_for_an_earlier_slot_take_only_the_calls_pushed_to_t
     doc["rows"][0]["selected"][0]["parties"] = [{"id": n, "size": 1, "source": "WAITING", "pool": False, "is_overdue": n < overdue} for n in range(3)]
     book = [held(n, "A", slot="2024-08-03T11:55:00Z") for n in "ab"]
     made = decide(doc, fleet(car("a", A=100), car("b", A=100)), book, NOW)
-    assert row(made, "A")["secured"] == secured == len(made.moved) and len(made.unverified) == 2 - secured and not made.closed
+    assert row(made, "A")["secured"] == secured and not made.moved and len(made.unverified) == 2 - secured and not made.closed
 
 
 def test_an_early_offer_that_has_to_be_withdrawn_is_not_also_reported_as_unverified():
@@ -350,6 +350,7 @@ def test_an_early_offer_without_room_in_this_plan_is_left_alone():
 
 
 EARLY = "2024-08-03T11:55:00Z"
+ABILITY = {"seats": 4, "can_pool": True, "taxi_type": "MEDIUM"}
 
 
 def call(name, is_overdue=True, **changed):
@@ -366,7 +367,7 @@ def test_a_pushed_call_is_kept_for_the_car_that_can_carry_it():
     doc = with_calls(zones({"A": 1}), call("c", taxi_type="DELUXE"))
     cars = [car("a", A=20), {**car("b"), "taxi_type": "DELUXE", "unknown": ["A"]}, {**car("y", A=20), "taxi_type": "DELUXE"}]
     made = decide(doc, fleet(*cars), [held("a", "A", slot=EARLY), held("b", "A", slot=EARLY, taxi_type="DELUXE")], NOW)
-    assert row(made, "A")["secured"] == 1 and [m["id"] for m in made.moved] == ["rb"] and made.unverified == ["ra"] and not made.offers
+    assert row(made, "A")["secured"] == 1 and made.unverified == ["ra"] and not made.offers
 
 
 @pytest.mark.parametrize("state", ["내비가 답하지 못함", "위치가 끊김"])
@@ -381,7 +382,7 @@ def test_an_early_offer_still_open_keeps_the_pushed_call(state):
 @pytest.mark.parametrize("slot, parties, is_sent", [(SLOT, (), False), (EARLY, [call("c")], False), (EARLY, (), True)], ids=["이 구간", "밀려 온 호출", "앞 구간의 일행"])
 def test_an_accepted_car_answering_a_dispatch_request_keeps_its_place(slot, parties, is_sent):
     """답하는 중인 차는 확보로 세지 않아도 그 자리에 다른 차를 부르지 않는다. 앞 구간의 일행만 태울 차는 이 계획의 자리를 막지 않는다."""
-    made = decide(with_calls(zones({"A": 1}), *parties), {**fleet(car("y", A=20)), "uncounted": ["sx"]}, [held("x", "A", slot=slot)], NOW)
+    made = decide(with_calls(zones({"A": 1}), *parties), {**fleet(car("y", A=20)), "uncounted": {"sx": ABILITY}}, [held("x", "A", slot=slot)], NOW)
     assert row(made, "A") == {"target": 1, "secured": 0, "pending": int(is_sent), "unsecured": 1, "no_candidate": 0}
     assert made.unverified == ["rx"] and bool(made.offers) is is_sent and not made.moved and not made.closed
 
@@ -403,3 +404,11 @@ def test_a_surplus_accepted_car_covers_the_other_slot_of_its_place():
 def test_a_late_accepted_car_is_waited_for_until_its_slot_ends(eta, is_sent):
     made = decide(zones({"A": 1}), fleet(car("x", A=eta), car("y", A=20)), [held("x", "A")], NOW)
     assert row(made, "A")["secured"] == 0 and made.unverified == ["rx"] and bool(made.offers) is is_sent
+
+
+@pytest.mark.parametrize("seats, is_sent", [(3, False), (1, True)])
+def test_a_car_answering_a_request_is_matched_by_its_real_seats(seats, is_sent):
+    """추천할 때의 일행이 아니라 차의 좌석으로 본다. 그사이 맡을 일행이 바뀌었을 수 있다."""
+    doc = with_calls(zones({"A": 1}), call("c", is_overdue=False, size=2))
+    supply = {**fleet(car("y", A=20)), "uncounted": {"sx": {**ABILITY, "seats": seats}}}
+    assert bool(decide(doc, supply, [held("x", "A")], NOW).offers) is is_sent

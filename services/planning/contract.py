@@ -14,6 +14,7 @@ from dispatch import rules
 VERSION = "moata.v4.1"
 SLOT_SECONDS = 300
 SLOT_COUNT = 2
+LEAD = timedelta(minutes=10)  # 추천받은 차가 올 시간. 이보다 가까운 구간은 이미 앞에서 계산했다
 LIFETIME_SECONDS = 120  # 이보다 오래된 계획으로는 추천하지 않는다
 CALL_SOURCES = ("WAITING", "RESERVED")  # 실제 호출. ESTIMATE(예측 일행)는 배차 요청이 될 수 없다
 WAITING_PER_CAR = 4  # 차 한 대를 기다리는 사람 수. 현장에서 잰 값이 아니다

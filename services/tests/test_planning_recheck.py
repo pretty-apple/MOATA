@@ -330,21 +330,66 @@ def test_an_accepted_driver_answering_out_of_sight_is_replaced(p):  # noqa: F811
     assert sorted(o[2] for o in offers(p)) == ["ACCEPTED", "OFFERED"]
 
 
-def test_one_call_crossing_the_slot_edge_is_not_offered_to_two_cars(p):  # noqa: F811
-    waiting(p, ready="13:15:00")
-    p.set("13:04:50")
+def see_all(p, at):  # noqa: F811
     for vehicle in ("V1", "V2", "V3"):
-        p.seen(vehicle, "13:04:49")
-    plan(p, ask=forecast((0, 0)))
-    (driver, *_), = offers(p)
-    p.set("13:05:05")
-    for vehicle in ("V1", "V2", "V3"):
-        p.seen(vehicle, "13:05:04")
+        p.seen(vehicle, at)
 
+
+def timeout_for(driver):
     async def eta(pickup, cars, depart_at, *, deadline=None):
         return [{"driver_id": c["driver_id"], "vehicle_id": c["vehicle_id"], "status": "TIMEOUT" if c["driver_id"] == driver else "OK",
                  "duration_seconds": 300, "distance_meters": 1000} for c in cars]
-    plan(p, ask=forecast((0, 0)), eta=eta)
+    return eta
+
+
+def test_an_accepted_car_that_never_comes_is_let_go_when_the_slot_it_took_ends(p):  # noqa: F811
+    waiting(p)
+    plan(p, ask=forecast((0, 0)))
+    (driver, *_), = offers(p)
+    respond(p, driver, "ACCEPTED")
+    p.sql(move_to("127.0790 37.5153", f"shift_id = '{driver.replace('D-', 'S-')}'"))
+    for minute in ("05", "10", "15"):
+        p.set(f"13:{minute}:02")
+        see_all(p, f"13:{minute}:01")
+        plan(p, ask=forecast((0, 0)), eta=timeout_for(driver))
+        assert [o[2] for o in offers(p)] == ["ACCEPTED"] and totals(p) == (1, 0)
+    p.set("13:20:02")
+    see_all(p, "13:20:01")
+    plan(p, ask=forecast((0, 0)), eta=timeout_for(driver))
+    assert sorted(o[2:] for o in offers(p)) == [("CLOSED", "WINDOW_END"), ("OFFERED", None)]
+
+
+@pytest.mark.parametrize("requested, count", [("13:04:30", 1), ("13:05:03", 2)], ids=["앞 계획이 센 호출", "새로 들어온 호출"])
+def test_a_new_call_does_not_take_the_car_coming_for_an_earlier_one(p, requested, count):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    respond(p, offers(p)[0][0], "ACCEPTED")
+    waiting(p, ready="13:06:00")
+    p.sql("update calls set requested_at = %s where call_id = 'C-1042'", p.at(requested))
+    p.set("13:05:05")
+    see_all(p, "13:05:04")
+    plan(p, ask=forecast((0, 0)))
+    assert len(offers(p)) == count
+
+
+def test_an_accepted_car_that_stops_waiting_without_leaving_keeps_its_place(p):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    (driver, *_), = offers(p)
+    respond(p, driver, "ACCEPTED")
+    there = f"where shift_id = '{driver.replace('D-', 'S-')}'"
+    p.sql(f"update dispatch_presence set phase = 'WAITING', zone_id = 'A', arrived_at = recorded_at {there}")
+    plan(p, ask=forecast((1, 0), before=doing(p, f"update dispatch_presence set phase = 'NEARBY', zone_id = null, arrived_at = null {there}")))
+    assert [o[:3:2] for o in offers(p)] == [(driver, "ACCEPTED")] and totals(p) == (1, 0)
+
+
+def test_one_call_crossing_the_slot_edge_is_not_offered_to_two_cars(p):  # noqa: F811
+    waiting(p, ready="13:15:00")
+    p.set("13:04:50")
+    see_all(p, "13:04:49")
+    plan(p, ask=forecast((0, 0)))
+    (driver, *_), = offers(p)
+    p.set("13:05:05")
+    see_all(p, "13:05:04")
+    plan(p, ask=forecast((0, 0)), eta=timeout_for(driver))
     assert [o[:3:2] for o in offers(p)] == [(driver, "OFFERED")] and totals(p) == (0, 1)
 
 

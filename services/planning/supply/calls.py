@@ -9,7 +9,7 @@ from psycopg import AsyncConnection
 
 from dispatch import repository as repo
 from navigation.graph import distance_meters
-from planning.contract import CALL_SOURCES, DEFAULTS, SLOT_COUNT, SLOT_SECONDS, WAITING_PER_CAR, PlanningError, parse, slot_starts
+from planning.contract import CALL_SOURCES, DEFAULTS, LEAD, SLOT_COUNT, SLOT_SECONDS, WAITING_PER_CAR, PlanningError, parse, slot_starts
 from planning.spatial import site_map
 from planning.spatial.consent import resolve
 from planning.supply import controls, places
@@ -112,7 +112,9 @@ async def read_ledger(conn: AsyncConnection, venue_id: str, start: datetime, cen
             "pool": c["mode"] == "EXTERNAL_POOL", "version": c["version"] or 1, "pool_id": c["proposal_id"] if is_pool else None,
             "pool_version": c["pool_version"] or 1, "consent": is_pool, "route_ok": is_pool, "zone": hold if is_pool else None,
             "taxi_type": c["taxi_type"], "walk_limit_s": None if c["walk_limit"] is None else c["walk_limit"] * 60, "only_zone": c["only_zone"],
-            "last_slot": min(last, SLOT_COUNT - 1), "is_hold_moved": is_moved, "is_overdue": fixed_at is None and c["ready_at"] < start,
+            "last_slot": min(last, SLOT_COUNT - 1), "is_hold_moved": is_moved,
+            # 앞 계획이 센 호출만 밀려 온 것이다. 첫 구간이 start로 바뀐 뒤에 들어온 호출에는 오고 있는 차가 없다
+            "is_overdue": fixed_at is None and c["ready_at"] < start and c["first_requested_at"] <= start - LEAD - SLOT,
             "point": [c["lng"], c["lat"]], "proposal_id": c["proposal_id"], "first_requested_at": c["first_requested_at"],
             "leaves_at": c["scheduled_at"] or c["ready_at"], "grid_point": (c["east"], c["north"])})
     return _split_broken_pools(made)

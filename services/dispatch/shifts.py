@@ -52,7 +52,7 @@ async def read_me(conn: AsyncConnection, driver_id: str) -> dict:
         " left join lateral (select r.registration_id, v.vehicle_id, v.plate_number, v.model, v.color, v.taxi_type, v.capacity"
         "   from registrations r join applications a using (application_id) join vehicles v on v.vehicle_id = r.vehicle_id,"
         "        (select clock_timestamp() as at) t"
-        "   where a.driver_id = d.driver_id and v.driver_id = d.driver_id and v.status = 'ACTIVE'"
+        "   where a.driver_id = d.driver_id and v.status = 'ACTIVE'"
         "     and v.plate_number = r.plate and v.taxi_type = r.taxi_type"
         "     and r.valid_from <= t.at and (r.valid_to is null or t.at < r.valid_to)"
         '   order by r.valid_from desc, r.registration_id collate "C" desc limit 1) c on true'
@@ -83,7 +83,8 @@ async def start(conn: AsyncConnection, driver_id: str, initial: Mapping | None =
         if driver["approval_status"] != "APPROVED":
             raise ShiftRefused("DRIVER_NOT_APPROVED")
         shift = await _open_shift(conn, driver_id)
-        vehicles = await repo.rows(conn, "select vehicle_id, plate_number, taxi_type, status from vehicles where driver_id = %s"
+        vehicles = await repo.rows(conn, "select vehicle_id, plate_number, taxi_type, status from vehicles where vehicle_id in"
+                                         " (select r.vehicle_id from registrations r join applications a using (application_id) where a.driver_id = %s)"
                                          " order by vehicle_id for update", driver_id)
         registrations = await repo.rows(
             conn, "select r.registration_id, r.vehicle_id, r.plate, r.taxi_type, r.valid_from, r.valid_to from registrations r"
@@ -110,7 +111,7 @@ async def start(conn: AsyncConnection, driver_id: str, initial: Mapping | None =
 
 
 def _current_vehicle(vehicles: list[dict], registrations: list[dict], now: datetime) -> tuple[str, str] | None:
-    """지금 유효한 등록과 소유·번호판·차종이 맞는 사용 중인 차. (차량, 등록)"""
+    """지금 유효한 등록과 번호판·차종이 맞는 사용 중인 차. (차량, 등록)"""
     cars = {v["vehicle_id"]: v for v in vehicles if v["status"] == "ACTIVE"}
     found = [r for r in registrations
              if r["valid_from"] <= now and (r["valid_to"] is None or now < r["valid_to"])

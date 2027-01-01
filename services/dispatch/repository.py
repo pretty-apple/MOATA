@@ -431,7 +431,8 @@ async def find_change(conn: AsyncConnection, p: dict, now: datetime, cost_versio
 
 DRIVERS = """
     select s.shift_id, s.driver_id, s.vehicle_id, s.duty_status, s.registration_id, d.name, d.approval_status, d.status as driver_status,
-           d.is_pool_dispatch_enabled, v.status as vehicle_status, v.driver_id = s.driver_id as is_same_driver, v.model, v.color,
+           d.is_pool_dispatch_enabled, v.status as vehicle_status, v.model, v.color,
+           exists (select 1 from applications a where a.application_id = r.application_id and a.driver_id = s.driver_id) as is_same_driver,
            v.capacity as vehicle_capacity, v.taxi_type = r.taxi_type and v.plate_number = r.plate as is_same_vehicle,
            r.plate, r.taxi_type, r.capacity, r.valid_from, r.valid_to,
            exists (select 1 from trips t join shifts x using (shift_id) where x.driver_id = s.driver_id and t.status in ('ASSIGNED', 'IN_PROGRESS')) as has_trip,

@@ -4,9 +4,10 @@ import { Image, StyleSheet, View } from 'react-native';
 
 import { api } from '../auth/api';
 import { pickAndUpload, type State, type Uploaded } from './api';
-import { missingKinds, type Kind, type TaxiType } from './documents';
-import { KINDS, TAXI_TYPES } from './labels';
+import { missingKinds, type Kind, type Ownership, type TaxiType } from './documents';
+import { KINDS, OWNERSHIPS, TAXI_TYPES } from './labels';
 
+const SEATS: Record<TaxiType, string> = { MEDIUM: '4', LARGE: '8', DELUXE: '4' };
 const PLATE = /^[가-힣]{2}\s*[0-9]{2,3}\s*[가-힣]\s*[0-9]{4}$/;
 
 type Props = State & { onBack?: () => void; onSent: () => void; extra?: ReactNode };
@@ -16,9 +17,14 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, extra }:
   const previous = application?.type === type && (application.status === 'NEEDS_INFO' || application.status === 'REJECTED') ? application : null;
   const [page, setPage] = useState<'LICENSE' | 'VEHICLE'>(type === 'SIGNUP' ? 'LICENSE' : 'VEHICLE');
   const [licenseNo, setLicenseNo] = useState('');
-  const [plate, setPlate] = useState(previous?.vehicle.plate_number ?? '');
-  const [taxiType, setTaxiType] = useState<TaxiType>(previous?.vehicle.taxi_type ?? 'MEDIUM');
-  const [capacity, setCapacity] = useState(String(previous?.vehicle.capacity ?? 4));
+  const before = previous?.vehicle;
+  const [ownership, setOwnership] = useState<Ownership | ''>(before?.ownership ?? vehicle?.ownership ?? '');
+  const [company, setCompany] = useState(before?.company_name ?? vehicle?.company_name ?? '');
+  const [plate, setPlate] = useState(before?.plate_number ?? '');
+  const [model, setModel] = useState(before?.model ?? '');
+  const [paint, setPaint] = useState(before?.color ?? '');
+  const [taxiType, setTaxiType] = useState<TaxiType>(before?.taxi_type ?? 'MEDIUM');
+  const [capacity, setCapacity] = useState(String(before?.capacity ?? SEATS.MEDIUM));
   const [files, setFiles] = useState<Partial<Record<Kind, Uploaded>>>({});
   const upload = useTask();
   const submit = useTask();
@@ -27,10 +33,12 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, extra }:
   const seats = Number(capacity);
   const validSeats = seats >= 1 && seats <= 10;
   const validPlate = PLATE.test(plate.trim());
-  const needed = missingKinds(type, previous, { plate_number: plate, taxi_type: taxiType, capacity: seats }, licenseNo.trim());
+  const isCompany = ownership === 'CORPORATE';
+  const owner = { ownership: ownership || 'PERSONAL', company_name: isCompany ? company.trim() : null } as const;
+  const needed = missingKinds(type, previous, { plate_number: plate, taxi_type: taxiType, capacity: seats, ...owner }, licenseNo.trim());
   const shown = needed.filter((kind) => (kind === 'VEHICLE_REGISTRATION') === (page === 'VEHICLE'));
   const licenseReady = (type === 'VEHICLE_CHANGE' || !!licenseNo.trim() || !!previous) && needed.every((kind) => kind === 'VEHICLE_REGISTRATION' || files[kind]);
-  const ready = licenseReady && validPlate && validSeats && needed.every((kind) => files[kind]);
+  const ready = licenseReady && !!ownership && (!isCompany || !!company.trim()) && validPlate && !!model.trim() && !!paint.trim() && validSeats && needed.every((kind) => files[kind]);
 
   const pick = (kind: Kind) =>
     upload.run(async () => {
@@ -42,7 +50,8 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, extra }:
     submit.run(async () => {
       const body = {
         type, previous_application_id: previous?.application_id ?? null, taxi_license_no: licenseNo.trim() || null,
-        plate_number: plate.trim(), taxi_type: taxiType, capacity: seats, document_ids: needed.map((kind) => files[kind]!.document_id),
+        plate_number: plate.trim(), taxi_type: taxiType, capacity: seats, ...owner, model: model.trim(), color: paint.trim(),
+        document_ids: needed.map((kind) => files[kind]!.document_id),
       };
       await api.request('POST', '/driver/applications', { body, idempotencyKey: keyFor(body) });
       onSent();
@@ -72,14 +81,21 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, extra }:
         <Field icon="license" label={previous ? '택시운전자격번호 (바뀐 때만)' : '택시운전자격번호'} value={licenseNo} onChangeText={setLicenseNo} maxLength={30} />
       ) : (
         <>
+          <View>
+            <Text style={styles.label}>운행 형태</Text>
+            <Choices label="운행 형태" items={(Object.keys(OWNERSHIPS) as Ownership[]).map((value) => [value, OWNERSHIPS[value]] as const)} value={ownership} onChange={setOwnership} />
+          </View>
+          {isCompany ? <Field label="소속 회사" value={company} onChangeText={setCompany} maxLength={50} placeholder="택시운전자격증명에 적힌 회사 이름" /> : null}
           <Field
             label="차량번호" icon="car" value={plate} onChangeText={setPlate} maxLength={20} placeholder="서울 32바 4821"
             hint={/[0-9]{4}$/.test(plate.trim()) && !validPlate ? '지역까지 써 주세요. 예: 서울 32바 4821' : ''}
           />
           <View>
             <Text style={styles.label}>차종</Text>
-            <Choices label="차종" items={(Object.keys(TAXI_TYPES) as TaxiType[]).map((value) => [value, TAXI_TYPES[value]] as const)} value={taxiType} onChange={setTaxiType} />
+            <Choices label="차종" items={(Object.keys(TAXI_TYPES) as TaxiType[]).map((value) => [value, TAXI_TYPES[value]] as const)} value={taxiType} onChange={(value) => { setTaxiType(value); setCapacity(SEATS[value]); }} />
           </View>
+          <Field label="차량 모델" value={model} onChangeText={setModel} maxLength={30} placeholder="예: 쏘나타" />
+          <Field label="차량 색상" value={paint} onChangeText={setPaint} maxLength={20} placeholder="예: 은색" />
           <Field
             label="최대 탑승 인원" icon="seat" value={capacity} onChangeText={(value) => setCapacity(value.replace(/[^0-9]/g, ''))} maxLength={2} keyboardType="number-pad"
             hint={capacity && !validSeats ? '1명부터 10명까지 쓸 수 있어요.' : ''}
@@ -88,6 +104,9 @@ export function ApplicationForm({ application, vehicle, onBack, onSent, extra }:
       )}
       <View style={styles.files}>
         <Text style={styles.label}>{page === 'LICENSE' ? '사진과 서류' : '서류'} (JPG, PNG, PDF · 10MB까지)</Text>
+        {shown.some((kind) => kind === 'DRIVER_LICENSE' || kind === 'VEHICLE_REGISTRATION') ? (
+          <Note title="주민등록번호 뒷자리는 가리고 올려 주세요">{page === 'VEHICLE' && isCompany ? '차량등록증의 소유자가 소속 회사와 같은지 확인해요.' : '보이면 다시 올려 달라고 요청할 수 있어요.'}</Note>
+        ) : null}
         {shown.map((kind) => (
           <View key={kind} style={styles.file}>
             {kind === 'DRIVER_PHOTO' && files[kind]

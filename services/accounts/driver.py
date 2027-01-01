@@ -77,7 +77,7 @@ async def link_kakao(driver_id: str, body: SocialLink) -> dict:
 
 
 async def sign_up(body: DriverSignup, key: UUID, request_hash: str) -> dict:
-    check_terms(body.terms, {"SERVICE", "PRIVACY"})
+    check_terms(body.terms, {"SERVICE", "PRIVACY", "LOCATION"})
     kakao_id = number = password_hash = None
     if body.kakao_ticket:
         kakao_id, number = await kakao.read_ticket("driver", body.kakao_ticket)

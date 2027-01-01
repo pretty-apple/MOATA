@@ -110,7 +110,7 @@ def test_apply_and_read(api, join_driver):  # noqa: F811
     body = form(plate.replace(" ", ""), docs(api, me))
     app = apply(api, me, headers=h, **body)
     assert (app["status"], app["type"], app["reason"], app["reviewed_at"]) == ("SUBMITTED", "SIGNUP", None, None)
-    assert app["vehicle"] == {"plate_number": plate, "taxi_type": "MEDIUM", "capacity": 4}
+    assert app["vehicle"] == {"plate_number": plate, "taxi_type": "MEDIUM", "capacity": 4, "ownership": "PERSONAL", "company_name": None, "model": None, "color": None}
     assert [(d["kind"], d["result"]) for d in app["documents"]] == [(k, "PENDING") for k in KINDS]
     assert apply(api, me, headers=h, **body) == app
     apply(api, me, 409, "IDEMPOTENCY_KEY_REUSED", headers=h, **{**body, "capacity": 3})
@@ -154,7 +154,7 @@ def test_approve_signup(api, applied, operator):
     assert (done["status"], done["version"], done["reason"]) == ("APPROVED", 2, None)
     assert decide(api, op, me["app"], headers=h) == done
     car = api("GET", "/driver/vehicle-registrations/current", me["access_token"])
-    assert {k: car[k] for k in ("plate_number", "taxi_type", "capacity")} == me["app"]["vehicle"]
+    assert {k: car[k] for k in me["app"]["vehicle"]} == me["app"]["vehicle"]
     assert car["pending_application_id"] is None
     assert {d["result"] for d in api("GET", "/driver/applications/current", me["access_token"])["documents"]} == {"VERIFIED"}
     assert api.sql("select status, approval_status, license_ref, approved_at is not null from drivers where driver_id = %s", me["driver_id"]) \
@@ -313,6 +313,119 @@ def test_plate_can_move_after_owner_changes_car(api, approved, applied, operator
     decide(api, op, second["app"])
     assert api("GET", "/driver/vehicle-registrations/current", second["access_token"])["plate_number"] == plate
     assert api("GET", "/driver/vehicle-registrations/current", first["access_token"])["plate_number"] != plate
+
+
+COMPANY = {"ownership": "CORPORATE", "company_name": "누리운수", "model": "쏘나타", "color": "은색"}
+
+
+@pytest.fixture
+def hired(api, join_driver, operator):  # noqa: F811
+    """법인택시 기사. 승인까지 마친다."""
+    def go(plate, **kw):
+        me = join_driver()
+        me["app"] = apply(api, me["access_token"], **form(plate, docs(api, me["access_token"]), **{**COMPANY, **kw}))
+        decide(api, operator(), me["app"])
+        return me
+    return go
+
+
+def car_of(api, me):
+    return api("GET", "/driver/vehicle-registrations/current", me["access_token"])
+
+
+def test_company_is_only_for_corporate(api, join_driver):  # noqa: F811
+    me = join_driver()["access_token"]
+    ids = docs(api, me)
+    for bad in ({"ownership": "CORPORATE"}, {"company_name": "누리운수"}, {"ownership": "CORPORATE", "company_name": " "}, {"ownership": "RENTAL"}):
+        apply(api, me, 400, "INVALID_REQUEST", **form(new_plate(), ids, **bad))
+
+
+def test_corporate_signup_saves_company_and_looks(api, hired):
+    me = hired(new_plate())
+    car = car_of(api, me)
+    assert {k: car[k] for k in COMPANY} == COMPANY
+    assert api.sql("select affiliation from drivers where driver_id = %s", me["driver_id"]) == [("누리운수",)]
+
+
+def test_corporate_drivers_share_a_car_in_turn(api, hired):
+    plate = new_plate()
+    first, second = hired(plate), hired(plate, company_name="(주)누리운수")
+    assert car_of(api, first)["plate_number"] == car_of(api, second)["plate_number"] == plate
+    assert api.sql("select count(*) from vehicles where plate_number = %s", plate) == [(1,)]
+    for me in (first, second):
+        assert api("GET", "/driver/auth/me", me["access_token"])["vehicle"]["plate_number"] == plate
+    here = {"lat": 37.5, "lng": 127.0, "accuracy_meters": 5.0}
+
+    def start(me, status=200, error=None):
+        return api("POST", "/driver/shifts", me["access_token"], status, error, json=here)
+    shift = start(first)
+    start(second, 409, "VEHICLE_IN_USE")
+    api("POST", "/driver/shifts/current/end", first["access_token"], json={"shift_id": shift["shift_id"]}, headers=key())
+    start(second)
+    start(first, 409, "VEHICLE_IN_USE")
+
+
+def test_operator_sees_who_shares_the_car(api, hired, join_driver, operator):  # noqa: F811
+    plate = new_plate()
+    first, me = hired(plate), join_driver()
+    app = apply(api, me["access_token"], **form(plate, docs(api, me["access_token"]), **COMPANY))
+    seen = api("GET", f"/admin/applications/{app['application_id']}", operator()["access_token"])
+    assert [(d["driver_id"], d["affiliation"]) for d in seen["sharing_drivers"]] == [(first["driver_id"], "누리운수")]
+
+
+def test_personal_car_is_never_shared(api, hired, approved, join_driver):  # noqa: F811
+    me = join_driver()["access_token"]
+    ids = docs(api, me)
+    apply(api, me, 409, "PLATE_NUMBER_DUPLICATED", **form(approved()["app"]["vehicle"]["plate_number"], ids, **COMPANY))
+    plate = hired(new_plate())["app"]["vehicle"]["plate_number"]
+    apply(api, me, 409, "PLATE_NUMBER_DUPLICATED", **form(plate, ids))
+    apply(api, me, 409, "SHARED_VEHICLE_MISMATCH", **form(plate, ids, **COMPANY) | {"taxi_type": "LARGE"})
+    apply(api, me, **form(plate, ids, **COMPANY))
+
+
+def test_shared_car_stays_until_the_last_driver_leaves(api, hired, operator):
+    plate = new_plate()
+    first, second = hired(plate), hired(plate)
+    state = lambda: api.sql("select status from vehicles where plate_number = %s", plate)[0][0]  # noqa: E731
+    decide(api, operator(), change(api, first))
+    assert state() == "ACTIVE" and car_of(api, second)["plate_number"] == plate
+    assert api("GET", "/driver/auth/me", second["access_token"])["vehicle"]["plate_number"] == plate
+    assert api.sql("select affiliation from drivers where driver_id = %s", first["driver_id"]) == [(None,)]
+    decide(api, operator(), change(api, second))
+    assert state() == "INACTIVE"
+
+
+def test_online_driver_moving_to_a_car_in_use_goes_off_duty(api, hired, operator):
+    plate = new_plate()
+    first, second = hired(plate), hired(new_plate())
+    start_shift(api, first, "ONLINE")
+    start_shift(api, second, "ONLINE")
+    decide(api, operator(), change(api, second, plate, **COMPANY))
+    assert api.sql("select count(*) from shifts where driver_id = %s and offline_at is null", second["driver_id"]) == [(0,)]
+    assert api.sql("select count(*) from shifts where driver_id = %s and offline_at is null", first["driver_id"]) == [(1,)]
+
+
+def test_corporate_plate_approved_at_once(api, join_driver, operator):  # noqa: F811
+    plate, op, apps = new_plate(), operator(), []
+    for _ in range(2):
+        me = join_driver()["access_token"]
+        apps.append(apply(api, me, **form(plate, docs(api, me), **COMPANY))["application_id"])
+
+    def send(app_id):
+        return api.client.post(f"/api/v1/admin/applications/{app_id}/decisions", json={"decision": "APPROVED", "version": 1},
+                               headers={**key(), "Authorization": f"Bearer {op['access_token']}"}).json()["error"]
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(send, apps)) == [None, None]
+
+
+def test_new_company_needs_the_registration_again_but_looks_do_not(api, join_driver, operator):  # noqa: F811
+    token = join_driver()["access_token"]
+    plate = new_plate()
+    app = apply(api, token, **form(plate, docs(api, token), **COMPANY))
+    decide(api, operator(), app, "NEEDS_INFO", reason="면허증이 흐려요.", resubmit_document_ids=[app["documents"][0]["document_id"]])
+    body = form(plate, docs(api, token, KINDS[:1]), previous_application_id=app["application_id"], **COMPANY)
+    apply(api, token, 400, "REQUIRED_DOCUMENT_MISSING", **body | {"company_name": "다른운수"})
+    assert apply(api, token, **body | {"color": "흰색"})["vehicle"]["color"] == "흰색"
 
 
 def test_list(api, applied, operator):

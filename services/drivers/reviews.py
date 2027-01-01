@@ -9,8 +9,8 @@ from core.idempotency import once
 from core.outbox import add_event
 from core.pages import driver_no, read_page
 from drivers import files
-from drivers.applications import current_registration, invalid, plate_duplicated, vehicle_of
-from drivers.registrations import close_registrations
+from drivers.applications import current_registration, current_vehicle, invalid, vehicle_of
+from drivers.registrations import check_shared, close_registrations
 from drivers.schemas import ApplicationQuery, DecisionIn
 
 SUMMARY = "a.application_id, a.type, a.driver_id, a.status, a.submitted_at, a.reviewed_at, a.version"
@@ -55,9 +55,14 @@ async def read_detail(operator_id: str, application_id: str) -> dict:
             "with recursive p as (select a.* from applications a where application_id = %s"
             " union all select a.* from applications a join p on a.application_id = p.previous_application_id)"
             " select application_id, status, reason, submitted_at, reviewed_at from p order by submitted_at desc", (row[8],))).fetchall()
+        vehicle = vehicle_of(row[7])
+        sharing = await (await conn.execute(
+            "select d.driver_id, d.name, d.affiliation from registrations r join applications a using (application_id) join drivers d using (driver_id)"
+            " where r.plate = %s and r.valid_to is null and a.driver_id <> %s order by d.driver_no", (vehicle["plate_number"], row[2]))).fetchall()
         await audit(conn, operator_id, "APPLICATION_READ", None, "APPLICATION", application_id)
-    return {**summary(row), "driver_name": row[9], "taxi_license_no": row[10], "reason": row[11], "requested_vehicle": vehicle_of(row[7]),
-            "current_vehicle": current and {"plate_number": current[1], "taxi_type": current[2], "capacity": current[3]},
+    return {**summary(row), "driver_name": row[9], "taxi_license_no": row[10], "reason": row[11], "requested_vehicle": vehicle,
+            "current_vehicle": current and current_vehicle(current),
+            "sharing_drivers": [{"driver_id": d[0], "driver_name": d[1], "affiliation": d[2]} for d in sharing],
             "documents": [{"document_id": d[0], "kind": d[1], "url": await files.link(d[2]), "is_owner_matched": d[3], "result": d[4]} for d in documents],
             "previous_applications": [{"application_id": p[0], "status": p[1], "reason": p[2], "submitted_at": utc_z(p[3]),
                                        "reviewed_at": p[4] and utc_z(p[4])} for p in previous]}
@@ -93,7 +98,9 @@ async def _decide(conn: AsyncConnection, operator_id: str, application_id: str, 
         if any(d[3] != driver_id or d[4] is False for d in documents):
             raise ApiError(422, "DOCUMENT_OWNER_MISMATCH", "서류의 소유자가 다릅니다.")
         registration_ref = next(d[2] for d in documents if d[1] == "VEHICLE_REGISTRATION")
-        vehicle_id = await _register(conn, driver_id, application_id, vehicle_of(data), registration_ref)
+        vehicle = vehicle_of(data)
+        vehicle_id = await _register(conn, driver_id, application_id, vehicle, registration_ref)
+        await conn.execute("update drivers set affiliation = %s where driver_id = %s", (vehicle["company_name"], driver_id))
     if body.decision != "REJECTED":
         await conn.execute(
             "update documents set result = case when document_id = any(%s) then 'RESUBMIT' else 'VERIFIED' end,"
@@ -122,11 +129,7 @@ async def _register(conn: AsyncConnection, driver_id: str, application_id: str, 
         " values (%(driver_id)s, %(plate_number)s, %(taxi_type)s, %(capacity)s, 'ACTIVE', %(registration_ref)s)"
         " on conflict (plate_number) do update set plate_number = excluded.plate_number returning vehicle_id",
         {**vehicle, "driver_id": driver_id, "registration_ref": registration_ref})).fetchone())[0]
-    taken = await (await conn.execute(
-        "select 1 from registrations r join applications a using (application_id) where r.vehicle_id = %s and r.valid_to is null and a.driver_id <> %s",
-        (vehicle_id, driver_id))).fetchone()
-    if taken:
-        raise plate_duplicated()
+    is_shared = await check_shared(conn, driver_id, vehicle)
     if shift and shift[1] != "ONLINE":
         raise ApiError(409, "VEHICLE_IN_USE", "배차 확정 또는 운행 중에는 차량을 바꿀 수 없습니다.")
 
@@ -134,13 +137,20 @@ async def _register(conn: AsyncConnection, driver_id: str, application_id: str, 
     if shift:
         await conn.execute("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = %s", (now, shift[0]))
     await close_registrations(conn, driver_id, now)
-    await conn.execute(
-        "update vehicles set driver_id = %s, taxi_type = %s, capacity = %s, status = 'ACTIVE', registration_ref = %s where vehicle_id = %s",
-        (driver_id, vehicle["taxi_type"], vehicle["capacity"], registration_ref, vehicle_id))
+    if is_shared:  # 다른 기사가 쓰는 차다. 빈 모델과 색상만 채운다
+        await conn.execute("update vehicles set model = coalesce(model, %s), color = coalesce(color, %s) where vehicle_id = %s",
+                           (vehicle["model"], vehicle["color"], vehicle_id))
+    else:
+        await conn.execute(
+            "update vehicles set driver_id = %s, taxi_type = %s, capacity = %s, status = 'ACTIVE', registration_ref = %s,"
+            " model = coalesce(%s, model), color = coalesce(%s, color) where vehicle_id = %s",
+            (driver_id, vehicle["taxi_type"], vehicle["capacity"], registration_ref, vehicle["model"], vehicle["color"], vehicle_id))
     registration_id = (await (await conn.execute(
-        "insert into registrations (vehicle_id, application_id, plate, taxi_type, capacity, valid_from) values (%s, %s, %s, %s, %s, %s) returning registration_id",
-        (vehicle_id, application_id, vehicle["plate_number"], vehicle["taxi_type"], vehicle["capacity"], now))).fetchone())[0]
-    if shift:
+        "insert into registrations (vehicle_id, application_id, plate, taxi_type, capacity, valid_from, ownership) values (%s, %s, %s, %s, %s, %s, %s) returning registration_id",
+        (vehicle_id, application_id, vehicle["plate_number"], vehicle["taxi_type"], vehicle["capacity"], now, vehicle["ownership"]))).fetchone())[0]
+    # 교대하는 기사가 그 차로 근무 중이면 새 근무를 열지 않는다. 차가 비면 기사가 직접 시작한다
+    is_used = await (await conn.execute("select 1 from shifts where vehicle_id = %s and offline_at is null", (vehicle_id,))).fetchone()
+    if shift and not is_used:
         await conn.execute("insert into shifts (driver_id, vehicle_id, registration_id, online_at, last_seen_at) values (%s, %s, %s, %s, %s)",
                            (driver_id, vehicle_id, registration_id, now, shift[2]))
     return vehicle_id

@@ -193,7 +193,7 @@ class SoloPerCall(NamedTuple):
 
 
 DEMO_CALL = """
-    select c.version, c.wait_limit_at, st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, k.zone_id
+    select c.version, c.wait_limit_at, c.scheduled_at, st_y(c.origin::geometry) as lat, st_x(c.origin::geometry) as lng, k.zone_id
       from calls c join call_conditions k using (call_id) where c.call_id = %s"""
 DEMO_ZONES = """
     select z.zone_id, z.event_venue_id, d.pickup_point_id, st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng

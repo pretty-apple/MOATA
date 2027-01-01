@@ -11,6 +11,7 @@ services 폴더에서 한 번 실행하고 끝난다. 주기 실행은 밖에서
 """
 
 import argparse
+import asyncio
 import hashlib
 import json
 import logging
@@ -33,10 +34,10 @@ URL = f"https://{HOST}/openApi/restful/pblprfr"
 KOREA = timezone(timedelta(hours=9))
 TRIES = 3
 TIMEOUT = 5  # 연결·읽기 한 번
-TOTAL = 15  # 조금씩 오래 보내는 응답까지 막는 한 번의 전체 한도
+TOTAL = 15  # 한 번 부를 때 연결부터 헤더와 본문을 다 받을 때까지
 MAX_BYTES = 1_000_000
 MAX_TEXT = 2000
-transport: httpx.BaseTransport | None = None
+transport: httpx.AsyncBaseTransport | None = None
 
 SHOW_ID = re.compile(r"PF[0-9]{1,12}")
 ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -109,10 +110,11 @@ def require_api_key():
     return key
 
 
-def _get(show_id, key):
-    until = time.monotonic() + TOTAL
-    with (
-        httpx.Client(
+async def _get(show_id, key):
+    # httpx의 시간제한은 읽기 한 번마다라 헤더나 본문을 조금씩 보내면 끝나지 않는다
+    async with (
+        asyncio.timeout(TOTAL),
+        httpx.AsyncClient(
             timeout=TIMEOUT,
             transport=transport,
             follow_redirects=False,
@@ -124,12 +126,10 @@ def _get(show_id, key):
         if answer.status_code != 200:
             return answer.status_code, b""
         body = bytearray()
-        for part in answer.iter_bytes():
+        async for part in answer.aiter_bytes():
             body += part
             if len(body) > MAX_BYTES:
                 raise FeedError("KOPIS 응답이 너무 큼")
-            if time.monotonic() > until:
-                raise httpx.ReadTimeout("전체 시간 초과")
         return 200, bytes(body)
 
 
@@ -143,8 +143,8 @@ def fetch_detail(show_id):
         if attempt:
             time.sleep(attempt)
         try:
-            status, body = _get(show_id, key)
-        except httpx.TransportError as e:
+            status, body = asyncio.run(_get(show_id, key))
+        except (httpx.TransportError, TimeoutError) as e:
             reason = type(e).__name__
             continue
         except httpx.HTTPError as e:
@@ -177,12 +177,19 @@ def parse_runtime(text):
 
 
 def _read_updated_at(text):
-    """KOPIS가 적은 최종 수정 시각(한국 시각). 없으면 받은 시각으로 메우지 않는다."""
-    try:
-        at = datetime.strptime((text or "")[:19], "%Y-%m-%d %H:%M:%S")
-    except ValueError:
+    """KOPIS가 적은 최종 수정 시각(한국 시각). 없으면 받은 시각으로 메우지 않는다.
+
+    초 아래 숫자는 버린다. 적혀 있는데 읽을 수 없으면 없는 것으로 보지 않고 멈춘다.
+    """
+    if not text:
         return None
-    return at.replace(tzinfo=KOREA).astimezone(timezone.utc).isoformat()
+    try:
+        at = datetime.strptime(
+            re.sub(r"\.[0-9]{1,9}\Z", "", text), "%Y-%m-%d %H:%M:%S"
+        )
+        return at.replace(tzinfo=KOREA).astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError):
+        raise FeedError("KOPIS 최종 수정 시각의 모양이 다름") from None
 
 
 def parse_detail(body, show_id):
@@ -210,6 +217,10 @@ def parse_detail(body, show_id):
         raise FeedError(f"KOPIS가 거절함 (코드 {shown})")
     if read("mt20id") != show_id:
         raise FeedError("KOPIS가 다른 공연을 돌려줌")
+    # findtext는 첫 항목의 바로 아래 글만 읽는다. 그대로 두면 틀린 값이 없는 값이 된다
+    updated = shows[0].findall("updatedate")
+    if len(updated) > 1 or any(len(item) for item in updated):
+        raise FeedError("KOPIS 최종 수정 시각의 모양이 다름")
     first, last = _read_date(read("prfpdfrom")), _read_date(read("prfpdto"))
     if first and last and first > last:
         raise FeedError("KOPIS 공연기간의 앞뒤가 바뀜")

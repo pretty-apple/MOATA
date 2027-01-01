@@ -63,10 +63,10 @@ python -m prediction.show_feed operator --file <실측 파일> --event-session-i
 
 ## KOPIS
 
-- `https://www.kopis.or.kr/openApi/restful/pblprfr/{mt20id}`만 부른다. 다른 주소로 넘기는 응답은 따라가지 않는다. 끊김, 429, 5xx만 최대 3번 부른다.
+- `https://www.kopis.or.kr/openApi/restful/pblprfr/{mt20id}`만 부른다. 다른 주소로 넘기는 응답은 따라가지 않는다. 끊김, 시간 초과, 429, 5xx만 최대 3번 부른다. 한 번 부를 때마다 연결부터 헤더와 본문을 다 받을 때까지 15초를 넘기지 않는다.
 - 키는 환경 변수 `KOPIS_API_KEY`. 키와 주소는 출력하지 않고, `httpx`가 남기는 KOPIS 주소 로그도 막는다.
 - payload: `mt20id`, `period_from`, `period_to`, `schedule_text`(공지한 요일과 시간 그대로), `runtime_text`, `planned_runtime_min`. `1시간 30분`처럼 분명한 글만 분으로 바꾸고 나머지는 `null`로 둔다.
-- `observed_at`은 KOPIS의 최종 수정 시각(`updatedate`, 한국 시각으로 읽음)이다. 없으면 `null`이고 받은 시각으로 메우지 않는다.
+- `observed_at`은 KOPIS의 최종 수정 시각(`updatedate`, 한국 시각으로 읽음)이다. 항목이 없거나 비었으면 `null`이고 받은 시각으로 메우지 않는다. `2026-12-30 09:00:00`이나 뒤에 `.0` 같은 초 아래 숫자가 붙은 모양만 읽고, 다른 값이 적혀 있거나, 안에 다른 요소가 있거나, 항목이 두 번 나오면 오류(`1`)로 끝난다.
 - 개정번호가 없어 회차·수정 시각·내용으로 `source_event_id`를 만든다. 내용이 바뀌면 새 기록이 된다.
 
 ## 확인하지 못한 것
@@ -76,8 +76,10 @@ python -m prediction.show_feed operator --file <실측 파일> --event-session-i
 
 ## 시험
 
+위의 실행 명령과 같이 `services/`에서 실행한다.
+
 ```bash
-cd services && pytest -q tests/test_show_feed.py
+pytest -q tests/test_show_feed.py
 ```
 
-외부로 나가지 않는다. `DATABASE_URL`이 없으면 실제 표로 회차를 가리고 되돌리는 시험 하나는 건너뛴다.
+외부로 나가지 않는다. 느린 헤더 시험만 이 컴퓨터 안(`127.0.0.1`)에 잠깐 서버를 띄운다. `DATABASE_URL`이 없으면 실제 표로 회차를 가리고 되돌리는 시험 하나는 건너뛴다.

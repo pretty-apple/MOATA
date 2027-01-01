@@ -1,9 +1,13 @@
 """공연 공지와 현장 실측 수집. 외부 통신은 모두 가짜이고 XML과 실측은 지어낸 예시다."""
 
+import asyncio
 import json
 import logging
 import os
+import socket
 import sys
+import threading
+from contextlib import suppress
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -178,11 +182,50 @@ def test_plan_id_follows_the_content(kopis, monkeypatch):
     assert len({r["source_event_id"] for r in (first, other, changed)}) == 3
 
 
-def test_missing_update_time_stays_unknown(kopis, capsys):
-    kopis.answers = [(200, xml(updatedate=None))]
+@pytest.mark.parametrize("value", [None, "", " \n "])
+def test_missing_update_time_stays_unknown(kopis, capsys, value):
+    kopis.answers = [(200, xml(updatedate=value))]
     assert run_kopis() == 0
     out, err = capsys.readouterr()
     assert json.loads(out)["observed_at"] is None and "관측 시각을 모르는" in err
+
+
+@pytest.mark.parametrize("tail", ["", ".0", ".123456"])
+def test_update_time_formats(kopis, tail):
+    kopis.answers = [(200, xml(updatedate=f"2026-12-30 09:00:00{tail}"))]
+    record = show_feed.collect_plan(SHOW, SESSION)
+    assert record["observed_at"] == "2026-12-30T00:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2026-13-30 09:00:00",
+        "2026-02-30 09:00:00",
+        "2026-12-30",
+        "2026.12.30 09:00:00",
+        "2026-12-30 09:00:00abc",
+        "2026-12-30 09:00:00.",
+        "2026-12-30 09:00:00.0x",
+        f"2026-12-30 09:00:00 {KEY}",
+        "0001-01-01 00:00:00",
+        "private-text",
+        # 자식 요소
+        "<value>bad</value>",
+        "<value/>",
+        "2026-12-30 09:00:00<value>bad</value>",
+        # 같은 항목이 두 번
+        "2026-12-30 09:00:00</updatedate><updatedate>2026-12-30 09:00:00",
+        "</updatedate><updatedate>2026-12-30 09:00:00",
+        "</updatedate><updatedate>",
+    ],
+)
+def test_wrong_update_time_is_an_error(kopis, capsys, value):
+    kopis.answers = [(200, xml(updatedate=value))]
+    assert run_kopis() == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "최종 수정 시각" in err
+    assert value not in err and KEY not in err
 
 
 @pytest.mark.parametrize(
@@ -268,11 +311,50 @@ def test_success_does_not_log_the_url(kopis, caplog):
     assert KEY not in caplog.text
 
 
-def test_slow_answer_is_cut(kopis, monkeypatch):
-    monkeypatch.setattr(show_feed, "TOTAL", -1)
-    with pytest.raises(show_feed.FeedError, match="ReadTimeout"):
+def test_slow_body_is_cut(kopis, monkeypatch):
+    async def drip():
+        while True:
+            yield b" "
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(show_feed, "TOTAL", 0.1)
+    monkeypatch.setattr(
+        show_feed,
+        "transport",
+        httpx.MockTransport(lambda _: httpx.Response(200, content=drip())),
+    )
+    with pytest.raises(show_feed.FeedError, match="TimeoutError"):
         show_feed.collect_plan(SHOW, SESSION)
-    assert len(kopis.requests) == 3
+    assert kopis.waits == [1, 2]
+
+
+def test_slow_headers_are_cut(kopis, monkeypatch):
+    """헤더를 한 글자씩 보내 읽기 시간제한에 걸리지 않는 서버. 이 컴퓨터 안에서만 돈다."""
+    pause = threading.Event()  # time.sleep은 kopis가 바꿔 두었다
+
+    def serve():
+        for _ in range(show_feed.TRIES):
+            with suppress(OSError):
+                conn, _ = server.accept()
+                with conn:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+                    for _ in range(100):
+                        conn.sendall(b"a")
+                        pause.wait(0.02)
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(5)
+        port = server.getsockname()[1]
+        monkeypatch.setattr(show_feed, "URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setattr(show_feed, "transport", None)
+        monkeypatch.setattr(show_feed, "TOTAL", 0.3)
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        # 전체 한도가 헤더를 빼놓으면 서버가 끊을 때까지 기다려 다른 오류가 된다
+        with pytest.raises(show_feed.FeedError, match="TimeoutError"):
+            show_feed.collect_plan(SHOW, SESSION)
+        thread.join(10)
+    assert kopis.waits == [1, 2]
 
 
 @pytest.mark.parametrize("show_id", ["", "123", "PF1/../x", "PF1?a=b", "PF1\n"])

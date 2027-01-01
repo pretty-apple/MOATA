@@ -109,8 +109,10 @@ def test_change_while_waiting_for_the_quote_holds_nothing(w, change, error):
 
 @pytest.mark.parametrize("change, error", [
     ("update dispatch_pickup_policy set stop_seconds = stop_seconds + 30, revision = revision + 1", "BASIS_CHANGED"),
-    ("update zones set location = 'SRID=4326;POINT(127.08 37.52)'", "BASIS_CHANGED"), ("update zones set status = 'CLOSED'", "ZONE_BLOCKED"),
-], ids=["승차 정책", "지점 위치", "구역 닫힘"])
+    ("update zones set location = 'SRID=4326;POINT(127.08 37.52)'", "BASIS_CHANGED"),
+    ("update dispatch_pickup_policy set pickup_point_id = 'POINT-9' || zone_id", "BASIS_CHANGED"),
+    ("update zones set status = 'CLOSED'", "ZONE_BLOCKED"), ("update bays set status = 'CLOSED'", "BAY_TAKEN"),
+], ids=["승차 정책", "지점 위치", "지점 교체", "구역 닫힘", "칸 닫힘"])
 def test_a_place_that_changes_after_the_last_route_holds_nothing(w, monkeypatch, change, error):
     """길을 마지막으로 물은 뒤 저장하기 직전에 바뀐 지점을 옛 길과 보행 시간으로 확보하지 않는다."""
     prepare(w)

@@ -11,7 +11,7 @@ const newTracker = () =>
   createTracker({
     getPermission: Location.getForegroundPermissionsAsync,
     askPermission: Location.requestForegroundPermissionsAsync,
-    watchPosition: (listen) => Location.watchPositionAsync({ accuracy: Location.Accuracy.High, timeInterval: EVERY_MS, distanceInterval: 0 }, listen),
+    watchPosition: (listen, canPrompt) => Location.watchPositionAsync({ accuracy: Location.Accuracy.High, timeInterval: EVERY_MS, distanceInterval: 0, mayShowUserSettingsDialog: canPrompt }, listen),
     watchHeading: (listen) => Location.watchHeadingAsync(listen),
   });
 

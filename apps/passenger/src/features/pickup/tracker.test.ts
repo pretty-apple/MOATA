@@ -106,3 +106,35 @@ test('나침반이 없어도 위치는 받는다', async () => {
   listen(place());
   assert.deepEqual([tracker.get().found, tracker.get().heading], [place(), null]);
 });
+
+test('위치 받기가 실패하면 설정 창 없이 다시 시도하고, 닫으면 그만둔다', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const granted = async () => ({ granted: true, canAskAgain: true });
+  const prompts: boolean[] = [];
+  let [failures, headings, live] = [1, 0, 0];
+  const tracker = createTracker({
+    getPermission: granted, askPermission: granted,
+    watchPosition: async (_, canPrompt) => {
+      prompts.push(canPrompt);
+      if (failures-- > 0) throw new Error('위치 꺼짐');
+      live++;
+      return { remove: () => void live-- };
+    },
+    watchHeading: async () => (headings++, { remove() {} }),
+  });
+  tracker.open();
+  await settle();
+  assert.deepEqual([prompts, live], [[true], 0]);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.deepEqual([prompts, live, headings], [[true, false], 1, 1]);
+  tracker.close();
+  assert.equal(live, 0);
+  failures = 1;
+  tracker.open();
+  await settle();
+  tracker.close();
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.deepEqual([prompts, live], [[true, false, false], 0]);
+});

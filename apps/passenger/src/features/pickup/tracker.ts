@@ -6,12 +6,13 @@ type Watching = { remove: () => void };
 type Phone = {
   getPermission: () => Promise<Permission>;
   askPermission: () => Promise<Permission>;
-  watchPosition: (listen: (found: Found) => void) => Promise<Watching>;
+  watchPosition: (listen: (found: Found) => void, canPrompt: boolean) => Promise<Watching>;
   watchHeading: (listen: (found: { trueHeading: number; accuracy: number }) => void) => Promise<Watching>;
 };
 type Tracked = { found: Found | null; heading: number | null; isDenied: boolean };
 
 const TURN_DEGREES = 5;
+const RETRY_MS = 5000;
 
 export function createTracker({ getPermission, askPermission, watchPosition, watchHeading }: Phone) {
   const listeners = new Set<() => void>();
@@ -20,6 +21,7 @@ export function createTracker({ getPermission, askPermission, watchPosition, wat
   let turn = 0;
   let isOpen = false;
   let hasAsked = false;
+  let canPrompt = true;
   const set = (patch: Partial<Tracked>) => {
     state = { ...state, ...patch };
     listeners.forEach((notify) => notify());
@@ -37,14 +39,23 @@ export function createTracker({ getPermission, askPermission, watchPosition, wat
     }
     set({ isDenied: !permission.granted });
     if (!permission.granted) return;
-    const position = watchPosition((found) => isCurrent() && set({ found })).then(keep);
+    const watchPlace = async () => {
+      while (isCurrent()) {
+        try {
+          return keep(await watchPosition((found) => isCurrent() && set({ found }), canPrompt));
+        } catch {
+          canPrompt = false;
+          await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+        }
+      }
+    };
     const heading = watchHeading((found) => {
       const next = headingOf(found);
       const { heading: shown } = state;
       const isSame = next === null || shown === null ? next === shown : Math.abs(wrap(next - shown)) <= TURN_DEGREES;
       if (isCurrent() && !isSame) set({ heading: next });
     }).then(keep);
-    await Promise.allSettled([position, heading]);
+    await Promise.allSettled([watchPlace(), heading]);
   }
 
   return {

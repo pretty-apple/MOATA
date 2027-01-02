@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { cardOf, crossingOf, findNext, headingOf, NO_CROSSING, nextCrossing, noteOf, pollMs, routeAhead, turnWords, type FindInput, type Guidance } from './find.ts';
+import { cardOf, crossingOf, findNext, headingOf, isSure, NO_CROSSING, nextCrossing, noteOf, pollMs, routeAhead, turnWords, type FindInput, type Guidance } from './find.ts';
 
 const NOW = 1_800_000_000_000;
 const M = 1 / 111_195;
@@ -46,7 +46,11 @@ test('여러 조건이 겹치면 앞의 안내가 이긴다', () => {
 
 test('내 위치가 10초를 넘었거나 오차가 50m보다 크면 믿지 않는다', () => {
   const cases: [object, string][] = [[{ at: NOW - 10_000 }, 'WALK'], [{ at: NOW - 10_001 }, 'LOCATING'], [{ accuracy: 50 }, 'WALK'], [{ accuracy: 50.1 }, 'LOCATING'], [{ accuracy: null }, 'LOCATING']];
-  for (const [over, wanted] of cases) assert.equal(kind({ fix: me(0, -100, over) }), wanted, JSON.stringify(over));
+  for (const [over, wanted] of cases) {
+    assert.equal(kind({ fix: me(0, -100, over) }), wanted, JSON.stringify(over));
+    assert.equal(isSure(me(0, -100, over), NOW), wanted === 'WALK', JSON.stringify(over));
+  }
+  assert.equal(isSure(null, NOW), false);
 });
 
 test('경계 거리에서 안내를 바꾸고, 한 번 바뀐 안내는 더 멀어져야 풀린다', () => {
@@ -100,7 +104,12 @@ test('걷는 길이 있으면 길을 따라 25m 앞을 가리키고 길을 따�
   near(arrow(turning), (Math.atan2(10, 15) * 180) / Math.PI);
   near(turning && 'meters' in turning ? turning.meters : null, 110);
   const off = routeAhead(me(-50, -110), corner, PICKUP);
-  near(off.meters, 150);
+  near(off.meters, 160);
+});
+
+test('길에서 떨어져 있으면 길까지 가는 거리도 더한다', () => {
+  near(routeAhead(at(100, 0), [PICKUP, PICKUP], PICKUP).meters, 100);
+  near(routeAhead(at(100, -50), [at(0, -50), PICKUP], PICKUP).meters, 150);
 });
 
 test('길 끝이 25m보다 가까우면 승차 지점을, 길이 없으면 승차 지점 쪽을 곧게 가리킨다', () => {

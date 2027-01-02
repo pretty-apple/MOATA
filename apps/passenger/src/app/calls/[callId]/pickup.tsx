@@ -17,7 +17,7 @@ import { CarPanel } from '../../../features/pickup/car-panel';
 import { isLate, nextCar, type Car } from '../../../features/pickup/car-location';
 import { DriverMessages } from '../../../features/pickup/driver-messages';
 import { createChanges, isPending, watchOf as watchChanges } from '../../../features/pickup/changes';
-import { crossingOf, findNext, metersBetween, NO_CROSSING, nextCrossing, noteOf, pollMs, type Guidance } from '../../../features/pickup/find';
+import { crossingOf, findNext, isSure, metersBetween, NO_CROSSING, nextCrossing, noteOf, pollMs, type Guidance } from '../../../features/pickup/find';
 import { FindCard } from '../../../features/pickup/find-card';
 import { createGuide, isMoveBlocked } from '../../../features/pickup/guide';
 import { placeOf } from '../../../features/pickup/place';
@@ -181,7 +181,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
         <View style={{ flex: 1 }}>
           <RideMap
             {...walk} car={isCarLate ? null : car} fit={hasLine ? 1 : 0} height={height}
-            follow={{ me, heading, isStill, cover: guidance ? cardHeight + 10 : 0, carName: isArrived || !car || !pickup ? '내 택시' : `오는 중 · ${distance(Math.round(metersBetween(car, pickup) / 10) * 10)}` }}
+            follow={{ me: isSure(me, Date.now()) ? me : null, heading, isStill, cover: guidance ? cardHeight + 10 : 0, carName: isArrived || !car || !pickup ? '내 택시' : `오는 중 · ${distance(Math.round(metersBetween(car, pickup) / 10) * 10)}` }}
           />
           {guidance ? <FindCard guidance={guidance} walkSeconds={guide?.walk_seconds ?? null} carSeconds={carSeconds} isDenied={isDenied} isStill={isStill} top={top + CARD_TOP} onHeight={setCardHeight} /> : null}
         </View>

@@ -63,13 +63,14 @@ function metersAlong(line: LatLng[], point: LatLng) {
     if (away < nearest) [best, nearest] = [passed + length * share, away];
     passed += length;
   }
-  return best;
+  return { passed: best, away: nearest };
 }
 
 export function routeAhead(here: LatLng, line: LatLng[], pickup: LatLng): { target: LatLng; meters: number } {
   if (line.length < 2) return { target: pickup, meters: metersBetween(here, pickup) };
   const path = [...line, pickup];
-  let left = metersAlong(path, here) + AHEAD_METERS;
+  const { passed, away } = metersAlong(path, here);
+  let left = passed + AHEAD_METERS;
   let target: LatLng | null = null;
   let total = 0;
   for (let i = 1; i < path.length; i++) {
@@ -78,15 +79,17 @@ export function routeAhead(here: LatLng, line: LatLng[], pickup: LatLng): { targ
     left -= length;
     total += length;
   }
-  return { target: target ?? pickup, meters: total - metersAlong(path, here) };
+  return { target: target ?? pickup, meters: total - passed + away };
 }
+
+export const isSure = (fix: Fix | null, now: number): fix is Fix => !!fix && now - fix.at <= FRESH_MS && fix.accuracy !== null && fix.accuracy <= SURE_METERS;
 
 export function findNext({ isHidden, fix, heading, pickup, line, crossing, isArrived, car, isCarLate, now }: FindInput, last: Guidance | null): Guidance | null {
   if (isHidden) return null;
-  if (!fix || now - fix.at > FRESH_MS || fix.accuracy === null || fix.accuracy > SURE_METERS) return { kind: 'LOCATING' };
+  if (!isSure(fix, now)) return { kind: 'LOCATING' };
   const turnTo = (target: LatLng) => (heading === null ? null : wrap(bearing(fix, target) - heading));
   if (crossing) {
-    const meters = line.length > 1 ? Math.max(0, metersAlong(line, crossing) - metersAlong(line, fix)) : metersBetween(fix, crossing);
+    const meters = line.length > 1 ? Math.max(0, metersAlong(line, crossing).passed - metersAlong(line, fix).passed) : metersBetween(fix, crossing);
     if (meters <= CROSS_METERS) return { kind: 'CROSS', meters };
   }
   if (!isArrived) {

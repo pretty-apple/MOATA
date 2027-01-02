@@ -29,17 +29,17 @@ export function Page({ onBack, ...screen }: ComponentProps<typeof Screen> & { on
 }
 
 type Quick = { label: string; image: ImageSourcePropType; findY: () => number };
-type MapPageProps = { quick?: Quick; title: string; subtitle?: string; footer?: ReactNode; isMapSmall?: boolean; map: ((height: number) => ReactNode) | null; onBack: () => void; children: ReactNode };
+type MapPageProps = { inset?: number; lowest?: number; quick?: Quick; title: string; subtitle?: string; footer?: ReactNode; isMapSmall?: boolean; map: ((height: number) => ReactNode) | null; onBack: () => void; children: ReactNode };
 
-export function MapPage({ title, subtitle, footer, quick, isMapSmall, map, onBack, children }: MapPageProps) {
+export function MapPage({ inset = 16, lowest, title, subtitle, footer, quick, isMapSmall, map, onBack, children }: MapPageProps) {
   const { top } = useSafeAreaInsets();
   const [area, setArea] = useState(useWindowDimensions().height);
   const [wanted, setWanted] = useState<number | null>(null);
   const [isTyping, setTyping] = useState(false);
-  const height = mapHeight(wanted, area);
+  const height = mapHeight(wanted, area, lowest);
   const shown = isTyping ? top + BAR_HEIGHT + SHEET_OVERLAP : height;
   const [live] = useState(() => new Animated.Value(height));
-  const isBig = height >= mapHeight(null, area);
+  const isBig = height >= mapHeight(null, area, lowest);
   useEffect(() => {
     const listeners = [Keyboard.addListener('keyboardDidShow', () => setTyping(true)), Keyboard.addListener('keyboardDidHide', () => setTyping(false))];
     return () => listeners.forEach((listener) => listener.remove());
@@ -48,12 +48,12 @@ export function MapPage({ title, subtitle, footer, quick, isMapSmall, map, onBac
   useEffect(() => live.setValue(shown), [shown, live]);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const resize = (to: number | null) => {
-    const next = mapHeight(to, area);
+    const next = mapHeight(to, area, lowest);
     Animated.timing(live, { toValue: next, duration: 200, useNativeDriver: false }).start(() => setWanted(next));
   };
   const drag = useMemo(() => {
     let from = 0;
-    const at = (y: number) => mapHeight(height + y - from, area);
+    const at = (y: number) => mapHeight(height + y - from, area, lowest);
     return PanResponder.create({
       onStartShouldSetPanResponderCapture: ({ nativeEvent }) => {
         from = nativeEvent.pageY;
@@ -65,7 +65,7 @@ export function MapPage({ title, subtitle, footer, quick, isMapSmall, map, onBac
       onPanResponderTerminate: () => live.setValue(height),
       onPanResponderTerminationRequest: () => false,
     });
-  }, [height, area, live]);
+  }, [height, area, live, lowest]);
   const canDrag = !!map && !isTyping;
   return (
     <SafeAreaView style={styles.page} edges={map ? ['left', 'right', 'bottom'] : undefined}>
@@ -107,7 +107,7 @@ export function MapPage({ title, subtitle, footer, quick, isMapSmall, map, onBac
           </Animated.View>
         ) : null}
       </KeyboardAvoidingView>
-      {map ? <View style={[styles.float, { top: top + 4 }]}><BackButton onPress={onBack} /></View> : null}
+      {map ? <View style={[styles.float, { top: top + 4, left: inset }]}><BackButton onPress={onBack} /></View> : null}
     </SafeAreaView>
   );
 }

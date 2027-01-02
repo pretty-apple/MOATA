@@ -103,10 +103,12 @@ async def expected_versions(conn: AsyncConnection, call_ids: list[str]) -> dict[
     return {c["call_id"]: (c["version"], c["route_version"], c["dispatch_generation"]) for c in found}
 
 
-async def new_request(conn: AsyncConnection, job_id: str, call_ids: list[str], places: dict[str, list[dict]], costs: dict, seconds: int) -> MatchRequest:
+async def new_request(conn: AsyncConnection, job_id: str, call_ids: list[str], places: dict[str, list[dict]], costs: dict, seconds: int,
+                      until: datetime | None = None) -> MatchRequest:
     """places = {호출: pickup_candidates}, costs = {route_cost_version, route_costs, dropoff_ids: {참여자: 하차지 ID}}
 
     한도가 비어 있는 호출이 있으면 값을 지어내지 않고 ValueError로 알린다. waiting_calls가 고른 호출에는 없다.
+    until을 주면 작업 마감이 그 시각과 두 호출의 대기 마감을 넘지 않는다. 등록 근거가 요청 본문을 굳히므로 그 전에 줄인다.
     """
     async with conn.transaction():
         calls, now = await repo.load_calls(conn, call_ids), await repo.clock(conn)
@@ -116,8 +118,11 @@ async def new_request(conn: AsyncConnection, job_id: str, call_ids: list[str], p
         c["limits"][k] for k in ("gender_rule", "max_size", "walk_limit", "wait_limit", "detour_limit"))]
     if missing:
         raise ValueError(f"MISSING_LIMIT: {', '.join(missing)}")
+    deadline = now + timedelta(seconds=seconds)
+    if until is not None:
+        deadline = min(deadline, until, *(c["wait_limit_at"] for c in calls.values()))
     request = MatchRequest({
-        "contract_version": "0.1", "job_id": job_id, "as_of": utc_z(now), "deadline": utc_z(now + timedelta(seconds=seconds)),
+        "contract_version": "0.1", "job_id": job_id, "as_of": utc_z(now), "deadline": utc_z(deadline),
         "route_cost_version": costs["route_cost_version"], "route_costs": costs["route_costs"], "max_candidates_per_bucket": 3,
         "excluded_combinations": [[p["call_lo"], p["call_hi"]] for p in pairs],
         "calls": [{"call_id": c["call_id"], "version": c["version"], "party_id": c["party_id"], "requested_at": utc_z(c["requested_at"]),

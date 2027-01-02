@@ -86,3 +86,20 @@ test('구역·칸·차량이 모두 배정과 같을 때만 맞다. 배정의 �
   }
   assert.equal(isGuideOf({ ...GUIDE, vehicle: { ...GUIDE.vehicle, plate_number: '다른 차' } }, { ...ASSIGNMENT, pickup: null }), false);
 });
+
+test('앞선 조회가 오래 걸려도 정기 조회를 겹쳐 보내지 않는다', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const { server, guide } = setup();
+  let release = () => {};
+  server.locate = () => new Promise((resolve) => (release = () => resolve(null)));
+  const first = guide.load();
+  now = 9000;
+  const second = guide.refresh();
+  release();
+  await Promise.all([first, second]);
+  assert.equal(server.paths.length, 1);
+  server.locate = async () => null;
+  await guide.refresh();
+  assert.equal(server.paths.length, 2);
+});

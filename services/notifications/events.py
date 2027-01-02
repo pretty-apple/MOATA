@@ -79,7 +79,7 @@ TITLES = [
     ("SHIFT", "pickup.change_proposed", "DISPATCH", "승차장이 통제됐어요. 새 승차장에 답해 주세요", None),
     ("SHIFT", "pickup.changed", "DISPATCH", "승차장이 바뀌었어요. 새 승차장으로 가 주세요", None),
     ("SHIFT", "dispatch.assigned", "DISPATCH", "배차가 확정됐어요", None),
-    ("SHIFT", "zone.recommended", "DISPATCH", "추천 승차장이 있어요. 30초 안에 답해 주세요", None),
+    ("SHIFT", "zone.recommended", "DISPATCH", "추천 구역이 있어요. 30초 안에 답해 주세요", None),
 ]
 COLUMNS = [*map(list, zip(*TITLES))]
 HOURLY_INVITE_PUSHES, HOURLY_PUSHES_TO_ONE = 10, 3

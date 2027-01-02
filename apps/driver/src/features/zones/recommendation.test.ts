@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { ApiError, type Api } from '@moata/shared/src/api.ts';
-import { createRecommendation, type Recommendation } from './recommendation.ts';
+import { areaOf, createRecommendation, type Recommendation } from './recommendation.ts';
 
 const NOW = Date.parse('2026-12-31T10:00:00Z');
 const offer = (patch: Partial<Recommendation> = {}): Recommendation => ({
@@ -84,4 +84,9 @@ test('배차 대기가 아니거나 추천이 닫히면 치운다', async () => 
   const closed = setup([offer({ status: 'CLOSED' })]);
   await closed.store.load();
   assert.equal(closed.store.get().current, null);
+});
+
+test('배차 전 추천은 구역으로 부르고 두 번 붙이지 않는다', () => {
+  assert.equal(areaOf('동문 앞'), '동문 앞 구역');
+  assert.equal(areaOf('동문 앞 구역'), '동문 앞 구역');
 });

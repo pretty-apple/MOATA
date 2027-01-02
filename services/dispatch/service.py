@@ -401,7 +401,7 @@ async def _try_hold(conn, job_id, candidate_id, pick, quote, supply, is_last, pr
 
         is_pool = proposal_id is not None
         need = {"proposal_id": proposal_id or "", "zone_id": place["zone_id"], "pickup_at": pickup_at, "seat_count": seats, "is_pool": is_pool,
-                "taxi_type": next(iter(calls.values()))["limits"]["taxi_type"]}
+                "taxi_type": next(iter(calls.values()))["limits"]["taxi_type"], "tried": await repo.find_refused(conn, list(calls))}
         if reply := await _check_cars(conn, need, supply, now):
             return reply
 
@@ -700,7 +700,7 @@ def request_view(p: dict, attempt: dict) -> dict:
 
 def _pick_driver(p: dict, needs: list[dict], drivers: list[dict], supply: dict, now: datetime) -> tuple[dict | None, str | None]:
     """needs는 차가 필요한 다른 조다."""
-    ranked, reasons = rules.rank_drivers(repo.need_of(p), drivers, supply, {a["driver_id"] for a in p["attempts"]}, now)
+    ranked, reasons = rules.rank_drivers(repo.need_of(p), drivers, supply, {a["driver_id"] for a in p["attempts"]} | p["refused"], now)
     others, unknown = repo.find_edges(needs, drivers, supply, now)
     for driver in ranked:
         if rules.can_spare(others, unknown, driver["shift_id"]):  # 건너뛴 차는 차례로 세지 않는다

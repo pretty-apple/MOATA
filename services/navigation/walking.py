@@ -18,6 +18,7 @@ SCALE = 10 ** 7
 SOUTH, NORTH = 37.49, 37.54
 WEST, EAST = 127.04, 127.15
 WALK_SPEED, STAIRS_SPEED = 1.2, 0.6
+STAIRS, CROSSING = 1, 2
 SAME_PLACE_METERS = 10
 SNAP_METERS = 150
 METERS_PER_DEGREE = 111_195
@@ -34,6 +35,7 @@ class Edge:
     a: int
     b: int
     seconds: float
+    is_crossing: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +43,7 @@ class WalkMap:
     points: list[Point]
     edges: list[Edge]
     links: dict[int, list[tuple[int, float]]]
+    crossings: set[tuple[int, int]]
     cells: dict[tuple[int, int], list[int]]
 
 
@@ -70,10 +73,12 @@ def _read(path: Path) -> WalkMap:
     with gzip.open(path) as file:
         made = json.loads(file.read())
     points = [(lat / SCALE, lng / SCALE) for lat, lng in made["points"]]
-    edges, links, cells = [], defaultdict(list), defaultdict(list)
-    for number, (a, b, is_stairs) in enumerate(made["edges"]):
-        seconds = meters(points[a], points[b]) / (STAIRS_SPEED if is_stairs else WALK_SPEED)
-        edges.append(Edge(a, b, seconds))
+    edges, links, crossings, cells = [], defaultdict(list), set(), defaultdict(list)
+    for number, (a, b, mark) in enumerate(made["edges"]):
+        seconds = meters(points[a], points[b]) / (STAIRS_SPEED if mark & STAIRS else WALK_SPEED)
+        edges.append(Edge(a, b, seconds, bool(mark & CROSSING)))
+        if mark & CROSSING:
+            crossings |= {(a, b), (b, a)}
         links[a].append((b, seconds))
         links[b].append((a, seconds))
         (ax, ay), (bx, by) = _flat(points[a]), _flat(points[b])
@@ -81,7 +86,7 @@ def _read(path: Path) -> WalkMap:
         for x in range(low[0], high[0] + 1):
             for y in range(low[1], high[1] + 1):
                 cells[x, y].append(number)
-    return WalkMap(points, edges, dict(links), dict(cells))
+    return WalkMap(points, edges, dict(links), crossings, dict(cells))
 
 
 def _map() -> WalkMap:
@@ -107,10 +112,10 @@ def _snap(walk_map: WalkMap, place: Point) -> Spot | None:
     return best
 
 
-def _fastest(walk_map: WalkMap, start: Spot, end: Spot) -> tuple[float, list[Point]] | None:
+def _fastest(walk_map: WalkMap, start: Spot, end: Spot) -> tuple[float, list[Point], list[bool]] | None:
     first, last = walk_map.edges[start.number], walk_map.edges[end.number]
     if start.number == end.number:
-        return abs(start.ratio - end.ratio) * first.seconds, [start.point, end.point]
+        return abs(start.ratio - end.ratio) * first.seconds, [start.point, end.point], [first.is_crossing]
     finish = {last.a: end.ratio * last.seconds, last.b: (1 - end.ratio) * last.seconds}
     best = {first.a: start.ratio * first.seconds, first.b: (1 - start.ratio) * first.seconds}
     came: dict[int, int] = {}
@@ -135,7 +140,23 @@ def _fastest(walk_map: WalkMap, start: Spot, end: Spot) -> tuple[float, list[Poi
     nodes = [final]
     while nodes[-1] in came:
         nodes.append(came[nodes[-1]])
-    return total, [start.point, *(walk_map.points[node] for node in reversed(nodes)), end.point]
+    nodes.reverse()
+    return (total, [start.point, *(walk_map.points[node] for node in nodes), end.point],
+            [first.is_crossing, *(pair in walk_map.crossings for pair in zip(nodes, nodes[1:])), last.is_crossing])
+
+
+def _first_crossing(points: list[Point], are_crossings: list[bool]) -> dict | None:
+    walked = 0.0
+    for a, b, is_crossing in zip(points, points[1:], are_crossings):
+        place = _rounded(a)
+        if is_crossing and place != _rounded(b):
+            return {**place, "meters": round(walked)}
+        walked += meters(a, b)
+    return None
+
+
+def _rounded(point: Point) -> dict:
+    return {"lat": round(point[0], 7), "lng": round(point[1], 7)}
 
 
 def _find(here: Point, pickup: Point) -> dict:
@@ -144,19 +165,18 @@ def _find(here: Point, pickup: Point) -> dict:
     found = _fastest(walk_map, start, end) if start and end else None
     if not found:
         return {"status": "NO_ROUTE", "walk_seconds": None, "polyline": None}
-    seconds, points = found
+    seconds, points, are_crossings = found
     line = []
-    for lat, lng in points:
-        point = {"lat": round(lat, 7), "lng": round(lng, 7)}
+    for point in map(_rounded, points):
         if not line or point != line[-1]:
             line.append(point)
     if len(line) == 1:
         line.append(dict(line[0]))
-    return _ok(seconds + (start.meters + end.meters) / WALK_SPEED, line)
+    return _ok(seconds + (start.meters + end.meters) / WALK_SPEED, line, _first_crossing(points, are_crossings))
 
 
-def _ok(seconds: float, line: list[dict]) -> dict:
-    return {"status": "OK", "walk_seconds": round(seconds), "polyline": line}
+def _ok(seconds: float, line: list[dict], crossing: dict | None = None) -> dict:
+    return {"status": "OK", "walk_seconds": round(seconds), "polyline": line, "crossing": crossing}
 
 
 def _place(value: dict) -> Point:

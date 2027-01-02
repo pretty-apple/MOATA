@@ -17,7 +17,7 @@ import { PartyStop, RestartRide } from '../../features/ride-request/restart';
 /**
  * P06 일행 경로 확인. 주소의 groupId로 일행의 최신 경로를 불러온다. 주소에 옛 routePlanId가 남아 있어도 쓰지 않는다.
  *
- * 대표인지, 일행끼리만 타는지, 신청 전인지는 화면을 열 때마다 내 일행을 다시 읽어 정한다. 주소의 값은 누구나 고칠 수 있어 그것과 맞는지만 본다.
+ * 대표인지, 어떤 방식으로 타는지, 신청 전인지는 화면을 열 때마다 내 일행을 다시 읽어 정한다. 주소의 값은 누구나 고칠 수 있어 그것과 맞는지만 본다.
  * 순서 변경은 일행의 최신 경로 조회가 허용한 때만 열고, 만들기·순서 변경·본인 확인의 권한은 서버가 다시 검사한다.
  */
 export default function PartyRoute() {
@@ -72,12 +72,13 @@ function Routes({ session, plan, conditions, groupId }: { session: number; plan:
     router.push(confirmHref(plan, next));
     return true;
   };
-  const { isRepresentative, participantId } = check.party;
+  const { isRepresentative, participantId, mode } = check.party;
+  const isGroupOnly = mode === 'PARTY_ONLY';
   return (
     <RoutesScreen
       api={partyApi} accountId={String(session)} groupId={groupId} myParticipantId={participantId}
-      isRepresentative={isRepresentative} isGroupOnly isBeforeRequest onBack={goBack}
-      ride={{ detourLimitMinutes: conditions.detourLimitMinutes, openReview }}
+      isRepresentative={isRepresentative} isGroupOnly={isGroupOnly} isBeforeRequest onBack={goBack}
+      ride={{ detourLimitMinutes: conditions.detourLimitMinutes, isLimitFixed: !isGroupOnly, openReview }}
     />
   );
 }

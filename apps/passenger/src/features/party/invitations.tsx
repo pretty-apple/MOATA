@@ -477,6 +477,7 @@ function Answer({ api, memory, onBack, onParty, given }: Props & { onParty: () =
           <Rows
             items={[
               ['출발지', detail.originName, 'pin'],
+              ...(detail.originAddress ? [['출발 주소', detail.originAddress, 'pin'] as [string, string, 'pin']] : []),
               ['출발 시각', timeText(detail.readyAt), 'clock'],
               ['이용 방식', modeText(detail.mode), 'people'],
               ['응답 기한', timeText(detail.expiresAt), 'clock'],

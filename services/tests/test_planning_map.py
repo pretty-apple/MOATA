@@ -126,6 +126,15 @@ def test_a_car_must_arrive_on_the_side_the_site_faces(build, heading, meters):  
     assert (path and round(path.meters)) == meters
 
 
+@pytest.mark.parametrize("gap, meters", [(10, 300), (60, None)])
+def test_the_lane_facing_the_site_is_used_even_when_the_opposite_one_is_nearer(build, gap, meters):  # noqa: F811
+    """반대 방향 차로가 1m 앞에 있다. 맞는 차로가 너무 멀면 다른 길로 본다."""
+    graph = build({"a": (0, 0), "b": (500, 0), "c": (500, gap), "d": (0, gap)},
+                  {1: (["a", "b"], {"oneway": "yes"}), 2: (["b", "c"], {}), 3: (["c", "d"], {"oneway": "yes"}), 4: (["d", "a"], {})})
+    (_, path), = find_paths_to(graph, [(at(100, 0), 90)], at(400, gap - 1), arrival_heading=90)
+    assert (path and round(path.meters)) == meters
+
+
 def test_a_road_that_only_starts_at_the_site_is_not_the_way_in(build):  # noqa: F811
     graph = build({"a": (0, 0), "b": (500, 0), "c": (500, 300)}, {1: (["a", "b"], {"oneway": "yes"}), 2: (["b", "c"], {"oneway": "yes"})})
     east, north = (next(find_paths_to(graph, [(at(100, 0), None)], at(500, 0), arrival_heading=h))[1] for h in (90, 0))
@@ -180,12 +189,13 @@ def test_the_worker_applies_controls_while_the_forecast_hangs(w):  # noqa: F811
     assert seen and {o[3] for o in offers(w)} == {"STOP_CONTROL"}
 
 
-def test_controls_are_applied_while_a_large_plan_is_being_computed(w, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("step", ["generate", "build_zones"])
+def test_controls_are_applied_while_a_large_plan_is_being_computed(w, monkeypatch, step):  # noqa: F811
     from planning import cycle
     add_sites(w)
     w.sql("update calls set status = 'CANCELED'")
     began = []
-    monkeypatch.setattr(cycle, "build_zones", lambda *a, **k: (began.append(time.monotonic()), time.sleep(1)))
+    monkeypatch.setattr(cycle, step, lambda *a, **k: (began.append(time.monotonic()), time.sleep(3)))
 
     def is_applied():
         if began and not w.count("zone_controls"):
@@ -193,7 +203,7 @@ def test_controls_are_applied_while_a_large_plan_is_being_computed(w, monkeypatc
         return w.one("select max(control_version) from planning_controls") == 2
     applied = []
     work(w, read_forecast=forecast(), estimate=estimate(), until=lambda: is_applied() and (applied.append(time.monotonic()) or True))
-    assert applied[0] - began[0] < .9
+    assert applied[0] - began[0] < 2.9
 
 
 def test_a_control_change_starts_a_plan_without_waiting_a_minute(w):  # noqa: F811
@@ -225,10 +235,11 @@ def test_the_downgrade_keeps_allocation_recommendations_and_refuses_to_drop_answ
     w = world  # noqa: F811
     recommendation(w, allocation(w))
     w.down("0020")
-    before = tables(w.conn)
+    indexes = "select indexname, indexdef from pg_indexes where schemaname = 'public' order by 1"
+    before = tables(w.conn), w.sql(indexes)
     w.up("head")
     w.down("0020")
-    assert tables(w.conn) == before
+    assert (tables(w.conn), w.sql(indexes)) == before
     w.up("head")
     w.add("planning_call_holds", call_id="C-1042", event_venue_id="VENUE-1", slot_at=w.at("13:15:00"), candidate_id="A", place_key="k", version=1, status="PAUSED", control_version=1, updated_at=w.at("13:00:00"))
     with pytest.raises(DBAPIError, match="약속"):

@@ -88,7 +88,7 @@ async def run(connect, venue_id: str, origins: list[str], read_forecast: ReadFor
         s = await _snapshot(conn, venue_id, origins, read_forecast)
     doc = await asyncio.to_thread(_forecast_doc, venue_id, s)  # 호출이 많으면 오래 걸린다. 통제 반영이 멈추지 않게 한다
     geo = await site_map.build(s["map"], s["centers"], walk)
-    spots = generate(doc, geo, s["previous"], s["pinned"])
+    spots = await asyncio.to_thread(generate, doc, geo, s["previous"], s["pinned"])
     await site_map.measure(spots, s["centers"], walk)
     walks = await site_map.measure_calls({c["call"]: c["point"] for c in s["ledger"]}, geo, spots, walk)
     doc["rows"] = [{**r, "parties": [{**p, "walks": walks[p["id"]]} if p["id"] in walks else p for p in r["parties"]]} for r in doc["rows"]]

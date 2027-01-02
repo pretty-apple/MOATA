@@ -12,8 +12,11 @@ from planning.contract import PlanningError
 from planning.supply import ledger
 
 
-def held_up(p, first, step):  # noqa: F811
-    """first를 커밋하지 않은 채 step을 시작하고, step이 first의 잠금에 막히면 커밋한다. step의 결과 또는 오류를 준다."""
+def held_up(p, first, step, then=None):  # noqa: F811
+    """first를 커밋하지 않은 채 step을 시작하고, step이 first의 잠금에 막히면 커밋한다. step의 결과 또는 오류를 준다.
+
+    then(연결)은 step이 막힌 것을 확인한 뒤, 커밋하기 전에 할 일이다.
+    """
     blocked = "select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))"
 
     async def main():
@@ -24,6 +27,8 @@ def held_up(p, first, step):  # noqa: F811
                 while not await (await other.execute(blocked)).fetchone():
                     assert not task.done()  # 실제로 기다리고 있어야 겹친 것이다
                     await asyncio.sleep(.02)
+            if then:
+                await then(other)
             await other.commit()
             return (await asyncio.gather(task, return_exceptions=True))[0]
     return asyncio.run(main())
@@ -95,16 +100,10 @@ def test_a_plan_gives_up_soon_when_a_driver_row_is_locked_and_controls_go_on(p):
 def test_a_recommendation_that_expires_while_the_plan_waits_is_not_counted(p):  # noqa: F811
     plan(p, ask=forecast((1, 0)))
 
-    async def main():
-        async with await psycopg.AsyncConnection.connect(p.dsn) as other:
-            await other.execute("select 1 from drivers for update")
-            task = asyncio.create_task(cycle_with(p)(None))
-            await asyncio.sleep(.3)
-            p.set("13:04:32")
-            await other.execute("update dispatch_presence set recorded_at = %s, received_at = %s", (p.at("13:04:30"), p.at("13:04:30")))
-            await other.commit()
-            await task
-    asyncio.run(main())
+    async def expire(other):
+        p.set("13:04:32")
+        await other.execute("update dispatch_presence set recorded_at = %s, received_at = %s", (p.at("13:04:30"), p.at("13:04:30")))
+    assert isinstance(held_up(p, "select 1 from drivers for update", cycle_with(p), expire), tuple)
     assert [o[2] for o in offers(p)] == ["EXPIRED", "OFFERED", "OFFERED"] and len({o[0] for o in offers(p)}) == 3
     assert p.sql("select secured_count, pending_count from planning_targets join planning_runs using (plan_id) where is_published") == [(0, 2)]
 

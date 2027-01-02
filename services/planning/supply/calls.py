@@ -67,14 +67,15 @@ RESTORE = """
 SYNC = """
     update planning_call_holds h set slot_at = v.slot_at from (select unnest(%s::text[]) as call_id, unnest(%s::timestamptz[]) as slot_at) v
      where h.call_id = v.call_id and h.status = 'HELD' and h.slot_at <> v.slot_at"""
-# 그 구간에 (그 지점, 같은 진입로)를 이미 약속한 차량 수. 함께 타기로 한 지점이 그대로인 두 팀만 한 대다. 정차 칸을 잡은 제안은 빈 칸에서 이미 뺐다
+# 그 구간에 (그 지점, 같은 진입로)를 이미 약속한 차량 수. 함께 타기로 한 지점이 그대로이고 제안이 아직 유효한 두 팀만 한 대다. 정차 칸을 잡은 제안은 빈 칸에서 이미 뺐다
 PROMISED = """
     select count(distinct car) filter (where candidate_id = %(spot)s and not has_bay), count(distinct car) from (
       select case when x.zone_id = p.zone_id then x.proposal_id else c.call_id end as car, h.candidate_id, exists (
                select 1 from reservations r join bays b using (bay_id)
                 where r.proposal_id = c.active_proposal_id and r.status <> 'RELEASED' and b.zone_id = %(zone)s) as has_bay
         from planning_call_holds h join calls c using (call_id) join planning_places p on p.place_id = split_part(h.candidate_id, '@', 1)
-        left join dispatch_context x on x.proposal_id = c.active_proposal_id
+        left join proposals o on o.proposal_id = c.active_proposal_id and o.status = 'DRIVER_PENDING' and o.expires_at > clock_timestamp()
+        left join dispatch_context x on x.proposal_id = o.proposal_id
        where h.event_venue_id = %(venue)s and p.lane = %(lane)s and h.slot_at = %(slot)s and h.status = 'HELD'
          and c.status in ('REQUESTED', 'PROVISIONAL') and c.call_id <> %(call)s) m"""
 SIGNAL = f"""

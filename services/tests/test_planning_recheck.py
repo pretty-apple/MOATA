@@ -7,7 +7,7 @@ import pytest
 from planning_world import ORIGIN, add_curb, add_place, connect_to, control, estimate, forecast, offers, walk
 from psycopg import IsolationLevel
 from test_dispatch_store import dsn, run, w  # noqa: F401
-from test_planning_ledger import (answer, apply_controls, closed, finish, hold, p, plan, promise, read_ledger, respond, waiting)  # noqa: F401
+from test_planning_ledger import (answer, apply_controls, closed, finish, hold, keep, p, plan, promise, read_ledger, respond, waiting)  # noqa: F401
 from test_planning_race import accept, asked, cycle_with, held_up
 
 from planning import cycle
@@ -609,17 +609,31 @@ def test_a_pair_that_expires_during_the_wait_is_not_saved_as_one_car(p):  # noqa
     assert {c["pool_id"] for c in read_ledger(p)} == {None}
 
 
+@pytest.mark.parametrize("now, is_open", [("13:04:29", True), ("13:04:31", False)])
+def test_an_expired_pair_takes_two_places_before_it_is_cleaned_up(p, now, is_open):  # noqa: F811
+    """동승 한 쌍이 A에 있고, B가 막힌 승객이 A로 옮기려 한다. A의 진입로는 두 대까지다."""
+    p.sql("update planning_lanes set max_cars = 2 where lane = 'A'")
+    pair(p)
+    keep(p, "C-1042", "A")
+    keep(p, "C-1043", "A")
+    p.call("C-1044", "PT-1044", p.at("13:00:00"), p.at("14:00:00"), [("P3-1044", 0)], mode="SOLO")
+    promise(p, "B", call="C-1044")
+    control(p, "B")
+    apply_controls(p)
+    plan(p, ask=forecast((0, 0)))
+    assert p.sql("select alternative_id from planning_call_holds where call_id = 'C-1044'") == [("A",)]
+    p.set(now)
+    if is_open:
+        answer(p, 1, "ACCEPT", "C-1044")
+    else:
+        with pytest.raises(PlanningError, match="CLOSED"):
+            answer(p, 1, "ACCEPT", "C-1044")
+
+
 def held_up_plan(p, clock):  # noqa: F811
-    async def main():
-        async with await psycopg.AsyncConnection.connect(p.dsn) as other:
-            await other.execute("select 1 from drivers for update")
-            task = asyncio.create_task(cycle_with(p, ask=forecast((0, 0)))(None))
-            await asyncio.sleep(.3)
-            assert not task.done()
-            p.set(clock)
-            await other.commit()
-            await task
-    asyncio.run(main())
+    async def move_clock(_):
+        p.set(clock)
+    assert isinstance(held_up(p, "select 1 from drivers for update", cycle_with(p, ask=forecast((0, 0))), move_clock), tuple)
 
 
 def test_a_canceled_call_without_room_leaves_the_counts(p):  # noqa: F811

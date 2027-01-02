@@ -90,8 +90,9 @@ def upgrade():
     # 0020의 근무당 한 건에 더해, 근무를 새로 열어도 같은 차와 기사가 두 곳에 잡히지 않게 한다
     op.execute("create unique index zone_recommendations_open_driver on zone_recommendations (driver_id) where closed_at is null")
     op.execute("create unique index zone_recommendations_open_vehicle on zone_recommendations (vehicle_id) where closed_at is null")
-    for target in ["(event_venue_id) where closed_at is null", "(event_venue_id, created_at)", "(closed_at) where status in ('DECLINED', 'EXPIRED')"]:
+    for target in ["(event_venue_id) where closed_at is null", "(event_venue_id, created_at)"]:
         op.execute(f"create index on zone_recommendations {target}")
+    op.execute("create index zone_recommendations_refused on zone_recommendations (closed_at) where status in ('DECLINED', 'EXPIRED')")
     # 여기부터 배차와 호출이 쓰는 표를 잠근다. 오래 걸리는 추천 이력은 위에서 먼저 끝냈다
     op.execute("alter table zones add constraint zones_venue unique (event_venue_id, zone_id)")
     op.execute("""
@@ -250,7 +251,7 @@ def downgrade():
     op.execute("drop trigger planning_map on bays")
     op.execute("drop trigger zone_recommendations_fill on zone_recommendations")
     op.execute("drop function fill_zone_recommendation()")
-    op.execute("drop index zone_recommendations_open_vehicle, zone_recommendations_open_driver")
+    op.execute("drop index zone_recommendations_open_vehicle, zone_recommendations_open_driver, zone_recommendations_refused")
     op.execute("""
         alter table zone_recommendations
           drop constraint zone_recommendations_place, drop constraint zone_recommendations_shift,

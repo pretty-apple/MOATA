@@ -287,7 +287,8 @@ def test_a_car_recommended_at_another_venue_is_not_asked_here(p):
 
 def test_two_workers_planning_at_once_never_book_a_car_twice(p):
     async def both():
-        jobs = [cycle.run(connect_to(p), "VENUE-1", [ORIGIN], forecast(), estimate(), walk=walk) for _ in range(4)]
+        all_read = asyncio.Barrier(4)  # 늦게 시작한 회차가 먼저 저장된 계획을 읽으면 다음 세대로 정상 저장된다
+        jobs = [cycle.run(connect_to(p), "VENUE-1", [ORIGIN], forecast(before=all_read.wait), estimate(), walk=walk) for _ in range(4)]
         return await asyncio.gather(*jobs, return_exceptions=True)
     results = asyncio.run(both())
     assert sum(isinstance(r, tuple) for r in results) == 1

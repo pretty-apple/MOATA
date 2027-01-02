@@ -132,5 +132,8 @@ async def calculate_refund(conn, payment_id: str) -> dict
 
 ## 정할 것
 
-1. **즉시 호출 취소 수수료 적용 여부.** CAN-02·CAN-03과 다른 기준을 켤지 팀 결정이 필요하다.
+1. **즉시 호출 취소 수수료를 켜기 전에 정할 것**
+   - 팀은 CAN-02·CAN-03과 다른 기준을 적용하도록 `CALL_CANCEL_FEE`를 켤지 결정해야 한다.
+   - 금액 담당은 예약 취소와 같이 `order_shares`의 `amount`, `effective_amount`, `cancel_fee`에 같은 금액을 저장하는 방식이 맞는지 확인해야 한다.
+   - 금액 담당은 정산에서 출발 전에 빠진 일행(`trip_parties.left_at < trips.started_at`)의 수수료 주문을 제외하는 조건이 맞는지 확인해야 한다.
 2. **중단된 운행의 책임 기준과 보류를 푸는 사람.** 지금은 끝까지 타고 있던 승객을 모두 보류한다.

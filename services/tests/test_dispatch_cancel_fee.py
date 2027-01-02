@@ -481,6 +481,53 @@ def test_pickup_change_failure_is_free_from_both_buttons(ride, free_button):  # 
     )
 
 
+def test_control_ends_during_request_window(ride, monkeypatch):  # noqa: F811
+    from test_dispatch_customer_api import post as send
+
+    fail(ride)
+    db = ride.w
+    for _ in range(2):
+        canceled_earlier(db, db.at("03:00:00"))
+    db.sql("update zone_controls set ends_at = %s", db.at("13:15:30"))
+    db.set("13:15:31")
+
+    async def received_at(conn, started):
+        return db.at("13:15:29"), db.at("13:15:31")
+
+    monkeypatch.setattr(service, "_received_at", received_at)
+    shown = ask(ride.client, db, "P2", "GET", "/calls/C-1042/cancellation-estimate")
+    assert (shown["fee_krw"], shown["fee_reason"]) == (0, "FREE")
+    assert shown["today_cancel_count"] == 2 and shown["will_be_restricted"] is False
+    assert shown["restricted_until"] is None
+
+    path = "/calls/C-1042/cancellations"
+    body = {
+        "reason": "CHANGE_OF_PLAN",
+        "trip_id": ride.trip,
+        "state_version": shown["state_version"],
+        "confirmed_fee_krw": 2000,
+    }
+    send(ride.client, db, "P2", path, body, 409, "CANCEL_FEE_CHANGED")
+    assert db.statuses()["C-1042"] == "CONFIRMED"
+    body["confirmed_fee_krw"] = shown["fee_krw"]
+    done = send(ride.client, db, "P2", path, body)
+    assert done["call_status"] == "CANCELED"
+    assert done["fee_krw"] == 0 and done["restricted_until"] is None
+    assert db.sql(
+        "select reason from trip_events where event_type = 'PICKUP_CHANGE_FAILED'"
+    ) == [("C-1042",)]
+    assert not db.count("orders") and not db.count("sanctions")
+    db.call(
+        "C-new",
+        "PA-new",
+        db.at("13:16:00"),
+        None,
+        [("P2-new", 0)],
+        members={"P2-new": db.member("P2")},
+    )
+    assert limit(db, "P2", "C-new") == (2, False, None)
+
+
 def test_new_pickup_keeps_the_original_assignment_time(ride):  # noqa: F811
     from test_dispatch_pickup_change_apply import confirmed
 

@@ -358,7 +358,7 @@ async def _read_fee(conn: AsyncConnection, call: dict, trip: dict | None, receiv
         trip_id, call_id = trip["trip_id"], call["call_id"]
         if call["status"] != "CONFIRMED" or not await _self_cancels(conn, None, call_id, trip_id, latest):
             return 0, "FREE", None
-        if await pickup_change_failure.is_failed(conn, trip_id, call_id, latest):
+        if await pickup_change_failure.is_failed(conn, trip_id, call_id, earliest):
             return 0, pickup_change_failure.EVENT, None
         pickup = await repo.row(conn, "select coalesce(s.eta, p.pickup_at) as eta, s.arrived_at from proposals p"
                                       " left join trip_stops s on s.trip_id = %s and s.kind = 'PICKUP'"

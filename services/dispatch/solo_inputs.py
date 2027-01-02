@@ -67,8 +67,8 @@ async def _collect(conn, call_id, area, walks, legs, cost_version, demo) -> dict
     costs, via = {"dropoff_ids": {}, "route_costs": [], "route_cost_version": None, "valid_until": None, "route_legs": []}, {}
     if reachable:
         ids, pairs = _queries(after, reachable)
+        via = via_of(pairs)
         costs = _costs([(q["from"], q["to"]) for q in pairs], answers, ids, after["now"], current)
-        via = {"via_id": pairs[-1]["from"]} if after["call"]["via"] else {}
         routed = _routed(costs, ids, **via)
         settled |= {p["pickup_point_id"] for p in reachable} - routed
         reachable = [p for p in reachable if p["pickup_point_id"] in routed]
@@ -298,7 +298,10 @@ def _walk(row: dict, now: datetime) -> tuple[int, str] | None:
 
 
 def _queries(snap: dict, pickups: list[dict]) -> tuple[dict, list[dict]]:
-    """경유지가 있으면 승차 지점마다 경유지까지, 마지막에 경유지에서 하차지까지를 묻는다. 직행은 묻지 않는다."""
+    """경유지가 있으면 승차 지점마다 경유지까지와 경유지부터 하차지까지를 묻는다. 직행은 묻지 않는다.
+
+    경유지 뒤의 길은 어디서 왔는지에 따라 달라, 경유지 ID를 승차 지점마다 나누고 after에 그 지점을 적는다(route_cost_supply.route_supply).
+    """
     people = {p["participant_id"]: p for p in snap["people"]}
     ids = party_flow.stop_ids(_stops(snap)) if snap.get("route") else planning.dropoff_stops({i: p["dropoff"] for i, p in people.items()})[0]
     places = {z["pickup_point_id"]: {"lat": z["lat"], "lng": z["lng"]} for z in snap["zones"]}
@@ -310,14 +313,22 @@ def _queries(snap: dict, pickups: list[dict]) -> tuple[dict, list[dict]]:
     starts, call = [p["pickup_point_id"] for p in pickups], snap["call"]
     if call["via"]:
         stop, = ids.values()
-        via = VIA
-        while via in places:
-            via = f"{VIA}-{via}"
-        places[via] = {"lat": call["via_lat"], "lng": call["via_lng"]}
-        pairs = [*((start, via) for start in sorted(starts)), (via, stop)]
-    else:
-        pairs = planning.leg_queries(starts, set(ids.values()))
+        at, queries = {"lat": call["via_lat"], "lng": call["via_lng"]}, []
+        for start in sorted(starts):
+            via = f"{VIA}@{start}"
+            while via in places:
+                via = f"{VIA}-{via}"
+            queries += [{"from": start, "to": via, "origin": places[start], "destination": at},
+                        {"from": via, "to": stop, "origin": at, "destination": places[stop], "after": {"point_id": start, **places[start]}}]
+        return ids, queries
+    pairs = planning.leg_queries(starts, set(ids.values()))
     return ids, [{"from": a, "to": b, "origin": places[a], "destination": places[b]} for a, b in pairs]
+
+
+def via_of(queries: list[dict]) -> dict:
+    """{"via_ids": {승차 지점: 그 지점에서 온 경유지의 ID}}. 경유지가 없으면 비어 있다."""
+    found = {q["after"]["point_id"]: q["from"] for q in queries if "after" in q}
+    return {"via_ids": found} if found else {}
 
 
 def _stops(snap: dict) -> list[dict]:
@@ -325,15 +336,16 @@ def _stops(snap: dict) -> list[dict]:
     return party_flow.confirmed_stops(snap["route"], snap["call"]["taxi_type"])[0]
 
 
-def _routed(costs: dict, ids: dict, via_id: str | None = None) -> set[str]:
+def _routed(costs: dict, ids: dict, via_ids: dict | None = None) -> set[str]:
     """모든 하차지까지 바로 가는 길과, 하차 순서대로 잇는 길이 다 있는 승차 지점. 경유지가 있으면 앞뒤 구간이 다 있어야 한다."""
-    ways = {(leg["from"], leg["to"]) for leg in costs["route_costs"]}
-    if via_id:
-        return {start for start, to in ways if to == via_id} if any(start == via_id for start, _ in ways) else set()
+    found = {(leg["from"], leg["to"]) for leg in costs["route_costs"]}
+    if via_ids:
+        stop, = ids.values()
+        return {start for start in via_ids if found.issuperset(planning.solo_ways(start, stop, via_ids))}
     order = sorted(set(ids.values()), key=lambda stop: int(stop.rsplit("-", 1)[1]))
-    if any(way not in ways for way in zip(order, order[1:])):
+    if any(way not in found for way in zip(order, order[1:])):
         return set()
-    return {start for start, _ in ways if all((start, stop) in ways for stop in order)}
+    return {start for start, _ in found if all((start, stop) in found for stop in order)}
 
 
 async def _legs(legs, cost_version, queries: list[dict], now: datetime) -> tuple:

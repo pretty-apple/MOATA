@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import psycopg
 import pytest
-from conftest import SECRET
+from conftest import SECRET, temp_db
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from planning_world import ORIGIN, add_forecast_tables, connect_to, estimate, forecast, offers, walk
@@ -176,18 +176,46 @@ def test_waiting_calls_are_planned_when_the_forecast_has_ended(p, until):  # noq
     assert p.sql("select sum(team_count) from planning_targets") == [(1,)] and len(offers(p)) == 1
 
 
+@pytest.fixture(scope="module")
+def is_migrated():
+    """예측 표를 마이그레이션이 만드는지. 시험이 만든 표와 섞이지 않게 새 DB에서 보고, 제약이 빠진 것을 알아채게 제약은 보지 않는다."""
+    with temp_db() as url, psycopg.connect(url) as conn:
+        return conn.execute("select to_regclass('public.demand_forecasts') is not null").fetchone()[0]
+
+
+# 예측 담당의 마이그레이션이 있으면 DB가 반드시 먼저 거절해야 하는 변조와, 그 제약이 보는 열
+REFUSED = {"demand_forecasts set valid_until = 'infinity'": "valid_until", "demand_forecasts set as_of = issued_at + interval '1 second'": "as_of"}
+CHECKS = """
+    select c.conname::text from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any(c.conkey)
+     where c.conrelid = 'public.demand_forecasts'::regclass and c.contype = 'c' and a.attname = %s"""
+
+
 @pytest.mark.parametrize("change", [
     "demand_forecast_rows set start_at = 'infinity' where start_at = (select max(start_at) from demand_forecast_rows)",
     "demand_forecast_rows set start_at = '9999-12-31 23:59:59Z' where start_at = (select max(start_at) from demand_forecast_rows)",
     "demand_forecast_rows set parties = '[{\"id\": \"x\", \"size\": 1e5000, \"pool\": true}]'", "demand_forecast_rows set parties = (repeat('[', 12000) || repeat(']', 12000))::jsonb",
     "demand_forecasts set as_of = '-infinity'",
-    "demand_forecasts set valid_until = 'infinity'", "demand_forecasts set as_of = issued_at + interval '1 second'",
+    *REFUSED,
     "demand_forecasts set issued_at = issued_at + interval '1 minute', valid_until = valid_until + interval '1 minute'"],
     ids=["끝없는 구간", "먼 구간", "긴 숫자", "깊은 괄호", "끝없는 기준", "끝없는 시한", "발행 뒤의 기준", "앞으로 발행"])
-def test_a_forecast_that_cannot_be_trusted_leaves_the_calls(p, change):  # noqa: F811
-    store(p)
+def test_a_forecast_that_cannot_be_trusted_leaves_the_calls(p, is_migrated, change):  # noqa: F811
+    add_forecast_tables(p)
     waiting(p)
-    p.sql(f"update {change}")
+    if is_migrated and change in REFUSED:
+        violation, overflow = psycopg.errors.CheckViolation, psycopg.errors.DatetimeFieldOverflow
+        with p.conn.transaction(force_rollback=True):  # 거절된 예측은 저장도 함께 되돌아간다
+            store(p)
+            # 제약식이 시각을 빼면 무한한 시각은 참거짓을 내기 전에 계산 오류로 거절된다
+            with pytest.raises((violation, overflow) if "'infinity'" in change else violation) as refused:
+                p.sql(f"update {change}")
+        if isinstance(refused.value, overflow):
+            assert refused.value.diag.sqlstate == "22008"  # 이 오류에는 제약 이름이 없다
+        else:
+            assert (refused.value.diag.constraint_name,) in p.sql(CHECKS, REFUSED[change])
+        assert p.count("demand_forecasts") == p.count("demand_forecast_rows") == 0
+    else:
+        store(p)
+        p.sql(f"update {change}")
     plan(p, ask=demand.read)
     assert p.sql("select forecast_id, unknown_cells from planning_runs") == [(None, 2)] and p.one("select sum(team_count) from planning_targets") == 1
 

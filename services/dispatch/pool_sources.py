@@ -83,15 +83,16 @@ def venue_supply(connect, venue_id: str, version: str, *, find=walking.find_walk
     return supply
 
 
-async def _read(conn: AsyncConnection, venue_id: str, targets: list[str]) -> dict:
-    """한 시점의 스냅샷. 잠그지 않는다. partners는 {대상: 함께 탈 수 있는 호출}이다."""
+async def _read(conn: AsyncConnection, venue_id: str, targets: list[str], usable: Callable | None = None) -> dict:
+    """한 시점의 스냅샷. 잠그지 않는다. partners는 {대상: 함께 탈 수 있는 호출}이다.
+    usable(conn)은 상대 수를 세기 전에 거를 조건 (대상, 상대) -> bool을 같은 스냅샷에서 만든다."""
     async with conn.transaction():
         await conn.execute("set transaction isolation level repeatable read read only")
         now = await repo.clock(conn)
         if sorted(targets) in (await search.waiting_groups(conn))["kept"]:
             partners = {i: [x for x in targets if x != i] for i in targets}
         else:
-            partners = await _partners(conn, targets, now)
+            partners = await _partners(conn, targets, now, await usable(conn) if usable else lambda *_: True)
         ids = sorted({*targets, *(x for found in partners.values() for x in found)})
         calls = {c["call_id"]: c for c in await repo.rows(conn, CALLS, ids)}
         people, zones = await repo.rows(conn, PEOPLE, ids), await repo.rows(conn, ZONES, venue_id)
@@ -100,12 +101,13 @@ async def _read(conn: AsyncConnection, venue_id: str, targets: list[str]) -> dic
     return {"now": now, "until": until, "partners": partners, "calls": calls, "people": people, "zones": zones, **spaces}
 
 
-async def _partners(conn: AsyncConnection, targets: list[str], now: datetime) -> dict[str, list[str]]:
+async def _partners(conn: AsyncConnection, targets: list[str], now: datetime, usable: Callable) -> dict[str, list[str]]:
     requests, _ = await matching.load_requests(conn)
     excluded = await matching.excluded_pairs(conn, [q.call_id for q in requests])
     found = {}
     for target in (q for q in requests if q.call_id in targets):
-        others = (q.call_id for q in requests if q is not target and next(compatible_pairs((target, q), excluded, now), None))
+        others = (q.call_id for q in requests if q is not target and usable(target.call_id, q.call_id)
+                  and next(compatible_pairs((target, q), excluded, now), None))
         found[target.call_id] = [i for i, _ in zip(others, range(MAX_PARTNERS))]
     return found
 

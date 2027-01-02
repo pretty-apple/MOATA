@@ -146,9 +146,9 @@ def test_a_hold_that_ran_out_leaves_nothing_and_ends_free_once(w, monkeypatch): 
     assert_nothing_left(w)
 
 
-@pytest.mark.parametrize("at", ["13:04:02", "13:12:00"], ids=["기사를 찾는 중", "승차 시각 정각"])
+@pytest.mark.parametrize("at", ["13:04:02", "13:12:00", "13:12:01"], ids=["기사를 찾는 중", "승차 시각 정각", "승차 시각 뒤"])
 def test_a_canceled_reservation_lets_everything_go(w, monkeypatch, at):  # noqa: F811
-    """정각에 취소해도 미배정으로 적거나 택시를 못 찾았다고 알리지 않는다."""
+    """워커가 정리하기 전이면 승차 시각이 지나 취소해도 미배정으로 적거나 택시를 못 찾았다고 알리지 않는다."""
     sources = drivers(w, monkeypatch, "V1", "V2")
     cycle(w, sources)
     w.set(at)
@@ -158,9 +158,9 @@ def test_a_canceled_reservation_lets_everything_go(w, monkeypatch, at):  # noqa:
     assert asyncio.run(cancellation.cancel_reservation(member, number, body, uuid4(), "h"))["call_status"] == "CANCELED"
     assert_nothing_left(w)
     assert cycle(w, sources) == {} and asked(w) == [(1, "V1", False)] and screen(w, "V1") is None
-    w.set("13:12:00")
+    w.set("13:12:02")
     assert run(w, cancel.close_expired_waiting) == 0
-    assert w.sql("select before_status, after_status, reason, actor from call_events where call_id = %s order by occurred_at desc limit 1", CALL) == [
+    assert w.sql("select before_status, after_status, reason, actor from call_events where call_id = %s order by event_no desc limit 1", CALL) == [
         ("PROVISIONAL", "CANCELED", "CHANGE_OF_PLAN", "CUSTOMER")]
     assert w.count("call_events", "call_id = %s and after_status in ('CANCELED', 'UNMATCHED')", CALL) == 1
     assert len(w.events("call.canceled")) == 1 and w.events("call.unmatched") == w.events("dispatch.failed") == []

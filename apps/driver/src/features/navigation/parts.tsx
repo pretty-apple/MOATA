@@ -196,8 +196,9 @@ const styles = StyleSheet.create({
   track: { height: 8, borderRadius: 4, overflow: 'hidden', backgroundColor: color.tint },
   done: { height: 8, borderRadius: 4, backgroundColor: color.primary },
   sheet: { flexShrink: 1, marginTop: -SHEET_OVERLAP, borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: color.white, userSelect: 'none' } as ViewStyle,
-  scroll: { flexGrow: 0, flexShrink: 1 },
-  stretch: { flex: 1 },
+  // 안드로이드에서는 flex: 1로 바꾸면 내용이 줄지 않아 아래 버튼이 화면 밖으로 밀린다. 세 값을 함께 적는다
+  scroll: { flexGrow: 0, flexShrink: 1, flexBasis: 'auto' },
+  stretch: { flexGrow: 1, flexShrink: 1, flexBasis: 0 },
   body: { paddingHorizontal: 20, paddingBottom: BODY_BOTTOM, gap: 14 },
   summary: { gap: 14 },
   footer: { paddingHorizontal: 16, paddingBottom: 12, gap: 8 },

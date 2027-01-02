@@ -74,8 +74,12 @@ function Routes({ api, groupId, ride, routePlanId: initialId, myParticipantId, i
       {!plan && state.isLoading ? <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" /> : null}
       {isRepresentative !== false && isBeforeRequest !== false && state.canCreate ? (
         <>
-          <Note title="아직 만든 경로가 없어요">대표만 경로를 만들 수 있어요. 많이 돌아가도 괜찮은 시간을 골라 주세요.</Note>
-          <Choices label="더 걸려도 괜찮은 시간" items={LIMIT_ITEMS} value={limit ?? 0} disabled={state.isSending} onChange={setLimit} />
+          <Note title="아직 만든 경로가 없어요">{`대표만 경로를 만들 수 있어요. ${ride?.isLimitFixed ? '돌아가는 시간은 기본 동승 조건에 저장한 값이에요.' : '많이 돌아가도 괜찮은 시간을 골라 주세요.'}`}</Note>
+          {ride?.isLimitFixed ? (
+            <Rows items={[['더 걸려도 괜찮은 시간', limit === undefined ? NOT_GIVEN : `최대 ${limit}분`]]} />
+          ) : (
+            <Choices label="더 걸려도 괜찮은 시간" items={LIMIT_ITEMS} value={limit ?? 0} disabled={state.isSending} onChange={setLimit} />
+          )}
           <Button
             title="경로 만들기" busy={state.isSending} disabled={limit === undefined}
             onPress={() => { if (limit !== undefined) void session.create(limit); }}

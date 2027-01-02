@@ -129,7 +129,7 @@ export const newTicket = (review: Review, methodId: string, key: string, now: nu
 });
 
 /**
- * 일행끼리 타기의 신청. createApply와 달리 400이어도 새 시각으로 저절로 다시 보내지 않는다. 다시 확인하지 않은 경로로 신청하게 되기 때문이다.
+ * 같이 타기의 신청. createApply와 달리 400이어도 새 시각으로 저절로 다시 보내지 않는다. 다시 확인하지 않은 경로로 신청하게 되기 때문이다.
  *
  * 결과는 flow.sent에 남기고 화면은 그것을 구독한다. 보낸 화면을 떠났다가 새로 열어도 같은 상태를 본다. 보내는 동안에는 어느 화면도 더 보내지
  * 못하고, 결과를 모르면 그 신청만 다시 보낼 수 있다. 로그인이 바뀌어 flow를 비웠으면 늦은 답은 아무것도 쓰지 않는다.
@@ -219,7 +219,7 @@ export async function resend(
 
 export type Recovery = 'ROUTE' | 'CONDITIONS' | 'CARD' | 'CALL' | 'UNPAID' | 'RESTRICTED';
 const RECOVERY: Record<string, Recovery> = {
-  ROUTE_VERSION_CONFLICT: 'ROUTE', INVALID_CALL_CONDITION: 'CONDITIONS', PAYMENT_METHOD_NOT_FOUND: 'CARD', ACTIVE_CALL_EXISTS: 'CALL', UNPAID_SHARE_EXISTS: 'UNPAID',
+  ROUTE_VERSION_CONFLICT: 'ROUTE', INVALID_CALL_CONDITION: 'CONDITIONS', POOL_NOT_ELIGIBLE: 'CONDITIONS', PAYMENT_METHOD_NOT_FOUND: 'CARD', ACTIVE_CALL_EXISTS: 'CALL', UNPAID_SHARE_EXISTS: 'UNPAID',
   CALL_RESTRICTED: 'RESTRICTED', // 동행자가 막혔을 때도 온다. 누구인지는 서버가 알리지 않는다
 };
 /** 거절된 신청을 어디서 고칠지. 모르면 null이고 서버의 말만 보여 준다. */

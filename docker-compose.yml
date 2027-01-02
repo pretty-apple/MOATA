@@ -65,7 +65,7 @@ services:
       <<: *app-env
       DEMAND_EVENT_VENUE_ID: ${DEMAND_EVENT_VENUE_ID:-}
       DEMAND_PROFILES: >-
-        {"venue_jamsil": {"district_share": 0.8, "people_per_ride": 2.1, "app_share": 0.6, "party_weights": [30, 40, 20, 10], "pool_rate": 0.6, "assumed": true},
+        {"venue_jamsil": {"district_share": 1, "people_per_ride": 2.1, "app_share": 0.6, "party_weights": [30, 40, 20, 10], "pool_rate": 0.6, "assumed": true},
         "venue_olympic_park": {"district_share": 1, "people_per_ride": 2.1, "app_share": 0.6, "party_weights": [30, 40, 20, 10], "pool_rate": 0.6, "assumed": true}}
     depends_on:
       migrate: { condition: service_completed_successfully }

@@ -9,7 +9,7 @@ cut 직전 한 시간은 cut 뒤의 행사 종료에 영향을 받으므로 학�
 경기가 자정을 넘겨 cut 뒤에 끝날 수 있으면 --schedule로 사전 일정을 넣어야 그날이 평시에서 빠진다.
 --prior는 미리 집계한 값이라 여기서 거르지 못한다. --cut 전 경기로만 만든 파일을 넣어야 한다.
 관객 수는 경기 전에 알 수 있는 값으로 추정해 쓴다. 공연 종료는 자료의 추정 종료 시각이다.
-현재 services/prediction/taxi_demand.json은 기존 movement.json의 부분 추출이며 이 코드로 재현한 결과가 아니다.
+운영 파일의 평시와 야구는 movement.json에서 옮겼다. 잠실 공연은 train_jamsil_shows.py에서 시간대별로 보정한다.
 """
 
 import argparse
@@ -17,6 +17,7 @@ import csv
 import json
 import statistics as st
 import sys
+from calendar import monthrange
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,6 +29,111 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services"))
 from prediction.taxi_demand import OFFSETS, PACK, exposure  # noqa: E402
 
 N = len(OFFSETS)
+
+
+def show_car_share(data, cut):
+    until = cut.date().isoformat()
+    subway = {
+        (r["date"], r["hour"]): float(r["exit_people"])
+        for r in records(data / "train_hourly.csv") if r["date"] < until and r["exit_people"]
+    }
+    quiet, busy = defaultdict(list), []
+    for r in records(data / "songpa_hourly.csv"):
+        if r["dong"] != "11710670" or r["date"] >= until or int(r["baseball_count"]):
+            continue
+        rail = subway.get((r["date"], r["hour"]))
+        if rail is None or not r["car_people"]:
+            continue
+        counts = np.array([float(r["car_people"]), rail])
+        if not np.isfinite(counts).all() or counts.sum() <= 0:
+            continue
+        slot = (r["is_off"], r["hour"])
+        ending = max(int(r["show_people_ending_now"]), int(r["show_people_ended_1h_ago"]))
+        if not ending:
+            quiet[slot].append(counts)
+        elif ending >= 2000:
+            busy.append((slot, counts))
+    base = {slot: np.median(values, axis=0) for slot, values in quiet.items()}
+    extra = [counts - base[slot] for slot, counts in busy if slot in base]
+    if not extra or min(np.sum(extra, axis=0)) <= 0:
+        raise ValueError("SHOW_TRAVEL_UNOBSERVED")
+    car, rail = np.sum(extra, axis=0)
+    print("공연 시간, 차 증가, 지하철 증가", len(extra), car, rail)
+    return float(car / (car + rail))
+
+
+def show_taxi(curve, shows, car_share, hours, rides_per_show):
+    rates = {int(r["hour"]): float(r["taxi_rides_per_100"]) for r in records(hours)}
+    if rates.keys() != set(range(24)) or min(finite(list(rates.values()), "시간대별 택시")) < 0:
+        raise ValueError("SHOW_TAXI_HOURS")
+    end = round(st.mean(minutes for minutes, _ in shows) / 5) * 5
+    people = st.mean(n for _, n in shows)
+    exits = np.repeat(curve, 3) * people / (3 * sum(curve))
+    total = sum(n * car_share * rates[(end + offset) // 60 % 24] / 100
+                for n, offset in zip(exits, range(OFFSETS.start, OFFSETS.stop, 5), strict=True))
+    if total <= 0 or rides_per_show <= 0:
+        raise ValueError("SHOW_TAXI_INVALID")
+    print("평균 종료 분, 평균 관객, 보정 전 건수", end, people, total)
+    return {"car_share": car_share, "rides_per_100": [rates[h] for h in range(24)],
+            "scale": float(rides_per_show / total)}
+
+
+def parent(grid):
+    return f"다사{int(grid[2:6]) // 50:03d}{int(grid[6:]) // 50:03d}"
+
+
+def area_rides(taxi, dongs, events, grids):
+    cells = {parent(g) for g in grids}
+    total, near, people = defaultdict(float), defaultdict(float), defaultdict(float)
+    for r in records(taxi):
+        if r["500미터격자"] in cells:
+            total[r["년월"].replace("-", "")] += float(r["영업건수(건)"].replace(",", ""))
+    for r in records(dongs):
+        if r["dong"] != "11710670":
+            near[r["month"].replace("-", "")] += float(r["rides"])
+    for r in records(events):
+        people[r["date"][:7].replace("-", ""), r["kind"]] += float(r["people"] or 0) / 10000
+    months = sorted(total)
+    if len(months) < 12 or not near.keys() >= set(months):
+        raise ValueError("AREA_MONTHS")
+    days = np.array([monthrange(int(m[:4]), int(m[4:]))[1] for m in months])
+    season = np.array([near[m] for m in months]) / days
+    x = np.c_[days * season / season.mean(), [[people[m, k] for k in ("baseball", "show")] for m in months]]
+    y = np.array([total[m] for m in months])
+    weight = 1 / np.sqrt(days)
+    coef = finite(nnls(x * weight[:, None], y * weight)[0], "행사장 칸 승차")
+    if min(coef) <= 0:
+        raise ValueError("AREA_RIDES_UNOBSERVED")
+    print("행사장 칸 평소 하루, 야구 1만 명, 공연 1만 명", coef, "월 오차", np.mean(np.abs(x @ coef - y) / y))
+    return [float(n) for n in coef]
+
+
+def scale_to_area(taxi, daily, baseball):
+    ratio = daily / st.mean(sum(hours.values()) for hours in taxi["background"].values())
+    taxi["background"] = {d: {h: n * ratio for h, n in hours.items()} for d, hours in taxi["background"].items()}
+    taxi["per_10k"] = [n * baseball / sum(taxi["per_10k"]) for n in taxi["per_10k"]]
+
+
+def quiet_people(data, cut):
+    groups = defaultdict(list)
+    for r in records(data / "songpa_hourly.csv"):
+        events = (r["show_count"], r["baseball_count"], r["basketball_count"], r["other_event"])
+        if (r["dong"] == "11710670" and r["car_people"] and int(r["hour"]) < 24
+                and datetime.fromisoformat(r["date"]) < cut and not any(float(n or 0) for n in events)):
+            groups[r["weekday"], r["hour"]].append(float(r["car_people"]))
+    return {key: st.median(values) for key, values in groups.items()}
+
+
+def drop_event_leak(base, quiet):
+    fixed = {day: dict(hours) for day, hours in base.items()}
+    for hour in {h for _, h in quiet}:
+        rates = {day: base[day][hour] / quiet[day, hour] for day in base if quiet.get((day, hour))}
+        limit = 1.5 * st.median(rates.values())
+        usual = st.median(r for r in rates.values() if r <= limit)
+        for day, rate in rates.items():
+            if rate > limit:
+                fixed[day][hour] = quiet[day, hour] * usual
+    return fixed
 
 
 def records(path):
@@ -200,7 +306,7 @@ def locations(path, grids, month):
         if r["년월"] < month:
             key = r["500미터격자"]
             volume[key] = volume.get(key, 0) + float(r["영업건수(건)"])
-    parents = {g: f"다사{int(g[2:6]) // 50:03d}{int(g[6:]) // 50:03d}" for g in grids}
+    parents = {g: parent(g) for g in grids}
     return {g: volume[p] / list(parents.values()).count(p) for g, p in parents.items()}
 
 

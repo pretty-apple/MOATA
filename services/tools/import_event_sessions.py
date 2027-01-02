@@ -15,6 +15,7 @@ HEADER = [
     "key", "venue_external_id", "hall", "name", "kind", "starts_at",
     "expected_end_at", "status",
 ]
+BALLPARK_SEATS = {"야구장": 23750, "올림픽주경기장": 18000}
 
 
 def _parse_time(value: str) -> datetime:
@@ -55,7 +56,8 @@ def import_sessions(conn: psycopg.Connection, path: Path) -> None:
                 conn.execute(
                     UPSERT,
                     (venues[external_id], "FILE", key, name, kind, starts_at,
-                     ends_at, None, status, None, hall or None),
+                     ends_at, BALLPARK_SEATS.get(hall) if kind == "BASEBALL" else None,
+                     status, None, hall or None),
                 )
         except psycopg.IntegrityError:
             raise ValueError(f"{reader.line_num}줄 종류나 상태가 잘못됐습니다") from None

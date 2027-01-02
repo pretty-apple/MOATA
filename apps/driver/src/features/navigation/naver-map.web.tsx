@@ -146,7 +146,7 @@ export function NaverMap({ maps, line, stops, car, follow, focus, center }: MapP
     <View style={styles.fill} onLayout={({ nativeEvent }) => setSize(nativeEvent.layout)}>
       <div ref={box} style={{ position: 'absolute', inset: 0 }} />
       {view ? arrows.map(({ key, heading, ...spot }) => (
-        <Spot key={`${level}/${key}`} maps={maps} view={view} at={spot} x={wide / 2} y={wide / 2} level={0}>
+        <Spot key={`${wide}/${level}/${key}`} maps={maps} view={view} at={spot} x={wide / 2} y={wide / 2} level={0}>
           <svg width={wide} height={wide} viewBox="-9 -9 18 18" aria-hidden style={{ display: 'block', transform: `rotate(${heading}deg)` }}><polygon points={ARROW} fill={color.white} /></svg>
         </Spot>
       )) : null}

@@ -26,6 +26,7 @@ export default function Link() {
         await api.request('DELETE', '/customer/auth/sessions/current', { accessToken }).catch(() => {});
         throw e;
       }
+      router.dismissTo('/');
       await api.setTokens(session);
       restart();
     });

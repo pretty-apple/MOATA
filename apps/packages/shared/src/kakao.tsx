@@ -52,7 +52,10 @@ export function KakaoLogin<Prefill>({ api, app, onFound, onBack }: Props<Prefill
       setStart(null);
       const data = await api.request<KakaoResult<Prefill>>('GET', `/${app}/auth/kakao/callback?${query}`, { auth: false });
       if (gone.current) return;
-      if (data.session) return api.setTokens(data.session);
+      if (data.session) {
+        onBack();
+        return api.setTokens(data.session);
+      }
       onFound(data);
     });
 

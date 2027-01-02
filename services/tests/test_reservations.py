@@ -441,17 +441,26 @@ def test_cancel_while_a_driver_is_asked(api, me, monkeypatch, is_open):
             driver.shift,
         )[0]
 
+    def kept():
+        """제안 · 칸 · 회원 점유와 기사 요청의 지금 상태."""
+        return api.sql(
+            "select p.status, p.close_reason, r.status, d.closed_at, h.member_id from"
+            " proposals p join reservations r using (proposal_id) join driver_requests"
+            " d using (proposal_id) left join dispatch_member_holds h using"
+            " (proposal_id) where proposal_id = %s",
+            proposal,
+        )
+
     async def crash(*args):
         raise RuntimeError
 
-    before = told()
+    before, held = told(), kept()
+    assert held[0][:3] == ("DRIVER_PENDING", None, "HELD") and held[0][4] == me.id
     with monkeypatch.context() as patch:
-        patch.setattr("reservations.cancellation.release_benefits", crash)
+        patch.setattr("dispatch.repository.release_benefits", crash)
         cancel(api, me, booked, 0, 500, "INTERNAL_SERVER_ERROR")
     assert told() == before and get_call(api, booked, "status") == ("PROVISIONAL",)
-    assert api.sql(
-        "select closed_at is null from driver_requests where proposal_id = %s", proposal
-    ) == [(is_open,)]
+    assert kept() == held and (held[0][3] is None) == is_open
 
     done = cancel(api, me, booked, 0)
     assert done["fee_krw"] == 0
@@ -518,10 +527,16 @@ def test_cancel_fee_can_be_paid(api, me, monkeypatch):
     booked = book(api, me)
     x = confirm(api, booked)
     cancel(api, me, booked, 2000)
+    receipt = api("GET", f"/customer/trips/{x.trip.id}/receipt", me.token)
+    assert receipt["cancel_fee_krw"] == receipt["payable_krw"] == 2000
+    assert receipt["segments"] == [] and receipt["total_fare_krw"] == 0
+    fares = api("GET", f"/driver/trips/{x.trip.id}/fares", x.driver.token)
+    assert not fares["is_settled"] and fares["parties"] == []
+    assert fares["total_fare_krw"] == 0
     [(share,)] = api.sql("select share_id from order_shares where ride_id = %s", x.ride)
     mine = api("GET", f"/customer/order-shares/{share}/breakdown", me.token)
     assert mine["payable_amount_krw"] == 2000
-    api(
+    paid = api(
         "POST",
         f"/customer/order-shares/{share}/payments",
         me.token,
@@ -529,6 +544,8 @@ def test_cancel_fee_can_be_paid(api, me, monkeypatch):
         headers=key(),
         json={"method_id": me.card, "confirmed_amount_krw": 2000},
     )
+    path = f"/customer/payments/{paid['payment_id']}/receipt"
+    assert api("GET", path, me.token)["party_passenger_count"] == 0
 
 
 @pytest.mark.parametrize(

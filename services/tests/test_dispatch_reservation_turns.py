@@ -146,9 +146,12 @@ def test_a_hold_that_ran_out_leaves_nothing_and_ends_free_once(w, monkeypatch): 
     assert_nothing_left(w)
 
 
-def test_a_canceled_reservation_lets_everything_go(w, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("at", ["13:04:02", "13:12:00"], ids=["기사를 찾는 중", "승차 시각 정각"])
+def test_a_canceled_reservation_lets_everything_go(w, monkeypatch, at):  # noqa: F811
+    """정각에 취소해도 미배정으로 적거나 택시를 못 찾았다고 알리지 않는다."""
     sources = drivers(w, monkeypatch, "V1", "V2")
     cycle(w, sources)
+    w.set(at)
     monkeypatch.setattr(cancellation.db, "connection", connector(w))
     member, number = w.member("P1R"), w.one("select reservation_id from calls where call_id = %s", CALL)
     body = CancellationIn(reason="CHANGE_OF_PLAN", confirmed_fee_krw=0)
@@ -157,7 +160,11 @@ def test_a_canceled_reservation_lets_everything_go(w, monkeypatch):  # noqa: F81
     assert cycle(w, sources) == {} and asked(w) == [(1, "V1", False)] and screen(w, "V1") is None
     w.set("13:12:00")
     assert run(w, cancel.close_expired_waiting) == 0
-    assert w.sql("select after_status from call_events where call_id = %s and after_status in ('CANCELED', 'UNMATCHED')", CALL) == [("CANCELED",)]
+    assert w.sql("select before_status, after_status, reason, actor from call_events where call_id = %s order by occurred_at desc limit 1", CALL) == [
+        ("PROVISIONAL", "CANCELED", "CHANGE_OF_PLAN", "CUSTOMER")]
+    assert w.count("call_events", "call_id = %s and after_status in ('CANCELED', 'UNMATCHED')", CALL) == 1
+    assert len(w.events("call.canceled")) == 1 and w.events("call.unmatched") == w.events("dispatch.failed") == []
+    assert [e[4]["call_status"] for e in w.events("group.closed")] == ["CANCELED"]
 
 
 @pytest.mark.parametrize("taxi, other", [("MEDIUM", "DELUXE"), ("DELUXE", "MEDIUM")])

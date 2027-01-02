@@ -446,7 +446,7 @@ def test_cancel_while_a_driver_is_asked(api, me, monkeypatch, is_open):
 
     before = told()
     with monkeypatch.context() as patch:
-        patch.setattr("reservations.cancellation.release_benefits", crash)
+        patch.setattr("dispatch.repository.release_benefits", crash)
         cancel(api, me, booked, 0, 500, "INTERNAL_SERVER_ERROR")
     assert told() == before and get_call(api, booked, "status") == ("PROVISIONAL",)
     assert api.sql(

@@ -1,5 +1,7 @@
 from uuid import UUID
 
+from psycopg import AsyncConnection
+
 from core.audit import audit
 from core.db import db
 from core.http import ApiError
@@ -18,6 +20,28 @@ NON_BOARDING_CASE = (
     "(select l.case_id from case_links l join cases using (case_id) where l.ride_id ="
     " s.ride_id and kind = 'REPORT' and category = 'NO_SHOW' order by case_no limit 1)"
 )
+
+# 승객이 이렇게 신고하면 운영자가 확인할 때까지 그 승객에게 청구하지 않는다
+HOLDING_REPORTS = ("NO_SHOW", "EARLY_DROPOFF")
+
+
+async def hold_share(
+    conn: AsyncConnection, share_id: str, order_id: str, case_id: str
+) -> bool:
+    """신고한 승객의 청구를 보류했으면 True. 냈거나 결제 중인 금액은 그대로 둔다.
+
+    부르는 쪽이 분담금을 잠근 뒤에 부른다.
+    """
+    held = await conn.execute(
+        "update order_shares set billing_hold = true, settlement_status = 'ESTIMATED',"
+        " hold_case_id = %s where share_id = %s and status = 'UNPAID' and not exists"
+        " (select 1 from payments where share_id = %s and status in ('PENDING',"
+        " 'CHECKING', 'APPROVED'))",
+        (case_id, share_id, share_id),
+    )
+    if held.rowcount:
+        await _update_order(conn, order_id)
+    return held.rowcount == 1
 
 
 async def decide_hold(

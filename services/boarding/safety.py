@@ -114,10 +114,5 @@ async def _report(conn: AsyncConnection, member_id: str, call_id: str, descripti
     held = False
     if share:
         await conn.execute("insert into case_links (case_id, share_id, relation) values (%s, %s, 'PAYMENT')", (case_id, share[0]))
-        held = (await conn.execute(
-            "update order_shares set billing_hold = true, settlement_status = 'ESTIMATED', hold_case_id = %s where share_id = %s and status = 'UNPAID'"
-            " and not exists (select 1 from payments where share_id = %s and status in ('PENDING', 'CHECKING', 'APPROVED'))",
-            (case_id, share[0], share[0]))).rowcount == 1
-        if held:
-            await holds._update_order(conn, share[1])
+        held = await holds.hold_share(conn, *share, case_id)
     return {"case_id": case_id, "case_no": case_no("REPORT", number), "status": status, "is_billing_held": held, "received_at": utc_z(created_at)}

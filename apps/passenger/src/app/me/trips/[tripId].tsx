@@ -43,6 +43,7 @@ import {
     getPayState,
     PARTY_STATE,
     type Row,
+    splitRule,
     won,
 } from '../../../features/pay/fare';
 import {
@@ -88,6 +89,7 @@ const TITLE = {
 
 const SHARE_ICON: Record<string, IconName> = {
     '탄 구간의 내 몫': 'wallet',
+    '제안 비율로 나눈 내 몫': 'wallet',
     쿠폰: 'coupon',
     포인트: 'point',
 };
@@ -226,7 +228,7 @@ export default function TripFare() {
         <Screen
             title={TITLE[state]}
             subtitle={
-                canPay ? '직접 탄 구간만 나눠서 각자 결제해요.' : undefined
+                canPay ? splitRule(breakdown.mode) : undefined
             }
             onBack={back}
             bar={<MainBar active={canPay ? '택시 호출' : '이용 내역'} />}
@@ -294,7 +296,7 @@ export default function TripFare() {
             ) : null}
             {state === 'HELD' ? (
                 <Note title="아직 내지 않아도 돼요">
-                    운행이 중간에 끝나 요금을 확인하고 있어요. 확인이 끝나면 여기에 보여요.
+                    신고나 운행 기록을 보고 요금을 확인하고 있어요. 확인이 끝나면 여기에 보여요.
                 </Note>
             ) : null}
             {state === 'PAID' ? <Rows items={ride} /> : null}

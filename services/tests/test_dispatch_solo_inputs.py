@@ -509,18 +509,22 @@ def test_a_medium_call_asks_to_the_waypoint_and_from_it(w):
     sources = Sources(w)
     found = collect(w, sources)
     (asked,) = sources.asked_legs
-    assert [(q["from"], q["to"]) for q in asked] == [("POINT-01", "VIA"), ("POINT-02", "VIA"), ("VIA", "STOP-1")]
-    assert asked[0]["destination"] == asked[2]["origin"] == {"lat": 37.51, "lng": 127.09}
-    assert (said(found), points(found), found["via_id"], found["headcount"]) == (("READY", None), ["POINT-02", "POINT-01"], "VIA", 3)
+    assert [(q["from"], q["to"]) for q in asked] == [
+        ("POINT-01", "VIA@POINT-01"), ("VIA@POINT-01", "STOP-1"), ("POINT-02", "VIA@POINT-02"), ("VIA@POINT-02", "STOP-1")]
+    assert asked[0]["destination"] == asked[1]["origin"] == asked[3]["origin"] == {"lat": 37.51, "lng": 127.09}
+    assert [q.get("after") for q in asked] == [None, {"point_id": "POINT-01", **asked[0]["origin"]}, None, {"point_id": "POINT-02", **asked[2]["origin"]}]
+    assert (said(found), points(found), found["via_ids"], found["headcount"]) == (
+        ("READY", None), ["POINT-02", "POINT-01"], {"POINT-01": "VIA@POINT-01", "POINT-02": "VIA@POINT-02"}, 3)
     assert list(found["dropoff_ids"].values()) == ["STOP-1"] and "127.0" not in json.dumps(found)
 
 
-@pytest.mark.parametrize("blocked, reached", [("POINT-01", ["POINT-02"]), ("VIA", [])], ids=["경유지까지", "경유지부터"])
+@pytest.mark.parametrize("blocked, reached", [
+    (["POINT-01"], ["POINT-02"]), (["VIA@POINT-02"], ["POINT-01"]), (["VIA@POINT-01", "VIA@POINT-02"], [])], ids=["경유지까지", "한 곳에서 온 경유지부터", "경유지부터"])
 def test_a_missing_leg_is_not_replaced_by_the_direct_way(w, blocked, reached):
     add_solo(w)
     w.conn.execute(VIA_AT)
     sources = Sources(w)
-    sources.change = lambda answers: [a | ({"status": "NO_ROUTE"} if a["from"] == blocked else {}) for a in answers]
+    sources.change = lambda answers: [a | ({"status": "NO_ROUTE"} if a["from"] in blocked else {}) for a in answers]
     found = collect(w, sources)
     assert said(found) == (("READY", None) if reached else ("EMPTY", "NO_ROUTE")) and points(found) == reached
 

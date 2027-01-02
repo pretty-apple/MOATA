@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from psycopg import AsyncConnection
 
 from core.http import utc_z
-from dispatch import quoting, rules
+from dispatch import planning, quoting, rules
 from dispatch import repository as repo
 
 SECOND = timedelta(seconds=1)
@@ -44,7 +44,7 @@ def builder(found: Mapping) -> Callable:
         # 호출에 저장된 차종이 모은 입력과 다르거나 없으면 다른 차종으로 대신하지 않는다
         if found.get("outcome") == "READY" and (not original or (original["mode"], original["taxi_type"]) != ("SOLO", found.get("taxi_type"))):
             raise InvalidInput("CALL_CHANGED")
-        if found.get("outcome") == "READY" and bool(original.get("goes_via")) != ("via_id" in found):
+        if found.get("outcome") == "READY" and bool(original.get("goes_via")) != ("via_ids" in found):
             raise InvalidInput("ROUTE_CHANGED")
         return choose(found, job["request_body"], call["dispatch_generation"], now)
     return build_alone
@@ -86,7 +86,7 @@ def _choose(found: Mapping, request: Mapping, generation: int, now: datetime) ->
         return None
     _check(found["outcome"] == "READY", "NOT_READY_INPUT")
     rep, wait_limit = _check_basis(found, request, call, generation, now)
-    stop_id, via = found["dropoff_ids"][rep], found.get("via_id")
+    stop_id, via_ids = found["dropoff_ids"][rep], found.get("via_ids")
     legs = _legs(found, request, now)
     registered = _registered_pickups(call)
     ready_at = _time(found["ready_at"])
@@ -100,7 +100,7 @@ def _choose(found: Mapping, request: Mapping, generation: int, now: datetime) ->
         _check(point not in points, "DUPLICATE_PICKUP")
         points.add(point)
         _check(registered.get(point) == (pickup["zone_id"], walk), "PICKUP_CHANGED")
-        ways = [(point, via), (via, stop_id)] if via else [(point, stop_id)]
+        ways = planning.solo_ways(point, stop_id, via_ids)
         _check(all(way in legs for way in ways), "COST_MISSING")
         path = [legs[way] for way in ways]
         bays = [b["bay_id"] for b in pickup["bays"]]
@@ -120,7 +120,7 @@ def _choose(found: Mapping, request: Mapping, generation: int, now: datetime) ->
 
     refs = [{"call_id": call["call_id"], "version": call["version"], "party_route_version": call["party_route_version"]}]
     key = json.dumps([request["job_id"], found["expected"], found["route_cost_version"], zone, point, bay_id, utc_z(pickup_at),
-                      stop_id, duration, distance, walk, *(route if via else ())], ensure_ascii=False)
+                      stop_id, duration, distance, walk, *(route if via_ids else ())], ensure_ascii=False)
     name = hashlib.sha256(key.encode()).hexdigest()[:24]
     plan = {"pickup_at": utc_z(pickup_at),
             "stops": [{"sequence": 1, "stop_id": stop_id, "alight": [rep], "eta": utc_z(pickup_at + timedelta(seconds=duration))}],

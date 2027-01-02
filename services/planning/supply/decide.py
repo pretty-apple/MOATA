@@ -345,10 +345,6 @@ def _rearrange(plan: Assignment, claims: _Claims, *, final: bool = False) -> Non
 
         local = Assignment({n: plan.room[n] + len(plan.members[n]) for n in nodes})
         local.fill({n: {v: cost(v, n) for v in cars.intersection(plan.costs[n])} for n in nodes}, lambda *_: ())
-        # 새 차를 넣으면서 동승 두 호출을 지킨 배치가 이미 최선이면 그대로 둔다.
-        if final and any(count == 2 and plan.held[v] == n for (v, n), count in links.items()):
-            if sum(local.costs[plan.held[v]][v] for v in cars) == sum(local.costs[n][v] for v, n in local.held.items()):
-                continue
         for v, node in local.held.items():
             plan._move(v, node)
         if final:

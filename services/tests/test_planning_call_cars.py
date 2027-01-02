@@ -370,10 +370,19 @@ def test_a_saved_pair_keeps_both_links_before_a_single_call(p):  # noqa: F811
 
     solo(1045, 1)
     solo(1046, 4)
-    for added in (1, 0):
+    first = None
+    for new_cars in (["V3"], []):
         made = replan(p)
-        assert cars(p) == {"C-1042": "V1", "C-1043": "V1", "C-1044": "V4", "C-1045": "V3", "C-1046": "V2"}
-        assert len(made.offers) == added and not made.closed and totals(p) == (3, 1)
+        links = cars(p)
+        assert links["C-1042"] == links["C-1043"] == "V1"
+        assert links.keys() == {"C-1042", "C-1043", "C-1044", "C-1045", "C-1046"}
+        assert len(set(links.values())) == 4
+        assert [o["vehicle_id"] for o in made.offers] == new_cars
+        assert not made.closed and totals(p) == (3, 1)
+        if first is None:
+            first = links
+        else:
+            assert links == first
 
 
 def test_a_saved_link_comes_before_a_temporary_overdue_claim(p):  # noqa: F811

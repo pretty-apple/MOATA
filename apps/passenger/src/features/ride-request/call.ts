@@ -217,9 +217,10 @@ export async function resend(
   return sendTicket(flow, ticket, send, isHere);
 }
 
-export type Recovery = 'ROUTE' | 'CONDITIONS' | 'CARD' | 'CALL' | 'UNPAID';
+export type Recovery = 'ROUTE' | 'CONDITIONS' | 'CARD' | 'CALL' | 'UNPAID' | 'RESTRICTED';
 const RECOVERY: Record<string, Recovery> = {
   ROUTE_VERSION_CONFLICT: 'ROUTE', INVALID_CALL_CONDITION: 'CONDITIONS', PAYMENT_METHOD_NOT_FOUND: 'CARD', ACTIVE_CALL_EXISTS: 'CALL', UNPAID_SHARE_EXISTS: 'UNPAID',
+  CALL_RESTRICTED: 'RESTRICTED', // 동행자가 막혔을 때도 온다. 누구인지는 서버가 알리지 않는다
 };
 /** 거절된 신청을 어디서 고칠지. 모르면 null이고 서버의 말만 보여 준다. */
 export const recoveryOf = (e: unknown): Recovery | null => (e instanceof Error && 'code' in e ? (RECOVERY[String(e.code)] ?? null) : null);

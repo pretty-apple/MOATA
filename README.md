@@ -129,6 +129,7 @@ docker compose run --rm --build --no-deps -v "$PWD/services/navigation:/app/navi
 
 - 신호 대기 시간은 들어 있지 않다.
 - 범위 밖은 계산하지 않고 `None`을 준다. 두 곳이 10m 이내일 때만 범위와 상관없이 답한다.
+- 선분의 세 번째 값은 비트다. 1은 계단, 2는 큰 도로(`tertiary` 이상)를 건너는 횡단보도다. 길을 따라 처음 만나는 그런 횡단보도를 `crossing`으로 함께 준다. 지도에 횡단보도가 없는 곳에서 큰 도로를 건너는 경로도 있어, `crossing`이 없다고 건널 필요가 없는 것은 아니다.
 - 계단을 피하는 경로는 없다. 계단은 절반 속도로 계산할 뿐이다.
 - 출처: © OpenStreetMap contributors. `walk_jamsil.json.gz`는 OpenStreetMap 데이터로 만들었고 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)을 따른다.
 

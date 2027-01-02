@@ -95,6 +95,8 @@ def _judge(proposal: Mapping | None, current: Mapping) -> Decision:
         return settle("RELEASE_ONLY", why_boarded)
     if reason is None:
         return Decision("WAIT")
+    if reason == "NO_DRIVER":  # 기사 취소처럼 일행을 통째로 되돌린다. 일부가 미탑승이어도 기다리는 사람이 있으면 다시 찾는다
+        calls = sorted(i for i in set(affected) - set(done) if any(s in BEFORE_BOARDING for s in passengers[i].values()))
     if not calls:
         return settle("RELEASE_ONLY", "ALREADY_RECOVERED" if waiting else "PASSENGER_STATE")
     action = CLOSED[reason]

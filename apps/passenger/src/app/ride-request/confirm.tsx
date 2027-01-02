@@ -138,6 +138,7 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
           {recovery === 'CARD' || recovery === 'UNPAID' ? (
             <Button kind="soft" title={recovery === 'CARD' ? '내 카드 확인하기' : '미결제 요금 확인하기'} onPress={() => router.push('/me/pay')} />
           ) : null}
+          {recovery === 'RESTRICTED' ? <Button kind="soft" title="내 이용 제한 확인하기" onPress={() => router.push('/me/restrictions')} /> : null}
           {block ? (
             <PartyStop block={block} plan={plan} conditions={conditions} />
           ) : isUnknown ? (

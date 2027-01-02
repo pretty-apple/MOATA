@@ -82,6 +82,7 @@ class FasterRouteOut(BaseModel):
 
 class Pickup(Coordinate):
     pickup_point_id: str
+    heading_degrees: Heading | None = None  # 주면 이 방향으로 들어오는 경로만 찾는다
 
 
 class Candidate(Coordinate):

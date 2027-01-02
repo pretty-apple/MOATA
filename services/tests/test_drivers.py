@@ -386,6 +386,7 @@ def test_personal_car_is_never_shared(api, hired, approved, join_driver):  # noq
     plate = hired(new_plate())["app"]["vehicle"]["plate_number"]
     apply(api, me, 409, "PLATE_NUMBER_DUPLICATED", **form(plate, ids))
     apply(api, me, 409, "SHARED_VEHICLE_MISMATCH", **form(plate, ids, **COMPANY) | {"taxi_type": "LARGE"})
+    apply(api, me, 409, "SHARED_VEHICLE_MISMATCH", **form(plate, ids, **COMPANY) | {"capacity": 3})
     apply(api, me, **form(plate, ids, **COMPANY))
 
 

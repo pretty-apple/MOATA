@@ -3,11 +3,12 @@
 가까운 자리부터 차례로 채우면, 한 곳밖에 못 가는 일행이 자리를 잃는다. 앞선 우선순위의 일행은 옮길 수는 있어도 내보내지 않는다.
 """
 from collections import Counter, defaultdict, deque
-from collections.abc import Hashable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Hashable, Mapping, Sequence
+from dataclasses import dataclass, replace
 
 Node = tuple[int, str]  # (구간, 지점)
 INFINITY = float("inf")
+MAX_POINTS = 8  # 구간마다 배정 계산에 먼저 넣을 지점 수. 지점을 바꿔 볼 때마다 모든 일행을 다시 나누므로, 많으면 계획이 제시간에 끝나지 않는다
 
 
 @dataclass(frozen=True)
@@ -32,20 +33,47 @@ class Rooms:
 Placed = dict[Hashable, Counter]  # {묶음: {자리: 일행 수}}
 
 
-def place(groups: Sequence[Group], rooms: Rooms, opening_cost: int) -> Placed:
+def place(groups: Sequence[Group], rooms: Rooms, opening_cost: int, fixed: Collection[str] = ()) -> Placed:
     """우선순위대로 가장 많이 태우고, 그다음 (걷는 비용 + 여는 지점 × opening_cost)가 작아지게 지점을 줄인다.
 
     모든 조합을 세지 않는다. 지점을 하나씩 닫거나 바꿔 보며 더 나아지지 않을 때 멈춘다. 태우는 일행 수는 줄이지 않는다.
+    지점이 많으면 먼저 추리고, 바꿔 볼 때마다 자리를 잃은 일행만 다시 앉힌다. fixed는 추릴 때 빼지 않을 지점이다.
     """
     nodes = {n for g in groups for n in g.costs if rooms.capacity.get(n, 0) > 0}
+    is_many = max(Counter(slot for slot, _ in nodes).values(), default=0) > MAX_POINTS
+    if is_many:
+        nodes = _narrow(groups, rooms, nodes, fixed)
     best = _score(groups, _fill(groups, rooms, nodes), opening_cost)
-    used = best[2]
+    whole, used = best[3], best[2]
     while True:
-        tries = [used - {n} for n in sorted(used)] + [used - {n} | {m} for n in sorted(used) for m in sorted(nodes - used) if m[0] == n[0]]
-        found = min((_score(groups, _fill(groups, rooms, t), opening_cost) for t in tries), key=lambda s: s[:2], default=best)
+        # 지점을 더한 배치는 모두 넣은 배치에서 빼서 만든다. 지금 배치에 빈 지점을 더하면 최적이 아니어서 _cheapest_path가 끝나지 않을 수 있다
+        wider = {m: _fill(groups, rooms, used | {m}, whole) if is_many else None for m in sorted(nodes - used)}
+        tries = [(used - {n}, best[3] if is_many else None) for n in sorted(used)]
+        tries += [(used - {n} | {m}, start) for n in sorted(used) for m, start in wider.items() if m[0] == n[0]]
+        found = min((_score(groups, _fill(groups, rooms, *t), opening_cost) for t in tries), key=lambda s: s[:2], default=best)
         if found[:2] >= best[:2]:
-            return best[3]
+            return _fill(groups, rooms, used) if is_many else best[3]
         best, used = found, found[2]
+
+
+def _narrow(groups: Sequence[Group], rooms: Rooms, nodes: set[Node], fixed: Collection[str]) -> set[Node]:
+    """fixed와, 구간마다 전체 비용이 가장 많이 줄어드는 지점 MAX_POINTS곳. 비용이 같으면 번호가 앞선 지점이다.
+
+    고른 곳만으로 다 태우지 못하면 모자란 만큼 지점을 더한다. 그래서 모든 지점을 넣었을 때보다 덜 태우는 일이 없다.
+    """
+    chosen = {n for n in nodes if n[1] in fixed}
+    worst = 1 + 2 * max(0, *(c for g in groups for c in g.costs.values()))  # 아직 갈 곳이 없는 일행의 비용
+    now = {g.key: min((g.costs[n] for n in chosen if n in g.costs), default=worst) for g in groups}
+    for slot in sorted({n[0] for n in nodes}):
+        left = sorted(n for n in nodes - chosen if n[0] == slot)
+        for _ in range(min(MAX_POINTS, len(left))):
+            best = max(left, key=lambda n: sum(g.count * max(0, now[g.key] - g.costs.get(n, worst)) for g in groups))
+            left.remove(best)
+            chosen.add(best)
+            now = {g.key: min(now[g.key], g.costs.get(best, worst)) for g in groups}
+    extra = worst * (1 + sum(g.count for g in groups))  # 고르지 않은 지점은 꼭 필요할 때만 쓰게 한다
+    needed = _fill([replace(g, costs={n: c + extra * (n not in chosen) for n, c in g.costs.items()}) for g in groups], rooms, nodes)
+    return chosen | {n for counts in needed.values() for n, count in counts.items() if count}
 
 
 def _score(groups: Sequence[Group], placed: Placed, opening_cost: int) -> tuple:
@@ -58,13 +86,17 @@ def _score(groups: Sequence[Group], placed: Placed, opening_cost: int) -> tuple:
     return tuple(missed[p] for p in sorted(missed)), cost + opening_cost * len(used), used, placed
 
 
-def _fill(groups: Sequence[Group], rooms: Rooms, nodes: set[Node]) -> Placed:
-    """같은 우선순위는 함께 채운다. 묶음마다 따로 채우면 자리가 모자랄 때 더 먼 일행이 남는다."""
-    placed: Placed = {g.key: Counter() for g in groups}
-    left = {g.key: g.count for g in groups}
+def _fill(groups: Sequence[Group], rooms: Rooms, nodes: set[Node], start: Placed | None = None) -> Placed:
+    """같은 우선순위는 함께 채운다. 묶음마다 따로 채우면 자리가 모자랄 때 더 먼 일행이 남는다.
+
+    start를 주면 그 배치에서 nodes에 없는 자리의 일행만 다시 앉힌다. start는 nodes를 모두 넣어 이 함수로 만든 배치라야 한다.
+    빠르지만, 진입로나 자리가 모자라면 걷는 비용이 가장 작지는 않을 수 있다.
+    """
+    placed: Placed = {g.key: Counter({n: count for n, count in start[g.key].items() if n in nodes} if start else {}) for g in groups}
+    left = {g.key: g.count - sum(placed[g.key].values()) for g in groups}
     for priority in sorted({g.priority for g in groups}):
         level = [g for g in groups if g.priority == priority]
-        while found := _cheapest_path(level, left, groups, placed, rooms, nodes):
+        while any(left[g.key] for g in level) and (found := _cheapest_path(level, left, groups, placed, rooms, nodes)):
             changes, count = found
             for key, node, step in changes:
                 placed[key][node] += step * count
@@ -79,8 +111,12 @@ def _cheapest_path(level: Sequence[Group], left: Mapping[Hashable, int], groups:
     자리가 차 있으면 그 자리의 일행을, 진입로가 차 있으면 그 진입로를 쓰는 일행을 다른 자리로 옮긴다.
     """
     at_node: Counter = Counter()
-    for counts in placed.values():
-        at_node.update(counts)
+    here = defaultdict(list)  # {자리: [(묶음, 일행 수)]}
+    for g in groups:
+        for n, count in placed[g.key].items():
+            if count:
+                at_node[n] += count
+                here[n].append((g, count))
     at_lane: Counter = Counter()
     members = defaultdict(list)
     for n in sorted(nodes):
@@ -107,11 +143,10 @@ def _cheapest_path(level: Sequence[Group], left: Mapping[Hashable, int], groups:
                 reach(("자리", n), cost[label], label, [], at_node[n])
             continue
         reach(("진입로", rooms.lane(at)), cost[label], label, [], rooms.capacity[at] - at_node[at])
-        for other in groups:
-            if placed[other.key][at]:
-                for n, c in other.costs.items():
-                    if n in nodes and n != at:
-                        reach(("자리", n), cost[label] + c - other.costs[at], label, [(other.key, at, -1), (other.key, n, 1)], placed[other.key][at])
+        for other, count in here[at]:
+            for n, c in other.costs.items():
+                if n in nodes and n != at:
+                    reach(("자리", n), cost[label] + c - other.costs[at], label, [(other.key, at, -1), (other.key, n, 1)], count)
     ends = [(spent, label) for label, spent in cost.items()
             if label[0] == "진입로" and at_lane[label[1]] < rooms.lane_limits.get(label[1][1], INFINITY)]
     if not ends:

@@ -114,6 +114,17 @@ def test_a_small_change_does_not_move_a_generated_spot(p):
     assert plan(p)[0]["rows"][0]["selected"][0]["candidate_id"] == f"road@{offset + 15}"
 
 
+def test_the_spot_an_accepted_driver_heads_to_is_handed_to_the_placement(p, monkeypatch):
+    seen, build = [], cycle.build_zones
+    monkeypatch.setattr(cycle, "build_zones", lambda *args, **kept: seen.append(kept["accepted"]) or build(*args, **kept))
+    plan(p, ask=forecast((1, 0)))
+    driver, site = offers(p)[0][:2]
+    plan(p, ask=forecast((1, 0)))  # 아직 답하지 않은 추천은 넣지 않는다
+    respond(p, driver, "ACCEPTED")
+    plan(p, ask=forecast((1, 0)))
+    assert seen == [[], [], [site]]
+
+
 # 통제
 
 def test_a_control_closes_even_accepted_recommendations_while_everything_else_is_down(p):

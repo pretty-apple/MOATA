@@ -124,12 +124,8 @@ async def _decide(conn: AsyncConnection, operator_id: str, application_id: str, 
 async def _register(conn: AsyncConnection, driver_id: str, application_id: str, vehicle: dict, registration_ref: str) -> str:
     shift = await (await conn.execute(
         "select shift_id, duty_status, last_seen_at from shifts where driver_id = %s and offline_at is null for update", (driver_id,))).fetchone()
-    vehicle_id = (await (await conn.execute(
-        "insert into vehicles (driver_id, plate_number, taxi_type, capacity, status, registration_ref)"
-        " values (%(driver_id)s, %(plate_number)s, %(taxi_type)s, %(capacity)s, 'ACTIVE', %(registration_ref)s)"
-        " on conflict (plate_number) do update set plate_number = excluded.plate_number returning vehicle_id",
-        {**vehicle, "driver_id": driver_id, "registration_ref": registration_ref})).fetchone())[0]
-    is_shared = await check_shared(conn, driver_id, vehicle)
+    await conn.execute("select pg_advisory_xact_lock(hashtextextended('vehicle:' || %s, 0))", (vehicle["plate_number"],))
+    await check_shared(conn, driver_id, vehicle)
     if shift and shift[1] != "ONLINE":
         raise ApiError(409, "VEHICLE_IN_USE", "배차 확정 또는 운행 중에는 차량을 바꿀 수 없습니다.")
 
@@ -137,20 +133,18 @@ async def _register(conn: AsyncConnection, driver_id: str, application_id: str, 
     if shift:
         await conn.execute("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = %s", (now, shift[0]))
     await close_registrations(conn, driver_id, now)
-    if is_shared:  # 다른 기사가 쓰는 차다. 빈 모델과 색상만 채운다
-        await conn.execute("update vehicles set model = coalesce(model, %s), color = coalesce(color, %s) where vehicle_id = %s",
-                           (vehicle["model"], vehicle["color"], vehicle_id))
-    else:
-        await conn.execute(
-            "update vehicles set driver_id = %s, taxi_type = %s, capacity = %s, status = 'ACTIVE', registration_ref = %s,"
-            " model = coalesce(%s, model), color = coalesce(%s, color) where vehicle_id = %s",
-            (driver_id, vehicle["taxi_type"], vehicle["capacity"], registration_ref, vehicle["model"], vehicle["color"], vehicle_id))
+    vehicle_id = (await (await conn.execute(
+        "insert into vehicles (driver_id, plate_number, taxi_type, capacity, status, registration_ref, model, color, boarding_code)"
+        " values (%(driver_id)s, %(plate_number)s, %(taxi_type)s, %(capacity)s, 'ACTIVE', %(registration_ref)s, %(model)s, %(color)s,"
+        " coalesce((select boarding_code from vehicles where plate_number = %(plate_number)s limit 1), replace(gen_random_uuid()::text, '-', '')))"
+        " on conflict (plate_number, driver_id) do update set taxi_type = excluded.taxi_type, capacity = excluded.capacity, status = 'ACTIVE',"
+        " registration_ref = excluded.registration_ref, model = coalesce(excluded.model, vehicles.model), color = coalesce(excluded.color, vehicles.color)"
+        " returning vehicle_id",
+        {**vehicle, "driver_id": driver_id, "registration_ref": registration_ref})).fetchone())[0]
     registration_id = (await (await conn.execute(
         "insert into registrations (vehicle_id, application_id, plate, taxi_type, capacity, valid_from, ownership) values (%s, %s, %s, %s, %s, %s, %s) returning registration_id",
         (vehicle_id, application_id, vehicle["plate_number"], vehicle["taxi_type"], vehicle["capacity"], now, vehicle["ownership"]))).fetchone())[0]
-    # 교대하는 기사가 그 차로 근무 중이면 새 근무를 열지 않는다. 차가 비면 기사가 직접 시작한다
-    is_used = await (await conn.execute("select 1 from shifts where vehicle_id = %s and offline_at is null", (vehicle_id,))).fetchone()
-    if shift and not is_used:
-        await conn.execute("insert into shifts (driver_id, vehicle_id, registration_id, online_at, last_seen_at) values (%s, %s, %s, %s, %s)",
-                           (driver_id, vehicle_id, registration_id, now, shift[2]))
+    if shift:  # 교대하는 기사가 그 차로 근무 중이면 새 근무를 열지 않는다. 차가 비면 기사가 직접 시작한다
+        await conn.execute("insert into shifts (driver_id, vehicle_id, registration_id, online_at, last_seen_at) values (%s, %s, %s, %s, %s)"
+                           " on conflict do nothing", (driver_id, vehicle_id, registration_id, now, shift[2]))
     return vehicle_id

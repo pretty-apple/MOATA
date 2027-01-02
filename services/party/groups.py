@@ -88,6 +88,20 @@ class InviteIn(BaseModel):
     phone: Annotated[str, Field(pattern=r"^010[0-9]{8}$")]
 
 
+class CompanionInviteIn(BaseModel):
+    channel: Literal["COMPANION"]
+    participant_id: text(100)
+
+
+class Companion(BaseModel):
+    participant_id: str
+    display_name: str
+
+
+class Companions(BaseModel):
+    items: list[Companion]
+
+
 class Invited(BaseModel):
     invitation_id: str
     invite_status: str
@@ -102,11 +116,13 @@ class ListedMember(BaseModel):
     display_name: str | None
     invite_status: str
     is_phone_verified: bool | None
+    is_pool_agreed: bool | None
     dropoff: Place | None
 
 
 class GroupMembers(BaseModel):
     group_id: str
+    route_version: int
     confirmed_count: int
     members: list[ListedMember]
 
@@ -229,6 +245,7 @@ async def read_current_group(request: Request, user: Customer) -> Envelope[Curre
 MEMBERS = """
     with moment as materialized (select clock_timestamp() as checked_at)
     select p.party_id as group_id, mine.participant_id as my_id, m.participant_id, m.role, u.name, u.phone_verified,
+           p.route_version, m.pool_consent_at is not null as is_pool_agreed,
            coalesce(u.status = 'ACTIVE', false) as is_active,
            case when m.invite_status = 'PENDING' and date_trunc('second', m.invite_expires_at) <= moment.checked_at then 'EXPIRED'
                 else m.invite_status end as invite_status,
@@ -267,13 +284,15 @@ async def list_members(request: Request, user: Customer, group_id: str) -> Envel
         dropoff = {"name": m["dropoff_name"], "address": m["dropoff_address"], "lat": m["lat"], "lng": m["lng"]}
         return {"participant_id": m["participant_id"], "role": m["role"], "invite_status": m["invite_status"],
                 "display_name": m["name"] if is_shown else None, "is_phone_verified": m["phone_verified"] if is_shown else None,
+                "is_pool_agreed": m["is_pool_agreed"] if is_shown else None,
                 "dropoff": None if None in dropoff.values() else dropoff}
-    return ok(request, {"group_id": group_id, "confirmed_count": len(active), "members": [show(m) for m in (found if is_rep else active)]},
+    return ok(request, {"group_id": group_id, "route_version": found[0]["route_version"],
+                        "confirmed_count": len(active), "members": [show(m) for m in (found if is_rep else active)]},
               "일행 구성원 조회를 완료했습니다.")
 
 
 async def _invite(conn: AsyncConnection, user: str, session_id: str, group_id: str, phone: str) -> dict:
-    """번호를 받을 사람으로 적은 초대를 만든다. 아무에게도 보내지 않고, 그 번호를 쓰는 회원이 있는지도 알리지 않는다."""
+    """번호를 받을 사람으로 적은 초대를 만든다. 그 번호를 쓰는 회원에게는 워커가 알리고, 회원이 있는지는 답에 적지 않는다."""
     no_group = ApiError(404, "GROUP_NOT_FOUND", "일행을 찾을 수 없습니다.")
     # 구성원이 아니면 남의 일행을 잠그거나 기다리지 않게 먼저 거른다
     if not await row(conn, "select 1 from party_members where party_id = %s and member_id = %s and invite_status = 'ACCEPTED'", group_id, user):
@@ -322,14 +341,43 @@ async def _invite(conn: AsyncConnection, user: str, session_id: str, group_id: s
         " returning participant_id, invitation_id, invite_status, invite_expires_at",
         group_id, max(p["invite_seq"] for p in people) + 1, phone, now)
     await conn.execute("insert into invitation_events (participant_id, action, occurred_at) values (%s, 'INVITED', %s)", (made["participant_id"], now))
+    await add_event(conn, "invitation.created", "INVITATION", made["invitation_id"], {}, dedupe_key=f"invitation:{made['invitation_id']}:created")
     return {"invitation_id": made["invitation_id"], "invite_status": made["invite_status"], "invite_url": f"{INVITE_URL}{made['invitation_id']}",
             "expires_at": utc_z(made["invite_expires_at"])}
 
 
+COMPANIONS = """
+      from party_members me
+      join trip_passengers mine on mine.participant_id = me.participant_id and mine.status in ('BOARDED', 'ALIGHTED')
+      join trip_passengers theirs on theirs.trip_party_id = mine.trip_party_id and theirs.status in ('BOARDED', 'ALIGHTED')
+      join party_members them on them.participant_id = theirs.participant_id and them.member_id <> me.member_id
+      join members u on u.member_id = them.member_id and u.status = 'ACTIVE' and u.phone_verified
+     where me.member_id = %s"""
+
+
+@router.get("/companions")
+async def read_companions(request: Request, user: Customer) -> Envelope[Companions]:
+    async with db.connection() as conn:
+        items = await rows(
+            conn, "select participant_id, display_name from (select distinct on (u.member_id) them.participant_id, u.name as display_name, theirs.boarded_at"
+            f"{COMPANIONS} order by u.member_id, theirs.boarded_at desc nulls last) found"
+            " order by boarded_at desc nulls last, participant_id limit 20", user)
+    return ok(request, {"items": items}, "함께 탄 사람 조회를 완료했습니다.")
+
+
 @router.post("/groups/{group_id}/invitations", status_code=201)
-async def create_invitation(request: Request, user: Customer, group_id: str, key: IdempotencyKey, body: InviteIn) -> Envelope[Invited]:
+async def create_invitation(
+    request: Request, user: Customer, group_id: str, key: IdempotencyKey, body: Annotated[InviteIn | CompanionInviteIn, Body(discriminator="channel")],
+) -> Envelope[Invited]:
     async def work():
-        return ok(request, await _invite(conn, user, request.state.session_id, group_id, body.phone), "일행 초대를 완료했습니다.")
+        if body.channel == "PHONE":
+            phone = body.phone
+        else:
+            companion = await row(conn, f"select u.phone {COMPANIONS} and them.participant_id = %s", user, body.participant_id)
+            if not companion:
+                raise ApiError(404, "COMPANION_NOT_FOUND", "지금 초대할 수 없는 분입니다.")
+            phone = companion["phone"]
+        return ok(request, await _invite(conn, user, request.state.session_id, group_id, phone), "일행 초대를 완료했습니다.")
 
     async with db.connection() as conn, conn.transaction():
         try:
@@ -398,25 +446,87 @@ async def read_invitation(request: Request, user: Customer, invitation_id: str) 
         "ready_at": utc_z(found["ready_at"]), "expires_at": utc_z(found["invite_expires_at"])}, "초대 내용 조회를 완료했습니다.")
 
 
-async def _check_acceptable(conn: AsyncConnection, user: str, mode: str, members: dict[str, dict], body: AcceptIn) -> None:
-    """members는 잠근 회원이고, 지금까지의 수락자와 이번에 수락하는 본인이다."""
-    if not members[user]["phone_verified"]:
+async def _lock_members(
+    conn: AsyncConnection, user: str, people: list[dict]
+) -> dict[str, dict]:
+    ids = sorted({user, *(p["member_id"] for p in people if p["invite_status"] == "ACCEPTED")})
+    return {m["member_id"]: m for m in await rows(
+        conn, "select member_id, status, phone_verified, identity_verified, gender"
+        " from members where member_id = any(%s) order by member_id for update", ids)}
+
+
+async def _check_phone_and_terms(conn: AsyncConnection, user: str, member: dict) -> None:
+    if not member["phone_verified"]:
         raise ApiError(403, "PHONE_VERIFICATION_REQUIRED", "휴대폰 인증을 먼저 해 주세요.")
     # 같은 시각에 남은 이력이 엇갈리면 동의한 것으로 보지 않는다
     agreed = await rows(conn, "select terms_code from (select terms_code, action, rank() over (partition by terms_code order by occurred_at desc) as nth"
                               " from consent_events where member_id = %s) e where nth = 1 group by terms_code having bool_and(action = 'AGREED')", user)
     if not REQUIRED_TERMS <= {term["terms_code"] for term in agreed}:
         raise ApiError(403, "REQUIRED_CONSENT_MISSING", "필수 약관에 동의해 주세요.")
-    await _check_free(conn, user)
+
+
+def _check_group_eligibility(mode: str, members: dict[str, dict]) -> None:
     if len(members) > SEATS[mode]:
         raise ApiError(409, "GROUP_FULL", "일행 정원이 찼습니다.")
     if mode == "EXTERNAL_POOL":
-        if not all(m["phone_verified"] and m["identity_verified"] for m in members.values()) or len({m["gender"] for m in members.values()}) != 1:
+        is_verified = all(
+            m["phone_verified"] and m["identity_verified"] for m in members.values()
+        )
+        if not is_verified or len({m["gender"] for m in members.values()}) != 1:
             raise ApiError(403, "POOL_NOT_ELIGIBLE", "일행 모두 본인 확인을 마친 같은 성별이어야 합니다.")
-        if not body.is_pool_agreed:
-            raise ApiError(409, "POOL_CONSENT_REQUIRED", "다른 일행과 함께 타는 데 동의해 주세요.")
     elif not all(m["phone_verified"] for m in members.values()):  # 접수가 일행 모두의 인증을 요구한다. 만들 때는 따지지 않으므로 여기서 막는다
         raise ApiError(403, "PHONE_VERIFICATION_REQUIRED", "일행 모두 휴대폰 인증을 마쳐야 합니다.")
+
+
+async def _check_acceptable(conn: AsyncConnection, user: str, mode: str, members: dict[str, dict], body: AcceptIn) -> None:
+    """members는 잠근 회원이고, 지금까지의 수락자와 이번에 수락하는 본인이다."""
+    await _check_phone_and_terms(conn, user, members[user])
+    await _check_free(conn, user)
+    _check_group_eligibility(mode, members)
+    if mode == "EXTERNAL_POOL" and not body.is_pool_agreed:
+        raise ApiError(409, "POOL_CONSENT_REQUIRED", "다른 일행과 함께 타는 데 동의해 주세요.")
+
+
+async def save_pool_consent(
+    conn: AsyncConnection, user: str, session_id: str, group_id: str,
+    route_version: int, *, replay: bool = False,
+) -> dict:
+    party = await row(
+        conn, "select party_status, mode, route_version from parties"
+        " where party_id = %s for update", group_id)
+    if not party or party["party_status"] != "ACTIVE":
+        raise ApiError(404, "GROUP_NOT_FOUND", "일행을 찾을 수 없습니다.")
+    people = await rows(
+        conn, "select participant_id, member_id, role, invite_status,"
+        " pool_consent_at is not null as is_pool_agreed from party_members"
+        " where party_id = %s and invite_status = 'ACCEPTED'"
+        " order by participant_id for update", group_id)
+    mine = [p for p in people if p["member_id"] == user]
+    if len(mine) != 1:
+        raise ApiError(403, "NOT_GROUP_MEMBER", "지금은 이 일행의 구성원이 아닙니다.")
+    me = mine[0]
+    if await row(conn, "select 1 from calls where party_id = %s", group_id):
+        raise ApiError(409, "GROUP_ALREADY_REQUESTED", "이미 호출을 접수한 일행입니다.")
+    if party["mode"] != "EXTERNAL_POOL":
+        raise ApiError(403, "POOL_NOT_ELIGIBLE", "외부 동승 일행만 동의할 수 있습니다.")
+    if (party["route_version"] != route_version or (replay and not me["is_pool_agreed"])
+            or sum(p["role"] == "REPRESENTATIVE" for p in people) != 1):
+        raise ApiError(409, "ROUTE_VERSION_CONFLICT", "경로가 바뀌었습니다. 다시 확인해 주세요.")
+    members = await _lock_members(conn, user, people)
+    await _lock_login(conn, user, session_id)
+    await _check_phone_and_terms(conn, user, members[user])
+    if len(members) != len(people) or any(
+        m["status"] != "ACTIVE" for m in members.values()
+    ):
+        raise ApiError(403, "POOL_NOT_ELIGIBLE", "일행 모두 이용 가능한 회원이어야 합니다.")
+    _check_group_eligibility(party["mode"], members)
+    if not me["is_pool_agreed"]:
+        await conn.execute(
+            "update party_members set pool_consent_at = clock_timestamp()"
+            " where participant_id = %s and member_id = %s and invite_status = 'ACCEPTED'",
+            (me["participant_id"], user))
+    return {"group_id": group_id, "participant_id": me["participant_id"],
+            "route_version": route_version, "is_pool_agreed": True}
 
 
 async def _accept(conn: AsyncConnection, user: str, found: dict, body: AcceptIn) -> dict:
@@ -455,9 +565,7 @@ async def _respond(conn: AsyncConnection, user: str, session_id: str, invitation
     party_id = (await _find_invitation(conn, user, session_id, invitation_id))["party_id"]
     await row(conn, "select 1 from parties where party_id = %s for update", party_id)
     people = await rows(conn, "select member_id, invite_status from party_members where party_id = %s order by participant_id for update", party_id)
-    ids = sorted({user, *(p["member_id"] for p in people if p["invite_status"] == "ACCEPTED")})
-    members = {m["member_id"]: m for m in await rows(
-        conn, "select member_id, phone_verified, identity_verified, gender from members where member_id = any(%s) order by member_id for update", ids)}
+    members = await _lock_members(conn, user, people)
     await _lock_login(conn, user, session_id)
     if body.decision == "ACCEPTED":
         await row(conn, "select 1 from payment_methods where method_id = %s and member_id = %s for share", body.method_id, user)

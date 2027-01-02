@@ -1,7 +1,7 @@
 """시연용 보행·도로 공급으로 혼자 타기가 기사 요청과 수락까지 가는지와, 근거가 모자라면 확보하지 않는지. 길찾기 답만 대역이다."""
 import asyncio
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from test_dispatch_solo_inputs import CALL, control
@@ -9,20 +9,26 @@ from test_dispatch_solo_resume import needs_db, worker, written  # noqa: F401
 from test_dispatch_store import dsn, run, w  # noqa: F401
 
 import worker_dispatch
-from dispatch import engine_adapter, pipeline, service, views
-from dispatch.solo_sources import venue_sources
+from dispatch import engine_adapter, pipeline, planning, service, views
+from dispatch.solo_sources import roads, venue_sources
 from navigation.schemas import RouteOut
 
 NOTHING = (0, 0, 0, 0, 0)
 
 
-def start(worker, venue="VENUE-1", seconds=120, status="OK", route="OK", asked=None):  # noqa: F811
+def start(worker, venue="VENUE-1", seconds=120, status="OK", route="OK", asked=None, turn=None):  # noqa: F811
     async def find(here, pickup):
         if asked is not None:
             asked.append(pickup)
         return None if status is None else {"status": status, "walk_seconds": seconds if status == "OK" else None, "polyline": None}
 
     async def calculate(req, traffic):
+        if req.waypoints and route == "OK":  # 경유지에 도착한 방향 때문에 돌아가는 길. turn은 승차 지점마다 이어 갈 수 있는지다
+            if (turn or {}).get(req.origin.point_id) == "NO_ROUTE":
+                return RouteOut(status="NO_ROUTE")
+            names = [p.point_id for p in (req.origin, *req.waypoints, req.destination)]
+            legs = [{"from": a, "to": b, "distance_meters": m, "duration_seconds": s} for a, b, m, s in zip(names, names[1:], (5300, 7000), (910, 1200))]
+            return RouteOut(status="OK", distance_meters=12300, duration_seconds=2110, legs=legs)
         return RouteOut(status=route, distance_meters=5200, duration_seconds=900) if route == "OK" else RouteOut(status=route)
 
     async def current():
@@ -64,7 +70,8 @@ def test_waypoint_is_kept_from_the_quote_to_the_trip(w, worker):  # noqa: F811
     worker.cycle()
     assert written(w) == (1, 1, 1, 1, 0)
     plan, quote = w.sql("select snapshot -> 'route_plan', snapshot -> 'quote' from dispatch_context")[0]
-    assert [(leg["from"], leg["to"], len(leg["on_board"])) for leg in plan["legs"]] == [("POINT-01", "VIA", 1), ("VIA", "STOP-1", 1)]
+    assert [(leg["from"], leg["to"], len(leg["on_board"])) for leg in plan["legs"]] == [("POINT-01", "VIA@POINT-01", 1), ("VIA@POINT-01", "STOP-1", 1)]
+    assert [leg["distance_m"] for leg in plan["legs"]] == [5300, 7000] and plan["passenger_times"][0]["solo_seconds"] == 2110  # 한 번에 계산한 두 구간
     assert len(quote["leg_fares_krw"]) == 2 and sum(quote["leg_fares_krw"]) == quote["estimated_income_krw"]
 
     event, = (e[4] for e in w.events("dispatch.requested"))
@@ -77,6 +84,48 @@ def test_waypoint_is_kept_from_the_quote_to_the_trip(w, worker):  # noqa: F811
     pid = w.one("select proposal_id from proposals")
     assert run(w, lambda c: service.reply_driver(c, "D-V1", pid, body, uuid.uuid4(), "accept", w.supply()))["data"]["proposal_status"] == "CONFIRMED"
     assert w.sql("select kind from trip_stops order by sequence") == [("PICKUP",), ("DROPOFF",)] and w.count("trip_passengers") == 1
+
+
+@needs_db
+@pytest.mark.parametrize("headcount", [1, 2, 4])
+def test_reopened_app_sees_the_first_request_again(w, worker, headcount):  # noqa: F811
+    w.driver("V2")
+    for table in ("vehicles", "registrations"):
+        w.sql(f"update {table} set capacity = 4 where vehicle_id = 'V1'")
+    w.sql("update call_conditions set zone_id = 'B', headcount = %s where call_id = %s", headcount, CALL)
+    start(worker)
+    worker.cycle()
+
+    def pending(driver):
+        view = engine_adapter.request_viewer(service.request_view)
+        return run(w, lambda c: views.driver_current(c, driver, view, views.trip_view))["pending_request"]
+    event, = (e[4] for e in w.events("dispatch.requested"))
+    before = written(w), w.count("outbox")
+    for _ in range(2):
+        shown = pending("D-V1")
+        assert {k: shown[k] for k in event} == event and shown["can_respond"]
+    assert (event["passenger_count"], len(event["dropoff_areas"])) == (headcount, 1)
+    assert (written(w), w.count("outbox")) == before  # 조회는 요청을 다시 보내지 않는다
+    assert pending("D-V2") is None
+
+    body = {"version": 1, "attempt_no": 1, "decision": "REJECTED", "decline_reason": None}
+    run(w, lambda c: service.reply_driver(c, "D-V1", event["proposal_id"], body, uuid.uuid4(), "decline", w.supply()))
+    assert pending("D-V1") is None
+
+
+@needs_db
+@pytest.mark.parametrize("turn, held", [({"POINT-02": "NO_ROUTE"}, ["POINT-01"]), ({"POINT-01": "NO_ROUTE"}, ["POINT-02"]), ({"POINT-01": "NO_ROUTE", "POINT-02": "NO_ROUTE"}, [])],
+                         ids=["A에서 못 감", "B에서 못 감", "둘 다 못 감"])
+def test_waypoint_is_compared_for_each_pickup(w, worker, monkeypatch, turn, held):  # noqa: F811
+    """경유지까지와 경유지부터는 각각 갈 수 있어도, 그 승차 지점에서 이어 갈 수 있는 곳만 확보한다."""
+    w.sql("update calls set via = 'SRID=4326;POINT(127.09 37.51)', via_name = '모아빌딩' where call_id = %s", CALL)
+    both = w.supply({("V1", "A"): "13:05:00", ("V1", "B"): "13:05:00"})
+
+    async def load(conn, *args, **kw):
+        return both
+    monkeypatch.setattr(pipeline.supply, "load", load)
+    assert start(worker, turn=turn) == ([None] if held else ["NO_ROUTE"])
+    assert [p for p, in w.sql("select snapshot ->> 'pickup_point_id' from dispatch_context")] == held
 
 
 @needs_db
@@ -126,3 +175,28 @@ def test_worker_supplies_only_when_the_venue_is_configured(monkeypatch, venue, v
     made = worker_dispatch.solo_sources()
     assert (made is not None) == is_on
     assert not is_on or asyncio.run(made.cost_version()) == "MAP-2"
+
+
+@pytest.mark.parametrize("appears", [True, False], ids=["계산 중 교통이 생김", "교통이 계속 없음"])
+def test_costs_started_without_traffic_are_not_mixed_with_traffic(appears):
+    now, traffic = datetime(2026, 12, 24, 13, tzinfo=timezone.utc), []
+
+    async def clock():
+        return now
+
+    async def current():
+        return traffic[0] if traffic else None
+
+    async def calculate(req, snapshot):
+        if appears and not traffic:
+            traffic.append(object())  # 첫 구간을 계산한 뒤 내비가 교통을 읽는다
+        return RouteOut(status="OK", distance_meters=5200, duration_seconds=900)
+
+    place = {"lat": 37.51, "lng": 127.07}
+    queries = [{"from": a, "to": b, "origin": place, "destination": place} for a, b in (("A", "B"), ("B", "C"))]
+    supply = roads(clock, "MAP-2", now + timedelta(minutes=10), calculate, current)
+    if appears:
+        with pytest.raises(planning.CostsUnavailable):
+            asyncio.run(supply(queries, now))
+    else:
+        assert [r["route_cost_version"] for r in asyncio.run(supply(queries, now))] == ["MAP-2", "MAP-2"]

@@ -351,7 +351,7 @@ def test_corporate_drivers_share_a_car_in_turn(api, hired):
     plate = new_plate()
     first, second = hired(plate), hired(plate, company_name="(주)누리운수")
     assert car_of(api, first)["plate_number"] == car_of(api, second)["plate_number"] == plate
-    assert api.sql("select count(*) from vehicles where plate_number = %s", plate) == [(1,)]
+    assert api.sql("select count(*), count(distinct driver_id), count(distinct boarding_code) from vehicles where plate_number = %s", plate) == [(2, 2, 1)]
     for me in (first, second):
         assert api("GET", "/driver/auth/me", me["access_token"])["vehicle"]["plate_number"] == plate
     here = {"lat": 37.5, "lng": 127.0, "accuracy_meters": 5.0}
@@ -386,13 +386,13 @@ def test_personal_car_is_never_shared(api, hired, approved, join_driver):  # noq
 def test_shared_car_stays_until_the_last_driver_leaves(api, hired, operator):
     plate = new_plate()
     first, second = hired(plate), hired(plate)
-    state = lambda: api.sql("select status from vehicles where plate_number = %s", plate)[0][0]  # noqa: E731
+    state = lambda me: api.sql("select status from vehicles where plate_number = %s and driver_id = %s", plate, me["driver_id"])[0][0]  # noqa: E731
     decide(api, operator(), change(api, first))
-    assert state() == "ACTIVE" and car_of(api, second)["plate_number"] == plate
+    assert (state(first), state(second)) == ("INACTIVE", "ACTIVE") and car_of(api, second)["plate_number"] == plate
     assert api("GET", "/driver/auth/me", second["access_token"])["vehicle"]["plate_number"] == plate
     assert api.sql("select affiliation from drivers where driver_id = %s", first["driver_id"]) == [(None,)]
     decide(api, operator(), change(api, second))
-    assert state() == "INACTIVE"
+    assert state(second) == "INACTIVE"
 
 
 def test_online_driver_moving_to_a_car_in_use_goes_off_duty(api, hired, operator):

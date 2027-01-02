@@ -1,14 +1,14 @@
 import { ApiError } from '@moata/shared/src/api.ts';
+import { koreaTime } from '@moata/shared/src/format.ts';
 import type { CallDetail } from '../call-recovery/recovery.ts';
 
 export type Arrival = {
   call_id: string; proposal_id: string; arrived_count: number; total_count: number;
   members: { participant_id: string; arrived_at: string | null }[];
 };
-export type Estimate = {
-  can_cancel: boolean; fee_krw: number; fee_reason: string; today_cancel_count: number;
-  will_be_restricted: boolean; restricted_until: string | null;
-};
+/** 오늘 취소한 횟수와, 지금 취소하면 새 호출과 예약이 막히는지. 셀 수 없으면 null이다. */
+export type CancelLimit = { today_cancel_count: number | null; will_be_restricted: boolean | null; restricted_until: string | null };
+export type Estimate = CancelLimit & { can_cancel: boolean; fee_krw: number; fee_reason: string };
 export type Snapshot = Pick<CallDetail, 'call_id' | 'trip_id' | 'state_version' | 'status'>;
 export const reasons = {
   CHANGE_OF_PLAN: '일정 변경', LONG_WAIT: '긴 대기 시간', OTHER_TRANSPORT: '다른 교통수단 이용', ETC: '기타',
@@ -38,6 +38,19 @@ const count = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) 
 export function stale(): never {
   throw new ApiError(409, 'STALE_CALL', '호출 상태가 바뀌었어요. 최신 내용을 다시 확인해 주세요.');
 }
+
+/** 취소하기 전에 보여 줄 두 줄. 호출과 예약이 함께 쓴다. 이미 막혀 있을 때도 맞는 말이어야 한다. 제한은 늘 그날 풀리므로 시각만 적는다. */
+export function limitRows({ today_cancel_count, will_be_restricted, restricted_until }: CancelLimit): [string, string, 'receipt' | 'lock'][] {
+  const limit = will_be_restricted == null ? '확인 중' : !will_be_restricted ? '없음' : restricted_until ? `${koreaTime(restricted_until)}까지` : '제한 예정';
+  return [['오늘 취소', today_cancel_count == null ? '확인 중' : `${today_cancel_count}회`, 'receipt'], ['취소 뒤 이용 제한', limit, 'lock']];
+}
+
+/** 취소 응답의 시각이 아직 지나지 않았는지. 답을 놓치고 늦게 다시 보내면 이미 풀린 시각이 온다. now는 옛 응답에 밀리지 않는 clock.past()다. */
+export const isRestricted = (until: string | null | undefined, now: number | null) => !!until && available(until, now ?? 0);
+
+/** 승객이 지금 보는 화면이 이 번호의 names 가운데 하나인지. 취소한 배정이 사라지며 버튼이 먼저 내려가도 떠난 것으로 보지 않는다. */
+export const isShowing = (route: { name: string; params?: object } | undefined, names: string[], id: string) =>
+  !!route && names.includes(route.name) && Object.values(route.params ?? {}).includes(id);
 
 export function cancellation(call: Snapshot, tripId: string | null, estimate: Estimate, reason: keyof typeof reasons) {
   if (!estimate.can_cancel || !count(estimate.fee_krw) || !count(call.state_version) || call.trip_id !== tripId ||

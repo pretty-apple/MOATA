@@ -4,16 +4,17 @@ import { test } from 'node:test';
 import { createApi } from '../../../../packages/shared/src/api.ts';
 import {
   NOT_READY, acceptBlockers, acceptBody, canChangePlan, checkReady, createDetailSession, createGroupSession, createMemories,
-  createPartyApi, createPartySession, createPlanSession, createResponseSession, failureKind, isMobile, moveStop, newMemory,
+  createPartyApi, createPartySession, createPlanSession, createResponseSession, failureKind, firstMobile, isMobile, moveStop, newMemory,
   readEligibility, readinessFor, timeInput, timeText, toReadyAt, unsureAnswer,
   type DetailState, type GroupBody, type GroupState, type Membership, type PartyApi, type PartyState, type Plan,
   type PlanState, type Readiness, type Request, type ResponseState, type Viewer,
 } from './api.ts';
 import { canReview, nextConditions, type NextConditions } from './readiness.ts';
 import {
-  checkRoute, choiceOf, conditionsOf, isSameRide, readConfirm, readParty, readRideParty, readSaved, type Party, type Review,
+  canAgree, checkRoute, choiceOf, conditionsOf, consentProblem, createConsent, isSameRide, othersToAgree, readConfirm, readParty, readPartyConditions,
+  readRideParty, readSaved, type Party, type Review,
 } from '../ride-request/conditions.ts';
-import type { RideRoute } from '../ride-request/handoff.ts';
+import { confirmHref, type RideRoute } from '../ride-request/handoff.ts';
 
 type Sent = { method: string; path: string; body: any; key?: string };
 
@@ -1701,7 +1702,7 @@ test('번호로 초대하면 만든 초대를 보여 주고, 답을 잃으면 �
   assert.deepEqual([state().error, state().invitation, state().canEdit], ['안내 NETWORK', null, true]);
   await session.invite('01099998888');
   await session.invite(PHONE);
-  assert.deepEqual(state().invitation, { invitationId: 'inv_p2', expiresAt: '2026-12-28T03:10:00Z', phone: PHONE });
+  assert.deepEqual(state().invitation, { invitationId: 'inv_p2', expiresAt: '2026-12-28T03:10:00Z', phone: PHONE, url: null });
   assert.equal(state().notice, '초대를 만들었어요.');
   await session.invite(PHONE); // 결과를 받은 뒤 같은 번호는 새 초대다
   assert.equal(state().invitation!.invitationId, 'inv_p3');
@@ -1709,6 +1710,29 @@ test('번호로 초대하면 만든 초대를 보여 주고, 답을 잃으면 �
   assert.deepEqual(posts.map((one) => [one.key, one.body]), [
     ['k1', { channel: 'PHONE', phone: PHONE }], ['k2', { channel: 'PHONE', phone: '01099998888' }],
     ['k1', { channel: 'PHONE', phone: PHONE }], ['k3', { channel: 'PHONE', phone: PHONE }]]);
+});
+
+test('전에 같이 탄 사람은 번호 없이 참여 번호로 초대하고 이름을 보여 준다', async () => {
+  const { sent, session, state } = routed(reads(2, {
+    [`POST ${INVITE}`]: [{ ...phoneInvitation(2), invite_url: 'moata-passenger://invitations/inv_p2' }],
+    [`GET ${CURRENT}`]: Array(5).fill(FOUND), [`GET ${ROSTER}`]: [rawRoster(rawMember(1)), pendingRoster(2)],
+  }));
+  await session.load();
+  await session.invite({ participantId: 'ptc_old', name: '김도현' });
+  assert.deepEqual(sent.find((one) => one.method === 'POST')!.body, { channel: 'COMPANION', participant_id: 'ptc_old' });
+  assert.deepEqual(state().invitation, {
+    invitationId: 'inv_p2', expiresAt: '2026-12-28T03:10:00Z', name: '김도현', url: 'moata-passenger://invitations/inv_p2' });
+});
+
+test('전에 같이 탄 사람의 답에서 이름과 참여 번호만 읽는다', async () => {
+  const { api } = server({ items: [{ participant_id: 'ptc_1', display_name: '김도현', phone: '01000000000' }, { participant_id: 'ptc_2', display_name: null }, null] });
+  assert.deepEqual(await api.companions(), [{ participantId: 'ptc_1', name: '김도현' }]);
+});
+
+test('연락처의 여러 번호에서 010 번호만 고른다', () => {
+  assert.equal(firstMobile(['02-123-4567', '+82 10-1234-5678', '01099998888']), '01012345678');
+  assert.equal(firstMobile(['+82 (0)10 1234 5678']), '01012345678');
+  for (const numbers of [[], ['02-123-4567'], ['+1 010 1234 5678']]) assert.equal(firstMobile(numbers), null);
 });
 
 test('답을 잃은 초대를 취소한 뒤 같은 번호를 초대하면 취소된 옛 결과를 다시 받지 않는다', async () => {
@@ -2868,7 +2892,6 @@ test('실제 수락자가 2~3명인 일행끼리 타기만 신청할 수 있다'
     ['NONE', null, two()],
     ['ALONE', ofRide(), rawRoster(me)],
     ['ALONE', ofRide(), { ...rawRoster(me, rawMember(2, { invite_status: 'PENDING' })), confirmed_count: 1 }],
-    ['POOL', ofRide({ mode: 'EXTERNAL_POOL' }), two()],
     ['UNSURE', ofRide(), rawRoster(me, rawMember(2, { role: 'REPRESENTATIVE' }))],
     ['UNSURE', ofRide(), rawRoster(rawMember(1, { dropoff: PLACE, role: 'MEMBER' }), rawMember(2))],
     ['UNSURE', ofRide(), { ...two(), confirmed_count: 1 }], // 이용할 수 없는 수락자가 있다
@@ -2964,4 +2987,104 @@ test('중복 탭과 닫힌 화면의 늦은 재조회 결과는 무시한다', a
   slow.release(confirmedPlan(4));
   await past;
   assert.equal(sent.length, 2);
+});
+
+// ---- 다른 일행과 함께 타기: 본인 동의
+
+const CONSENT = '/customer/groups/g1/pool-consent';
+const ofPool = (mine: Membership = MINE) => ofRide({ mode: 'EXTERNAL_POOL' }, mine);
+const poolRoster = (agreed: unknown[], version: unknown = 2) => ({
+  ...rawRoster(...agreed.map((is_pool_agreed, i) => rawMember(i + 1, { dropoff: i ? null : PLACE, is_pool_agreed }))), route_version: version,
+});
+const agreedAnswer = (changes = {}) => ({ group_id: 'g1', participant_id: 'p1', route_version: 2, is_pool_agreed: true, ...changes });
+const SAVED_POOL = readSaved(SAVED);
+
+test('구성원 조회에서 일행의 버전과 각자의 동의를 읽고, 모르는 값을 동의로 보지 않는다', async () => {
+  const found = await server(poolRoster([true, false])).api.roster(MINE);
+  assert.deepEqual([found.routeVersion, found.members.map((one) => one.isPoolAgreed)], [2, [true, false]]);
+  for (const value of [null, undefined, 'true', 1]) assert.equal((await server(poolRoster([value])).api.roster(MINE)).members[0].isPoolAgreed, null, `${value}`);
+  for (const version of [null, undefined, 0, 1.5, '2']) assert.equal((await server({ ...poolRoster([true]), route_version: version }).api.roster(MINE)).routeVersion, null, `${version}`);
+});
+
+test('동의는 본 버전과 true만 보내고, 그 답이 내 동의가 아니면 저장됐다고 하지 않는다', async () => {
+  const right = server(agreedAnswer());
+  await right.api.agreePool(MINE, 2, 'k1');
+  assert.deepEqual(right.sent, [{ method: 'POST', path: CONSENT, body: { route_version: 2, is_pool_agreed: true }, key: 'k1' }]);
+  for (const changes of [{ group_id: 'g2' }, { participant_id: 'p2' }, { route_version: 3 }, { is_pool_agreed: false }]) {
+    await assert.rejects(server(agreedAnswer(changes)).api.agreePool(MINE, 2, 'k1'), /확인하지 못했어요/, JSON.stringify(changes));
+  }
+});
+
+test('다른 일행과 함께 타기는 대표 혼자나 두 명까지 열고, 동의를 기다리는 사람을 알려 준다', async () => {
+  const alone = await partyOf(ofPool(), poolRoster([false]));
+  assert.deepEqual([alone.mode, alone.acceptedIds, alone.routeVersion, canAgree(alone), othersToAgree(alone)], ['EXTERNAL_POOL', ['p1'], 2, true, []]);
+  const pair = await partyOf(ofPool(), poolRoster([true, false]));
+  assert.deepEqual([canAgree(pair), othersToAgree(pair)], [false, ['회원2']]);
+  const both = await partyOf(ofPool(), poolRoster([true, true]));
+  assert.deepEqual([canAgree(both), othersToAgree(both)], [false, []]);
+  const only = await partyOf(ofRide(), two());
+  assert.deepEqual([only.mode, canAgree(only), othersToAgree(only)], ['PARTY_ONLY', false, []]);
+
+  for (const roster of [poolRoster([true, true, true]), poolRoster([true, null]), poolRoster([true], null)]) {
+    assert.equal((await readParty(asking(ofPool(), roster).api)).kind, 'UNSURE', JSON.stringify(roster));
+  }
+});
+
+test('답을 잃은 동의는 다시 눌렀을 때 같은 키로 보내고, 일행이 바뀌면 누르기 전에는 보내지 않고 새 키를 쓴다', async () => {
+  const conflict = fail(409, 'ROUTE_VERSION_CONFLICT');
+  const { api, sent } = server(network(), conflict, agreedAnswer({ route_version: 3 }));
+  const agree = createConsent(api, newKeys());
+  const before = await partyOf(ofPool(), poolRoster([false]));
+  await assert.rejects(agree(before));
+  await assert.rejects(agree(before), (e) => e === conflict);
+  assert.equal(sent.length, 2);
+  await agree(await partyOf(ofPool(), poolRoster([false], 3)));
+  assert.deepEqual(sent.map((one) => one.body.route_version), [2, 2, 3]);
+  assert.equal(sent[0].key, sent[1].key);
+  assert.notEqual(sent[1].key, sent[2].key);
+});
+
+test('동의할 수 없는 이유는 혼자일 때와 일행이 있을 때를 나눠 알려 준다', async () => {
+  const alone = await partyOf(ofPool(), poolRoster([false]));
+  const pair = await partyOf(ofPool(), poolRoster([false, true]));
+  const refused = fail(403, 'POOL_NOT_ELIGIBLE');
+  assert.match(consentProblem(refused, alone)!, /본인 확인/);
+  assert.doesNotMatch(consentProblem(refused, alone)!, /성별/);
+  assert.match(consentProblem(refused, pair)!, /본인 확인.*성별/);
+  assert.match(consentProblem(fail(409, 'ROUTE_VERSION_CONFLICT'), pair)!, /다시 동의/);
+  for (const e of [network(), fail(403, 'PHONE_VERIFICATION_REQUIRED'), new Error('끊김')]) assert.equal(consentProblem(e, pair), null);
+});
+
+test('함께 타기 조건은 같은 성별과 최대 인원을 담고 주소로 넘겨도 그대로며, 다른 팀이 탈 자리가 없으면 만들지 않는다', async () => {
+  const alone = await partyOf(ofPool(), poolRoster([true]));
+  const pair = await partyOf(ofPool(), poolRoster([true, true]));
+  const choice = choiceOf(SAVED_POOL, {});
+  const conditions = conditionsOf(alone, choice, 3)!;
+  assert.deepEqual(conditions, {
+    mode: 'EXTERNAL_POOL', taxiType: 'MEDIUM', headcount: 1, groupId: 'g1', genderRule: 'SAME_GENDER', maxSize: 3, walkLimitMinutes: 8, waitLimitMinutes: 10, detourLimitMinutes: 10,
+  });
+  const { params } = confirmHref(RIDE, conditions);
+  assert.deepEqual({ ...readPartyConditions(params) }, { ...conditions, routePlanId: undefined });
+  for (const changes of [{ headcount: '3' }, { maxSize: '1' }, { maxSize: '4' }, { genderRule: 'ANY' }, { groupId: '' }]) {
+    assert.equal(readPartyConditions({ ...params, ...changes }), null, JSON.stringify(changes));
+  }
+  assert.equal(conditionsOf(alone, choice, 2)!.maxSize, 2);
+  assert.equal(conditionsOf(pair, choice, 2), null);
+  const member = await partyOf(ofPool({ groupId: 'g1', participantId: 'p2' }), {
+    ...rawRoster(rawMember(1, { is_pool_agreed: true }), rawMember(2, { dropoff: PLACE, is_pool_agreed: true })), route_version: 2,
+  });
+  assert.equal(conditionsOf(member, choice, 2)!.maxSize, 3);
+});
+
+test('P07은 모두 동의했을 때만 신청을 열고, 방식이 달라졌으면 조건부터 다시 확인한다', async () => {
+  const party = await partyOf(ofPool(), poolRoster([true, true]));
+  const checked = checkRoute(party, await server(confirmedPlan(4)).api.latestPlan('g1', 'p1'))!;
+  const conditions = { ...conditionsOf(party, choiceOf(SAVED_POOL, {}), 3)!, routePlanId: 'r4' };
+  const read = async (current: unknown, roster: unknown, route: unknown = confirmedPlan(4)) =>
+    (await readConfirm(asking(current, roster, { [LATEST]: [route] }).api, { plan: RIDE, conditions, checked })).kind;
+  assert.equal(await read(ofPool(), poolRoster([true, true])), 'READY');
+  assert.equal(await read(ofPool(), poolRoster([false, true])), 'CONSENT');
+  assert.equal(await read(ofPool(), poolRoster([true, false])), 'CONSENT');
+  assert.equal(await read(ofPool(), poolRoster([true, false]), confirmedPlan(5)), 'ROUTE');
+  assert.equal(await read(ofRide(), two()), 'CHANGED');
 });

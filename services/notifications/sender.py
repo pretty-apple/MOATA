@@ -20,7 +20,9 @@ CLAIM = """
       case o.event_type when 'proposal.created' then (o.payload ->> 'expires_at')::timestamptz
                         when 'pickup.change_proposed' then (o.payload ->> 'expires_at')::timestamptz
                         when 'dispatch.requested' then (o.payload ->> 'respond_by')::timestamptz
-                        when 'driver.arrived' then (o.payload ->> 'boarding_deadline_at')::timestamptz end,
+                        when 'driver.arrived' then (o.payload ->> 'boarding_deadline_at')::timestamptz
+                        when 'invitation.created' then (select case when i.invite_status = 'PENDING' then i.invite_expires_at else o.created_at end
+                                                          from party_members i where i.invitation_id = o.entity_key) end,
       o.created_at + case when n.category in ('INVITATION', 'DISPATCH', 'TRIP') then interval '10 minutes' else interval '1 day' end
     ) - clock_timestamp())::float, o.event_type = 'case.replied' or o.entity_kind = 'CASE' or n.target_type = 'CASE'"""
 

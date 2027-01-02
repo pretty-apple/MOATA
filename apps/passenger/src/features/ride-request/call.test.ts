@@ -270,9 +270,9 @@ function serverWith(changes: Partial<typeof WAITING> = {}) {
     } : null),
     currentCall: read(now.callId),
     roster: read({
-      confirmedCount: now.count || total, isRepresentative: now.isRepresentative, canManage: now.isRepresentative, myDropoff: plan.destination,
+      confirmedCount: now.count || total, isRepresentative: now.isRepresentative, canManage: now.isRepresentative, myDropoff: plan.destination, routeVersion: 1,
       members: now.ids.map((participantId, i) => ({
-        participantId, name: null, status: 'ACCEPTED' as const, isRepresentative: i === (now.isRepresentative ? 0 : 1), isMe: i === 0, dropoffName: null,
+        participantId, name: null, status: 'ACCEPTED' as const, isRepresentative: i === (now.isRepresentative ? 0 : 1), isMe: i === 0, dropoffName: null, isPoolAgreed: false,
       })),
     }),
     latestPlan: read({
@@ -777,6 +777,6 @@ test('P04는 남은 신청이 없으면 기본 조건까지 읽어야 열리고,
 test('거절 이유마다 고칠 곳이 다르다', () => {
   for (const [error, recovery] of [
     [failure(409, 'ROUTE_VERSION_CONFLICT'), 'ROUTE'], [failure(422, 'INVALID_CALL_CONDITION'), 'CONDITIONS'], [failure(404, 'PAYMENT_METHOD_NOT_FOUND'), 'CARD'],
-    [failure(409, 'ACTIVE_CALL_EXISTS'), 'CALL'], [failure(409, 'UNPAID_SHARE_EXISTS'), 'UNPAID'], [failure(400, 'INVALID_REQUEST'), null], [new Error('끊김'), null],
+    [failure(403, 'POOL_NOT_ELIGIBLE'), 'CONDITIONS'], [failure(409, 'ACTIVE_CALL_EXISTS'), 'CALL'], [failure(409, 'UNPAID_SHARE_EXISTS'), 'UNPAID'], [failure(403, 'CALL_RESTRICTED'), 'RESTRICTED'], [failure(400, 'INVALID_REQUEST'), null], [new Error('끊김'), null],
   ] as const) assert.equal(recoveryOf(error), recovery);
 });

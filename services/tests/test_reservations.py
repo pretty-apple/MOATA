@@ -328,6 +328,7 @@ def test_cancel_before_a_driver_is_free(api, me):
         "reservation_id": booked["reservation_id"],
         "call_status": "CANCELED",
         "fee_krw": 0,
+        "restricted_until": None,
     }
     cancel(api, me, booked, 0, headers=headers)
     assert api.sql(

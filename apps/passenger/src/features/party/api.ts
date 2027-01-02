@@ -1,5 +1,5 @@
 // 서버 답은 이 파일의 to... 함수에서만 읽는다. 빠진 값은 0으로 채우지 않고 null로 둔다.
-// 초대는 번호로만 만든다(invitePhone). 링크 초대(invite, createGroupSession)는 서버가 받지 않는 옛 초안이고 어느 화면도 쓰지 않는다.
+// 초대는 번호나 전에 같이 탄 사람으로 만든다(invitePerson). 링크 초대(invite, createGroupSession)는 서버가 받지 않는 옛 초안이고 어느 화면도 쓰지 않는다.
 // 내 일행은 화면을 열 때마다 서버에서 다시 찾는다. PartyMemory의 mine은 만들기와 수락의 답을 다음 조회까지 이어 주는 값이다.
 
 // 순서를 바꿔도 되는지는 일행의 최신 경로 조회(can_edit_stops)로만 안다.
@@ -48,10 +48,13 @@ export type GroupBody = { mode: Mode; origin: Dropoff; dropoff: Dropoff; ready_a
 export type Membership = { groupId: string; participantId: string };
 // 접수를 기다리는 내 일행. readyAt이 null이면 출발 시각 없이 만든 옛 일행이라 초대할 수 없다
 export type Current = Membership & { isRepresentative: boolean; mode: Mode; originName: string | null; origin: Dropoff | null; readyAt: string | null };
-export type PhoneInvitation = Invitation & { phone: string };
+export type Companion = { participantId: string; name: string };
+export type PhoneInvitation = Invitation & { phone?: string; name?: string; url: string | null };
 // 이름이 없는 수락자는 지금 이용할 수 없는 계정이다. 만료는 기한이 지났지만 아직 취소하지 않은 초대다
-export type RosterMember = { participantId: string; name: string | null; status: InviteStatus; isRepresentative: boolean; isMe: boolean; dropoffName: string | null };
-export type Roster = { confirmedCount: number | null; isRepresentative: boolean; canManage: boolean; myDropoff: Dropoff | null; members: RosterMember[] };
+export type RosterMember = { participantId: string; name: string | null; status: InviteStatus; isRepresentative: boolean; isMe: boolean; dropoffName: string | null; isPoolAgreed: boolean | null };
+export type Roster = {
+  confirmedCount: number | null; isRepresentative: boolean; canManage: boolean; myDropoff: Dropoff | null; routeVersion: number | null; members: RosterMember[];
+};
 export type InvitationDetail = {
   invitationId: string; inviterName: string | null; mode: Mode; originName: string; originAddress: string | null; readyAt: string | null; expiresAt: string | null;
 };
@@ -133,6 +136,7 @@ function toRoster(raw: Raw, { groupId, participantId }: Membership): Roster {
     return {
       participantId: found, name, status, isRepresentative: raw.members[i].role === 'REPRESENTATIVE', isMe,
       dropoffName: isMe ? textOrNull(raw.members[i].dropoff?.name) : null,
+      isPoolAgreed: typeof raw.members[i].is_pool_agreed === 'boolean' ? raw.members[i].is_pool_agreed : null,
     };
   });
   const me = members.find((one) => one.isMe);
@@ -140,7 +144,8 @@ function toRoster(raw: Raw, { groupId, participantId }: Membership): Roster {
   const representatives = members.filter((one) => one.status === 'ACCEPTED' && one.isRepresentative);
   return {
     confirmedCount: group.confirmedCount, isRepresentative: me.isRepresentative, canManage: representatives.length === 1 && representatives[0] === me,
-    myDropoff: toPlace(raw.members[members.indexOf(me)].dropoff ?? {}), members,
+    myDropoff: toPlace(raw.members[members.indexOf(me)].dropoff ?? {}),
+    routeVersion: Number.isSafeInteger(raw.route_version) && raw.route_version > 0 ? raw.route_version : null, members,
   };
 }
 
@@ -228,12 +233,24 @@ export function createPartyApi(request: Request) {
     create: async (body: GroupBody, idempotencyKey: string) => toCreated(await request<Raw>('POST', '/customer/groups', { body, idempotencyKey })),
     current: async () => toCurrent(await request<Raw | null>('GET', '/customer/groups/current')),
     currentCall: async () => toCallId(await request<Raw | null>('GET', '/customer/calls/current')),
-    // 서버도 앱도 상대에게 보내지 않는다. 대표가 초대 번호를 직접 전한다
-    async invitePhone(groupId: string, phone: string, idempotencyKey: string): Promise<PhoneInvitation> {
-      const body = { channel: 'PHONE', phone };
-      return { ...toInvitation(await request<Raw>('POST', `/customer/groups/${id(groupId)}/invitations`, { body, idempotencyKey }), groupId), phone };
+    async invitePerson(groupId: string, to: string | Companion, idempotencyKey: string): Promise<PhoneInvitation> {
+      const isPhone = typeof to === 'string';
+      const body = isPhone ? { channel: 'PHONE', phone: to } : { channel: 'COMPANION', participant_id: to.participantId };
+      const raw = await request<Raw>('POST', `/customer/groups/${id(groupId)}/invitations`, { body, idempotencyKey });
+      return { ...toInvitation(raw, groupId), ...(isPhone ? { phone: to } : { name: to.name }), url: textOrNull(raw.invite_url) };
+    },
+    async companions(): Promise<Companion[]> {
+      const raw = await request<Raw>('GET', '/customer/companions');
+      return (Array.isArray(raw?.items) ? raw.items : []).filter((one: Raw) => isText(one?.participant_id) && isText(one.display_name))
+        .map((one: Raw) => ({ participantId: one.participant_id, name: one.display_name }));
     },
     roster: async (mine: Membership) => toRoster(await request<Raw>('GET', `/customer/groups/${id(mine.groupId)}/members`), mine),
+    async agreePool({ groupId, participantId }: Membership, version: number, idempotencyKey: string): Promise<void> {
+      const body = { route_version: version, is_pool_agreed: true };
+      const raw = await request<Raw>('POST', `/customer/groups/${id(groupId)}/pool-consent`, { body, idempotencyKey });
+      const isMine = raw?.group_id === groupId && raw.participant_id === participantId && raw.route_version === version && raw.is_pool_agreed === true;
+      if (!isMine) throw unreadable('동의가 저장됐는지 확인하지 못했어요. 다시 시도해 주세요.');
+    },
     async remove(groupId: string, participantId: string): Promise<void> {
       const raw = await request<Raw>('DELETE', `/customer/groups/${id(groupId)}/members/${id(participantId)}`);
       if (raw?.participant_id !== participantId || raw.invite_status !== 'CANCELED') throw unreadable('일행에서 빠졌는지 확인하지 못했어요. 다시 시도해 주세요.');
@@ -310,6 +327,7 @@ export const timeText = (at: string | null) => (at ? new Date(at).toLocaleString
 
 const digitsOf = (text: string) => text.replace(/[^0-9]/g, '');
 export const isMobile = (text: string) => /^010[0-9]{8}$/.test(digitsOf(text));
+export const firstMobile = (numbers: string[]) => numbers.map((one) => digitsOf(one).replace(/^820?/, '0')).find(isMobile) ?? null;
 
 export function timeInput(text: string): string {
   const d = digitsOf(text).slice(0, 4);
@@ -819,12 +837,12 @@ export function createPartySession(api: PartyApi, memory: PartyMemory, newKey: (
       if (outcome && !outcome.ok && isRefused(outcome.error)) memory.creating = null;
       await finish(outcome, '일행은 만들었지만 목록을 읽지 못했어요. ', '일행을 만들었어요.');
     },
-    async invite(phone: string) {
+    async invite(to: string | Companion) {
       const seen = state.current;
       if (scope.isBusy() || !state.canEdit || !state.roster?.canManage || !seen || !memory.isLive()) return;
       set({ isSending: true, invitation: null, error: '', notice: '' });
-      const outcome = (await scope.send(['invite', seen.groupId, phone], (key) =>
-        edit(seen, () => api.invitePhone(seen.groupId, phone, key))))();
+      const outcome = (await scope.send(['invite', seen.groupId, typeof to === 'string' ? to : to.participantId], (key) =>
+        edit(seen, () => api.invitePerson(seen.groupId, to, key))))();
       await finish(outcome, '초대는 만들었지만 목록을 다시 읽지 못했어요. ', '초대를 만들었어요.', outcome?.ok ? outcome.value : undefined);
     },
     async remove(participantId: string) {

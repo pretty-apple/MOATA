@@ -109,11 +109,11 @@ def test_read_me_without_a_shift_or_a_vehicle(w):
 
 
 @pytest.mark.parametrize("is_open", [True, False])
-def test_read_me_hides_a_vehicle_registered_to_another_driver(w, is_open):
+def test_read_me_hides_a_vehicle_owned_by_another_driver(w, is_open):
     w.driver("V2")
     if not is_open:
         run(w, end())
-    w.sql("update applications set driver_id = 'D-V2' where driver_id = 'D-V1'")
+    w.sql("update vehicles set driver_id = 'D-V2' where vehicle_id = 'V1'")
     me = run(w, read())
     assert me["vehicle"] is None
     assert (me["shift"] and me["shift"]["vehicle_id"]) == ("V1" if is_open else None)

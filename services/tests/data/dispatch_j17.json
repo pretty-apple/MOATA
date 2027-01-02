@@ -333,7 +333,8 @@
     "free_seats": 3,
     "taxi_type": "MEDIUM",
     "eligible": true,
-    "eta": "2026-12-24T13:14:40Z"
+    "eta": "2026-12-24T13:14:40Z",
+     "refused_calls": []
    },
    {
     "vehicle_id": "V2",
@@ -341,7 +342,8 @@
     "free_seats": 3,
     "taxi_type": "MEDIUM",
     "eligible": true,
-    "eta": "2026-12-24T13:14:50Z"
+    "eta": "2026-12-24T13:14:50Z",
+     "refused_calls": []
    },
    {
     "vehicle_id": "V3",
@@ -349,7 +351,8 @@
     "free_seats": 2,
     "taxi_type": "MEDIUM",
     "eligible": true,
-    "eta": "2026-12-24T13:13:50Z"
+    "eta": "2026-12-24T13:13:50Z",
+     "refused_calls": []
    }
   ],
   "bays": [

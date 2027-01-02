@@ -527,7 +527,7 @@ def test_invites_by_phone(api):
     assert (after.party, after.events) == (before.party, [(participant, "INVITED")])  # 답하기 전에는 경로도 동의도 그대로다
     assert {k: v for k, v in after.people.items() if k != participant} == before.people
     sent = told(api, participant)
-    assert (sent.events, sent.notices) == ([], [])  # 아무에게도 보내지 않는다
+    assert (sent.events, sent.notices) == ([("invitation.created", "INVITATION", {})], [])
     assert read(api, participant, guest)["invitation_id"] == wanted
     read(api, participant, person(api), 404, "INVITATION_NOT_FOUND")
 
@@ -1276,9 +1276,9 @@ def test_members_show_only_own_dropoff(api):
 
     def shown(who, name, role, is_me):
         return {"participant_id": who.participant, "role": role, "display_name": name, "invite_status": "ACCEPTED", "is_phone_verified": True,
-                "dropoff": DROPOFF if is_me else None}
+                "is_pool_agreed": True, "dropoff": DROPOFF if is_me else None}
     for me in (rep, member):
-        assert members(api, x.id, me) == {"group_id": x.id, "confirmed_count": 2, "members": [
+        assert members(api, x.id, me) == {"group_id": x.id, "route_version": 1, "confirmed_count": 2, "members": [
             shown(rep, "김윤서", "REPRESENTATIVE", me is rep), shown(member, "박도윤", "MEMBER", me is member)]}
 
 

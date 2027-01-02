@@ -74,11 +74,10 @@ async def record_location(conn: AsyncConnection, shift_id: str, sample: dict, *,
             " and offline_at is null and duty_status in ('ONLINE', 'ASSIGNED', 'ON_TRIP') for update", shift_id, driver_id)
         if not shift:
             return False
-        vehicle = await repo.row(conn, "select plate_number, taxi_type from vehicles where vehicle_id = %s"
-                                       " and status = 'ACTIVE' for update", shift["vehicle_id"])
-        registration = await repo.row(conn, "select plate, taxi_type, valid_from, valid_to from registrations r where registration_id = %s"
-                                            " and exists (select 1 from applications a where a.application_id = r.application_id and a.driver_id = %s)"
-                                            " for update", shift["registration_id"], driver_id)
+        vehicle = await repo.row(conn, "select plate_number, taxi_type from vehicles where vehicle_id = %s and driver_id = %s"
+                                       " and status = 'ACTIVE' for update", shift["vehicle_id"], driver_id)
+        registration = await repo.row(conn, "select plate, taxi_type, valid_from, valid_to from registrations where registration_id = %s"
+                                            " for update", shift["registration_id"])
         # 다른 잠금을 다 잡은 뒤에 읽는다. 기다리는 동안 철회된 세션은 여기서 걸리고, 읽은 뒤의 철회는 이 거래를 기다린다
         session = await repo.row(conn, "select expires_at from sessions where session_id = %s and driver_id = %s"
                                        " and revoked_at is null for share", session_id, driver_id)

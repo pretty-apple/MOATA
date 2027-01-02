@@ -4,19 +4,21 @@ import {
     Check,
     Failure,
     Note,
+    Rows,
     useIdempotencyKey,
     useTask,
 } from '@moata/shared';
 import { useState } from 'react';
 
 import { won } from '../pay/fare';
+import { limitRows } from '../pickup/actions';
 import { cancelReservation, type ReservationDetail } from './api';
 import { REASONS } from './reservation';
 
 type Props = {
     reservation: ReservationDetail;
-    onRefuse: () => Promise<void>;
-    onDone: () => void;
+    onRefuse: () => Promise<unknown>;
+    onDone: (restrictedUntil: string | null) => void;
     onClose: () => void;
 };
 
@@ -36,17 +38,17 @@ export function CancelReservation({
         run(async () => {
             const body = { reason, confirmed_fee_krw: fee };
             try {
-                await cancelReservation(
+                const { restricted_until } = await cancelReservation(
                     reservation.reservation_id,
                     body,
                     keyOf(body),
                 );
+                onDone(restricted_until);
             } catch (e) {
                 if (e instanceof ApiError && e.status === 409)
                     await onRefuse().catch(() => {});
                 throw e;
             }
-            onDone();
         });
 
     return (
@@ -62,6 +64,7 @@ export function CancelReservation({
                     ? '이미 기사가 정해졌기 때문이에요. 취소한 뒤 내 정보의 요금 결제에서 내면 돼요.'
                     : undefined}
             </Note>
+            <Rows items={limitRows(reservation)} />
             {REASONS.map(([code, name]) => (
                 <Check
                     key={code}

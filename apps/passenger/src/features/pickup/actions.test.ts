@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { arrivalBody, cancellation, recoveryBody, verifyArrival, type Recovery } from './actions.ts';
+import { arrivalBody, cancellation, isRestricted, isShowing, limitRows, recoveryBody, verifyArrival, type Recovery } from './actions.ts';
 
 test('확인한 금액과 순번만 전송하며 배정 교체, 수수료 누락과 출발 후 취소는 차단한다', () => {
   const call = { call_id: 'C', trip_id: 'T', status: 'CONFIRMED', state_version: 0 };
@@ -10,6 +10,26 @@ test('확인한 금액과 순번만 전송하며 배정 교체, 수수료 누락
   assert.throws(() => cancellation(call, 'T', { ...price, fee_krw: NaN }, 'ETC'));
   assert.throws(() => cancellation({ ...call, status: 'BOARDED' }, 'T', price, 'ETC'));
   assert.equal(cancellation({ ...call, status: 'REQUESTED', trip_id: null }, null, { ...price, fee_krw: 0 }, 'ETC').confirmed_fee_krw, 0);
+});
+
+test('취소하기 전에 오늘 취소한 횟수와 막히는 시각을 알리고, 셀 수 없으면 없다고 하지 않는다', () => {
+  const shown = (count: number | null, will: boolean | null, until: string | null) =>
+    limitRows({ today_cancel_count: count, will_be_restricted: will, restricted_until: until }).map(([, value]) => value);
+  assert.deepEqual(shown(0, false, null), ['0회', '없음']);
+  assert.deepEqual(shown(2, true, '2027-01-02T14:00:00Z'), ['2회', '23:00까지']);
+  assert.deepEqual(shown(null, null, null), ['확인 중', '확인 중']);
+  assert.deepEqual(shown(null, true, '2027-01-02T14:00:00Z'), ['확인 중', '23:00까지']);
+});
+
+test('같은 번호의 정한 화면을 볼 때만 머물러 있다고 본다', () => {
+  const at = (name: string, callId: string) => isShowing({ name, params: { callId } }, ['pickup', 'index'], 'C1');
+  assert.deepEqual([at('pickup', 'C1'), at('index', 'C1'), at('pickup', 'C2'), at('benefits', 'C1')], [true, true, false, false]);
+  assert.deepEqual([isShowing({ name: 'index' }, ['index'], 'C1'), isShowing(undefined, ['index'], 'C1')], [false, false]);
+});
+
+test('풀리는 시각이 지났으면 막혔다고 보지 않는다', () => {
+  const at = new Date(5000).toISOString();
+  assert.deepEqual([isRestricted(at, 4999), isRestricted(at, 5000), isRestricted(at, null), isRestricted(null, 1)], [true, false, true, false]);
 });
 
 test('복구 선택지와 마감, 남은 인원 및 요금 상한을 고정한다', () => {

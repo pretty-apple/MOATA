@@ -17,6 +17,7 @@ services/
 ├─ worker_predict.py      ✅ 실행 파일: 1분마다 DB를 읽어 예측하고 저장
 ├─ worker_outbox.py       ✅ 실행 파일: 저장된 이벤트를 Redis로 발행, 알림을 휴대폰 푸시로 전송
 ├─ worker_payments.py     ✅ 실행 파일: 끝난 운행 정산, 재확인·환불 처리
+├─ worker_plan.py         🔜 실행 파일: 통제 반영과 승차 지점 계획. 아직 배포 설정에 넣지 않았다
 │
 ├─ core/                  공통 코드
 │  ├─ config.py           ✅ 환경 변수, DB 주소
@@ -56,6 +57,7 @@ services/
 │  └─ kakao.py            ✅ 카카오 로그인
 ├─ saved_places/          ✅ 즐겨찾는 장소, 최근 이용 장소
 ├─ dispatch/              🔜 기사 위치, 배차 수락
+├─ planning/              🔜 행사 뒤 승차 지점과 필요한 차량 수, 빈 차 사전 이동 추천. docs/pickup-planning.md 참고
 ├─ fares/                 ✅ 요금 분할과 정산. docs/payments.md 참고
 ├─ payments/              ✅ 결제, 재확인, 카드 변경, 이중 결제 신고, 환불, 쿠폰·포인트. calls.py(호출 담당이 부르는 함수), finalized.py(요금 확정 이벤트), pg.py(가짜) / portone.py(진짜)
 ├─ places/                ✅ 장소 검색 (카카오 로컬)

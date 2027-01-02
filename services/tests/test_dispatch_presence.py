@@ -388,16 +388,3 @@ def test_location_from_a_revoked_login_is_not_used(w):  # noqa: F811
     w.set("13:04:10")  # 다시 로그인해 보낸 위치는 철회 뒤에 받은 것이다
     w.sql("update dispatch_presence set received_at = clock_timestamp() where shift_id = 'S-V1'")
     assert recorded() is not None
-
-
-@needs_db
-def test_shared_corporate_car(w):
-    """법인차는 차량 줄의 기사가 교대 상대여도, 등록이 있는 기사의 위치를 받고 배차 후보로 본다."""
-    w.driver("V2")
-    w.sql("update vehicles set driver_id = 'D-V2' where vehicle_id = 'V1'")
-    assert run(w, record()) is True
-    same = {d["shift_id"]: d["is_same_driver"] for d in run(w, repo.load_drivers)}
-    assert same["S-V1"] is True
-    w.sql("update applications set driver_id = 'D-V2' where vehicle_id = 'V1'")
-    assert run(w, record(6)) is False
-    assert {d["shift_id"]: d["is_same_driver"] for d in run(w, repo.load_drivers)}["S-V1"] is False

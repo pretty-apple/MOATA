@@ -276,6 +276,12 @@ spec:
               name: nmm-app
               key: ITS_API_KEY
               optional: true
+        - name: SEOUL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: nmm-app
+              key: SEOUL_API_KEY
+              optional: true
         - name: NAV_GRAPH_FILE
           value: /map/roads.graph
         - name: NAV_TRAFFIC

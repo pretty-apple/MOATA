@@ -27,8 +27,6 @@ spec:
             - --source
             - forecast
             - --source
-            - traffic
-            - --source
             - city
             envFrom:
             - configMapRef:
@@ -49,12 +47,6 @@ spec:
                 secretKeyRef:
                   name: nmm-app
                   key: DATA_GO_API_KEY
-                  optional: true
-            - name: ITS_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: nmm-app
-                  key: ITS_API_KEY
                   optional: true
             resources:
               requests:

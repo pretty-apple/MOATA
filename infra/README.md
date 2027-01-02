@@ -161,6 +161,8 @@ aws s3 ls "s3://$DOCS/maps/2026-12-28/"   # 세 파일이 모두 보여야 한�
 
 실시간 교통은 `k8s/api.yaml`과 `k8s/workers.yaml`(`worker-dispatch`)의 `NAV_TRAFFIC`으로 켜고 끈다. **두 곳을 항상 함께 바꾼다.** 한쪽만 켜면 두 서버의 계산이 어긋나는데 `DISPATCH_ROUTE_COST_VERSION`은 같아서 검사에 걸리지 않는다. 켜려면 둘 다 `'1'`로 두고, 끄려면 둘 다 `'0'`으로 바꾸고 `k8s/test_manifests.py`의 기대값도 맞춰 배포한다. 키는 `nmm/app`의 `ITS_API_KEY` 칸이다. 서버는 켜질 때만 키를 읽으므로, 키를 넣거나 바꾸면 Secret `nmm-app`에 들어온 뒤(1시간 안) `kubectl -n nmm rollout restart deployment/api deployment/worker-dispatch`로 둘 다 다시 시작한다. `worker-dispatch`는 다시 켜질 때까지 배차가 잠시 멈춘다. 켠 뒤에는 `api`와 `worker-dispatch` 로그에 `고정 속도로 길을 찾음`이나 `교통 정보를 받지 못함`이 없는지 본다. 파드마다 ITS를 하루 288번쯤 부르므로 `api`가 늘면 호출도 함께 는다.
 
+ITS를 받지 못하면 같은 회차에 서울시 실시간 도시데이터(`SEOUL_API_KEY`)에서 잠실·올림픽공원 주변 도로 속도를 받는다. 2027-01-02에는 AWS에서 ITS 연결이 모두 시간 초과였고 서울시는 연결됐다(#622). 이때 로그에 `교통 정보를 받지 못함`이 5분마다 남지만 길찾기는 서울시 속도를 쓴다. 쓰는 도로 수는 `api`의 지표 `nmm_traffic_links`로 본다. 서울시 호출은 회차마다 장소 수만큼(5번) 는다.
+
 ## 부하 테스트
 
 방법은 [`loadtest/README.md`](../loadtest/README.md). 큰 단계 전후로 인프라 담당이 할 것:

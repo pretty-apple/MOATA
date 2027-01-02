@@ -233,13 +233,18 @@ def test_rejects_the_whole_bad_file(build, tmp_path, bad):  # noqa: F811
 
 
 class Its:
+    seoul = None
+
     def __init__(self, answer):
         self.answer, self.requests, self.ready = answer, [], asyncio.Event()
 
     async def __call__(self, request):
         self.requests.append(request)
         self.ready.set()
-        found = self.answer(len(self.requests))
+        if request.url.host == "openapi.seoul.go.kr":
+            found = self.seoul(request)
+        else:
+            found = self.answer(len(self.requests))
         if asyncio.iscoroutine(found):
             found = await found
         if isinstance(found, Exception):
@@ -337,6 +342,63 @@ def test_failure_waits_for_the_next_turn(server, monkeypatch):
         await asyncio.sleep(.2)
 
     assert len(server(lambda count: httpx.Response(500), check)) == 1
+
+
+SEOUL_KEY = "fake-seoul-5678"
+
+
+def seoul(link_id="L", speed="18.0", **road):
+    now = datetime.now(timezone(timedelta(hours=9)))
+    return httpx.Response(200, json={"CITYDATA": {"ROAD_TRAFFIC_STTS": {
+        "AVG_ROAD_DATA": {"ROAD_TRAFFIC_TIME": now.strftime("%Y-%m-%d %H:%M")},
+        "ROAD_TRAFFIC_STTS": [{"LINK_ID": link_id, "SPD": speed}], **road}}})
+
+
+@pytest.fixture
+def two_sources(server, monkeypatch):
+    monkeypatch.setenv("SEOUL_API_KEY", SEOUL_KEY)
+
+    def run(its, answer, check):
+        monkeypatch.setattr(Its, "seoul", staticmethod(answer))
+        return server(lambda count: its, check)
+    return run
+
+
+def test_seoul_fills_in_when_its_is_unreachable(two_sources, caplog):
+    from core import metrics
+    caplog.set_level(logging.DEBUG)
+
+    def answer(request):
+        return httpx.ConnectTimeout(SEOUL_KEY) if "%EC%97%AD" in str(request.url) else seoul()
+
+    async def check(_):
+        await until(lambda: traffic.current())
+        assert traffic.current().seconds[0] == pytest.approx(72, abs=.5)
+        assert metrics.traffic_links._value.get() == 1
+
+    seen = two_sources(httpx.ConnectTimeout(KEY), answer, check)
+    asked = [r.url for r in seen if r.url.host == "openapi.seoul.go.kr"]
+    assert (asked[0].scheme, asked[0].port) == ("http", 8088)
+    assert asked[0].path == f"/{SEOUL_KEY}/json/citydata/1/5/{traffic.SEOUL_AREAS[0]}"
+    assert SEOUL_KEY not in caplog.text and KEY not in caplog.text
+
+
+def test_seoul_is_not_asked_while_its_answers(two_sources):
+    async def check(_):
+        await until(lambda: traffic.current())
+
+    seen = two_sources(news(), lambda request: seoul(speed="1"), check)
+    assert {r.url.host for r in seen} == {"openapi.its.go.kr"}
+
+
+@pytest.mark.parametrize("bad", [
+    httpx.Response(500), httpx.Response(200, text="{깨짐"), httpx.Response(200, json={"RESULT": {}}),
+    seoul(ROAD_TRAFFIC_STTS=None), seoul(AVG_ROAD_DATA={}), seoul(speed="-"), httpx.ReadTimeout("x")])
+def test_fixed_speed_when_both_sources_fail(two_sources, bad):
+    async def check(_):
+        await check_fixed(None)
+
+    assert len(two_sources(httpx.Response(500), lambda request: bad, check)) > 1
 
 
 def test_old_links_drop_out_while_requests_fail(server, monkeypatch):

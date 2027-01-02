@@ -376,7 +376,7 @@ function Answer({ api, memory, onBack, onParty, given }: Props & { onParty: () =
   }, [state.isCardLost]);
   useEffect(() => {
     if (state.result !== 'ACCEPTED') return;
-    showToast('초대를 수락했어요');
+    showToast('초대를 수락했어요. 대표가 경로를 다시 만들면 출발할 수 있어요');
     onParty();
   }, [state.result]);
 

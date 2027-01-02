@@ -16,7 +16,7 @@ import {
   type PartyBlock, type PartyCheck, type Review, type RideFlow,
 } from '../../features/ride-request/conditions';
 import { minuteRange, minutes, won } from '../../features/ride-request/format';
-import { matchingHref, PATHS } from '../../features/ride-request/handoff';
+import { conditionsHref, matchingHref, PATHS } from '../../features/ride-request/handoff';
 import { openOnly, PartyStop, RestartRide } from '../../features/ride-request/restart';
 
 /** P07 신청 전 지연 안내. 같이 타기는 P06에서 모두가 확인한 경로로만 열린다. 주소를 직접 열면 처음부터 다시 고른다. */
@@ -154,7 +154,7 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
               {expired ? (
                 <Note title="앞에서 보낸 신청은 접수되지 않았어요">다시 신청해 주세요.</Note>
               ) : null}
-              <Button kind="plain" title="조건 변경" disabled={isSending} onPress={goBack} />
+              <Button kind="plain" title="조건 변경" disabled={isSending} onPress={() => router.dismissTo(conditionsHref(plan))} />
               <Button
                 title={delay?.is_delayed ? '계속 신청하기' : '신청하기'} busy={isSending} disabled={!live.isReady || check?.kind !== 'READY' || !card} onPress={apply}
               />

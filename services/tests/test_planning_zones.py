@@ -284,6 +284,14 @@ def test_an_equal_point_is_not_passed_over_for_sharing_a_lane_with_a_lower_numbe
     assert spread((1, {n: 10 if n in (1, 2) else 100 for n in range(11)}), lanes={"p00": "x", "p02": "x"})() == {"p01"}
 
 
+def test_an_occupied_point_on_the_same_lane_does_not_break_a_tie():
+    sites = [f"p{n:02}" for n in range(9)]
+    rooms = placement.Rooms({(0, k): 2 for k in sites}, {k: k for k in sites} | {"p00": "x", "p02": "x"}, {"x": 2})
+    first = placement.Group(0, 1, 0, {(0, "p00"): 10})
+    new = placement.Group(1, 1, 1, {(0, k): 10 if k in ("p01", "p02") else 100 for k in sites[1:]})
+    assert placement.place([first, new], rooms, 180)[1] == {(0, "p01"): 1}
+
+
 def test_every_swap_is_compared_before_one_is_taken():
     """걷는 시간이 비슷한 지점이 여럿이다. 처음 나아지는 것을 바로 고르면 지점 둘에서 멈춘다."""
     near = [(4, (17, 10, 37, 14, 43, 20)), (2, (34, 38, 18, 42, 14, 31)), (4, (19, 9, 37, 14, 42, 18))]

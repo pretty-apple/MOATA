@@ -186,8 +186,9 @@ def _cheapest_path(level: Sequence[Group], left: Mapping[Hashable, int], groups:
                     reach(("자리", n), cost[label] + c - other.costs[at], label, [(other.key, at, -1), (other.key, n, 1)], count)
     lane_room = {lane: rooms.lane_limits.get(lane[1], INFINITY) - at_lane[lane] for lane in members}
     if rooms.is_by_site:
+        # 진입로를 거쳐 닿은 자리는 배치가 바뀌지 않는다. 진입로에 들어온 자리가 같은 비용의 끝 후보다
         ends = [(spent, label) for label, spent in cost.items()
-                if label[0] == "자리" and at_node[label[1]] < rooms.capacity[label[1]] and lane_room[rooms.lane(label[1])] > 0]
+                if label[0] == "자리" and came[label][1] and at_node[label[1]] < rooms.capacity[label[1]] and lane_room[rooms.lane(label[1])] > 0]
     else:
         ends = [(spent, label) for label, spent in cost.items() if label[0] == "진입로" and lane_room[label[1]] > 0]
     if not ends:

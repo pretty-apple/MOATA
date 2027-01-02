@@ -98,7 +98,7 @@ PENDING ─승인─▶ APPROVED
 | 카드 (P19-2) | `GET·POST /customer/payment-methods`, `PATCH·DELETE .../{method_id}`, `GET /customer/me/payment-settings`(명세에 없음. 카드 등록 창을 열 값) |
 | P13, P19-4 혜택 | `GET /customer/me/benefits`, `.../benefits/history`, `POST /customer/me/coupons`, `GET·POST /customer/calls/{call_id}/benefits`(GET은 명세에 없음. 이 호출에 잡아 둔 혜택) |
 | 일행 주문 | `GET /customer/orders/{order_id}`, `.../fare-breakdown`(구간별 일행 요금), `.../shares`(누가 냈는지) |
-| P15 이용 내역 | `GET /customer/trips`, 상세는 `GET /customer/trips/{trip_id}/receipt`(명세에 없음. 구간·혜택·결제 시도와 내가 요청한 카드 변경·신고를 한 번에) |
+| P15 이용 내역 | `GET /customer/trips`, 상세는 `GET /customer/trips/{trip_id}/receipt`(명세에 없음. 타지 않고 취소 수수료만 내는 승객에게는 `cancel_fee_krw`를 더 주고 `segments`는 비운다. 구간·혜택·결제 시도와 내가 요청한 카드 변경·신고를 한 번에) |
 | P13, P13-1 분담금 | `GET /customer/orders/{order_id}/shares/me`, `GET /customer/order-shares/{share_id}/breakdown` |
 | P13, P14 결제 | `POST /customer/order-shares/{share_id}/payments`, `GET /customer/payments/{payment_id}` |
 | P15 영수증 | `GET /customer/payments/{payment_id}/receipt` (`?format=TXT`면 파일) |

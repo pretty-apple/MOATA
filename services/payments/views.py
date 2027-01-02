@@ -394,8 +394,8 @@ async def get_payment_receipt(member_id: str, payment_id: str) -> dict:
             f"select {TRIP_NO} as trip_no, c.origin_name, coalesce(m.dropoff_name,"
             " e.name) as destination_name, r.boarded_at, r.alighted_at, t.plate_shown"
             " as plate_number, left(d.name, 1) || '** 기사님' as driver_name, (select"
-            " count(*)::int from order_shares where order_id = %s) as"
-            " party_passenger_count from trip_passengers r join party_members m on"
+            " count(*)::int from order_shares where order_id = %s and cancel_fee = 0)"
+            " as party_passenger_count from trip_passengers r join party_members m on"
             " m.participant_id = r.participant_id join trip_parties tp on"
             " tp.trip_party_id = r.trip_party_id join calls c on c.call_id ="
             " tp.call_id join trips t on t.trip_id = tp.trip_id join shifts h on"
@@ -464,7 +464,7 @@ async def get_trip_receipt(member_id: str, trip_id: str) -> dict:
         rows = await fetch_all(
             conn,
             "select s.share_id, s.order_id, t.trip_id, s.ride_id, s.status, s.amount as"
-            " share_krw,"
+            " share_krw, s.cancel_fee,"
             " case when s.status = 'VOIDED' then 0 else s.amount - s.effective_amount"
             " end as discount_krw, s.effective_amount as"
             " payable_krw, s.billing_hold as is_billing_held, s.paid_at, o.base_fare"
@@ -482,17 +482,22 @@ async def get_trip_receipt(member_id: str, trip_id: str) -> dict:
             )
         mine = rows[0]
         ride_id = mine.pop("ride_id")
-        mine["segments"] = await fetch_all(
-            conn,
-            "select g.sequence, a.name as from_name, b.name as to_name, g.meter_fare as"
-            " fare_krw, g.rider_count, x.base_amount + x.remainder_won as my_krw from"
-            " trip_segments g join trip_stops a on a.stop_id = g.from_stop_id join"
-            " trip_stops b on b.stop_id = g.to_stop_id left join segment_shares x on"
-            " x.segment_id = g.segment_id and x.ride_id = %s where g.trip_id = %s order"
-            " by g.sequence",
-            ride_id,
-            trip_id,
-        )
+        if fee := mine.pop("cancel_fee"):
+            mine["cancel_fee_krw"] = fee
+            mine["segments"] = []
+        else:
+            mine["segments"] = await fetch_all(
+                conn,
+                "select g.sequence, a.name as from_name, b.name as to_name,"
+                " g.meter_fare as fare_krw, g.rider_count, x.base_amount +"
+                " x.remainder_won as my_krw from trip_segments g join trip_stops a on"
+                " a.stop_id = g.from_stop_id join trip_stops b on b.stop_id ="
+                " g.to_stop_id left join segment_shares x on x.segment_id ="
+                " g.segment_id and x.ride_id = %s where g.trip_id = %s order by"
+                " g.sequence",
+                ride_id,
+                trip_id,
+            )
         mine["benefits"] = await fetch_all(
             conn,
             "select kind, coupon_id, -amount as amount_krw from benefit_entries b where"
@@ -612,9 +617,11 @@ async def get_driver_fares(driver_id: str, trip_id: str) -> dict:
             "select tp.call_id, o.base_fare as fare_krw, c.payment_type, case when"
             " c.mode = 'SOLO' then coalesce(k.headcount, 1) else (select count(*)::int"
             " from order_shares where order_id = o.order_id) end as headcount from"
-            " orders o join trip_parties tp using (trip_party_id) join calls c on"
-            " c.call_id = tp.call_id left join call_conditions k on k.call_id ="
-            " tp.call_id where tp.trip_id = %s order by c.requested_at, c.call_no",
+            " orders o join trip_parties tp using (trip_party_id) join trips t using"
+            " (trip_id) join calls c on c.call_id = tp.call_id left join"
+            " call_conditions k on k.call_id = tp.call_id where tp.trip_id = %s and"
+            " (tp.left_at is null or tp.left_at >= t.started_at) order by"
+            " c.requested_at, c.call_no",
             trip_id,
         )
     return {

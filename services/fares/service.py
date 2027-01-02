@@ -31,11 +31,12 @@ from payments.finalized import add_finalized_event
 # 달라서 팀이 정하기 전에는 끈다
 EARLY_EXIT_FARE = os.getenv("EARLY_EXIT_FARE") == "1"
 ENDED = ("COMPLETED", "INTERRUPTED")
-# 끝났고 구간 기록이 있는데 아직 주문이 없는 운행
+# 출발 전에 빠진 일행의 취소 수수료는 운행 정산에 포함하지 않는다.
+SETTLED = """select 1 from orders join trip_parties p using (trip_party_id)
+    where p.trip_id = t.trip_id and (p.left_at is null or p.left_at >= t.started_at)"""
 WAITING = f"""select trip_id from trips t where t.status in {ENDED}
     and exists (select 1 from trip_segments where trip_id = t.trip_id)
-    and not exists (select 1 from orders join trip_parties p using (trip_party_id) where
-        p.trip_id = t.trip_id)
+    and not exists ({SETTLED})
     order by t.ended_at, trip_id"""
 
 
@@ -126,8 +127,7 @@ async def settle_trip(conn: AsyncConnection, trip_id: str) -> bool:
             raise SettlementError(f"{trip_id}: 끝난 운행이 아닙니다")
         if await (
             await conn.execute(
-                "select 1 from orders join trip_parties using (trip_party_id) where"
-                " trip_id = %s",
+                f"select 1 from trips t where t.trip_id = %s and exists ({SETTLED})",
                 (trip_id,),
             )
         ).fetchone():

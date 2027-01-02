@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 
 import { arrowsOn, type LatLng } from './guide';
-import { ARROW, CAR, CAR_3D, CENTER_ZOOM, EYE, FOLLOW, followPadding, metersPerPoint, overviewCamera, placeOnTilted, placeOnScreen, ROUTE, SHEET_OVERLAP, type MapProps } from './map-props';
+import { ARROW, arrowStretch, CAR, CAR_3D, CENTER_ZOOM, EYE, FOLLOW, followPadding, metersPerPoint, overviewCamera, placeOnTilted, placeOnScreen, ROUTE, SHEET_OVERLAP, type MapProps } from './map-props';
 import { NaverMap, useNaver } from './naver-map.web';
 import { Pin, PIN } from './pin';
 
@@ -135,7 +135,7 @@ function DrawnMap({ note, line, stops, car, follow, focus, center }: MapProps & 
             )) : null}
             {arrows.map(({ key, heading, ...spot }) => {
               const { x, y } = draw(spot);
-              return <polygon key={key} points={ARROW} fill={color.white} transform={`translate(${x} ${y}) rotate(${heading}) scale(${wide / 18})`} />;
+              return <polygon key={key} points={ARROW} fill={color.white} transform={`translate(${x} ${y}) rotate(${heading}) scale(${wide / 18} ${(wide / 18) * (driver ? arrowStretch(heading, driver.heading) : 1)})`} />;
             })}
           </svg>
         </div>

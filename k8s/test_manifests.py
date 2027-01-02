@@ -37,7 +37,32 @@ def test_names(objs):
 
 def test_only_ci_kinds(objs):
     # 배포 역할(AmazonEKSEditPolicy, nmm 네임스페이스)로 만들 수 있는 것만
-    assert {o["kind"] for o in objs} <= {"Deployment", "Service", "HorizontalPodAutoscaler", "PodDisruptionBudget"}
+    assert {o["kind"] for o in objs} <= {
+        "Deployment", "Service", "HorizontalPodAutoscaler",
+        "PodDisruptionBudget", "CronJob",
+    }
+
+
+def test_event_schedule(objs: list[dict]) -> None:
+    jobs = by_kind(objs, "CronJob")
+    assert set(jobs) == {"event-schedule"}
+    job = jobs["event-schedule"]["spec"]
+    assert job["schedule"] == "0 */6 * * *" and job["concurrencyPolicy"] == "Forbid"
+    pod = job["jobTemplate"]["spec"]["template"]["spec"]
+    assert pod["restartPolicy"] == "Never"
+    assert pod["nodeSelector"] == {"nmm/pool": "app"}
+    [app] = pod["containers"]
+    assert (app["name"], app["image"]) == ("app", "nmm-services")
+    assert app["command"] == ["python", "-m", "prediction.event_schedule"]
+    assert app["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]
+    refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in app["env"]}
+    assert refs == {
+        "DB_USER": {"name": "nmm-db", "key": "DB_USER"},
+        "DB_PASSWORD": {"name": "nmm-db", "key": "DB_PASSWORD"},
+        "KOPIS_API_KEY": {"name": "nmm-app", "key": "KOPIS_API_KEY", "optional": True},
+    }
+    requests = app["resources"]["requests"]
+    assert requests["cpu"] and requests["memory"]
 
 
 def test_resources(objs):

@@ -12,6 +12,7 @@ export type Guide = {
   vehicle: { plate_number: string; model: string | null; taxi_type: 'MEDIUM' | 'LARGE' | 'DELUXE'; color: string | null };
   driver?: { name: string; photo_url: string | null };
   vehicle_location: { is_delayed: boolean } | null;
+  crossing?: unknown;
   is_path_blocked: boolean;
 };
 type GuideState = { guide: Guide | null; isHeld: boolean; error: string };
@@ -26,7 +27,12 @@ export const isMoveBlocked = (assignment: Assigned, guide: Guide | null) => assi
 
 /** 배정 하나의 승차 안내. 안내가 배정과 다르면 보류(isHeld)하고 배정부터 다시 확인하게 한다. */
 export function createGuide({ request, assignment, onDoubt, locate }: Links) {
+  let reading = 0;
   async function read(isCurrent: () => boolean): Promise<Guide> {
+    reading++;
+    return ask(isCurrent).finally(() => reading--);
+  }
+  async function ask(isCurrent: () => boolean): Promise<Guide> {
     const here = await locate().catch(() => null); // 위치를 몰라도 승차 지점과 차량은 안내한다
     try {
       const guide = await request<Guide>('GET', `/customer/calls/${encodeURIComponent(assignment.call_id)}/pickup-guide${here ? `?lat=${here.lat}&lng=${here.lng}` : ''}`);
@@ -45,5 +51,5 @@ export function createGuide({ request, assignment, onDoubt, locate }: Links) {
     }
   }
   const store = createSynced({ guide: null, isHeld: false, error: '' } as GuideState, read, (guide) => store.set({ guide, isHeld: false }));
-  return store;
+  return { ...store, refresh: () => (reading ? store.settled() : store.refresh()) };
 }

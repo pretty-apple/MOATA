@@ -1,6 +1,7 @@
 export type LatLng = { lat: number; lng: number };
 export type Pin = LatLng & { name: string; order: number; isMine: boolean };
-export type MapProps = { line: LatLng[]; trail?: LatLng[][]; pins: Pin[]; car: LatLng | null; fit: number; height: number };
+export type Follow = { me: LatLng | null; heading: number | null; carName: string; isStill: boolean; cover: number };
+export type MapProps = { line: LatLng[]; trail?: LatLng[][]; pins: Pin[]; car: LatLng | null; fit: number; height: number; follow?: Follow };
 export type PinMapProps = { center: LatLng; onLift: () => void; onMove: (at: LatLng) => void };
 
 const LOWEST = 204;
@@ -15,8 +16,8 @@ const STADIUM = { lat: 37.5153, lng: 127.073 };
 
 export const mapStart = (here: LatLng | null) => (here && here.lat > 33 && here.lat < 39 && here.lng > 124 && here.lng < 132 ? here : STADIUM);
 
-export function mapHeight(wanted: number | null, area: number) {
-  const lowest = area > 0 ? Math.min(LOWEST, area / 3) : LOWEST;
+export function mapHeight(wanted: number | null, area: number, needed = 0) {
+  const lowest = Math.max(area > 0 ? Math.min(LOWEST, area / 3) : LOWEST, Math.min(needed, area - SHEET_LEFT));
   return Math.max(lowest, Math.min(wanted ?? area * SHARE, area - SHEET_LEFT));
 }
 

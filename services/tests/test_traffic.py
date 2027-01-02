@@ -383,6 +383,26 @@ def test_seoul_fills_in_when_its_is_unreachable(two_sources, caplog):
     assert SEOUL_KEY not in caplog.text and KEY not in caplog.text
 
 
+@pytest.mark.parametrize("useless", [
+    lambda: reply(item("L", "18", now=datetime.now(timezone.utc) - timedelta(hours=1))), lambda: news("-")])
+def test_seoul_fills_in_when_its_has_no_usable_speed(two_sources, useless):
+    async def check(_):
+        await until(lambda: traffic.current())
+        assert traffic.current().seconds[0] == pytest.approx(72, abs=.5)
+
+    two_sources(useless(), lambda request: seoul(), check)
+
+
+def test_a_broken_seoul_road_does_not_stop_the_rest(two_sources):
+    def answer(request):
+        return seoul(["L"]) if "%EC%97%AD" in str(request.url) else seoul()
+
+    async def check(_):
+        await until(lambda: traffic.current())
+
+    two_sources(httpx.ConnectTimeout(KEY), answer, check)
+
+
 def test_seoul_is_not_asked_while_its_answers(two_sources):
     async def check(_):
         await until(lambda: traffic.current())

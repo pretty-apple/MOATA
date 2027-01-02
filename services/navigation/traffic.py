@@ -255,6 +255,8 @@ async def _run(graph: Graph, map_path: str, key: str) -> None:
         items = []
         try:
             items = await _fetch(key)
+            if not await asyncio.to_thread(read_items, items, {}, _now()):
+                raise LookupError("쓸 수 있는 속도가 없음")
         except Exception as error:
             _warn("교통 정보를 받지 못함", error)
             items = await _fetch_seoul()
@@ -307,7 +309,8 @@ async def _fetch_seoul() -> list:
             _warn(f"서울시 교통 정보를 받지 못함 ({area})", answer)
             continue
         for item in answer:
-            items.setdefault(item["linkId"], item)
+            if isinstance(item["linkId"], str):
+                items.setdefault(item["linkId"], item)
     return list(items.values())
 
 

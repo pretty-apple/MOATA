@@ -50,8 +50,10 @@ export type Membership = { groupId: string; participantId: string };
 export type Current = Membership & { isRepresentative: boolean; mode: Mode; originName: string | null; origin: Dropoff | null; readyAt: string | null };
 export type PhoneInvitation = Invitation & { phone: string };
 // 이름이 없는 수락자는 지금 이용할 수 없는 계정이다. 만료는 기한이 지났지만 아직 취소하지 않은 초대다
-export type RosterMember = { participantId: string; name: string | null; status: InviteStatus; isRepresentative: boolean; isMe: boolean; dropoffName: string | null };
-export type Roster = { confirmedCount: number | null; isRepresentative: boolean; canManage: boolean; myDropoff: Dropoff | null; members: RosterMember[] };
+export type RosterMember = { participantId: string; name: string | null; status: InviteStatus; isRepresentative: boolean; isMe: boolean; dropoffName: string | null; isPoolAgreed: boolean | null };
+export type Roster = {
+  confirmedCount: number | null; isRepresentative: boolean; canManage: boolean; myDropoff: Dropoff | null; routeVersion: number | null; members: RosterMember[];
+};
 export type InvitationDetail = {
   invitationId: string; inviterName: string | null; mode: Mode; originName: string; originAddress: string | null; readyAt: string | null; expiresAt: string | null;
 };
@@ -133,6 +135,7 @@ function toRoster(raw: Raw, { groupId, participantId }: Membership): Roster {
     return {
       participantId: found, name, status, isRepresentative: raw.members[i].role === 'REPRESENTATIVE', isMe,
       dropoffName: isMe ? textOrNull(raw.members[i].dropoff?.name) : null,
+      isPoolAgreed: typeof raw.members[i].is_pool_agreed === 'boolean' ? raw.members[i].is_pool_agreed : null,
     };
   });
   const me = members.find((one) => one.isMe);
@@ -140,7 +143,8 @@ function toRoster(raw: Raw, { groupId, participantId }: Membership): Roster {
   const representatives = members.filter((one) => one.status === 'ACCEPTED' && one.isRepresentative);
   return {
     confirmedCount: group.confirmedCount, isRepresentative: me.isRepresentative, canManage: representatives.length === 1 && representatives[0] === me,
-    myDropoff: toPlace(raw.members[members.indexOf(me)].dropoff ?? {}), members,
+    myDropoff: toPlace(raw.members[members.indexOf(me)].dropoff ?? {}),
+    routeVersion: Number.isSafeInteger(raw.route_version) && raw.route_version > 0 ? raw.route_version : null, members,
   };
 }
 
@@ -234,6 +238,12 @@ export function createPartyApi(request: Request) {
       return { ...toInvitation(await request<Raw>('POST', `/customer/groups/${id(groupId)}/invitations`, { body, idempotencyKey }), groupId), phone };
     },
     roster: async (mine: Membership) => toRoster(await request<Raw>('GET', `/customer/groups/${id(mine.groupId)}/members`), mine),
+    async agreePool({ groupId, participantId }: Membership, version: number, idempotencyKey: string): Promise<void> {
+      const body = { route_version: version, is_pool_agreed: true };
+      const raw = await request<Raw>('POST', `/customer/groups/${id(groupId)}/pool-consent`, { body, idempotencyKey });
+      const isMine = raw?.group_id === groupId && raw.participant_id === participantId && raw.route_version === version && raw.is_pool_agreed === true;
+      if (!isMine) throw unreadable('동의가 저장됐는지 확인하지 못했어요. 다시 시도해 주세요.');
+    },
     async remove(groupId: string, participantId: string): Promise<void> {
       const raw = await request<Raw>('DELETE', `/customer/groups/${id(groupId)}/members/${id(participantId)}`);
       if (raw?.participant_id !== participantId || raw.invite_status !== 'CANCELED') throw unreadable('일행에서 빠졌는지 확인하지 못했어요. 다시 시도해 주세요.');

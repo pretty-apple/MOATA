@@ -134,6 +134,14 @@ def test_clock_is_utc():
     assert now == AS_OF and now.utcoffset() == timedelta(0)
 
 
+def test_assumed_profiles_are_marked(models, given, published):
+    version = worker.run_once(None, "venue_test", PROFILES)[0]["model_version"]
+    assert "ASM" not in version
+    assumed = PROFILES | {"assumed": True}
+    version = worker.run_once(None, "venue_test", assumed)[0]["model_version"]
+    assert version.endswith("+ASM")
+
+
 def test_session_without_replay_fills_every_cell(models, given, published):
     header, rows, is_new = worker.run_once(None, "venue_test", PROFILES)
     assert published == [(header, rows)] and is_new

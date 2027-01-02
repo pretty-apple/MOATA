@@ -2,6 +2,7 @@ import { Button, Note, Screen } from '@moata/shared';
 import { useRouter } from 'expo-router';
 
 import { api } from '../auth/api';
+import type { Mode } from '../party/api';
 import { rideFlow } from './api';
 import { STOP_TEXT, type PartyBlock } from './conditions';
 import { conditionsHref, partyRouteHref, PATHS, type RideConditions, type RideRoute } from './handoff';
@@ -16,13 +17,13 @@ export function openOnly(router: Router, next: { pathname: string; params: Recor
 }
 
 /** P05. 새 일행을 만들 때 P02에서 고른 위치부터 시작한다. 위치를 다시 재면 신청할 때 어긋난다. */
-export function openParty(router: Router, { origin, destination }: RideRoute) {
-  rideFlow(api.getSession()).start = { origin, destination };
+export function openParty(router: Router, { origin, destination }: RideRoute, mode?: Mode) {
+  rideFlow(api.getSession()).start = { origin, destination, mode };
   router.push({ pathname: '/me/party', params: { from: 'ride' } });
 }
 
 /** 지금 일행으로 이어 갈 수 없는 이유와 고칠 화면. 진행 중인 호출이 있으면 그 호출로 보낸다. */
-export function PartyStop({ block, plan, conditions }: { block: PartyBlock; plan: RideRoute; conditions?: RideConditions }) {
+export function PartyStop({ block, plan, conditions, mode }: { block: PartyBlock; plan: RideRoute; conditions?: RideConditions; mode?: Mode }) {
   const router = useRouter();
   if (block.kind === 'CALL') {
     return (
@@ -36,7 +37,7 @@ export function PartyStop({ block, plan, conditions }: { block: PartyBlock; plan
   return (
     <>
       <Note title={title}>{note}</Note>
-      {fix === 'PARTY' ? <Button title="일행 확인하기" onPress={() => openParty(router, plan)} /> : null}
+      {fix === 'PARTY' ? <Button title="일행 확인하기" onPress={() => openParty(router, plan, mode)} /> : null}
       {fix === 'CONDITIONS' ? <Button title="조건 다시 확인하기" onPress={() => router.dismissTo(conditionsHref(plan))} /> : null}
       {/* 이 화면을 닫고 연다. 뒤로 가기로 옛 경로를 다시 신청하지 않게 한다 */}
       {fix === 'ROUTE' && conditions ? <Button title="일행 경로 다시 확인하기" onPress={() => router.dismissTo(partyRouteHref(plan, conditions))} /> : null}

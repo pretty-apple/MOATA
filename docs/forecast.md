@@ -66,6 +66,65 @@ SUMO 자료가 오면 3번의 `practice`를 빼고 `--data`만 받은 폴더로 
 | `scenarios.py` | 다시 재생할 지난 행사와 시간별 택시 승차 |
 | `live.py` | DB의 호출을 분 자료로 바꿔 예측하고 저장. `worker_predict.py`가 1분마다 부른다 |
 
+## 실제 행사 일정
+
+`services`에서 마이그레이션 0024를 올린 뒤 아래 예시로 행사장을 연결한다.
+잠실종합운동장과 잠실학생체육관은 기존 `venue_jamsil`을 함께 쓴다.
+올림픽공원은 별도 행사장으로 만들고, 공원 안의 공연장은 회차별 홀로 구분한다.
+먼저 `select event_venue_id, name from event_venues`로 잠실 행사장의 ID를 확인한다.
+잠실이 다른 ID로 있으면 첫 `insert`에서 잠실 줄을 빼고 예시의 `venue_jamsil`을 그 ID로 바꾼다.
+
+```sql
+begin;
+insert into event_venues (event_venue_id, name)
+values ('venue_jamsil', '잠실종합운동장'), ('venue_olympic_park', '올림픽공원')
+on conflict (event_venue_id) do nothing;
+
+insert into event_venue_sources (source, external_id, event_venue_id) values
+  ('KOPIS', 'FC001837', 'venue_jamsil'),
+  ('KOPIS', 'FC002049', 'venue_jamsil'),
+  ('KOPIS', 'FC001247', 'venue_olympic_park'),
+  ('FILE', 'jamsil-baseball', 'venue_jamsil'),
+  ('FILE', 'jamsil-student', 'venue_jamsil'),
+  ('FILE', 'olympic-park', 'venue_olympic_park');
+commit;
+```
+
+공연 정보의 출처는 예술경영지원센터 공연예술통합전산망(KOPIS)이다.
+`KOPIS_API_KEY`는 로컬에서는 환경 변수로, k8s에서는 `nmm-app` 시크릿으로 준다.
+`python -m prediction.event_schedule`은 한국의 오늘부터 60일간의 일정을 한 번 받는다.
+`event-schedule` CronJob은 6시간마다 실행하며 앞 실행이 끝나야 다음 실행을 시작한다.
+키가 없거나 한 행사장이라도 수집에 실패하면 종료 코드가 0이 아니다.
+
+- 행사장마다 DB 세션 잠금을 한 번 시도한다. 다른 실행이 수집 중이면 기다리지 않고 그 행사장을 건너뛰고 실패로 기록한다. 나머지 행사장은 계속 수집한다.
+- KOPIS 응답을 받고 회차를 계산하는 동안에는 DB 트랜잭션을 열어 두지 않는다. 회차 저장, 취소, 수집 완료 기록을 한 번의 짧은 트랜잭션으로 처리한다. 성공과 실패 모두 마지막에 잠금을 푼다.
+- 시설 이름이 없거나 공백이면 목록을 요청하지 않고 해당 행사장의 수집을 중단한다. 시간 초과, 연결 끊김, HTTP 5xx는 처음 요청 뒤 최대 세 번 더 시도한다. HTTP 4xx와 잘못된 XML은 다시 요청하지 않는다.
+- 같은 공연의 시작이 바뀌면 예전 회차를 취소하고 새 회차를 만든다. 취소는 조회 기간 안에 아직 시작하지 않은 KOPIS 회차에만 적용한다.
+- 공연 상세의 홀 ID(`mt13id`)로 해당 시설 상세에서 홀 이름(`prfplcnm`)과 좌석 수를 찾는다. 시작이 같고 홀만 바뀌면 같은 회차의 홀과 좌석 수를 고친다.
+- 목록이나 상세를 받지 못하면 그 행사장은 그대로 둔다. 요일 시각을 읽지 못한 공연은 기존 회차를 유지하고 공연 ID를 로그에 남긴다. 읽은 공연은 저장한다.
+- `event_schedule_receipts`에는 전부 받은 마지막 기간을 양 끝 날짜 포함으로 기록한다. 공연이 없어도 기록한다. 수집이 불완전하면 이전 기록을 유지한다.
+- 공휴일은 `HOL` 시각을 우선하고 없으면 해당 요일의 시각을 쓴다. [우주항공청 월력요항](https://www.kasa.go.kr/prog/plcyBrf/brief/kor/sub01_01_04/view.do?plcyBrfNo=431)을 기준으로 2027년까지 반영했다. 수집 기간에 새해가 들어오기 전에 `prediction/event_schedule.py`의 `HOLIDAYS`를 보충해야 한다. 모르는 해가 있으면 수집을 중단한다.
+
+야구 등은 다음 형식의 UTF-8 CSV를 `python tools/import_event_sessions.py 일정.csv`로 등록한다.
+
+```csv
+key,venue_external_id,hall,name,kind,starts_at,expected_end_at,status
+2027-04-03-LG-DOOSAN,jamsil-baseball,,LG-두산,BASEBALL,2027-04-03T14:00:00+09:00,,SCHEDULED
+KBL-2027-01-07-01,jamsil-student,본관,KBL 서울 삼성 vs 원주 DB,OTHER,2027-01-07T19:00:00+09:00,,SCHEDULED
+HLEAGUE-2027-02-05-01,olympic-park,티켓링크 라이브 아레나 (핸드볼경기장),H리그 남자 충남도청 vs 인천도시공사,OTHER,2027-02-05T17:00:00+09:00,,SCHEDULED
+```
+
+`hall` 열은 반드시 넣고 이름을 모르면 값만 비운다. 예전 7열 형식은 받지 않는다.
+연속 경기도 경기마다 다른 `key`로 한 줄씩 넣고 시각에는 시간대를 붙인다.
+같은 `key`로 홀이나 시각을 고치거나 `status`를 `CANCELED`로 바꿔 다시 넣는다.
+파일에 빠진 경기는 유지한다. 한 줄이라도 잘못되면 해당 줄 번호를 알리고 파일 전체를 반영하지 않는다.
+
+`await prediction.event_schedule.list_actual_sessions(conn, event_venue_id, since, until)`은
+시작이 `since` 이상 `until` 미만인 실제 예정 회차를 시간순으로 돌려준다. 모르는 종료 시각과 관객 수는
+`None`이다. `kopis_hall_id`와 `hall`은 각각 홀 ID와 이름이며 모르는 값은 `None`이다.
+CSV로 등록한 경기는 홀 이름만 받는다. 좌석 수는 `capacity`에만 들어간다.
+시연용 예측은 이 회차를 사용하지 않는다. 새 호출 예상은 빈 값을 [어림해](contracts/demand-forecast.md#빈-종료와-관객-수의-어림) 사용한다.
+
 ## 행사가 끝날 때 나올 사람 (시연)
 
 지난 행사를 지금 시각에 맞춰 재생하고, 앞으로 60분 동안 나올 사람을 10분마다 계산한다. 재생과 행사 정보만 DB에 저장하고, 예측은 조회할 때마다 계산한다(`prediction/replays.py`). 예시 응답은 [egress-forecast.json](contracts/examples/egress-forecast.json)이고 첫 명령으로 다시 만든다. 둘째 명령은 `scenarios.py`에 적어 둔 시간별 택시 승차를 구한다.

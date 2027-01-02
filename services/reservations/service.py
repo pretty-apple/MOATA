@@ -18,7 +18,7 @@ from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.pages import read_page
 from dispatch.cancel import read_limit
-from dispatch.repository import clock, row
+from dispatch.repository import clock, note_call, row
 from fares.estimates import FareRule, cancel_fee
 from fares.quotes import price_route, read_current_policy
 from fares.reservation_fees import BOOKING_FEE_KRW
@@ -420,8 +420,11 @@ async def _change(
 ) -> None:
     call = await row(
         conn,
-        "select party_id, requested_at from calls where call_id = %s and version = %s"
-        " and status = 'REQUESTED' for update",
+        "select c.party_id, c.requested_at, now() as changed_at,"
+        " json_build_object('scheduled_at', c.scheduled_at, 'lat', st_y(c.origin::geometry),"
+        " 'lng', st_x(c.origin::geometry), 'zone_id', k.zone_id)::text as previous"
+        " from calls c join call_conditions k using (call_id)"
+        " where c.call_id = %s and c.version = %s and c.status = 'REQUESTED' for update",
         call_id,
         version,
     )
@@ -429,6 +432,17 @@ async def _change(
         raise _change_failed()
     _check_time(scheduled_at, await clock(conn))
     wait = _count_wait_minutes(call["requested_at"], scheduled_at)
+    # 예측이 기다리는 트랜잭션 시작 시각을 기준으로 계획이 변경 전 자리를 찾는다.
+    await note_call(
+        conn,
+        call_id,
+        "REQUESTED",
+        "REQUESTED",
+        "RESERVATION_CHANGED",
+        "CUSTOMER",
+        call["changed_at"],
+        call["previous"],
+    )
     # version과 dispatch_generation을 올려야 옛 조건으로 찾던 배차 결과가 버려진다
     await conn.execute(
         "update calls set scheduled_at = %s, wait_limit_at = %s, origin = %s,"

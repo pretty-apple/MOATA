@@ -71,11 +71,14 @@ SUMO 자료가 오면 3번의 `practice`를 빼고 `--data`만 받은 폴더로 
 `services`에서 마이그레이션 0024를 올린 뒤 아래 예시로 행사장을 연결한다.
 잠실종합운동장과 잠실학생체육관은 기존 `venue_jamsil`을 함께 쓴다.
 올림픽공원은 별도 행사장으로 만들고, 공원 안의 공연장은 회차별 홀로 구분한다.
+먼저 `select event_venue_id, name from event_venues`로 잠실 행사장의 ID를 확인한다.
+잠실이 다른 ID로 있으면 첫 `insert`에서 잠실 줄을 빼고 예시의 `venue_jamsil`을 그 ID로 바꾼다.
 
 ```sql
 begin;
 insert into event_venues (event_venue_id, name)
-values ('venue_olympic_park', '올림픽공원');
+values ('venue_jamsil', '잠실종합운동장'), ('venue_olympic_park', '올림픽공원')
+on conflict (event_venue_id) do nothing;
 
 insert into event_venue_sources (source, external_id, event_venue_id) values
   ('KOPIS', 'FC001837', 'venue_jamsil'),

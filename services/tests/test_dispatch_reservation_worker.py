@@ -68,15 +68,16 @@ def test_reservation_goes_from_registration_to_one_driver_request(w, monkeypatch
     assert [w.count(t) for t in ("proposals", "reservations", "driver_requests")] == [1, 1, 1]
 
 
-def venue(seconds=120, walk="OK", route="OK", venue_id="VENUE-1", turn="OK"):
+def venue(seconds=120, walk="OK", route="OK", venue_id="VENUE-1", blocked=()):
     """워커가 실제로 쓰는 공급자. 길찾기 답만 대역이다."""
     async def find(here, pickup):
         return walk and {"status": walk, "walk_seconds": seconds if walk == "OK" else None, "polyline": None}
 
     async def calculate(req, traffic):
         if req.waypoints:  # 경유지에 도착한 방향 때문에 돌아가는 길
-            legs = [{"from": a, "to": b, "distance_meters": m, "duration_seconds": s} for a, b, m, s in (("POINT-02", "VIA", 5300, 910), ("VIA", "STOP-1", 7000, 1200))]
-            return RouteOut(status=turn, distance_meters=12300, duration_seconds=2110, legs=legs) if turn == "OK" else RouteOut(status=turn)
+            legs = [{"from": a, "to": b, "distance_meters": m, "duration_seconds": s} for a, b, m, s in ((req.origin.point_id, "VIA", 5300, 910), ("VIA", "STOP-1", 7000, 1200))]
+            is_open = req.origin.point_id not in blocked
+            return RouteOut(status="OK", distance_meters=12300, duration_seconds=2110, legs=legs) if is_open else RouteOut(status="NO_ROUTE")
         return RouteOut(status=route, distance_meters=5200, duration_seconds=900) if route == "OK" else RouteOut(status=route)
 
     async def current():
@@ -105,8 +106,20 @@ def test_a_waypoint_the_car_cannot_drive_on_from_holds_nothing(w, monkeypatch):
     """경유지까지와 경유지부터는 각각 갈 수 있어도, 도착한 방향에서 이어 갈 수 없으면 확보하지 않는다."""
     prepare(w, monkeypatch)
     add_waypoint(w)
-    assert cycle(w, venue(turn="NO_ROUTE"))[JOB]["error"] == "NO_ROUTE"
+    assert cycle(w, venue(blocked=("POINT-01", "POINT-02")))[JOB]["error"] == "NO_ROUTE"
     assert [w.count(t) for t in ("proposals", "reservations", "driver_requests")] == [0, 0, 0]
+
+
+def test_another_pickup_is_used_when_the_first_cannot_go_on(w, monkeypatch):
+    prepare(w, monkeypatch)
+    add_waypoint(w)
+    both = w.supply({("V1", "A"): "13:08:00", ("V1", "B"): "13:08:00"})
+
+    async def load(conn, *args, **kw):
+        return both
+    monkeypatch.setattr(pipeline.supply, "load", load)
+    assert cycle(w, venue(blocked=("POINT-02",)))[JOB]["outcome"] == "APPLIED"
+    assert w.one("select snapshot ->> 'pickup_point_id' from dispatch_context") == "POINT-01"
 
 
 def test_waypoint_of_a_reservation_is_kept_to_the_trip(w, monkeypatch):
@@ -115,7 +128,7 @@ def test_waypoint_of_a_reservation_is_kept_to_the_trip(w, monkeypatch):
     add_waypoint(w)
     assert cycle(w, venue())[JOB]["outcome"] == "APPLIED"
     plan, quote = w.sql("select snapshot -> 'route_plan', snapshot -> 'quote' from dispatch_context")[0]
-    assert [(leg["from"], leg["to"], len(leg["on_board"])) for leg in plan["legs"]] == [("POINT-02", "VIA", 1), ("VIA", "STOP-1", 1)]
+    assert [(leg["from"], leg["to"], len(leg["on_board"])) for leg in plan["legs"]] == [("POINT-02", "VIA@POINT-02", 1), ("VIA@POINT-02", "STOP-1", 1)]
     assert [plan["passenger_times"][0]["solo_seconds"], *(leg["distance_m"] for leg in plan["legs"])] == [2110, 5300, 7000]  # 한 번에 계산한 두 구간
     assert len(quote["leg_fares_krw"]) == 2 and sum(quote["leg_fares_krw"]) == quote["estimated_income_krw"]
     event, = (e[4] for e in w.events("dispatch.requested"))

@@ -274,6 +274,8 @@ spec:
           value: /map/roads.graph
         - name: NAV_TRAFFIC
           value: '1'
+        - name: DISPATCH_POOL_VENUE_ID
+          value: venue_jamsil
         - name: DISPATCH_ETA_BASE_URL
           value: http://api:8000
         - name: DISPATCH_ROUTE_COST_VERSION

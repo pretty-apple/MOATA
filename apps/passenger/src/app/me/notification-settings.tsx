@@ -33,7 +33,7 @@ export default function NotificationSettings() {
     });
 
   return (
-    <Screen title="알림 설정" onBack={() => router.dismissTo('/me/notifications')}>
+    <Screen title="알림 설정" onBack={() => (router.canGoBack() ? router.back() : router.replace('/me/notifications'))}>
       {loading.error ? (
         <>
           <Failure>{loading.error}</Failure>

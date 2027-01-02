@@ -441,17 +441,26 @@ def test_cancel_while_a_driver_is_asked(api, me, monkeypatch, is_open):
             driver.shift,
         )[0]
 
+    def kept():
+        """제안 · 칸 · 회원 점유와 기사 요청의 지금 상태."""
+        return api.sql(
+            "select p.status, p.close_reason, r.status, d.closed_at, h.member_id from"
+            " proposals p join reservations r using (proposal_id) join driver_requests"
+            " d using (proposal_id) left join dispatch_member_holds h using"
+            " (proposal_id) where proposal_id = %s",
+            proposal,
+        )
+
     async def crash(*args):
         raise RuntimeError
 
-    before = told()
+    before, held = told(), kept()
+    assert held[0][:3] == ("DRIVER_PENDING", None, "HELD") and held[0][4] == me.id
     with monkeypatch.context() as patch:
-        patch.setattr("reservations.cancellation.release_benefits", crash)
+        patch.setattr("dispatch.repository.release_benefits", crash)
         cancel(api, me, booked, 0, 500, "INTERNAL_SERVER_ERROR")
     assert told() == before and get_call(api, booked, "status") == ("PROVISIONAL",)
-    assert api.sql(
-        "select closed_at is null from driver_requests where proposal_id = %s", proposal
-    ) == [(is_open,)]
+    assert kept() == held and (held[0][3] is None) == is_open
 
     done = cancel(api, me, booked, 0)
     assert done["fee_krw"] == 0

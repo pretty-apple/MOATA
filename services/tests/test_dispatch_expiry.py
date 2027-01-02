@@ -22,7 +22,6 @@ from dispatch import cancel, expiry, service
 from dispatch import repository as repo
 from dispatch.basis import JobBasis
 from matching import proposals
-from reservations import cancellation
 from reservations import service as reservations
 from reservations.schemas import Place
 
@@ -426,7 +425,8 @@ def test_reservation_written_while_expiry_waits_on_the_row_is_kept(w, monkeypatc
     async def cancel_it(conn):
         call = await repo.row(conn, "select c.*, m.participant_id from calls c join party_members m using (party_id)"
                                     " where c.call_id = 'C-1042' and m.role = 'REPRESENTATIVE' for update of c")
-        await cancellation._cancel_call(conn, call, "CHANGE_OF_PLAN", w.at("13:09:40"))
+        at = w.at("13:09:40")
+        await repo.end_call(conn, call, at, canceled=repo.Canceled("C-1042", "CHANGE_OF_PLAN", None, at))
 
     async def accept(conn):
         await conn.execute("update calls set status = 'CONFIRMED' where call_id = 'C-1042'")

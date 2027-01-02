@@ -12,7 +12,6 @@ from dispatch import repository as repo
 from dispatch.cancel import limited_until, restrict
 from fares.estimates import FareRule, cancel_fee
 from fares.reservation_fees import save_cancel_fee
-from payments.calls import release_benefits
 from reservations.schemas import CancellationIn
 from reservations.service import not_found
 
@@ -81,9 +80,23 @@ async def cancel_reservation(
         until = await restrict(
             conn, member_id, call["call_id"], trip and trip["trip_id"], now
         )
+        canceled = repo.Canceled(call["call_id"], body.reason, None, now)
         if call["active_proposal_id"]:
-            await _drop_proposal(conn, call["active_proposal_id"], now)
-        await _cancel_call(conn, call, body.reason, now)
+            await _drop_proposal(conn, call["active_proposal_id"], canceled)
+        else:
+            await repo.end_call(conn, call, now, canceled=canceled)
+        await repo.emit(
+            conn,
+            "call.canceled",
+            "CALL",
+            call["call_id"],
+            {
+                "call_id": call["call_id"],
+                "call_status": "CANCELED",
+                "canceled_at": utc_z(now),
+            },
+            call["call_id"],
+        )
         if trip:
             await _cancel_trip(conn, trip, body.reason, now)
             if fee:
@@ -133,43 +146,19 @@ async def _read_canceled(conn: AsyncConnection, member_id: str, call: dict) -> d
     )
 
 
-async def _drop_proposal(conn: AsyncConnection, proposal_id: str, now: datetime) -> None:
-    """기사를 찾는 중이면 잡아 둔 칸과 기사 요청을 푼다."""
+async def _drop_proposal(
+    conn: AsyncConnection, proposal_id: str, canceled: repo.Canceled
+) -> None:
+    """기사를 찾는 중이면 잡아 둔 칸과 기사 요청을 풀고, 호출을 취소로 끝낸다."""
     proposal = await repo.load_proposal(conn, proposal_id)
-    if not proposal or not await repo.close_proposal(
-        conn, proposal, "CALL_CANCELED", now
+    if (
+        not proposal
+        or not await repo.close_proposal(
+            conn, proposal, "CALL_CANCELED", canceled.at, canceled=canceled
+        )
+        or proposal["calls"][canceled.call_id]["status"] != "CANCELED"
     ):
         raise repo.DispatchLost(proposal_id)
-
-
-async def _cancel_call(
-    conn: AsyncConnection, call: dict, reason: str, now: datetime
-) -> None:
-    # 제안을 풀면 호출이 REQUESTED(기한이 지났으면 UNMATCHED)로 돌아와 있다
-    before = await repo.row(
-        conn, "select status from calls where call_id = %s", call["call_id"]
-    )
-    await conn.execute(
-        "update calls set status = 'CANCELED', dispatch_job_id = null,"
-        " dispatch_generation = dispatch_generation + 1 where call_id = %s",
-        (call["call_id"],),
-    )
-    await repo.note_call(
-        conn, call["call_id"], before["status"], "CANCELED", reason, "CUSTOMER", now
-    )
-    await release_benefits(conn, call["participant_id"])
-    await repo.emit(
-        conn,
-        "call.canceled",
-        "CALL",
-        call["call_id"],
-        {
-            "call_id": call["call_id"],
-            "call_status": "CANCELED",
-            "canceled_at": utc_z(now),
-        },
-        call["call_id"],
-    )
 
 
 async def _cancel_trip(

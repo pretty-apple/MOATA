@@ -330,6 +330,32 @@ def test_an_expired_job_is_dropped_and_registered_again(w, worker, monkeypatch):
 
 
 @needs_db
+@pytest.mark.parametrize("is_open", [True, False], ids=["갈 수 있음", "갈 수 없음"])
+def test_a_waypoint_job_saved_in_the_old_form_is_collected_again(w, worker, monkeypatch, is_open):  # noqa: F811
+    """경유지 ID가 하나뿐이던 입력(via_id)으로는 확보하지 않고, 작업 마감 뒤 새로 모은다 (#590)."""
+    w.sql("update calls set via = 'SRID=4326;POINT(127.09 37.51)', via_name = '모아빌딩' where call_id = %s", CALL)
+    resume = stop_before_hold(monkeypatch)
+    worker.start()
+    resume()
+    basis = w.one("select basis from dispatch_jobs")
+    found = basis[CALL]["resume"]
+    (via,) = found.pop("via_ids").values()
+    found["via_id"] = "VIA"
+    for leg in (*found["route_costs"], *found["route_legs"]):
+        leg |= {k: "VIA" for k in ("from", "to") if leg[k] == via}
+    w.sql("update dispatch_jobs set basis = %s", Jsonb(basis))
+    for _ in range(2):
+        worker.start()
+        assert written(w) == (1, 0, 0, 0, 0)
+    if not is_open:
+        worker.sources.change = lambda answers: [a | ({"status": "NO_ROUTE"} if a["from"].startswith("VIA") else {}) for a in answers]
+    w.set("13:05:30")
+    w.seen("V1", "13:05:30")
+    worker.start()
+    assert written(w) == ((2, 1, 1, 0, 0) if is_open else (1, 0, 0, 0, 0))
+
+
+@needs_db
 def test_the_wait_limit_closes_once_and_nothing_restarts(w, worker):  # noqa: F811
     w.set("13:19:00")
     worker.start()

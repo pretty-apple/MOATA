@@ -33,9 +33,10 @@ MISSED = f"""
           from calls c
          where c.status in ('REQUESTED', 'PROVISIONAL', 'CONFIRMED')
            and ((c.requested_at > %(as_of)s and c.parent_call_id is not null)
-             or (c.requested_at <= %(as_of)s and exists (
-                 select 1 from call_events e where e.call_id = c.call_id
-                   and e.reason = 'RESERVATION_CHANGED' and e.occurred_at > %(as_of)s)))),
+             -- exists는 이력 전체를 해시로 읽을 수 있어 호출별로 한 건만 찾는다.
+             or (c.requested_at <= %(as_of)s and c.version > 1 and (
+                 select true from call_events e where e.call_id = c.call_id
+                   and e.reason = 'RESERVATION_CHANGED' and e.occurred_at > %(as_of)s limit 1)))),
     family as (
         select call_id, call_id as id from candidates
         union

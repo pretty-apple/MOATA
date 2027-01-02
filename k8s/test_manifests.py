@@ -114,6 +114,7 @@ def test_worker_dispatch(objs):
     assert (worker["initContainers"], worker["volumes"]) == (api["initContainers"], api["volumes"])
     api_env, env = ({e["name"]: e.get("value") for e in p["containers"][0]["env"]} for p in (api, worker))
     assert api_env["DISPATCH_ENABLED"] == "1"
+    assert env["DISPATCH_POOL_VENUE_ID"] == "venue_jamsil"
     assert env["DISPATCH_ROUTE_COST_VERSION"] == api_env["DISPATCH_ROUTE_COST_VERSION"] != ""
     assert env["NAV_GRAPH_FILE"] == api_env["NAV_GRAPH_FILE"]
     assert env["NAV_TRAFFIC"] == api_env["NAV_TRAFFIC"] == "1"  # 한쪽만 켜면 비용 버전은 같은데 계산이 어긋난다

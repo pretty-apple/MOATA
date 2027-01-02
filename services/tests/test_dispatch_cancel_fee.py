@@ -131,6 +131,32 @@ class TestCallCancelFee:
         assert done["fee_krw"] == 0 and done["canceled_at"] == w.z("13:01:02")
         assert not w.count("orders")
 
+    @pytest.mark.parametrize("late", [False, True])
+    def test_restriction_during_lock_wait(self, w, late):  # noqa: F811
+        trip = confirm(w)
+        for _ in range(2):
+            canceled_earlier(w, w.at("03:00:00"))
+        w.set("13:11:01" if late else "13:11:00")
+
+        def another_cancellation():
+            w.set("13:11:02")
+            canceled_earlier(w, w.at("13:11:02"))
+            w.add(
+                "sanctions",
+                member_id=w.member("P2"),
+                source_type="AUTO",
+                action="CALL_LIMIT",
+                status="ACTIVE",
+                reason="당일 자진 취소 3회",
+                starts_at=w.at("13:11:02"),
+                ends_at=w.at("14:00:00"),
+            )
+
+        step = leave(w, trip_id=trip, step=True, confirmed_fee_krw=0 if late else 2000)
+        [done] = race(w, step, meanwhile=another_cancellation)
+        assert w.count("sanctions") == 1
+        assert done["restricted_until"] == w.z("14:00:00")
+
     def test_waiting_on_a_rolled_back_key_keeps_the_request_time(self, w):  # noqa: F811
         trip, same = confirm(w), uuid.uuid4()
         w.set("13:00:59")

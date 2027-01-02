@@ -67,7 +67,7 @@ async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: Can
     if reason in EXEMPT_EVENTS:
         await _note(conn, trip["trip_id"], reason, call_id, "CUSTOMER", canceled.at)
     trip_id = trip["trip_id"] if trip and call["status"] == "CONFIRMED" else None
-    until = await restrict(conn, member_id, call_id, trip_id, canceled.at, checked_at=received_at and received_at[1])
+    until = await restrict(conn, member_id, call_id, trip_id, canceled.at)
     if received_at is not None and fee > 0:
         ride = await repo.row(conn, "select trip_party_id, ride_id from trip_parties join trip_passengers using (trip_party_id)"
                                     " where trip_id = %s and call_id = %s and participant_id = %s",
@@ -235,9 +235,9 @@ async def _count_self_cancels(conn: AsyncConnection, member_id: str, call_id: st
     return past.count(member_id), len(found) - len(past)
 
 
-async def read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None, now: datetime | None = None) -> dict:
+async def read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None) -> dict:
     """당일 자진 취소 횟수와, 지금 취소하면 새 호출이 막히는지. 셀 수 없으면 횟수는 None이고, 이미 막혀 있을 때만 막힌다고 답한다."""
-    now = now or await repo.clock(conn)
+    now = await repo.clock(conn)
     found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
     until = await _blocked_until(conn, member_id, found, now)
     return {"today_cancel_count": found and found[0], "will_be_restricted": until is not None if found or until else None,
@@ -256,17 +256,15 @@ async def limited_until(conn: AsyncConnection, member_id: str, now: datetime) ->
     return found["until"]
 
 
-async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None, now: datetime,
-                   *, checked_at: datetime | None = None) -> datetime | None:
+async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None, now: datetime) -> datetime | None:
     """취소를 저장하기 직전에 부른다. 이 취소로 횟수가 차면 새 호출을 막는다. 막혀 있으면 풀리는 시각을 준다. 확정되지 않았으면 trip_id가 None이다.
 
     취소 전에 보여 준 것과 같은 기준으로 센다. 면제되는 취소는 이미 횟수가 찼어도 제한을 만들지 않는다. 운영자가 푼 제한을 되살리지 않기 위해서다.
     부르는 쪽은 배차 잠금과 회원 행을 쥐고 now를 읽어야 한다. 그래야 취소가 겹치지 않고, 제한이 시작된 뒤에 접수되는 호출이나 예약이 없다.
     """
-    checked_at = checked_at or now
-    found = await _count_self_cancels(conn, member_id, call_id, trip_id, checked_at)
-    until = await _blocked_until(conn, member_id, found, checked_at)
-    if until and now < until and found and found[1] and not await limited_until(conn, member_id, checked_at):
+    found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
+    until = await _blocked_until(conn, member_id, found, now)
+    if until and found and found[1] and not await limited_until(conn, member_id, now):
         await conn.execute("insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
                            " values (%s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %s, %s, %s)", (member_id, f"당일 자진 취소 {sum(found)}회", now, until))
     return until
@@ -288,7 +286,7 @@ async def estimate(member_id: str, call_id: str, started: float | None = None) -
             trip_id = trip["trip_id"] if trip and call["status"] == "CONFIRMED" else None
             # 안내에서는 면제 기록을 쓰지 않고 이번 취소만 횟수에서 뺀다.
             counted_trip = None if reason in EXEMPT_EVENTS else trip_id
-            limit = await read_limit(conn, member_id, call_id, counted_trip, received_at and received_at[1])
+            limit = await read_limit(conn, member_id, call_id, counted_trip)
     result = {"call_id": call_id, "call_status": call["status"], "state_version": call["state_version"], "trip_id": trip_id,
               "can_cancel": True, "fee_krw": fee, "fee_reason": "FREE" if reason == "PICKUP_CHANGE_FAILED" else reason, **limit}
     if received_at is not None:

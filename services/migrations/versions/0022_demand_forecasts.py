@@ -1,11 +1,8 @@
-"""행사장별 수요 예측 문서와 격자 행. 기존 forecasts는 그대로 둔다.
-
-0021은 #500이 쓴다. #500이 먼저 병합되면 down_revision을 0021로 바꾼다.
-"""
+"""행사장별 수요 예측 문서와 격자 행. 기존 forecasts는 그대로 둔다."""
 from alembic import op
 
 revision = "0022"
-down_revision = "0020"
+down_revision = "0021"
 branch_labels = None
 depends_on = None
 

@@ -222,3 +222,10 @@ def test_read_sessions_keeps_empty_ends_and_skips_canceled(url):
         conn.execute("delete from event_sessions where event_venue_id = %s", (venue,))
     assert {s["id"].rsplit("-")[-1] for s in found} == {"open", "known"}
     assert {(s["capacity"], s["kopis_hall_id"]) for s in found} == {(5400, "FC002049-01")}
+
+
+@pytest.mark.parametrize("capacity, fans", [(23750, 21734), (18000, 17542), (None, None)])
+def test_each_ballpark_has_its_own_audience(capacity, fans):
+    guess = schedule_estimates.fill([session(kind="BASEBALL", capacity=capacity)])[0]
+    assert guess["attendance"] == fans
+    assert ("attendance" in guess["estimated"]) is (fans is not None)

@@ -550,6 +550,15 @@ def test_import_game_and_cancel(conn: psycopg.Connection, tmp_path: Path) -> Non
     assert conn.execute(SESSION + " where status = 'SCHEDULED'").fetchone()[1] == "h"
 
 
+def test_imported_games_keep_the_seats_of_each_ballpark(conn, tmp_path):
+    path = tmp_path / "games.csv"
+    halls = ("야구장", "올림픽주경기장", "본관", "")
+    write_csv(path, *(GAME.replace("g,", f"g{i},", 1).replace("본관", hall) for i, hall in enumerate(halls)))
+    import_sessions(conn, path)
+    rows = conn.execute("select capacity from event_sessions where source = 'FILE' order by source_key")
+    assert [seats for (seats,) in rows] == [23750, 18000, None, None]
+
+
 def test_csv_requires_hall_column_but_allows_blank(
     conn: psycopg.Connection, tmp_path: Path
 ) -> None:

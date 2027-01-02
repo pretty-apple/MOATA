@@ -186,22 +186,18 @@ commit;
 
 ### 야구 등 일정 등록
 
-잠실 야구는 `event-schedule` CronJob이 6시간마다 KBO 공식 사이트의 앞으로 60일 일정을 받아 저장한다
-(`prediction/baseball_schedule.py`). `event_venue_sources`에 `('FILE', 'jamsil-baseball', …)`이 있어야 받는다.
-KBO 공식 사이트는 사전 승인 없는 자동 수집을 금지한다. 이 프로젝트는 승인을 받고 쓴다.
-우천취소와 일정 변경도 다음 수집 때 반영한다.
-2026년까지는 `야구장`(23,750석), 2027년부터는 대체구장인 `올림픽주경기장`(18,000석)으로 저장한다.
-
-그 밖의 경기는 다음 형식의 UTF-8 CSV를 `python tools/import_event_sessions.py 일정.csv`로 등록한다.
+야구 등은 다음 형식의 UTF-8 CSV를 `python tools/import_event_sessions.py 일정.csv`로 등록한다.
 
 ```csv
 key,venue_external_id,hall,name,kind,starts_at,expected_end_at,status
-2027-04-03-LG-DOOSAN,jamsil-baseball,,LG-두산,BASEBALL,2027-04-03T14:00:00+09:00,,SCHEDULED
+2027-04-03-LG-DOOSAN,jamsil-baseball,올림픽주경기장,LG-두산,BASEBALL,2027-04-03T14:00:00+09:00,,SCHEDULED
 KBL-2027-01-07-01,jamsil-student,본관,KBL 서울 삼성 vs 원주 DB,OTHER,2027-01-07T19:00:00+09:00,,SCHEDULED
 HLEAGUE-2027-02-05-01,olympic-park,티켓링크 라이브 아레나 (핸드볼경기장),H리그 남자 충남도청 vs 인천도시공사,OTHER,2027-02-05T17:00:00+09:00,,SCHEDULED
 ```
 
 `hall` 열은 반드시 넣고 이름을 모르면 값만 비운다. 예전 7열 형식은 받지 않는다.
+잠실 야구는 2026년까지 `야구장`(23,750석), 2027년부터 대체구장인 `올림픽주경기장`(18,000석)으로 적는다.
+두 이름일 때만 좌석 수가 저장되고 관객 수를 어림한다. 비우거나 다르게 적으면 야구 예측은 미상이다.
 연속 경기도 경기마다 다른 `key`로 한 줄씩 넣고 시각에는 시간대를 붙인다.
 같은 `key`로 홀이나 시각을 고치거나 `status`를 `CANCELED`로 바꿔 다시 넣는다.
 파일에 빠진 경기는 유지한다. 한 줄이라도 잘못되면 해당 줄 번호를 알리고 파일 전체를 반영하지 않는다.
@@ -209,7 +205,7 @@ HLEAGUE-2027-02-05-01,olympic-park,티켓링크 라이브 아레나 (핸드볼�
 `await prediction.event_schedule.list_actual_sessions(conn, event_venue_id, since, until)`은
 시작이 `since` 이상 `until` 미만인 실제 예정 회차를 시간순으로 돌려준다. 모르는 종료 시각과 관객 수는
 `None`이다. `kopis_hall_id`와 `hall`은 각각 홀 ID와 이름이며 모르는 값은 `None`이다.
-CSV로 등록한 경기는 홀 이름만 받는다. 좌석 수는 `capacity`에만 들어간다.
+CSV로 등록한 경기는 홀 이름만 받고, 잠실의 두 야구장만 좌석 수를 `capacity`에 넣는다.
 시연용 예측은 이 회차를 사용하지 않는다. 새 호출 예상은 빈 값을 [어림해](contracts/demand-forecast.md#빈-종료와-관객-수의-어림) 사용한다.
 
 ## 행사가 끝날 때 나올 사람 (시연)

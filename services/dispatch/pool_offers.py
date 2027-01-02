@@ -12,6 +12,7 @@ from psycopg import AsyncConnection
 
 from dispatch import pipeline, pool_sources, recovery, reregistration, search, service, solo_inputs
 from dispatch import repository as repo
+from dispatch import rules
 from dispatch.route_cost_supply import TrafficSource, current_traffic, legs_source
 from dispatch.solo_sources import roads, walker
 from matching import first_offer
@@ -20,6 +21,8 @@ from navigation import walking
 
 log = logging.getLogger("uvicorn.error")
 RETRY = timedelta(seconds=30)  # 제안하지 못한 짝을 다시 계산하기까지. 계산 한 번에 작업 5초를 써서 잦은 반복을 막는다
+NEED = {"proposal_id": None, "is_pool": True, "seat_count": 2}  # 동승에 가장 적게 드는 좌석. 이 차도 없으면 어느 짝도 태울 수 없다
+NO_CAR = {"NO_CANDIDATE", "NO_ARRIVAL", "NO_DRIVER"}  # 기사가 늘면 달라질 수 있는 실패
 # 해제 기록이 남은 호출과 운행이 끝나 다시 찾는 호출은 재등록 회차가 맡는다
 TARGETS = """
     select c.call_id from calls c where c.call_id = any(%s)
@@ -33,6 +36,8 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
     """부를 때마다 기다리는 호출을 한 바퀴 돌고 {호출: 결과}를 준다. 상대가 없는 호출은 결과에 없고 다음 회차에 다시 본다."""
     walks = walker(find)
     tried: dict[tuple[str, ...], datetime] = {}  # {제안하지 못한 짝: 다시 볼 시각}. 잃어도 한 번 더 계산할 뿐이다
+    waiting_for_car: set[tuple[str, ...]] = set()  # tried 가운데 태울 차를 찾지 못한 짝. 새 기사가 들어오면 쉬지 않고 다시 본다
+    cars: set[str] = set()  # 앞 회차에 태울 수 있던 근무
     seen: dict[str, set[str]] = {}  # {대상: 어디까지 봤는지}. 지점이 없었거나 계산까지 간 상대다. 더 볼 상대가 없으면 비운다. 만료되지 않는다
 
     async def cost_version() -> str:
@@ -82,15 +87,33 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
         done = await first_offer.offer_guarded(connect, list(pair), _points(snap, places), walks=walks, cost=cost, submit=submit)
         replies = (done["data"] or {}).get("proposals") or []
         if not any(r["outcome"] in ("APPLIED", "REPLAY") for r in replies):
+            errors = [done["error"]] if done["error"] else [r["error"] for r in replies] or ["NO_CANDIDATE"]
             tried[pair] = now + RETRY
-            log.warning("첫 동승 제안을 만들지 못함: %s", done["error"] or [r["error"] for r in replies] or "NO_CANDIDATE")
+            waiting_for_car.discard(pair)
+            if NO_CAR.issuperset(errors):
+                waiting_for_car.add(pair)
+            log.warning("첫 동승 제안을 만들지 못함: %s", errors)
         return done
 
     async def fetch(after: str, limit: int) -> list[str]:
         async with connect() as conn:
             return await _targets(conn)
 
+    async def has_car() -> bool:
+        """동승을 태울 수 있는 기사가 있는지. 없으면 계산하지 않아, 막 들어온 기사를 재시도 시각까지 기다리게 하지 않는다."""
+        nonlocal cars
+        async with connect() as conn, conn.transaction():
+            drivers, now = await repo.load_drivers(conn), await repo.clock(conn)
+        before, cars = cars, {d["shift_id"] for d in drivers if not rules.check_driver(NEED, d, now)}
+        if cars - before:
+            for pair in waiting_for_car:
+                tried.pop(pair, None)
+            waiting_for_car.clear()
+        return bool(cars)
+
     async def run() -> dict:
+        if not await has_car():
+            return {}
         # shortcut: 기다리는 호출마다 상대를 새로 찾는다. 대기가 수백 건이 되면 한 번 읽어 짝을 함께 고른다
         done, _ = await recovery.each(fetch, offer, str, "", 0)
         return done

@@ -118,6 +118,39 @@ def test_a_failed_pair_rests_and_is_tried_again(w, connect):  # noqa: F811
 
 
 @needs_db
+def test_a_pair_is_offered_as_soon_as_the_first_car_is_seen(w, connect):  # noqa: F811
+    """기사가 배차 대기를 막 켜서 아직 위치가 없다."""
+    w.sql("update dispatch_presence set recorded_at = %s, received_at = %s", w.at("13:00:00"), w.at("13:00:00"))
+    roads = Roads()
+    run = offers(w, connect, roads)
+    assert step(run) == {} and roads.asked == w.count("dispatch_jobs") == 0
+    w.seen("V1", "13:04:00")
+    step(run)
+    assert w.count("proposals") == 1
+
+
+@needs_db
+@pytest.mark.parametrize("is_road_error", [False, True])
+def test_a_new_car_ends_the_rest_only_when_a_car_was_missing(w, connect, is_road_error):  # noqa: F811
+    async def estimate(pickup, candidates, depart_at):
+        return [{**c, "pickup_point_id": pickup["pickup_point_id"], "status": "OK",
+                 "eta": w.z("13:08:00" if c["vehicle_id"] == "V9" or is_road_error else "13:40:00")} for c in candidates]
+    pipeline.configure_eta(estimate, w.j["request"]["route_cost_version"])
+    w.sql("update dispatch_presence set phase = 'NEARBY', zone_id = null, arrived_at = null")  # 승차장에서 기다리는 차는 도착 시각을 보지 않는다
+    roads = Roads()
+    roads.status = "ERROR" if is_road_error else "OK"
+    run = offers(w, connect, roads)
+    step(run)
+    assert w.count("proposals") == 0
+    roads.status = "OK"
+    w.set("13:04:12")  # 앞 작업의 마감은 지났고 30초는 아직이다
+    w.driver("V9", seen="13:04:12")
+    step(run)
+    step(run)
+    assert w.count("proposals") == (0 if is_road_error else 1)
+
+
+@needs_db
 def test_another_partner_is_tried_after_a_failed_pair(w, connect):  # noqa: F811
     newcomer(w)
     roads, tried = Roads(), []

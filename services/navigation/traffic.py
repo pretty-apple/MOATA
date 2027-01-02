@@ -14,10 +14,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 from types import MappingProxyType
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
 
+from core import metrics
 from navigation.graph import EAST, NORTH, SOUTH, WEST, Graph, cell_of
 
 log = logging.getLogger("uvicorn.error")
@@ -25,9 +27,12 @@ for _name in ("httpx", "httpcore"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
 ITS_URL = "https://openapi.its.go.kr:9443/newTrafficInfo"
+SEOUL_URL = "http://openapi.seoul.go.kr:8088"
+SEOUL_AREAS = ("잠실종합운동장", "잠실 관광특구", "올림픽공원", "잠실새내역", "잠실역")
 KOREA = timezone(timedelta(hours=9))
 UPDATE_SECONDS = 300
 REQUEST_SECONDS = 30
+SEOUL_SECONDS = 10
 MAX_AGE = timedelta(minutes=15)
 MAX_AHEAD = timedelta(minutes=5)
 MIN_KMH, MAX_KMH = 0.1, 150
@@ -252,10 +257,12 @@ async def _run(graph: Graph, map_path: str, key: str) -> None:
             items = await _fetch(key)
         except Exception as error:
             _warn("교통 정보를 받지 못함", error)
+            items = await _fetch_seoul()
         try:
             while True:
                 links = await asyncio.to_thread(read_items, items, links, _now())
                 _current = await asyncio.to_thread(make_traffic, graph, matches, links)
+                metrics.traffic_links.set(len(links) if _current else 0)
                 oldest = min((link.observed_at for link in links.values()), default=None)
                 if oldest is None:
                     break
@@ -266,6 +273,7 @@ async def _run(graph: Graph, map_path: str, key: str) -> None:
                 await asyncio.sleep(expires)
         except Exception as error:
             _current = None
+            metrics.traffic_links.set(0)
             _warn("교통 시간표를 만들지 못해 고정 속도로 길을 찾음", error)
         await asyncio.sleep(due - time.monotonic())
 
@@ -284,6 +292,33 @@ async def _fetch(key: str) -> list:
             "minX": WEST, "maxX": EAST, "minY": SOUTH, "maxY": NORTH})
         response.raise_for_status()
         return await asyncio.to_thread(_items, response.content)
+
+
+async def _fetch_seoul() -> list:
+    key = os.environ.get("SEOUL_API_KEY")
+    if not key:
+        return []
+    async with httpx.AsyncClient(timeout=SEOUL_SECONDS, transport=transport) as client:
+        found = await asyncio.gather(*(_fetch_area(client, key, area) for area in SEOUL_AREAS),
+                                     return_exceptions=True)
+    items = {}
+    for area, answer in zip(SEOUL_AREAS, found, strict=True):
+        if isinstance(answer, Exception):
+            _warn(f"서울시 교통 정보를 받지 못함 ({area})", answer)
+            continue
+        for item in answer:
+            items.setdefault(item["linkId"], item)
+    return list(items.values())
+
+
+async def _fetch_area(client: httpx.AsyncClient, key: str, area: str) -> list:
+    async with asyncio.timeout(SEOUL_SECONDS):
+        response = await client.get(f"{SEOUL_URL}/{key}/json/citydata/1/5/{quote(area, safe='')}")
+    response.raise_for_status()
+    road = response.json()["CITYDATA"]["ROAD_TRAFFIC_STTS"]
+    at = datetime.strptime(road["AVG_ROAD_DATA"]["ROAD_TRAFFIC_TIME"], "%Y-%m-%d %H:%M")
+    return [{"linkId": link["LINK_ID"], "speed": link["SPD"],
+             "createdDate": at.strftime("%Y%m%d%H%M%S")} for link in road["ROAD_TRAFFIC_STTS"]]
 
 
 def _items(content: bytes) -> list:

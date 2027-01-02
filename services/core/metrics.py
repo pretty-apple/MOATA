@@ -9,6 +9,7 @@ ws_events_sent = Counter("nmm_ws_events_sent", "앱으로 보낸 이벤트 수")
 match_tick_seconds = Histogram("nmm_match_tick_seconds", "매칭 한 차례 시간")
 match_groups = Counter("nmm_match_groups", "편성한 조 수")
 pool_waiting = Gauge("nmm_pool_waiting", "대기 풀 인원")
+traffic_links = Gauge("nmm_traffic_links", "길찾기에 쓰는 실시간 도로 수")
 
 
 def endpoint():

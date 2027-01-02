@@ -9,6 +9,7 @@ import pytest
 SECRET = "test-secret-test-secret-test-secret"
 os.environ.pop("ITS_API_KEY", None)
 os.environ.pop("NAV_TRAFFIC", None)
+os.environ.pop("SEOUL_API_KEY", None)
 
 
 _templates = {}  # 관리 DB 주소 → 마이그레이션을 마친 템플릿 DB 이름

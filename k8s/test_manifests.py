@@ -77,7 +77,7 @@ def test_context_feed(objs: list[dict]) -> None:
     assert (app["name"], app["image"]) == ("app", "nmm-services")
     assert app["command"] == [
         "python", "-m", "prediction.context_feed", "--store", "--source", "weather",
-        "--source", "forecast", "--source", "traffic", "--source", "city",
+        "--source", "forecast", "--source", "city",
     ]
     assert app["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]
     refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in app["env"]}
@@ -85,7 +85,6 @@ def test_context_feed(objs: list[dict]) -> None:
         "DB_USER": {"name": "nmm-db", "key": "DB_USER"},
         "DB_PASSWORD": {"name": "nmm-db", "key": "DB_PASSWORD"},
         "DATA_GO_API_KEY": {"name": "nmm-app", "key": "DATA_GO_API_KEY", "optional": True},
-        "ITS_API_KEY": {"name": "nmm-app", "key": "ITS_API_KEY", "optional": True},
     }
     requests = app["resources"]["requests"]
     assert requests["cpu"] and requests["memory"]
@@ -191,7 +190,7 @@ def test_secret_env(objs):
         refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", []) if "valueFrom" in e}
         assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}) | (
             {"worker-predict": {"SEOUL_API_KEY": "nmm-app"}, "worker-outbox": {"FCM_SERVICE_ACCOUNT": "nmm-app"},
-             "worker-dispatch": {"ITS_API_KEY": "nmm-app"}}.get(name, {})), name  # 이 워커에는 필요한 키 하나만 준다
+             "worker-dispatch": {"ITS_API_KEY": "nmm-app", "SEOUL_API_KEY": "nmm-app"}}.get(name, {})), name  # 이 워커에는 필요한 키만 준다
         assert c["envFrom"] == env_from, name
 
 

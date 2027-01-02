@@ -186,10 +186,10 @@ commit;
 
 ### 야구 등 일정 등록
 
-잠실 야구는 `event-schedule` CronJob이 6시간마다 mykbostats.com의 앞으로 10주 일정을 받아 저장한다
+잠실 야구는 `event-schedule` CronJob이 6시간마다 KBO 공식 사이트의 앞으로 60일 일정을 받아 저장한다
 (`prediction/baseball_schedule.py`). `event_venue_sources`에 `('FILE', 'jamsil-baseball', …)`이 있어야 받는다.
-사이트의 robots.txt에 맞춰 요청 사이를 5초 띄운다. 우천취소와 일정 변경도 다음 수집 때 반영한다.
-KBO 공식 사이트는 사전 승인 없는 자동 수집을 금지하므로 쓰지 않는다.
+KBO 공식 사이트는 사전 승인 없는 자동 수집을 금지한다. 이 프로젝트는 승인을 받고 쓴다.
+우천취소와 일정 변경도 다음 수집 때 반영한다.
 2026년까지는 `야구장`(23,750석), 2027년부터는 대체구장인 `올림픽주경기장`(18,000석)으로 저장한다.
 
 그 밖의 경기는 다음 형식의 UTF-8 CSV를 `python tools/import_event_sessions.py 일정.csv`로 등록한다.

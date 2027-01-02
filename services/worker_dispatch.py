@@ -62,11 +62,14 @@ async def navigation_lifecycle():
 
 def solo_sources() -> pipeline.SoloPerCall | None:
     """혼자 타기와 예약이 함께 쓰는 공급자(#453). 행사장을 지정하지 않으면 시작하지 않는다. 운영 기준은 #287에서 정한다."""
-    venue_id = os.getenv("DISPATCH_SOLO_VENUE_ID", "").strip()
+    venue_ids = os.getenv("DISPATCH_SOLO_VENUE_ID")
+    if venue_ids is None:
+        return None
     version = os.getenv("DISPATCH_ROUTE_COST_VERSION", "")  # API와 글자 그대로 같아야 해서 다듬지 않는다
-    if venue_id and not version.strip():
+    if not version.strip():
         log.warning("DISPATCH_ROUTE_COST_VERSION이 없어 혼자 타기 배차를 켜지 않음")
-    return sources.venue_sources(venue_id, version) if venue_id and version.strip() else None
+        return None
+    return sources.venue_sources(venue_ids, version)
 
 
 def pool_supply(connect) -> reregistration.Supply | None:

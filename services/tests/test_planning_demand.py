@@ -9,15 +9,7 @@ import pytest
 from conftest import SECRET, temp_db
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from planning_world import (
-    ORIGIN,
-    add_forecast_tables,
-    connect_to,
-    estimate,
-    forecast,
-    offers,
-    walk,
-)
+from planning_world import ORIGIN, add_forecast_tables, connect_to, estimate, forecast, offers, walk
 from test_demand_inputs import move
 from test_dispatch_admin_api import get, operator
 from test_dispatch_store import dsn, w  # noqa: F401

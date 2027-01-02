@@ -73,7 +73,8 @@ async def lifespan(app):
 app = FastAPI(title="nmm api", lifespan=lifespan)
 http.install(app)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
-app.include_router(rides_router)
+if os.getenv("TEST_ROUTES") == "1":
+    app.include_router(rides_router)
 app.include_router(accounts_router)
 app.include_router(pool_preferences_router)
 app.include_router(driver_trip_router)

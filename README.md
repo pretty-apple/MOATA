@@ -30,7 +30,7 @@ docker compose down                                        # 끄기 (데이터 �
 | 앱별 WebSocket | `/api/v1/customer/stream`, `/api/v1/driver/stream`. 토큰 확인까지만 있고 이벤트 전달은 아직 없다 |
 | 서류 파일 | AWS의 비공개 버킷(환경 변수 `DOCUMENTS_BUCKET`). `api`만 올리고 읽을 수 있다. 업로드 코드와 라이브러리(`boto3`, `python-multipart`)는 그 API를 만들 때 넣는다 |
 
-`/api/requests`, `/api/groups/...`, `/ws`는 처음 만든 시험용이다. `/ws`는 로그인 없이 모든 이벤트를 모두에게 보내므로 실제 사용자 정보를 싣지 않는다.
+`/api/requests`, `/api/groups/...`, `/ws`는 처음 만든 시험용이고 `TEST_ROUTES=1`일 때만 열린다(`docker-compose.yml`에서만 켠다). `/ws`는 로그인 없이 모든 이벤트를 모두에게 보내므로 실제 사용자 정보를 싣지 않는다.
 
 ## 한 바퀴 흐름
 

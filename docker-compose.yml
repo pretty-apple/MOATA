@@ -41,6 +41,7 @@ services:
     environment:
       <<: *app-env
       NAV_GRAPH_FILE: /map/roads.graph
+      TEST_ROUTES: "1"
       NAV_DEMO: ${NAV_DEMO:-}
       NAV_TRAFFIC: ${NAV_TRAFFIC:-}
     volumes: ["./osrm:/map:ro", "documents:/tmp/documents"]
@@ -52,6 +53,9 @@ services:
   realtime:
     <<: *app
     command: uvicorn realtime:app --host 0.0.0.0 --port 8001 --timeout-keep-alive 310
+    environment:
+      <<: *app-env
+      TEST_ROUTES: "1"
     ports: ["127.0.0.1:8001:8001"]
 
   worker-predict:

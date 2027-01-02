@@ -12,7 +12,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
-import { api } from '../../../features/auth/api';
+import { api, useSession } from '../../../features/auth/api';
 import { won } from '../../../features/pay/fare';
 import {
     getReservation,
@@ -28,7 +28,8 @@ import {
 import { TAXI } from '../../../features/reservation/reservation';
 import { useFares } from '../../../features/reservation/useFares';
 import { createCall } from '../../../features/ride-request/api';
-import { createResend, recoveryOf } from '../../../features/ride-request/call';
+import { ApplyFailure, useApply } from '../../../features/ride-request/apply';
+import { createResend } from '../../../features/ride-request/call';
 
 export default function CallNowScreen() {
     const { reservationId } = useLocalSearchParams<{ reservationId: string }>();
@@ -40,9 +41,9 @@ function CallNow({ id }: { id: string }) {
     const router = useRouter();
     const [old, setOld] = useState<ReservationDetail | null>(null);
     const loading = useTask();
-    const sending = useTask();
+    const { session } = useSession();
+    const applying = useApply(session, 'SOLO');
     const choice = useCards();
-    const [isRestricted, setRestricted] = useState(false);
     const keyOf = useIdempotencyKey();
     const [send] = useState(() =>
         createResend(
@@ -72,15 +73,11 @@ function CallNow({ id }: { id: string }) {
     );
 
     const handleSend = () =>
-        sending.run(async () => {
+        applying.run(async () => {
             if (!old) return;
-            setRestricted(false);
             const found = await send((readyAt) =>
                 buildCallNow(old, choice.cardId, readyAt),
-            ).catch((e) => {
-                setRestricted(recoveryOf(e) === 'RESTRICTED');
-                throw e;
-            });
+            );
             // 기다리다 다른 화면으로 갔으면 그 화면을 바꾸지 않는다
             if (isHere.current) router.replace(followUpHref(found, null));
         });
@@ -98,17 +95,10 @@ function CallNow({ id }: { id: string }) {
             footer={
                 isReady ? (
                     <>
-                        <Failure>{sending.error}</Failure>
-                        {isRestricted ? (
-                            <Button
-                                kind="soft"
-                                title="내 이용 제한 확인하기"
-                                onPress={() => router.push('/me/restrictions')}
-                            />
-                        ) : null}
+                        <ApplyFailure applying={applying} route={old} />
                         <Button
                             title="택시 부르기"
-                            busy={sending.busy}
+                            busy={applying.busy}
                             disabled={!choice.cardId}
                             onPress={handleSend}
                         />
@@ -150,7 +140,7 @@ function CallNow({ id }: { id: string }) {
                         ]}
                     />
                     <FareNote estimate={estimate} taxiType={old.taxi_type} />
-                    <CardChoice choice={choice} busy={sending.busy} />
+                    <CardChoice choice={choice} busy={applying.busy} />
                     <Note title="예약료는 없어요">
                         끝난 예약에는 요금을 받지 않아요. 이 호출의 요금만 내면 돼요.
                     </Note>

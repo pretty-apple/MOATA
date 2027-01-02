@@ -60,6 +60,7 @@ export default function Fares() {
           )}
         </>
       ) : null}
+      {trip ? <Button kind="plain" title="차에서 물건을 찾았어요" onPress={() => router.push({ pathname: '/found-items', params: { tripId } })} /> : null}
     </Screen>
   );
 }

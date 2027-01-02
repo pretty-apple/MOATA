@@ -95,6 +95,11 @@ def dropoff_stops(dropoffs: Mapping[str, str]) -> tuple[dict[str, str], dict[str
     return {who: ids[location] for who, location in dropoffs.items()}, {stop: location for location, stop in ids.items()}
 
 
+def solo_ways(start: str, stop: str, via_ids: Mapping[str, str] | None) -> list[tuple[str, str]]:
+    """혼자 타는 호출이 이 승차 지점에서 하차지까지 지나는 구간. via_ids = {승차 지점: 그곳에서 온 경유지의 ID}"""
+    return [(start, via_ids[start]), (via_ids[start], stop)] if via_ids else [(start, stop)]
+
+
 def leg_queries(pickup_point_ids: Iterable[str], stop_ids: Iterable[str]) -> list[tuple[str, str]]:
     """승차 → 각 하차, 서로 다른 하차 사이 양방향. 한 방향 값을 거꾸로 쓰지 않는다."""
     stops = sorted(stop_ids)

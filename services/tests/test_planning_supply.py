@@ -395,6 +395,20 @@ def test_a_new_car_cannot_push_a_following_car_to_a_forecast_seat():
     assert not made.offers and made.calls["rx"] == ("small",)
 
 
+@pytest.mark.parametrize("seats", [1, 2])
+def test_a_pending_car_must_leave_a_real_call_for_the_following_car(seats):
+    doc = with_parties(2, call("one"), party(2, source="ESTIMATE"))
+    book = [held("x", "B", calls=["one"]), held("y", "A", "OFFERED")]
+    cars = fleet(car("x", seats=4, A=50), car("y", seats=seats, A=50))
+    for turn in range(2):
+        made = decide(doc, cars, book, NOW)
+        assert made.calls["rx"] == ("one",) and not made.offers
+        assert made.closed == ([{"id": "ry", "reason": "EXCESS"}] if seats == 1 and turn == 0 else [])
+        assert [o["id"] for o in made.kept] == (["ry"] if seats == 2 else [])
+        assert row(made, "A")["secured"] == 1 and row(made, "A")["pending"] == int(seats == 2)
+        book = [dict(o, calls=made.calls.get(o["id"], ())) for o in book if o["id"] not in {c["id"] for c in made.closed}]
+
+
 def test_a_car_holding_a_different_slot_leaves_real_calls_for_new_cars():
     doc = with_calls(zones({"A": 3}, {"A": 1}), call("one"), call("two", size=2), party(1, source="ESTIMATE"))
     with_calls(doc, call("later", size=2), slot=1)
@@ -406,33 +420,16 @@ def test_a_car_holding_a_different_slot_leaves_real_calls_for_new_cars():
 
 
 def test_settled_cars_get_the_best_local_seats(monkeypatch):
-    """새 추천을 막고, 처음 앉은 차만으로 가능한 모든 배치와 비교한다."""
+    """미응답 차를 넣기 전후로 각 배치를 완전 탐색하고, 넣을 수 있는 차가 빠지지 않았는지도 본다."""
     rnd = random.Random(547)
-    settle = supply._settle
+    rearrange = supply._rearrange
 
-    def record(plan, claims, *args):
-        nonlocal before, allowed, current
-        settle(plan, claims, *args)
+    def check(plan, claims):
         before = dict(plan.held)
         allowed = {n: set(cars) for n, cars in plan.costs.items()}
-        current = plan, claims
-
-    monkeypatch.setattr(supply, "_settle", record)
-    for _ in range(200):
-        parties = [call(str(i), size=rnd.randint(1, 4), source=rnd.choice(("ESTIMATE", "WAITING"))) for i in range(rnd.randint(2, 5))]
-        doc = with_parties(len(parties), *parties)
-        drivers, book = [], []
-        calls = [p["id"] for p in parties if p["source"] == "WAITING"]
-        for name in "abcd"[:rnd.randint(1, 4)]:
-            drivers.append(car(name, seats=rnd.randint(1, 4), A=30))
-            link = [calls.pop()] if calls and rnd.randrange(2) else []
-            book.append(held(name, rnd.choice(("A", "B")) if link else "A", rnd.choice(("ACCEPTED", "OFFERED")),
-                             slot=rnd.choice((SLOT, NEXT)), calls=link))
-        before, allowed, current = None, None, None
-        decide(doc, fleet(*drivers), book, NOW, blocked={d["vehicle_id"] for d in drivers})
-        plan, claims = current
+        rearrange(plan, claims)
         assert plan.held.keys() == before.keys()
-        rooms = [seat.node for seat in supply.read_needs((SLOT, "A"), doc["rows"][0]["selected"][0])]
+        assert all(v in allowed[node] for v, node in plan.held.items())
 
         def score(nodes):
             followed = real = own = 0
@@ -447,6 +444,37 @@ def test_settled_cars_get_the_best_local_seats(monkeypatch):
 
         assert score([plan.held[v] for v in before]) == max(
             score(nodes) for nodes in itertools.permutations(rooms, len(before)) if all(v in allowed[n] for v, n in zip(before, nodes)))
+        stages.append((dict(plan.held), claims.pending, plan))
+
+    monkeypatch.setattr(supply, "_rearrange", check)
+    for _ in range(200):
+        parties = [call(str(i), size=rnd.randint(1, 4), source=rnd.choice(("ESTIMATE", "WAITING"))) for i in range(rnd.randint(2, 5))]
+        doc = with_parties(len(parties), *parties)
+        drivers, book = [], []
+        calls = [p["id"] for p in parties if p["source"] == "WAITING"]
+        for name in "abcd"[:rnd.randint(1, 4)]:
+            drivers.append(car(name, seats=rnd.randint(1, 4), A=30))
+            link = [calls.pop()] if calls and rnd.randrange(2) else []
+            book.append(held(name, rnd.choice(("A", "B")) if link else "A", rnd.choice(("ACCEPTED", "OFFERED")),
+                             slot=rnd.choice((SLOT, NEXT)), calls=link))
+        stages = []
+        rooms = [seat.node for seat in supply.read_needs((SLOT, "A"), doc["rows"][0]["selected"][0])]
+        capacity = {d["vehicle_id"]: d["seats"] for d in drivers}
+        made = decide(doc, fleet(*drivers), book, NOW, blocked=capacity)
+        final, pending, plan = stages[-1]
+        assert not made.offers and plan.held == final
+        if not pending:
+            continue
+        assert len(stages) == 2
+        accepted = stages[0][0]
+        assert accepted.keys() == final.keys() - pending.keys()
+        protected = {o["vehicle_id"] for o in book if o["calls"] and (o["candidate_id"] != "A" or o["slot"] != SLOT)
+                     and o["vehicle_id"] in accepted and not accepted[o["vehicle_id"]][1][1]}
+        assert all(not final[v][1][1] for v in protected)
+        for v in pending.keys() - final.keys():
+            assert not any(all(capacity[car_id] >= need.seats and not (forecast and car_id in protected)
+                               for car_id, (_, (need, forecast)) in zip([*final, v], nodes))
+                           for nodes in itertools.permutations(rooms, len(final) + 1))
 
 
 def test_a_pushed_call_is_kept_for_the_car_that_can_carry_it():

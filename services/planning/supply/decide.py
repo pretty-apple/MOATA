@@ -333,7 +333,7 @@ def _rearrange(plan: Assignment, claims: _Claims) -> None:
         local.fill({n: {v: cost(v, n) for v in cars.intersection(plan.costs[n])} for n in nodes}, lambda *_: ())
         for v, node in local.held.items():
             plan._move(v, node)
-        # 새 차를 넣으려고 따라온 차의 실제 호출을 예측 자리와 바꾸지 않는다.
+        # 미응답 차나 새 차를 넣으려고 따라온 차를 예측 자리로 밀지 않는다.
         protected = {v for v in cars if not plan.held[v][1][1] and claims.follows(v, key)}
         for node in nodes:
             if node[1][1]:
@@ -371,6 +371,8 @@ def _settle(plan: Assignment, claims: _Claims, drivers: Mapping, uncounted: Mapp
 
     linked = {v for v, seat in claims.own.items() if set(seat.calls).intersection(claims.offers[v].get("calls", ()))}
     for group in (claims.secured, claims.expected, claims.pending):
+        if group is claims.pending and group:
+            _rearrange(plan, claims)
         for start in sorted({key[0] for keys in group.values() for key in keys}):  # 뒤 구간의 빈자리로 먼저 보내면 앞 구간이 빈다
             for vehicle_id, keys in sorted(group.items(), key=lambda x: (x[0] not in linked, len(x[1]), x[0])):
                 if vehicle_id not in plan.held and settle(vehicle_id, [k for k in keys if k[0] <= start]) and group is claims.expected:

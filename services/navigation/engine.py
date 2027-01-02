@@ -13,6 +13,7 @@ from navigation.traffic import Traffic
 
 MAX_SNAP_METERS = 300
 MAX_HEADING_SNAP_METERS = 50
+MAX_ARRIVAL_TURN_DEGREES = 60
 SERVICE_ENTRY_PENALTY_SECONDS = 60
 UTURN_PENALTY_SECONDS = 60
 CHECK_EVERY = 1024
@@ -62,13 +63,15 @@ def find_path(graph: Graph, origin: LatLng | RoadEnd, destination: LatLng,
 
 def find_paths_to(graph: Graph, origins: Sequence[tuple[LatLng, int | None]],
                   destination: LatLng, deadline: float | None = None,
-                  traffic: Traffic | None = None) -> Iterator[tuple[int, Path | None]]:
+                  traffic: Traffic | None = None,
+                  arrival_heading: int | None = None) -> Iterator[tuple[int, Path | None]]:
     """출발지마다 find_path를 부른 것과 같은 경로를, 도착지에서 거꾸로 한 번에 찾는다.
 
     (출발지 순서, 경로)를 찾는 대로 준다. 제한 시간이 지나면 TimeoutError
+    arrival_heading을 주면 그 방향의 차로로 도착하는 경로만 찾는다. 길 건너편에는 닿아도 태울 수 없다
     """
     groups: list[tuple[dict[int, float], dict[int, dict[int, float]]]] = []
-    both_ends = _snap_end(graph, destination, deadline)
+    both_ends = _snap_end(graph, destination, deadline, arrival_heading)
     for number, (origin, heading) in enumerate(origins):
         starts, ends = _snap_both(graph, origin, both_ends, heading, deadline)
         if not starts or not ends:
@@ -122,10 +125,10 @@ def _edge_of(graph: Graph, state: int) -> int:
     return state if extra < 0 else graph.turn_states[extra]
 
 
-def _snap_end(graph: Graph, destination: LatLng,
-              deadline: float | None) -> tuple[dict[int, float], dict[int, float]]:
-    return (_snap(graph, destination, graph.leads_in | graph.leads_out, None, deadline),
-            _snap(graph, destination, graph.leads_out, None, deadline))
+def _snap_end(graph: Graph, destination: LatLng, deadline: float | None,
+              arrival_heading: int | None = None) -> tuple[dict[int, float], dict[int, float]]:
+    return (_snap(graph, destination, graph.leads_in | graph.leads_out, None, deadline, arrival_heading),
+            _snap(graph, destination, graph.leads_out, None, deadline, arrival_heading))
 
 
 def _snap_both(graph: Graph, origin: LatLng | RoadEnd,
@@ -161,7 +164,7 @@ def _connects_outside_main(graph: Graph, starts: dict[int, float],
 
 
 def _snap(graph: Graph, point: LatLng, extra: set[int], heading: int | None,
-          deadline: float | None) -> dict[int, float]:
+          deadline: float | None, arrival_heading: int | None = None) -> dict[int, float]:
     check_deadline(deadline)
     row, col = cell_of(point)
     nearby = {edge_id for r in (row - 1, row, row + 1) for c in (col - 1, col, col + 1)
@@ -178,6 +181,12 @@ def _snap(graph: Graph, point: LatLng, extra: set[int], heading: int | None,
         found = [f for f in found
                  if f[0] <= MAX_HEADING_SNAP_METERS
                  and abs((f[3] - heading + 180) % 360 - 180) <= 90] or found
+    if found and arrival_heading is not None:
+        # 반대편 차로가 더 가까워도 맞는 차로를 남긴다. 멀리 있는 다른 길로 대신하지는 않는다
+        # fraction이 0인 도로는 달리지 않고 끝나므로, 그 도로의 방향으로 들어왔다고 볼 수 없다
+        limit = max(MAX_HEADING_SNAP_METERS, min(found)[0])
+        found = [f for f in found if f[0] <= limit and f[2] > 0
+                 and abs((f[3] - arrival_heading + 180) % 360 - 180) <= MAX_ARRIVAL_TURN_DEGREES]
     if not found:
         return {}
     nearest = min(found)[0]

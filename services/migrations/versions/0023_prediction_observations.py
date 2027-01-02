@@ -2,8 +2,7 @@
 
 관측은 고치거나 지우지 않는다. 정정과 철회도 새 revision으로 쌓는다.
 
-0022나 0023을 이미 적용한 DB가 있으면 어느 쪽의 down_revision도 바꾸지 않는다. 0021(#569)은 병합
-revision으로 합친다. 방법은 docs/contracts/prediction-observations.md의 마이그레이션에 있다.
+0021 없이 0022나 0023을 적용했던 DB는 docs/contracts/prediction-observations.md의 마이그레이션을 따른다.
 """
 from alembic import op
 

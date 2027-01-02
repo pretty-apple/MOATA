@@ -1,0 +1,158 @@
+{
+  "paused": [],
+  "context": {
+    "version": "moata.v4.1",
+    "mode": "REPLAY",
+    "dispatch_enabled": false,
+    "venue_id": "JAMSIL",
+    "replay_id": "demo",
+    "generation": 1,
+    "control_version": 1,
+    "model_version": "session-4.1",
+    "fleet_id": "base",
+    "plan_id": "f-0370c68e9e0cea12e9ac68e9",
+    "map_version": "jamsil-demo-1",
+    "issued_at": "2024-08-03T11:50:00Z",
+    "valid_until": "2024-08-03T11:52:00Z",
+    "bucket_at": "2024-08-03T12:00:00Z",
+    "origins": [
+      "다사62004575",
+      "다사62254600",
+      "다사62504600"
+    ],
+    "forecast_id": "f-0370c68e9e0cea12e9ac68e9"
+  },
+  "stage": "forecast",
+  "volume_mode": "SESSION_CURVES",
+  "events": [
+    {
+      "id": "game",
+      "name": "야구",
+      "attendance": 15527,
+      "end": "2024-08-03T12:25:00Z",
+      "leaving_people": 0,
+      "taxi_people": 0,
+      "taxi_rate": 0.04,
+      "quality": "ASSUMPTION"
+    },
+    {
+      "id": "fan",
+      "name": "팬미팅",
+      "attendance": 10500,
+      "end": "2024-08-03T11:55:00Z",
+      "leaving_people": 6300,
+      "taxi_people": 252,
+      "taxi_rate": 0.04,
+      "quality": "ASSUMPTION"
+    },
+    {
+      "id": "concert",
+      "name": "콘서트",
+      "attendance": 2880,
+      "end": "2024-08-03T12:00:00Z",
+      "leaving_people": 1584,
+      "taxi_people": 63,
+      "taxi_rate": 0.04,
+      "quality": "ASSUMPTION"
+    }
+  ],
+  "rows": [
+    {
+      "slot": 0,
+      "start": "2024-08-03T12:00:00Z",
+      "origin": "다사62004575",
+      "exits": 676,
+      "taxi_people": 27,
+      "parties": [],
+      "app_people": 0,
+      "background": 0,
+      "new_people": 0
+    },
+    {
+      "slot": 0,
+      "start": "2024-08-03T12:00:00Z",
+      "origin": "다사62254600",
+      "exits": 2425,
+      "taxi_people": 97,
+      "parties": [
+        {
+          "id": "c1",
+          "size": 2,
+          "hold": "B",
+          "pool": true,
+          "source": "WAITING",
+          "slot": 0,
+          "version": 1,
+          "hold_state": "HELD",
+          "pool_id": "p1",
+          "pool_version": 1,
+          "consent": true,
+          "route_ok": true,
+          "zone": "B"
+        },
+        {
+          "id": "c2",
+          "size": 2,
+          "hold": "B",
+          "pool": true,
+          "source": "WAITING",
+          "slot": 0,
+          "version": 1,
+          "hold_state": "HELD",
+          "pool_id": "p1",
+          "pool_version": 1,
+          "consent": true,
+          "route_ok": true,
+          "zone": "B"
+        }
+      ],
+      "app_people": 0,
+      "background": 0,
+      "new_people": 0
+    },
+    {
+      "slot": 0,
+      "start": "2024-08-03T12:00:00Z",
+      "origin": "다사62504600",
+      "exits": 1150,
+      "taxi_people": 46,
+      "parties": [],
+      "app_people": 0,
+      "background": 0,
+      "new_people": 0
+    },
+    {
+      "slot": 1,
+      "start": "2024-08-03T12:05:00Z",
+      "origin": "다사62004575",
+      "exits": 578,
+      "taxi_people": 23,
+      "parties": [],
+      "app_people": 0,
+      "background": 0,
+      "new_people": 0
+    },
+    {
+      "slot": 1,
+      "start": "2024-08-03T12:05:00Z",
+      "origin": "다사62254600",
+      "exits": 1783,
+      "taxi_people": 72,
+      "parties": [],
+      "app_people": 0,
+      "background": 0,
+      "new_people": 0
+    },
+    {
+      "slot": 1,
+      "start": "2024-08-03T12:05:00Z",
+      "origin": "다사62504600",
+      "exits": 1272,
+      "taxi_people": 50,
+      "parties": [],
+      "app_people": 0,
+      "background": 0,
+      "new_people": 0
+    }
+  ]
+}

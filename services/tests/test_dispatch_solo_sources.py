@@ -1,7 +1,7 @@
 """시연용 보행·도로 공급으로 혼자 타기가 기사 요청과 수락까지 가는지와, 근거가 모자라면 확보하지 않는지. 길찾기 답만 대역이다."""
 import asyncio
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from test_dispatch_solo_inputs import CALL, control
@@ -9,8 +9,8 @@ from test_dispatch_solo_resume import needs_db, worker, written  # noqa: F401
 from test_dispatch_store import dsn, run, w  # noqa: F401
 
 import worker_dispatch
-from dispatch import engine_adapter, pipeline, service, views
-from dispatch.solo_sources import venue_sources
+from dispatch import engine_adapter, pipeline, planning, service, views
+from dispatch.solo_sources import roads, venue_sources
 from navigation.schemas import RouteOut
 
 NOTHING = (0, 0, 0, 0, 0)
@@ -175,3 +175,28 @@ def test_worker_supplies_only_when_the_venue_is_configured(monkeypatch, venue, v
     made = worker_dispatch.solo_sources()
     assert (made is not None) == is_on
     assert not is_on or asyncio.run(made.cost_version()) == "MAP-2"
+
+
+@pytest.mark.parametrize("appears", [True, False], ids=["계산 중 교통이 생김", "교통이 계속 없음"])
+def test_costs_started_without_traffic_are_not_mixed_with_traffic(appears):
+    now, traffic = datetime(2026, 12, 24, 13, tzinfo=timezone.utc), []
+
+    async def clock():
+        return now
+
+    async def current():
+        return traffic[0] if traffic else None
+
+    async def calculate(req, snapshot):
+        if appears and not traffic:
+            traffic.append(object())  # 첫 구간을 계산한 뒤 내비가 교통을 읽는다
+        return RouteOut(status="OK", distance_meters=5200, duration_seconds=900)
+
+    place = {"lat": 37.51, "lng": 127.07}
+    queries = [{"from": a, "to": b, "origin": place, "destination": place} for a, b in (("A", "B"), ("B", "C"))]
+    supply = roads(clock, "MAP-2", now + timedelta(minutes=10), calculate, current)
+    if appears:
+        with pytest.raises(planning.CostsUnavailable):
+            asyncio.run(supply(queries, now))
+    else:
+        assert [r["route_cost_version"] for r in asyncio.run(supply(queries, now))] == ["MAP-2", "MAP-2"]

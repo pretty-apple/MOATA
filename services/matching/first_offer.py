@@ -1,4 +1,4 @@
-"""준비된 외부 동승 두 호출의 입력을 모아 pipeline.offer를 한 번 부른다. 운영 워커와 라우터는 이 모듈을 부르지 않는다.
+"""준비된 외부 동승 두 호출의 입력을 모아 pipeline.offer를 한 번 부른다. 배차 워커의 dispatch.pool_offers가 offer_guarded를 부른다.
 
 공급자(부르는 쪽이 주입한다. dispatch.solo_inputs와 같은 모양이고 None이면 그 원천이 없는 것이다. 제한 시간은 공급자가 지킨다)
   walks(출발지, [{pickup_point_id, lat, lng}]) -> [{pickup_point_id, status: OK|NO_ROUTE, walk_seconds, source: ROUTE|ESTIMATE}]
@@ -6,8 +6,8 @@
   cost_version() -> 지금 믿을 수 있는 비용 버전
 
 사용 경계: 여기서 보는 것은 pipeline.offer를 부르기 직전까지다. 그 뒤 등록·견적·확보하는 사이에 바뀐 좌표, 끝난 비용 기한,
-바뀐 비용 버전까지 막아 주지 않는다. 그 보장은 배차(B)의 저장 단계에 있어야 하므로, 합의되기 전에는 자동으로 부르지 않는다.
-offer_guarded는 검증용이다. 저장 단계가 쓰기 직전과 직후에 다시 볼 근거(Evidence)를 함께 넘기고, 보장은 그것을 받은 submit이 한다.
+바뀐 비용 버전까지 막아 주지 않는다. 그래서 offer_first는 자동으로 부르지 않는다.
+offer_guarded는 저장 단계가 쓰기 직전과 직후에 다시 볼 근거(Evidence)를 함께 넘기고, 보장은 그것을 받은 submit이 한다.
 """
 import logging
 from collections.abc import Awaitable, Callable

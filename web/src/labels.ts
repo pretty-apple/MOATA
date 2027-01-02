@@ -4,6 +4,7 @@ const LABELS: Record<string, string> = {
   OFFLINE: '근무 안 함', ONLINE: '대기 중', ASSIGNED: '배차됨', ON_TRIP: '운행 중',
   IN_PROGRESS: '진행 중', COMPLETED: '완료', CANCELED: '취소', INTERRUPTED: '중단',
   MEDIUM: '중형', LARGE: '대형', DELUXE: '모범',
+  PERSONAL: '개인택시', CORPORATE: '법인택시',
   SIGNUP: '가입 심사', VEHICLE_CHANGE: '차량 변경',
   DRIVER_LICENSE: '운전면허증', TAXI_LICENSE: '택시운전자격증', VEHICLE_REGISTRATION: '차량등록증', DRIVER_PHOTO: '얼굴 사진',
   VERIFIED: '확인됨', RESUBMIT: '다시 받기',

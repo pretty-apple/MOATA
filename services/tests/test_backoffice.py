@@ -131,7 +131,7 @@ def test_driver_detail(api, get, approved, applied):  # noqa: F811
     seen = get(f"drivers/{me['driver_id']}")
     assert seen["phone"] == f"010-****-{me['phone'][-4:]}" and seen["approved_at"].endswith("Z")
     car = api("GET", "/driver/vehicle-registrations/current", me["access_token"])
-    assert seen["vehicle"] == {"registration_id": car["registration_id"], **me["app"]["vehicle"]}
+    assert seen["vehicle"] == {k: car[k] for k in ("registration_id", "plate_number", "taxi_type", "capacity")}
     assert (seen["plate_number"], seen["duty_status"]) == (car["plate_number"], "OFFLINE")
     assert me["phone"] not in str(seen)
     [log] = get("audit-logs", target_type="DRIVER", target_id=me["driver_id"])["items"]

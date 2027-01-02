@@ -7,9 +7,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
 import { api } from '../auth/api';
-import type { Application, Kind, Vehicle } from './documents';
+import type { Application, Kind, VehicleForm } from './documents';
 
-export type Registration = Vehicle & { registration_id: string; valid_from: string; pending_application_id: string | null };
+export type Registration = VehicleForm & { registration_id: string; valid_from: string; pending_application_id: string | null };
 export type Uploaded = { document_id: string; name: string; uri: string };
 export type State = { application: Application | null; vehicle: Registration | null };
 

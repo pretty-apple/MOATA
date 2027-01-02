@@ -56,7 +56,7 @@ def ready_proof(phone, purpose="SIGNUP"):
 
 def driver_body(**kw):
     phone = new_phone()
-    return {"name": "김도현", "phone": phone, "proof": ready_proof(phone), "password": PW, "password_confirm": PW, "terms": TERMS[:2], **kw}
+    return {"name": "김도현", "phone": phone, "proof": ready_proof(phone), "password": PW, "password_confirm": PW, "terms": TERMS, **kw}
 
 
 def signup_body(phone, proof, **kw):
@@ -566,7 +566,7 @@ def redis_ticket(api, kakao_id):
 
 
 def kakao_driver(ticket, **kw):
-    return {"name": "김도현", "terms": TERMS[:2], "kakao_ticket": ticket, **kw}
+    return {"name": "김도현", "terms": TERMS, "kakao_ticket": ticket, **kw}
 
 
 def kakao_driver_user(kakao, phone=None):
@@ -652,7 +652,7 @@ def test_driver(api, join_driver):
     api("GET", "/customer/auth/me", new["access_token"], 401, "UNAUTHORIZED")
     api("POST", "/driver/accounts", None, 409, "PHONE_ALREADY_REGISTERED", headers=key(),
         json=driver_body(phone=me["phone"], proof=ready_proof(me["phone"])))
-    for terms in ([], TERMS[:1], TERMS[1:2]):
+    for terms in ([], TERMS[1:], TERMS[:1] + TERMS[2:], TERMS[:2]):
         api("POST", "/driver/accounts", None, 400, "REQUIRED_TERMS_NOT_AGREED", headers=key(), json=driver_body(terms=terms))
 
     api.sql("set session_replication_role = replica")

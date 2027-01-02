@@ -16,13 +16,19 @@ from navigation.schemas import RouteOut
 NOTHING = (0, 0, 0, 0, 0)
 
 
-def start(worker, venue="VENUE-1", seconds=120, status="OK", route="OK", asked=None):  # noqa: F811
+def start(worker, venue="VENUE-1", seconds=120, status="OK", route="OK", asked=None, turn=None):  # noqa: F811
     async def find(here, pickup):
         if asked is not None:
             asked.append(pickup)
         return None if status is None else {"status": status, "walk_seconds": seconds if status == "OK" else None, "polyline": None}
 
     async def calculate(req, traffic):
+        if req.waypoints and route == "OK":  # 경유지에 도착한 방향 때문에 돌아가는 길. turn은 승차 지점마다 이어 갈 수 있는지다
+            if (turn or {}).get(req.origin.point_id) == "NO_ROUTE":
+                return RouteOut(status="NO_ROUTE")
+            names = [p.point_id for p in (req.origin, *req.waypoints, req.destination)]
+            legs = [{"from": a, "to": b, "distance_meters": m, "duration_seconds": s} for a, b, m, s in zip(names, names[1:], (5300, 7000), (910, 1200))]
+            return RouteOut(status="OK", distance_meters=12300, duration_seconds=2110, legs=legs)
         return RouteOut(status=route, distance_meters=5200, duration_seconds=900) if route == "OK" else RouteOut(status=route)
 
     async def current():
@@ -64,7 +70,8 @@ def test_waypoint_is_kept_from_the_quote_to_the_trip(w, worker):  # noqa: F811
     worker.cycle()
     assert written(w) == (1, 1, 1, 1, 0)
     plan, quote = w.sql("select snapshot -> 'route_plan', snapshot -> 'quote' from dispatch_context")[0]
-    assert [(leg["from"], leg["to"], len(leg["on_board"])) for leg in plan["legs"]] == [("POINT-01", "VIA", 1), ("VIA", "STOP-1", 1)]
+    assert [(leg["from"], leg["to"], len(leg["on_board"])) for leg in plan["legs"]] == [("POINT-01", "VIA@POINT-01", 1), ("VIA@POINT-01", "STOP-1", 1)]
+    assert [leg["distance_m"] for leg in plan["legs"]] == [5300, 7000] and plan["passenger_times"][0]["solo_seconds"] == 2110  # 한 번에 계산한 두 구간
     assert len(quote["leg_fares_krw"]) == 2 and sum(quote["leg_fares_krw"]) == quote["estimated_income_krw"]
 
     event, = (e[4] for e in w.events("dispatch.requested"))
@@ -104,6 +111,21 @@ def test_reopened_app_sees_the_first_request_again(w, worker, headcount):  # noq
     body = {"version": 1, "attempt_no": 1, "decision": "REJECTED", "decline_reason": None}
     run(w, lambda c: service.reply_driver(c, "D-V1", event["proposal_id"], body, uuid.uuid4(), "decline", w.supply()))
     assert pending("D-V1") is None
+
+
+@needs_db
+@pytest.mark.parametrize("turn, held", [({"POINT-02": "NO_ROUTE"}, ["POINT-01"]), ({"POINT-01": "NO_ROUTE"}, ["POINT-02"]), ({"POINT-01": "NO_ROUTE", "POINT-02": "NO_ROUTE"}, [])],
+                         ids=["A에서 못 감", "B에서 못 감", "둘 다 못 감"])
+def test_waypoint_is_compared_for_each_pickup(w, worker, monkeypatch, turn, held):  # noqa: F811
+    """경유지까지와 경유지부터는 각각 갈 수 있어도, 그 승차 지점에서 이어 갈 수 있는 곳만 확보한다."""
+    w.sql("update calls set via = 'SRID=4326;POINT(127.09 37.51)', via_name = '모아빌딩' where call_id = %s", CALL)
+    both = w.supply({("V1", "A"): "13:05:00", ("V1", "B"): "13:05:00"})
+
+    async def load(conn, *args, **kw):
+        return both
+    monkeypatch.setattr(pipeline.supply, "load", load)
+    assert start(worker, turn=turn) == ([None] if held else ["NO_ROUTE"])
+    assert [p for p, in w.sql("select snapshot ->> 'pickup_point_id' from dispatch_context")] == held
 
 
 @needs_db

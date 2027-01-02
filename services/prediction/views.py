@@ -9,6 +9,7 @@ from boarding.guide import WALK_METERS_PER_SECOND
 from core.db import db
 from core.http import ApiError, utc_z
 from navigation.schemas import RoutePoint
+from planning.supply import offers
 from prediction.contract import calculate_pressure
 
 SPEED = """select z.zone_id, r.speed from zones z cross join lateral (
@@ -113,8 +114,16 @@ async def list_driver_zones() -> dict:
     return {"items": [dict(zip(keys, row, strict=True)) for row in rows]}
 
 
-async def find_zone_point(zone_id: str) -> RoutePoint:
+async def find_zone_point(zone_id: str, driver_id: str) -> RoutePoint:
     async with db.connection() as conn:
+        offer = await offers.read_current(conn, driver_id)
+        if offer and (offer["status"], offer["zone_id"]) == ("ACCEPTED", zone_id):
+            return RoutePoint(
+                point_id=zone_id,
+                lat=offer["lat"],
+                lng=offer["lng"],
+                heading_degrees=int(offer["approach"].removeprefix("heading-")),
+            )
         row = await (
             await conn.execute(
                 "select st_y(location::geometry), st_x(location::geometry) from zones"

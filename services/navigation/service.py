@@ -159,7 +159,8 @@ def _find_paths(graph: Graph, req: RouteIn, now: traffic.Traffic | None,
     heading, is_stop = req.origin.heading_degrees, split is None
     paths = []
     for stop in stops[1:]:
-        path = find_path(graph, here, _where(stop), heading, deadline, traffic=now, is_stop=is_stop)
+        path = find_path(graph, here, _where(stop), heading, deadline, traffic=now, is_stop=is_stop,
+                         arrival_heading=stop.heading_degrees)
         if path is None:
             return None
         paths.append(path)

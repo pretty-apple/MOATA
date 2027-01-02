@@ -288,7 +288,13 @@ def test_vehicle_in_use(api, approved, operator, duty):
 def test_online_shift_moves_to_new_vehicle(api, approved, operator):
     me = approved()
     old = start_shift(api, me, "ONLINE")
+    api.sql("set session_replication_role = replica")
+    api.sql("insert into zone_recommendations (recommendation_id, allocation_id, event_venue_id, shift_id, driver_id, vehicle_id, zone_id, slot_at, slot_end,"
+            " reasons, distance_meters, drive_seconds, created_at, expires_at) select 'zrc-car', 'none', 'none', shift_id, driver_id, vehicle_id, 'none', now(),"
+            " now() + interval '5 minutes', '{이유}', 1, 1, now(), now() + interval '30 seconds' from shifts where shift_id = %s", old)
+    api.sql("set session_replication_role = origin")
     decide(api, operator(), change(api, me))
+    assert api.sql("delete from zone_recommendations where recommendation_id = 'zrc-car' returning status, close_reason") == [("CLOSED", "SHIFT_CLOSED")]
     assert api.sql("select duty_status, offline_at is not null from shifts where shift_id = %s", old) == [("OFFLINE", True)]
     current = api("GET", "/driver/vehicle-registrations/current", me["access_token"])["registration_id"]
     assert api.sql("select registration_id, duty_status from shifts where driver_id = %s and offline_at is null", me["driver_id"]) == [(current, "ONLINE")]

@@ -1,6 +1,6 @@
 """추천 원장. 계획 저장, 기사 응답, 만료·통제·실배차에 따른 종료를 zone_recommendations에 남긴다.
 
-추천은 미리 이동하자는 제안이고 배차가 아니다. 운행·호출·근무 상태를 바꾸지 않으며 여기서 알림을 보내지 않는다.
+추천은 미리 이동하자는 제안이고 배차가 아니다. 운행·호출·근무 상태를 바꾸지 않는다. 추천이 생기거나 끝나면 같은 트랜잭션에 이벤트를 남긴다.
 넘겨받은 연결만 쓴다. 잠금 순서는 controls.locked를 따른다. 잠금을 기다리는 동안 바뀔 수 있는 것은 모두 잠근 뒤에 다시 읽는다.
 """
 import asyncio
@@ -15,7 +15,7 @@ from dispatch import rules
 from planning.contract import SLOT_SECONDS, PlanningError, check_document, fingerprint, parse
 from planning.spatial import site_map
 from planning.spatial.zones import count_capacity, refit
-from planning.supply import calls, controls, fleet, places
+from planning.supply import calls, controls, fleet, offers, places
 from planning.supply.decide import COOLDOWN_SECONDS, Decision, decide
 
 COOLDOWN = timedelta(seconds=COOLDOWN_SECONDS)
@@ -32,7 +32,7 @@ CLOSE = """
     update zone_recommendations r set status = case x.reason when 'EXPIRED' then 'EXPIRED' else 'CLOSED' end, close_reason = x.reason, closed_at = %s
       from (select o.recommendation_id, v.reason from unnest(%s::text[], %s::text[]) as v(id, reason)
               join zone_recommendations o on o.recommendation_id = v.id where o.closed_at is null for update of o skip locked) x
-     where r.recommendation_id = x.recommendation_id returning r.recommendation_id"""
+     where r.recommendation_id = x.recommendation_id returning r.recommendation_id, r.shift_id"""
 # 통제를 반영할 때는 지도를 읽지 않는다. 지도가 잘못됐거나 바뀌는 중이어도 막힌 곳의 추천은 닫는다
 ENDS = "select recommendation_id as id, zone_id, slot_end from zone_recommendations where event_venue_id = %s and closed_at is null order by 1"
 # 실제 배차가 추천보다 우선한다. 추천한 뒤 운행이 생겼으면 그사이 취소됐어도 끝낸다.
@@ -93,7 +93,9 @@ async def read_signal(conn: AsyncConnection, venue_id: str) -> tuple[tuple, tupl
 async def _close(conn: AsyncConnection, reasons: Mapping[str, str], now: datetime) -> list[str]:
     """{추천: 사유}를 닫고 닫은 것을 준다."""
     found = await conn.execute(CLOSE, (now, list(reasons), list(reasons.values())))
-    return [r[0] for r in await found.fetchall()]
+    closed = await found.fetchall()
+    await offers.tell(conn, closed)
+    return [r[0] for r in closed]
 
 
 async def _close_all(conn: AsyncConnection, venue_id: str, find: Callable[[AsyncConnection, datetime], Awaitable[dict]], *, is_map_read: bool = False) -> int:
@@ -150,9 +152,9 @@ async def _find_stopped(conn: AsyncConnection, venue_id: str, now: datetime) -> 
             if controls.is_stopped(controls.windows(blocks, r["zone_id"]), r["slot_end"], now)}
 
 
-async def _find_ended(conn: AsyncConnection, venue_id: str, offers: Sequence[dict], found: Mapping, now: datetime) -> dict[str, str]:
+async def _find_ended(conn: AsyncConnection, venue_id: str, opened: Sequence[dict], found: Mapping, now: datetime) -> dict[str, str]:
     """{추천: 끝내야 하는 이유}. 종료 반복이 아직 닫지 못한 것을 확보나 제안으로 세지 않기 위해 계획과 수락도 같은 기준으로 본다."""
-    return {**dict.fromkeys(await places.find_lost(conn, found, offers), "PLACE_CHANGED"), **await _find_stopped(conn, venue_id, now),
+    return {**dict.fromkeys(await places.find_lost(conn, found, opened), "PLACE_CHANGED"), **await _find_stopped(conn, venue_id, now),
             **await _find_finished(conn, venue_id, now)}
 
 
@@ -216,9 +218,9 @@ async def _decide_locked(conn: AsyncConnection, doc: dict, supply: dict, basis: 
     그 값으로 고른 차가 잠근 차와 다르면 _Lost로 잠금을 풀고 다시 잠근다. 잠근 채 더 잠그면 배차와 순서가 엇갈려 서로 기다린다.
     """
     context = doc["context"]
-    offers = await read_open(conn, context["venue_id"])
+    opened = await read_open(conn, context["venue_id"])
     there = {d["shift_id"] for d in supply["drivers"] if d["state"] != "IDLE"}
-    shifts = sorted({*chosen, *there, *(o["shift_id"] for o in offers)})
+    shifts = sorted({*chosen, *there, *(o["shift_id"] for o in opened)})
     await repo.lock_drivers(conn, shifts)
     await conn.execute(SESSIONS, (shifts,))
     drivers = await fleet.load(conn)  # 모든 근무를 읽어 오래 걸린다. 통제를 넣는 쪽이 기다리지 않게 구역보다 먼저 읽는다
@@ -344,6 +346,7 @@ async def _save_offers(conn: AsyncConnection, doc: dict, made: Decision, now: da
             context["plan_id"], context["venue_id"], o["shift_id"], o["driver_id"], o["vehicle_id"], o["dispatch_zone_id"], o["zone"], o["candidate_id"],
             keys[o["candidate_id"]], o["slot"], parse(o["slot"]) + SLOT, context["control_version"], o["policy_revision"], o["seat_count"], o["is_pool"],
             o["taxi_type"], [REASON], o["distance_m"], o["eta_sec"], now, o["expires_at"]))["recommendation_id"]
+    await offers.tell(conn, [(o["id"], o["shift_id"]) for o in made.offers])
 
 
 async def respond(conn: AsyncConnection, recommendation_id: str, driver_id: str, decision: str) -> str:
@@ -380,6 +383,8 @@ async def respond(conn: AsyncConnection, recommendation_id: str, driver_id: str,
             failure, now = "EXPIRED", await repo.clock(conn)
         if failure:
             await _close(conn, {recommendation_id: failure}, now)
+        else:
+            await offers.tell(conn, [(recommendation_id, mine["shift_id"])])
     if failure:  # 닫은 기록은 커밋한 뒤 알린다
         raise PlanningError("EXPIRED" if failure == "EXPIRED" else "CLOSED")
     return decision

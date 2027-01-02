@@ -2,7 +2,7 @@
 
 > **초안이며 일부가 지금 코드와 다르다.** 시연 모드(`SIM_ONLY`, `REPLAY`, `SHADOW`)는 없앴고, 표 `planning_sites`는 `planning_places`로 바뀌었다. 다르면 [pickup-planning.md](pickup-planning.md)와 마이그레이션 0021을 따른다.
 
-> **초안.** `GET /api/v1/admin/planning/status`만 서버에 있고 나머지 새 API는 없다. 팀 합의 전에는 주소와 이름이 바뀔 수 있다.
+> **초안.** 기사 추천 API 두 개와 `GET /api/v1/admin/planning/status`만 서버에 있고 나머지 새 API는 없다. 팀 합의 전에는 주소와 이름이 바뀔 수 있다.
 
 기사 추천은 이슈 #500의 연동안과 PR #520의 기사 앱이 이미 정한 모양을 따른다. 승객과 운영자 API의 주소와 이름은 이 문서에서 처음 제안한다.
 
@@ -10,8 +10,8 @@
 
 | 대상 | 방법과 주소 | 상태 |
 |---|---|---|
-| 기사 | `GET /api/v1/driver/zone-recommendations/current` | 새로 만듦. 앱이 호출할 준비를 마침 |
-| 기사 | `POST /api/v1/driver/zone-recommendations/{recommendation_id}/responses` | 새로 만듦. 앱이 호출할 준비를 마침 |
+| 기사 | `GET /api/v1/driver/zone-recommendations/current` | **구현함** |
+| 기사 | `POST /api/v1/driver/zone-recommendations/{recommendation_id}/responses` | **구현함** |
 | 승객 | `GET /api/v1/customer/calls/{call_id}/pickup-hold` | 새로 만듦. 제안 |
 | 승객 | `POST /api/v1/customer/calls/{call_id}/pickup-hold/responses` | 새로 만듦. 제안 |
 | 운영자 | `GET /api/v1/admin/planning/places` | 새로 만듦. 제안 |
@@ -78,7 +78,7 @@
   "expected_people": null,
   "distance_meters": 1800,
   "drive_seconds": 420,
-  "is_replay": true
+  "is_replay": false
 }
 ```
 
@@ -87,7 +87,7 @@
 | `pickup_zone.pickup_zone_id`, `name` | `zone_recommendations.zone_id`, `zones.name` |
 | `pickup_zone.lat`, `lng` | `planning_targets.vehicle_point`. 도로 구간은 `zones.location`과 다를 수 있다. `plan_id`와 `candidate_id`로 찾는다 |
 | `expected_people` | 계획에는 팀 수만 있고 사람 수가 없어 `null` |
-| `is_replay` | `zone_recommendations.replay_id`가 있으면 `true` |
+| `is_replay` | 시연 모드를 없애 항상 `false` |
 
 - **추천이 없을 때**: 200과 `data: null`. 404를 주지 않는다. 앱은 404를 "서버에 이 기능이 없음"으로 본다.
 - **오류**: 공통 오류만.
@@ -117,6 +117,8 @@
 | 404 | `RECOMMENDATION_NOT_FOUND` | 없거나 다른 기사의 추천. 둘을 구분해 알려 주지 않는다 |
 | 409 | `RECOMMENDATION_EXPIRED` | 답할 시간이 지남 |
 | 409 | `RECOMMENDATION_CLOSED` | 통제, 실제 배차, 근무 종료 등으로 끝남. 이미 반대로 답한 경우도 같다 |
+| 409 | `DRIVER_BUSY` | 답하지 않은 배차 요청이 먼저 있음. 추천은 그대로 둔다 |
+| 503 | `DISPATCH_UNAVAILABLE` | 다른 저장과 겹침. 잠시 뒤 다시 보낸다 |
 
 - **다시 보냈을 때**
   - 같은 키: 처음 성공한 응답.
@@ -127,7 +129,7 @@
 
 ### 추천 이벤트
 
-추천이 생기거나 끝나면 해당 근무에 `zone.recommended`를 보낸다. 앱은 내용을 믿지 않고 현재 추천을 다시 조회한다.
+추천이 생기거나 끝나면 해당 근무에 `zone.recommended`를 보낸다. 앱은 내용을 믿지 않고 현재 추천을 다시 조회한다. 수락과 거절에도 보낸다. 푸시는 아직 답할 수 있는 새 추천에만 보내고, 시한은 `expires_at`이다.
 
 ```json
 { "recommendation_id": "zrc_example1" }
@@ -409,23 +411,20 @@
 | `planning.supply.ledger.apply_controls` | 통제된 지점의 추천을 닫음 | 상태를 `BLOCKED`로 바꾼 뒤 워커가 실행 |
 | `core.idempotency.once` | 같은 요청을 한 번만 처리 | 기사·승객 응답, 지점 등록 |
 | `core.permissions.allowed`, `core.audit.audit` | 운영자 권한 확인, 작업 이력 | 운영자 API |
-| `dispatch.repository.emit` | 근무나 호출에 이벤트를 남김 | `zone.recommended` |
+| `planning.supply.offers.tell` | 근무에 추천 이벤트를 남김. 근무 행을 잠그지 않음 | `zone.recommended` |
 
 ### 새로 만들 것
 
-- 계획 현황 조회를 뺀 이 문서의 API 주소 7개와 입력·출력 모양.
-- 기사 본인의 열린 추천 한 건을 읽는 함수.
-- 추천을 만들고 닫을 때 `zone.recommended`를 남기는 코드.
+- 기사 추천과 계획 현황 조회를 뺀 이 문서의 API 주소와 입력·출력 모양.
 - 호출의 변경 내용과 지점 이름을 읽는 함수, 일행과 대표 확인.
 - 승객이 답하지 않았을 때 `EXPIRE`를 실행하는 코드. 지금은 부르는 곳이 없다.
 - 지점 등록, 상태 변경, 목록을 읽는 함수.
 
 ### 만들 때 주의할 것
 
-- `ledger.respond`는 추천을 닫은 기록을 **커밋한 뒤** 오류를 낸다. `once` 안에서 부르면 오류 때 그 기록도 취소된다. 1초마다 도는 워커가 다시 닫지만, 처리 순서를 정하고 시험해야 한다.
+- `ledger.respond`는 추천을 닫은 기록을 **커밋한 뒤** 오류를 낸다. 그래서 `once` 밖에서 먼저 부르고, 성공한 답만 `once`로 저장한다.
 - `calls.answer`는 "운행이 확정됨"과 "대체 지점이 막힘"을 같은 `CLOSED`로 알린다. 오류 코드를 나누려면 함수를 고쳐야 한다.
 - `calls.answer`는 계획의 약속만 바꾼다. **실제 배차의 승차 지점은 바뀌지 않는다.** 배차에 반영하는 연결이 없으면 승객에게 "변경됐다"고 보여 줄 수 없다.
-- PR #520의 승차장 길 안내는 `zones.location`으로 간다. 도로 구간 추천은 그 위치와 다르고 진입 방향도 넘기지 않아, 다른 곳이나 길 건너편으로 안내할 수 있다.
 - `SIM_ONLY`는 추천만 막는다. 실제 배차는 이 상태를 보지 않는다.
 
 ### 보안 위험
@@ -442,7 +441,7 @@
 
 1. `zone_recommendations`에는 배분(`allocation_id`)으로 만든 추천도 담을 수 있다. `ledger.respond`는 계획(`plan_id`)으로 만든 추천만 받는다. 기사 API가 둘 다 다룰지.
 2. `expected_people`을 계속 `null`로 둘지, 팀 수를 따로 줄지.
-3. 도로 구간까지 길 안내할 때 좌표와 진입 방향을 어떻게 넘길지.
+3. (정함) 수락한 추천이 있으면 서버가 추천한 자리와 진입 방향으로 길을 찾는다.
 4. 수락한 추천을 기사가 취소할 수 있게 할지.
 5. 승객이 답할 시한. 저장할 칼럼도 없다.
 6. `PAUSED`가 된 승객이 다시 시작하는 방법과, 호출을 취소로 볼지.

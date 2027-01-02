@@ -12,6 +12,7 @@ from drivers import files
 from drivers.applications import current_registration, current_vehicle, invalid, vehicle_of
 from drivers.registrations import check_shared, close_registrations
 from drivers.schemas import ApplicationQuery, DecisionIn
+from planning.supply import offers
 
 SUMMARY = "a.application_id, a.type, a.driver_id, a.status, a.submitted_at, a.reviewed_at, a.version"
 
@@ -123,7 +124,7 @@ async def _decide(conn: AsyncConnection, operator_id: str, application_id: str, 
 
 async def _register(conn: AsyncConnection, driver_id: str, application_id: str, vehicle: dict, registration_ref: str) -> str:
     shift = await (await conn.execute(
-        "select shift_id, duty_status, last_seen_at from shifts where driver_id = %s and offline_at is null for update", (driver_id,))).fetchone()
+        "select shift_id, duty_status, last_seen_at, vehicle_id from shifts where driver_id = %s and offline_at is null for update", (driver_id,))).fetchone()
     await conn.execute("select pg_advisory_xact_lock(hashtextextended('vehicle:' || %s, 0))", (vehicle["plate_number"],))
     await check_shared(conn, driver_id, vehicle)
     if shift and shift[1] != "ONLINE":
@@ -132,6 +133,7 @@ async def _register(conn: AsyncConnection, driver_id: str, application_id: str, 
     now = (await (await conn.execute("select clock_timestamp()")).fetchone())[0]
     if shift:
         await conn.execute("update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = %s", (now, shift[0]))
+        await offers.close(conn, driver_id, shift[3], "SHIFT_CLOSED", now)
     await close_registrations(conn, driver_id, now)
     vehicle_id = (await (await conn.execute(
         "insert into vehicles (driver_id, plate_number, taxi_type, capacity, status, registration_ref, model, color, boarding_code)"

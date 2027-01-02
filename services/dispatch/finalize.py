@@ -8,6 +8,7 @@ from psycopg.errors import UniqueViolation
 from core.http import utc_z
 from dispatch import repository as repo
 from dispatch import rules, search
+from planning.supply import offers
 
 RACED = {"trips_active_shift": "DRIVER_BUSY", "trip_parties_active_call": "CALL_CHANGED"}
 
@@ -87,6 +88,7 @@ async def _save(conn, p, attempt, driver, eta, confirm_by, now, until) -> dict:
     await conn.execute("delete from dispatch_member_holds where proposal_id = %s", (pid,))
     if await repo.change(conn, "update shifts set duty_status = 'ASSIGNED' where shift_id = %s and duty_status = 'ONLINE'", shift_id) != 1:
         raise RecheckFailed("DRIVER_BUSY")
+    await offers.close(conn, driver["driver_id"], driver["vehicle_id"], "ACTUAL_DISPATCH", now)
     await repo.note(conn, p, "CONFIRMED", "DRIVER", now)
     await conn.execute("insert into trip_events (trip_id, event_type, actor, occurred_at) values (%s, 'ASSIGNED', 'DRIVER', %s)", (trip_id, now))
     shared = {"trip_id": trip_id, "proposal_id": pid, "call_status": "CONFIRMED", "trip_status": "ASSIGNED", "pickup": repo.pickup_of(p["place"]),

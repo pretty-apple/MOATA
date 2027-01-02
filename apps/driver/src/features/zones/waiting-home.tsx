@@ -21,6 +21,7 @@ import { blockReason } from '../shift/duty';
 import { useDuty } from '../shift/provider';
 import { listZones } from './api';
 import { focusOf, nearestZone, type Zone } from './rules';
+import { areaOf } from './recommendation';
 import { useRecommendation } from './watch';
 
 const NO_LINE: LatLng[] = [];
@@ -148,7 +149,7 @@ export function WaitingHome({ news, extra }: { news: ReactNode; extra: ReactNode
             {news}
             <OfferCard />
             {accepted && !hasTrip ? (
-              <LinkRow icon="pin" title={`${accepted.pickup_zone.name} 길 안내`} sub="수락한 추천 승차장으로 안내해요" onPress={() => router.push('/zone')} />
+              <LinkRow icon="pin" title={`${areaOf(accepted.pickup_zone.name)} 길 안내`} sub="수락한 추천 구역으로 안내해요" onPress={() => router.push('/zone')} />
             ) : null}
             {gps.problem && !locationProblem ? <Note title="지도에 내 위치를 표시하지 못했어요">{gps.problem}</Note> : null}
           </>

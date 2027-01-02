@@ -41,8 +41,8 @@ class Path:
 def find_path(graph: Graph, origin: LatLng | RoadEnd, destination: LatLng,
               heading: int | None = None, deadline: float | None = None,
               use_astar: bool = True, traffic: Traffic | None = None,
-              is_stop: bool = True) -> Path | None:
-    starts, ends = _snap_both(graph, origin, _snap_end(graph, destination, deadline),
+              is_stop: bool = True, arrival_heading: int | None = None) -> Path | None:
+    starts, ends = _snap_both(graph, origin, _snap_end(graph, destination, deadline, arrival_heading),
                               heading, deadline)
     if not starts or not ends:
         return None

@@ -37,6 +37,7 @@ from notifications.router import router as notifications_router
 from payments.router import router as payments_router
 from places.router import router as places_router
 from planning.admin_api import router as planning_admin_router
+from planning.driver_api import router as planning_driver_router
 from prediction.replays import router as replays_router
 from prediction.router import router as prediction_router
 from reservations.router import router as reservations_router
@@ -102,6 +103,7 @@ app.include_router(replays_router)
 app.include_router(matching_router)
 app.include_router(dispatch_admin_router)
 app.include_router(planning_admin_router)
+app.include_router(planning_driver_router)
 app.include_router(fare_estimate_router)
 app.include_router(trips_router)
 app.include_router(dispatch_router)

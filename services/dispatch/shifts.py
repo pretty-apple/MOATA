@@ -12,6 +12,7 @@ from psycopg import AsyncConnection, errors
 from core.http import utc_z
 from dispatch import presence
 from dispatch import repository as repo
+from planning.supply import offers
 
 LOCATION_LIMITS = {"lat": (-90, 90), "lng": (-180, 180), "accuracy_meters": (0, sys.float_info.max)}
 ON_DUTY_CONFLICTS = ("shifts_active_driver", "shifts_active_vehicle")
@@ -151,5 +152,6 @@ async def end(conn: AsyncConnection, driver_id: str, expected_shift_id: str) -> 
         if await repo.change(conn, "update shifts set duty_status = 'OFFLINE', offline_at = %s where shift_id = %s and offline_at is null",
                              now, expected_shift_id) != 1:
             raise repo.DispatchLost(expected_shift_id)
+        await offers.close(conn, driver_id, shift["vehicle_id"], "SHIFT_CLOSED", now)
         await presence.clear_presence(conn, expected_shift_id, now)
         return {**_view(shift), "duty_status": "OFFLINE", "offline_at": utc_z(now)}

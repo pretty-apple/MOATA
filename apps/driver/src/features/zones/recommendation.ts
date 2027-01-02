@@ -16,6 +16,9 @@ export const LIMIT_MS = 30_000;
 const CURRENT = '/driver/zone-recommendations/current';
 const OVER = ['RECOMMENDATION_NOT_FOUND', 'RECOMMENDATION_EXPIRED', 'RECOMMENDATION_CLOSED'];
 
+/** 배차 전에는 한 점이 아니라 지점 앞뒤 구역으로 안내한다 */
+export const areaOf = (name: string) => (name.endsWith('구역') ? name : `${name} 구역`);
+
 const isShown = (one: Recommendation | null | undefined): one is Recommendation =>
   !!one?.recommendation_id && (one.status === 'OFFERED' || one.status === 'ACCEPTED') && Number.isFinite(one.pickup_zone?.lat) && Number.isFinite(one.pickup_zone?.lng);
 

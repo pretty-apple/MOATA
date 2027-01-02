@@ -11,6 +11,7 @@ import { etaOf, isAtStop, leftOf, MapPage } from '../trip/screens';
 import { useGuidance } from '../trip/use-guidance';
 import { readZoneRoute } from './api';
 import type { Zone } from './rules';
+import { areaOf } from './recommendation';
 import { useRecommendation } from './watch';
 
 const tripTo = ({ pickup_zone_id, name, lat, lng }: Zone): Trip => ({
@@ -34,7 +35,8 @@ export function ZoneGuideScreen() {
 
 function Guide({ zone, active, onLeave }: { zone: Zone; active: boolean; onLeave: () => void }) {
   const foreground = useForeground();
-  const { pickup_zone_id: id, name, lat, lng } = zone;
+  const { pickup_zone_id: id, lat, lng } = zone;
+  const name = areaOf(zone.name);
   const trip = useMemo(() => tripTo({ pickup_zone_id: id, name, lat, lng }), [id, name, lat, lng]);
   const read = useCallback((position: Position) => readZoneRoute(id, position), [id]);
   const guidance = useGuidance(trip, active && foreground, read);
@@ -50,9 +52,9 @@ function Guide({ zone, active, onLeave }: { zone: Zone; active: boolean; onLeave
       notice={guidance.position ? undefined : 'GPS 신호를 찾는 중'} error=""
       footer={<Button kind={arrived ? 'primary' : 'outline'} title={arrived ? '홈에서 배차 기다리기' : '홈으로'} onPress={onLeave} />}
       summary={<Stats items={[['목적지', name], ['도착 예정', etaOf(guidance, id)], ['남은 거리', leftOf(guidance)]]} />}>
-      <Heading label="추천 승차장" title={arrived ? `${name}에 도착했어요` : name} subtitle="배차 요청이 오면 바로 알려 드려요." />
+      <Heading label="추천 구역" title={arrived ? `${name}에 도착했어요` : name} subtitle="배차 요청이 오면 바로 알려 드려요." />
       <Badge text="배차 대기 중" />
-      {arrived ? <Note title="안전한 곳에 세우고 배차를 기다려 주세요." /> : null}
+      {arrived ? <Note title="구역 안의 안전한 곳에 세우고 배차를 기다려 주세요." /> : null}
     </MapPage>
   );
 }

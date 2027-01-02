@@ -12,8 +12,22 @@ spec:
       labels:
         app: realtime
     spec:
-      nodeSelector:
-        nmm/pool: app
+      # Spot 노드가 회수돼도 하나는 남게 온디맨드 시스템 노드에도 뜬다
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: nmm/pool
+                operator: In
+                values: [app]
+            - matchExpressions:
+              - key: eks.amazonaws.com/nodegroup
+                operator: In
+                values: [nmm-system]
+      tolerations:
+      - key: CriticalAddonsOnly
+        operator: Exists
       containers:
       - name: app
         image: nmm-services
@@ -65,6 +79,14 @@ spec:
               - '10'
       terminationGracePeriodSeconds: 60
       topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app: realtime
+        matchLabelKeys:
+        - pod-template-hash
       - maxSkew: 1
         topologyKey: topology.kubernetes.io/zone
         whenUnsatisfiable: ScheduleAnyway

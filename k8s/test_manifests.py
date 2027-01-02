@@ -98,7 +98,13 @@ def test_resources(objs):
 
 
 def test_placement(objs):
-    for spec in pods(objs).values():
+    for name, spec in pods(objs).items():
+        if name in ("api", "realtime"):  # Spot이 회수돼도 하나는 남게 시스템 노드에도 뜬다
+            terms = spec["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"]
+            assert [(e["key"], e["values"]) for t in terms for e in t["matchExpressions"]] == [
+                ("nmm/pool", ["app"]), ("eks.amazonaws.com/nodegroup", ["nmm-system"])]
+            assert spec["tolerations"] == [{"key": "CriticalAddonsOnly", "operator": "Exists"}]
+            continue
         assert spec["nodeSelector"] == {"nmm/pool": "app"}
         assert "tolerations" not in spec  # 시스템·부하 발생기 노드에 올라가지 않는다
 
@@ -114,7 +120,9 @@ def test_scaling(objs):
     for name in ("api", "realtime"):
         d = by_kind(objs, "Deployment")[name]
         assert "replicas" not in d["spec"]  # 적으면 배포할 때마다 HPA가 늘린 개수를 되돌린다
-        assert d["spec"]["template"]["spec"]["topologySpreadConstraints"][0]["topologyKey"] == "topology.kubernetes.io/zone"
+        spread = d["spec"]["template"]["spec"]["topologySpreadConstraints"]
+        assert [(s["topologyKey"], s["whenUnsatisfiable"]) for s in spread] == [
+            ("kubernetes.io/hostname", "ScheduleAnyway"), ("topology.kubernetes.io/zone", "ScheduleAnyway")]
 
 
 def test_realtime(objs):

@@ -89,7 +89,7 @@ resource "aws_eks_node_group" "system" {
     version = aws_launch_template.system.latest_version
   }
 
-  # 컨트롤러·관측 도구만. 앱은 Karpenter 노드로 간다
+  # 컨트롤러·관측 도구만. 앱은 Karpenter 노드로 가고, api와 realtime만 여기에도 뜬다
   taint {
     key    = "CriticalAddonsOnly"
     value  = "true"

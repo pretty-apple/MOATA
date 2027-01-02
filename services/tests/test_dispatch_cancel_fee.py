@@ -379,6 +379,52 @@ def test_new_pickup_keeps_the_original_assignment_time(ride):  # noqa: F811
     assert leave(db, trip_id=ride.trip, confirmed_fee_krw=2000)["fee_krw"] == 2000
 
 
+def test_driver_arrival_invalidates_the_free_late_estimate(api):
+    [(pickup_at,)] = api.sql("select clock_timestamp() - interval '6 minutes'")
+    trip = make_trip(api, [2], pickup_at=pickup_at)
+    party = trip.calls[0]
+    api.sql(
+        "update trips set assigned_at = clock_timestamp() - interval '12 minutes'"
+        " where trip_id = %s",
+        trip.id,
+    )
+    api.sql(
+        "update fare_policies set fare_rule = %s where policy_id ="
+        " (select policy_id from calls where call_id = %s)",
+        Jsonb(RULE),
+        party.id,
+    )
+    path = f"/customer/calls/{party.id}/cancellation-estimate"
+    token = party.people[0].token
+    shown = api("GET", path, token)
+    assert (shown["fee_reason"], shown["fee_krw"]) == ("DRIVER_LATE", 0)
+
+    arrive(api, trip)
+    post(
+        api,
+        trip,
+        party,
+        409,
+        "STATE_VERSION_CONFLICT",
+        state_version=shown["state_version"],
+        confirmed_fee_krw=shown["fee_krw"],
+    )
+    assert api.sql(
+        "select c.status, p.left_at from calls c join trip_parties p using (call_id)"
+        " where p.trip_party_id = %s",
+        party.party,
+    ) == [("CONFIRMED", None)]
+    assert not api.sql("select 1 from orders where trip_party_id = %s", party.party)
+    assert not api.sql(
+        "select 1 from trip_events where trip_id = %s and event_type = 'DRIVER_LATE'",
+        trip.id,
+    )
+
+    updated = api("GET", path, token)
+    assert updated["state_version"] > shown["state_version"]
+    assert (updated["fee_reason"], updated["fee_krw"]) == ("ASSIGNED_CANCEL", 2000)
+
+
 def charge(api, trip, payer):
     api.sql(
         "update trips set assigned_at = clock_timestamp() - interval '2 minutes' where trip_id = %s",

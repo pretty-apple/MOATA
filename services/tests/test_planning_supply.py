@@ -419,35 +419,58 @@ def test_a_car_holding_a_different_slot_leaves_real_calls_for_new_cars():
     assert {o["driver_id"]: o["calls"] for o in made.offers} == {"b": ("two",), "c": ("one",)}
 
 
+def test_exchanging_forecast_seats_does_not_cost_a_saved_link_at_another_place():
+    doc = with_calls(zones({"A": 2, "B": 2}), call("small"), call("big", size=2))
+    doc["rows"][0]["selected"][1]["parties"] = [party(1, source="ESTIMATE"), party(2, source="ESTIMATE")]
+    book = [held("x", "A", calls=["small"]), held("y", "B")]
+    cars = fleet(car("x", A=50), car("y", B=50), car("a", seats=2, A=50, B=50), car("b", seats=1, A=50, B=50))
+    made = decide(doc, cars, book, NOW)
+    assert made.calls["rx"] == ("small",)
+    assert sent(made) == {"a": "A", "b": "B"}
+
+
+def test_a_new_offer_does_not_follow_the_cars_closed_recommendation():
+    doc = with_parties(2, call("one"), party(1, source="ESTIMATE"))
+    book = [held("x", "A", calls=["one"]), held("y", "B", slot="2024-08-03T11:45:00Z")]
+    made = decide(doc, fleet(car("x", A=50), car("y", A=50)), book, NOW)
+    assert made.closed == [{"id": "ry", "reason": "WINDOW_END"}]
+    assert made.calls["rx"] == ("one",)
+    assert sent(made) == {"y": "A"} and not made.offers[0]["calls"]
+
+
 def test_settled_cars_get_the_best_local_seats(monkeypatch):
-    """미응답 차를 넣기 전후로 각 배치를 완전 탐색하고, 넣을 수 있는 차가 빠지지 않았는지도 본다."""
+    """미응답 차를 넣기 전후와 새 차까지 넣은 뒤의 최적 배치를 각각 완전 탐색으로 확인한다."""
     rnd = random.Random(547)
     rearrange = supply._rearrange
 
-    def check(plan, claims):
+    def check(plan, claims, *, final=False):
         before = dict(plan.held)
+        if final and not mixed:
+            assert before == stages[-1][0]
         allowed = {n: set(cars) for n, cars in plan.costs.items()}
-        rearrange(plan, claims)
+        rearrange(plan, claims, final=final)
         assert plan.held.keys() == before.keys()
         assert all(v in allowed[node] for v, node in plan.held.items())
 
         def score(nodes):
             followed = real = own = 0
             for v, node in zip(before, nodes):
-                offer = claims.offers[v]
+                offer = claims.offers.get(v)
                 if node[1][1] or v in claims.waiting and v not in claims.own and offer["slot"] != SLOT:
                     continue
                 real += 1
+                if not offer:
+                    continue
                 followed += offer["status"] == "ACCEPTED" and (offer["candidate_id"] != "A" or offer["slot"] != SLOT)
-                own += v in claims.own and claims.own[v].node == node
-            return followed, real, own
+                own += bool(v in claims.own and claims.own[v].node == node and set(offer["calls"]).intersection(claims.own[v].calls))
+            return (followed, real, own) if final else (followed, own, real)
 
         assert score([plan.held[v] for v in before]) == max(
             score(nodes) for nodes in itertools.permutations(rooms, len(before)) if all(v in allowed[n] for v, n in zip(before, nodes)))
-        stages.append((dict(plan.held), claims.pending, plan))
+        stages.append((dict(plan.held), claims, plan))
 
     monkeypatch.setattr(supply, "_rearrange", check)
-    for _ in range(200):
+    for case in range(400):
         parties = [call(str(i), size=rnd.randint(1, 4), source=rnd.choice(("ESTIMATE", "WAITING"))) for i in range(rnd.randint(2, 5))]
         doc = with_parties(len(parties), *parties)
         drivers, book = [], []
@@ -457,24 +480,32 @@ def test_settled_cars_get_the_best_local_seats(monkeypatch):
             link = [calls.pop()] if calls and rnd.randrange(2) else []
             book.append(held(name, rnd.choice(("A", "B")) if link else "A", rnd.choice(("ACCEPTED", "OFFERED")),
                              slot=rnd.choice((SLOT, NEXT)), calls=link))
+        mixed = case >= 200
+        if mixed:
+            drivers.extend([car("early", A=30), car("new", seats=rnd.randint(1, 4), A=30)])
+            book.append(held("early", "A", slot=EARLY, calls=[]))
+            for party in parties:
+                party["is_overdue"] = bool(rnd.randrange(2))
         stages = []
         rooms = [seat.node for seat in supply.read_needs((SLOT, "A"), doc["rows"][0]["selected"][0])]
         capacity = {d["vehicle_id"]: d["seats"] for d in drivers}
-        made = decide(doc, fleet(*drivers), book, NOW, blocked=capacity)
-        final, pending, plan = stages[-1]
-        assert not made.offers and plan.held == final
-        if not pending:
-            continue
-        assert len(stages) == 2
-        accepted = stages[0][0]
-        assert accepted.keys() == final.keys() - pending.keys()
-        protected = {o["vehicle_id"] for o in book if o["calls"] and (o["candidate_id"] != "A" or o["slot"] != SLOT)
+        made = decide(doc, fleet(*drivers), book, NOW, blocked=capacity.keys() - {"vnew"})
+        final, claims, plan = stages[-1]
+        pending = claims.pending
+        assert len(stages) == (3 if pending else 2)
+        accepted, settled = stages[0][0], stages[-2][0]
+        assert plan.held == final and settled.keys() == final.keys() - {o["vehicle_id"] for o in made.offers}
+        if not mixed:
+            assert not made.offers
+        assert accepted.keys() == settled.keys() - pending.keys()
+        protected = {o["vehicle_id"] for o in book if (o["calls"] or o["vehicle_id"] in claims.own)
+                     and (o["candidate_id"] != "A" or o["slot"] != SLOT)
                      and o["vehicle_id"] in accepted and not accepted[o["vehicle_id"]][1][1]}
-        assert all(not final[v][1][1] for v in protected)
-        for v in pending.keys() - final.keys():
+        assert all(not settled[v][1][1] and not final[v][1][1] for v in protected)
+        for v in pending.keys() - settled.keys():
             assert not any(all(capacity[car_id] >= need.seats and not (forecast and car_id in protected)
-                               for car_id, (_, (need, forecast)) in zip([*final, v], nodes))
-                           for nodes in itertools.permutations(rooms, len(final) + 1))
+                               for car_id, (_, (need, forecast)) in zip([*settled, v], nodes))
+                           for nodes in itertools.permutations(rooms, len(settled) + 1))
 
 
 def test_a_pushed_call_is_kept_for_the_car_that_can_carry_it():

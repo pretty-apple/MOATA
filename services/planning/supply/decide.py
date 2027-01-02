@@ -167,6 +167,10 @@ class _Claims:
     early: set[str] = field(default_factory=set)  # 이 계획보다 앞선 구간으로 가고 있어, 자리가 없으면 그대로 둘 추천의 차
     waiting: set[str] = field(default_factory=set)  # expected로 자리를 비워 둔 차
 
+    def linked(self, v: str) -> bool:
+        """밀려온 호출을 이번에 맡긴 것과 이미 저장된 이음을 구분한다."""
+        return v in self.own and not set(self.own[v].calls).isdisjoint(self.offers[v].get("calls", ()))
+
     def can_link(self, v: str, key: Key) -> bool:
         return v not in self.waiting or v in self.own or self.offers[v]["slot"] == key[0]
 
@@ -199,6 +203,10 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
     _settle(plan, claims, drivers, uncounted, made)
     _rearrange(plan, claims)
     settled = set(plan.held)
+    # 방금 닫은 추천의 차를 새로 부르더라도 이전 추천의 수락이나 이음을 물려주지 않는다.
+    for v in claims.offers.keys() - settled:
+        del claims.offers[v]
+        claims.own.pop(v, None)
     held = _ids(busy, book, made) | set(blocked)  # 방금 닫은 추천의 차는 다시 고를 수 있다
     idle = [d for d in drivers.values() if d["state"] == "IDLE" and not held & _ids_of(d)]
     if goals:
@@ -207,7 +215,7 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
     forecast_cost = len(claims.own) + 1
     scale = (len(seats) + 1) * forecast_cost
     for v, seat in claims.own.items():
-        if plan.held.get(v) == seat.node:
+        if plan.held.get(v) == seat.node and claims.linked(v):
             plan.costs[seat.node][v] = -1
     costs = {}
     for node in plan.room:
@@ -215,11 +223,12 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
         costs[node] = {d["vehicle_id"]: d["routes"][key[1]]["eta_sec"] * scale for d in idle
                        if can_take(d, need) and supply.can_offer(d, key)}
         if forecast:
-            # 새 차를 넣을 때 기존 차가 예측 자리로 옮겨 가는 경우도 같은 비용을 매긴다.
+            # 실제 호출에서 예측으로 옮길 때만 새 차와 같은 비용을 매긴다. 예측끼리 바꾸면 비용은 그대로다.
             for v in costs[node].keys() | plan.costs[node].keys():
-                if plan.held.get(v) != node and claims.can_link(v, key):
+                if (v not in plan.held or not plan.held[v][1][1]) and claims.can_link(v, key):
                     costs[node][v] = costs[node].get(v, 0) + forecast_cost
     plan.fill(costs, lambda key, count: (key[0], Fraction(count, goals[key]["target_cars"]), count - goals[key]["target_cars"]))
+    _rearrange(plan, claims, final=True)
     calls = _share(seats, plan, claims, settled)
     # 추천 없이 현장에 온 차도 호출을 맡는다. 대체할 차가 없으면 원래 이음을 남긴다.
     assigned = {c for group in calls.values() for c in group}
@@ -311,7 +320,7 @@ def _follow(seats: list[_Seat], book: list[dict], drivers: Mapping, uncounted: M
             review(o)
 
 
-def _rearrange(plan: Assignment, claims: _Claims) -> None:
+def _rearrange(plan: Assignment, claims: _Claims, *, final: bool = False) -> None:
     """앉은 차는 빼지 않고, 같은 지점·구간 안에서만 자리를 다시 고른다."""
     for key, nodes in plan.nodes.items():
         cars = set().union(*(plan.members[n] for n in nodes))
@@ -319,6 +328,8 @@ def _rearrange(plan: Assignment, claims: _Claims) -> None:
             continue
         # 한 단계의 차이가 그 아래 단계의 합보다 크도록 한다.
         base = len(cars) + 1
+        # 새 차가 들어올 때까지는 저장된 이음을 지킨다. 그 뒤에는 실제 호출을 최대한 채운다.
+        real, link = (base ** 2, base) if final else (base, base ** 2)
 
         def cost(v, node):
             _, (_, forecast) = node
@@ -326,13 +337,15 @@ def _rearrange(plan: Assignment, claims: _Claims) -> None:
                 return 0 if forecast else 1  # 동점이면 실제 호출 자리를 새 차에 남긴다.
             if forecast:
                 return 0
-            own = v in claims.own and claims.own[v].node == node
-            return -(base ** 3 * claims.follows(v, key) + base ** 2 + base * own)
+            kept = claims.linked(v) and claims.own[v].node == node
+            return -(base ** 3 * claims.follows(v, key) + real + link * kept)
 
         local = Assignment({n: plan.room[n] + len(plan.members[n]) for n in nodes})
         local.fill({n: {v: cost(v, n) for v in cars.intersection(plan.costs[n])} for n in nodes}, lambda *_: ())
         for v, node in local.held.items():
             plan._move(v, node)
+        if final:
+            continue
         # 미응답 차나 새 차를 넣으려고 따라온 차를 예측 자리로 밀지 않는다.
         protected = {v for v in cars if not plan.held[v][1][1] and claims.follows(v, key)}
         for node in nodes:
@@ -369,12 +382,11 @@ def _settle(plan: Assignment, claims: _Claims, drivers: Mapping, uncounted: Mapp
             return True
         return plan.settle(vehicle_id, nodes)
 
-    linked = {v for v, seat in claims.own.items() if set(seat.calls).intersection(claims.offers[v].get("calls", ()))}
     for group in (claims.secured, claims.expected, claims.pending):
         if group is claims.pending and group:
             _rearrange(plan, claims)
         for start in sorted({key[0] for keys in group.values() for key in keys}):  # 뒤 구간의 빈자리로 먼저 보내면 앞 구간이 빈다
-            for vehicle_id, keys in sorted(group.items(), key=lambda x: (x[0] not in linked, len(x[1]), x[0])):
+            for vehicle_id, keys in sorted(group.items(), key=lambda x: (not claims.linked(x[0]), len(x[1]), x[0])):
                 if vehicle_id not in plan.held and settle(vehicle_id, [k for k in keys if k[0] <= start]) and group is claims.expected:
                     claims.waiting.add(vehicle_id)
     for vehicle_id in sorted({*claims.ended, *claims.pending} - set(plan.held) - claims.early):

@@ -319,6 +319,50 @@ def test_two_accepted_cars_swap_the_forecast_seat_for_a_large_call(p):  # noqa: 
         assert offers(p, "vehicle_id, status") == [("V1", "ACCEPTED"), ("V2", "ACCEPTED")]
 
 
+@pytest.mark.parametrize("accepted", [False, True])
+def test_a_new_four_seater_leaves_the_first_call_with_its_car(p, accepted):  # noqa: F811
+    p.sql("delete from planning_places where place_id = 'B'")
+    p.sql("update vehicles set capacity = case vehicle_id when 'V2' then 2 else 4 end")
+    p.sql("update registrations set capacity = case vehicle_id when 'V2' then 2 else 4 end")
+    p.sql("update call_conditions set zone_id = 'A', headcount = case call_id when 'C-1042' then 1 else 4 end")
+    accept(p)
+    plan(p, ask=forecast((1, 0)))
+    if accepted:
+        respond(p, "D-V2", "ACCEPTED")
+    assert cars(p) == {"C-1042": "V1"}
+    assert offers(p, "vehicle_id, status") == [("V1", "ACCEPTED"), ("V2", "ACCEPTED" if accepted else "OFFERED")]
+    waiting(p, "C-1043")
+    for added in (1, 0):
+        _, made = plan(p, ask=forecast((1, 0)))
+        assert cars(p) == {"C-1042": "V1", "C-1043": "V3"}
+        assert len(made.offers) == added and not made.closed
+        assert offers(p, "vehicle_id, seat_count") == [("V1", 1), ("V2", 1), ("V3", 4)]
+
+
+def test_a_saved_link_comes_before_a_temporary_overdue_claim(p):  # noqa: F811
+    p.sql("delete from planning_places where place_id = 'B'")
+    p.sql("update vehicles set capacity = case vehicle_id when 'V3' then 2 else 4 end")
+    p.sql("update registrations set capacity = case vehicle_id when 'V3' then 2 else 4 end")
+    p.sql("update call_conditions set zone_id = 'A', headcount = case call_id when 'C-1042' then 2 else 1 end")
+    plan(p, ask=forecast((1, 0)))
+    respond(p, "D-V1", "ACCEPTED")
+    waiting(p, "C-1043", ready="13:20:00")
+    plan(p, ask=forecast((1, 1)))
+    for driver in ("D-V2", "D-V3"):
+        respond(p, driver, "ACCEPTED")
+    assert cars(p) == {"C-1043": "V2"}
+    assert offers(p, "vehicle_id, slot_at") == [("V1", p.at("13:15:00")), ("V2", p.at("13:20:00")), ("V3", p.at("13:20:00"))]
+    advance(p, "13:05:05")
+    waiting(p)
+    p.sql("update calls set requested_at = %s where call_id = 'C-1042'", p.at("13:04:30"))
+    p.call("C-1044", "PT-9", p.at("13:05:03"), p.at("13:40:00"), [("P3-1044", 0)], mode="SOLO")
+    p.sql("update call_conditions set zone_id = 'A', headcount = 3 where call_id = 'C-1044'")
+    for _ in range(2):
+        made = replan(p)
+        assert cars(p) == {"C-1042": "V3", "C-1043": "V2", "C-1044": "V1"}
+        assert not made.offers and not made.closed and totals(p) == (3, 0)
+
+
 def test_a_car_following_its_call_keeps_a_link_across_three_plans(p):  # noqa: F811
     p.driver("V4")
     waiting(p)

@@ -12,12 +12,14 @@ from fastapi.testclient import TestClient
 from planning_world import ORIGIN, add_forecast_tables, connect_to, estimate, forecast, offers, walk
 from test_demand_inputs import move
 from test_dispatch_admin_api import get, operator
-from test_dispatch_store import dsn, w  # noqa: F401
+from test_dispatch_store import dsn, run, w  # noqa: F401
 from test_planning_ledger import p, plan, read_ledger, respond, waiting  # noqa: F401
 
 from core import auth, http, permissions
 from planning import admin_api, cycle, demand
 from planning.contract import PlanningError
+from reservations import service as reservations
+from reservations.schemas import Place
 from tools import fake_forecast
 
 START = datetime.fromisoformat("2026-12-24T13:15:00+00:00")
@@ -384,6 +386,96 @@ def test_rebooking_twice_back_to_the_original_slot_keeps_the_forecast(p):  # noq
 def test_rebooking_exactly_at_as_of_keeps_the_forecast(p):  # noqa: F811
     rebook(p, ended="13:03:00", requested="13:03:00")
     assert planned_teams(p) == 3
+
+
+def booked(p, leaves=START, origin=INSIDE):  # noqa: F811
+    waiting(p, "C-1043")
+    p.sql(
+        "update calls set requested_at = %s, scheduled_at = %s, origin = %s where call_id = 'C-1043'",
+        p.at("13:02:00"),
+        leaves,
+        origin,
+    )
+    store(p, teams=(2, 0))
+
+
+def change_booking(p, leaves=START, at="13:03:05", lng=127.0731):  # noqa: F811
+    origin = Place(name="잠실", address="송파구", lat=37.5135, lng=lng)
+    destination = Place(name="문정", address="송파구", lat=37.4952, lng=127.1144)
+    version = p.one("select version from calls where call_id = 'C-1043'")
+    run(
+        p,
+        lambda c: reservations._change(
+            c, "C-1043", version, leaves, origin, destination, 8000
+        ),
+    )
+    # 시험 시계는 clock_timestamp()만 바꾼다. 트랜잭션 시작 시각도 시험 날짜에 맞춘다.
+    p.sql(
+        "update call_events set occurred_at = %s where event_no = (select max(event_no)"
+        " from call_events where call_id = 'C-1043' and reason = 'RESERVATION_CHANGED')",
+        p.at(at),
+    )
+
+
+@pytest.mark.parametrize(
+    "old, change, teams",
+    [
+        ({"origin": "SRID=4326;POINT(127.0731 37.5154)"}, {}, 2),
+        ({"leaves": START + 5 * MINUTE}, {}, 2),
+        ({}, {"leaves": START + 2 * MINUTE, "lng": 127.0732}, 3),
+        ({"leaves": START + 5 * MINUTE}, {"at": "13:02:59"}, 3),
+    ],
+    ids=["cell", "slot", "nearby", "before"],
+)
+def test_edited_booking_is_compared_with_its_place_at_as_of(p, old, change, teams):  # noqa: F811
+    booked(p, **old)
+    change_booking(p, **change)
+    assert planned_teams(p) == teams
+
+
+@pytest.mark.parametrize(
+    "old, changed, teams",
+    [(START, START + 5 * MINUTE, 3), (START + 5 * MINUTE, START, 2)],
+    ids=["15-20-15", "20-15-15"],
+)
+def test_rebooking_after_an_edit_uses_the_original_slot(p, old, changed, teams):  # noqa: F811
+    booked(p, old)
+    change_booking(p, changed)
+    move(p.conn, "C-1043", ("REQUESTED", "CANCELED", p.at("13:03:10")))
+    waiting(p)
+    p.sql(
+        "update calls set parent_call_id = 'C-1043', requested_at = %s, scheduled_at = %s,"
+        " origin = %s where call_id = 'C-1042'",
+        p.at("13:03:30"),
+        START,
+        INSIDE,
+    )
+    assert planned_teams(p) == teams
+
+
+@pytest.mark.parametrize("second", ["13:03:05", "13:03:20"])
+@pytest.mark.parametrize("old, middle, teams", [(0, 5, 3), (5, 0, 2)])
+def test_two_edits_use_the_first_record_after_as_of(p, second, old, middle, teams):  # noqa: F811
+    booked(p, START + old * MINUTE)
+    change_booking(p, START + middle * MINUTE)
+    change_booking(p, START, at=second)
+    assert planned_teams(p) == teams
+
+
+def test_edited_booking_uses_the_previous_zone_for_the_venue(p):  # noqa: F811
+    booked(p)
+    p.add("event_venues", event_venue_id="VENUE-2", name="옆 행사장")
+    p.add(
+        "zones",
+        zone_id="Z2",
+        event_venue_id="VENUE-2",
+        name="옆",
+        location=BUSAN,
+        status="OPEN",
+    )
+    p.sql("update call_conditions set zone_id = 'Z2' where call_id = 'C-1043'")
+    change_booking(p)
+    assert planned_teams(p) == 2
 
 
 def test_a_call_made_again_is_as_old_as_the_first_one(p):  # noqa: F811

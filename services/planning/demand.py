@@ -1,6 +1,6 @@
 """예측 워커가 저장한 새 호출 예상(demand_forecasts)을 읽어 실제 호출과 합친다.
 
-as_of 뒤에 들어온 호출 중 예측이 지금 칸·구간에서 빼지 못한 일행을 여기서 뺀다. 쓸 수 있는 예측이 없으면 실제 호출만으로 계획한다.
+as_of 뒤에 들어오거나 바뀐 호출 중 예측이 지금 칸·구간에서 빼지 못한 일행을 여기서 뺀다. 쓸 수 있는 예측이 없으면 실제 호출만으로 계획한다.
 모르는 것을 0명으로 적지 않고 몇 칸을 모르는지 함께 남긴다.
 """
 import logging
@@ -25,33 +25,52 @@ LATEST = f"""
      where event_venue_id = %(venue)s and status = 'OK' and as_of <= issued_at and issued_at <= %(now)s and date_trunc('second', valid_until) > %(now)s
        and valid_until <= issued_at + interval '{LIFETIME_SECONDS} seconds' order by issued_at desc, forecast_id desc limit 1"""
 ROWS = "select start_at, origin, status, exits, parties from demand_forecast_rows where forecast_id = %s"
-# 여러 번 다시 불러도 as_of에 유효하던 앞 호출과 견준다. 격자와 구간이 같으면 인원이 달라도 이미 한 팀을 뺀 자리다.
+# 재호출과 고친 예약만 먼저 고른다. 같은 일행을 따라갈 때는 자기 자신부터 시작해 취소 없이 고친 예약도 본다.
 MISSED = f"""
-    with placed as not materialized (
-        select c.call_id, c.parent_call_id, c.requested_at, c.status, k.zone_id,
-               floor(st_x(st_transform(c.origin::geometry, 5179)) / {CELL_METERS}) as x,
-               floor(st_y(st_transform(c.origin::geometry, 5179)) / {CELL_METERS}) as y,
-               date_bin(interval '{SLOT_SECONDS} seconds', coalesce(c.scheduled_at, k.ready_at), timestamptz 'epoch') as slot
-          from calls c left join call_conditions k using (call_id))
-    select c.call_id from placed c
-     where c.requested_at > %(as_of)s and c.parent_call_id is not null
-       and c.status in ('REQUESTED', 'PROVISIONAL', 'CONFIRMED')
-       and not exists (
-           with recursive up as (
-               select c.parent_call_id as id
-               union select o.parent_call_id from up join calls o on o.call_id = up.id)
-           select 1 from up join placed a on a.call_id = up.id
-             left join zones z on z.zone_id = a.zone_id
-            where a.requested_at <= %(as_of)s and (z.event_venue_id is null or z.event_venue_id = %(venue)s)
-              and (a.x, a.y, a.slot) = (c.x, c.y, c.slot)
-              and coalesce((select e.after_status from call_events e
-                             where e.call_id = a.call_id and e.occurred_at <= %(as_of)s
-                             order by e.occurred_at desc, e.event_no desc limit 1),
-                           'REQUESTED') in ('REQUESTED', 'PROVISIONAL', 'CONFIRMED'))"""
+    with recursive candidates as materialized (
+        select c.call_id, st_transform(c.origin::geometry, 5179) as point,
+               coalesce(c.scheduled_at, (select ready_at from call_conditions where call_id = c.call_id)) as leaves_at
+          from calls c
+         where c.status in ('REQUESTED', 'PROVISIONAL', 'CONFIRMED')
+           and ((c.requested_at > %(as_of)s and c.parent_call_id is not null)
+             or (c.requested_at <= %(as_of)s and exists (
+                 select 1 from call_events e where e.call_id = c.call_id
+                   and e.reason = 'RESERVATION_CHANGED' and e.occurred_at > %(as_of)s)))),
+    family as (
+        select call_id, call_id as id from candidates
+        union
+        select f.call_id, c.parent_call_id from family f join calls c on c.call_id = f.id
+         where c.parent_call_id is not null),
+    past as (
+        -- 기준 시각 뒤 첫 변경의 옛 값이 그때의 자리다. 희망 구역이 없던 것도 그대로 살린다.
+        select f.call_id,
+               st_transform(case when edit.old is null then c.origin::geometry
+                    else st_setsrid(st_makepoint((edit.old->>'lng')::float8, (edit.old->>'lat')::float8), 4326) end, 5179) as point,
+               coalesce((edit.old->>'scheduled_at')::timestamptz, c.scheduled_at, k.ready_at) as leaves_at,
+               case when edit.old is null then k.zone_id else edit.old->>'zone_id' end as zone_id
+          from family f join calls c on c.call_id = f.id
+          left join call_conditions k on k.call_id = c.call_id
+          left join lateral (
+              select e.detail::jsonb as old from call_events e
+               where e.call_id = c.call_id and e.reason = 'RESERVATION_CHANGED' and e.occurred_at > %(as_of)s
+               order by e.occurred_at, e.event_no limit 1) edit on true
+         where c.requested_at <= %(as_of)s
+           and coalesce((select e.after_status from call_events e
+                          where e.call_id = c.call_id and e.occurred_at <= %(as_of)s
+                          order by e.occurred_at desc, e.event_no desc limit 1),
+                        'REQUESTED') in ('REQUESTED', 'PROVISIONAL', 'CONFIRMED'))
+    select c.call_id from candidates c
+     where not exists (
+         select 1 from past p left join zones z on z.zone_id = p.zone_id
+          where p.call_id = c.call_id and (z.event_venue_id is null or z.event_venue_id = %(venue)s)
+            and floor(st_x(p.point) / {CELL_METERS}) = floor(st_x(c.point) / {CELL_METERS})
+            and floor(st_y(p.point) / {CELL_METERS}) = floor(st_y(c.point) / {CELL_METERS})
+            and date_bin(interval '{SLOT_SECONDS} seconds', p.leaves_at, timestamptz 'epoch')
+              = date_bin(interval '{SLOT_SECONDS} seconds', c.leaves_at, timestamptz 'epoch'))"""
 
 
 async def read(conn: AsyncConnection, venue_id: str, now: datetime) -> dict | None:
-    """가장 늦게 발행된 유효한 예측과 지금 칸에서 빼지 못한 재호출 ID 집합(missed). 없으면 None.
+    """가장 늦게 발행된 유효한 예측과 지금 칸에서 빼지 못한 재호출·변경 예약 ID 집합(missed). 없으면 None.
 
     예측 워커의 표가 아직 없는 환경과 값을 파이썬으로 옮기지 못하는 예측도 없는 것으로 본다. 연결이나 쿼리의 실패는 그대로 올린다.
     """

@@ -13,6 +13,7 @@ from test_payments import together
 
 from accounts.customer import KOREA
 from fares.estimates import meter_fare
+from reservations import service
 
 numbers = count(500000)
 PATH = "/customer/reservations"
@@ -304,6 +305,40 @@ def test_change_restarts_the_search(api, me):
     ) == [(300, True, True)]
 
 
+def test_change_records_the_previous_pickup(api, me):
+    booked = book(api, me)
+    call_id = booked["call_id"]
+    [(zone,)] = api.sql(
+        "select zone_id from call_conditions where call_id = %s", call_id
+    )
+    edit(api, me, booked, scheduled_at=at(5), origin=VIA)
+    [(before, after, reason, actor, detail)] = api.sql(
+        "select before_status, after_status, reason, actor, detail::jsonb"
+        " from call_events where call_id = %s",
+        call_id,
+    )
+    assert before == after == "REQUESTED"
+    assert (reason, actor) == ("RESERVATION_CHANGED", "CUSTOMER")
+    assert datetime.fromisoformat(detail.pop("scheduled_at")) == NOON + timedelta(
+        hours=3
+    )
+    assert detail == {"lat": FROM["lat"], "lng": FROM["lng"], "zone_id": zone}
+
+
+def test_change_and_its_history_roll_back_together(api, me, monkeypatch):
+    booked = book(api, me)
+
+    async def fail(conn, origin):
+        raise service._change_failed()
+
+    monkeypatch.setattr(service, "_find_zone", fail)
+    edit(api, me, booked, 409, "RESERVATION_CHANGE_FAILED", scheduled_at=at(5))
+    assert api("GET", PATH, me.token)["items"] == [booked]
+    assert not api.sql(
+        "select 1 from call_events where call_id = %s", booked["call_id"]
+    )
+
+
 def test_failed_change_keeps_the_reservation(api, me, road):  # noqa: F811
     booked = book(api, me)
     edit(api, me, booked, 409, "FARE_ESTIMATE_CHANGED", scheduled_at=at(11))
@@ -317,6 +352,10 @@ def test_failed_change_keeps_the_reservation(api, me, road):  # noqa: F811
     assert api("GET", PATH, me.token)["items"] == [booked]
     confirm(api, booked)
     edit(api, me, booked, 409, "RESERVATION_CHANGE_FAILED", scheduled_at=at(4))
+    assert not api.sql(
+        "select 1 from call_events where call_id = %s and reason = 'RESERVATION_CHANGED'",
+        booked["call_id"],
+    )
 
 
 def test_cancel_before_a_driver_is_free(api, me):

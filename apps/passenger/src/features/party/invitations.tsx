@@ -8,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { api as account, useSession } from '../auth/api';
 import { MainBar } from '../entry/main-bar';
 import { showToast } from '../entry/toast';
-import type { RideRoute } from '../ride-request/handoff';
+import { conditionsHref, type RideRoute } from '../ride-request/handoff';
 import { PlacePickerModal } from '../ride-request/place-picker';
 import {
   EMPTY_DETAIL, EMPTY_PARTY, EMPTY_RESPONSE, NOT_READY, acceptBlockers, acceptBody, checkReady, createDetailSession, createMemories, createPartySession,
@@ -116,6 +116,8 @@ function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: 
     );
   }
   if (mine) {
+    const destination = roster?.myDropoff;
+    const route = current?.origin && destination && (current.mode === 'EXTERNAL_POOL' || (roster.confirmedCount ?? 0) > 1) ? { origin: current.origin, destination } : null;
     return (
       <Screen title="내 일행" subtitle="수락한 사람만 인원에 들어가요." onBack={onBack} bar={<MainBar active="택시 호출" />}>
         {state.notice ? <Note title={state.notice} /> : null}
@@ -130,6 +132,12 @@ function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: 
           </>
         ) : isLoading ? (
           <ActivityIndicator color={color.primary} accessibilityLabel="불러오는 중" />
+        ) : null}
+        {route ? (
+          <>
+            <Note title="일행 모두 경로를 확인해야 택시를 부를 수 있어요" />
+            <Button title="일행 경로 확인하기" disabled={isSending} onPress={() => router.dismissTo(conditionsHref(route))} />
+          </>
         ) : null}
         <Button kind="plain" title="새로고침" busy={isLoading} onPress={() => void session.load()} />
         <Button kind="outline" title="받은 초대에 답하기" disabled={isSending} onPress={onAnswer} />
@@ -337,6 +345,7 @@ function Members({ roster, isSending, canEdit, onRemove }: {
 
 function Answer({ api, memory, onBack, onParty, given }: Props & { onParty: () => void; given?: string }) {
   const [state, setState] = useState(EMPTY_RESPONSE);
+  const router = useRouter();
   const [session] = useState(() => createResponseSession(api, randomUUID, setState, memory));
   const [found, setFound] = useState(EMPTY_DETAIL);
   const [reading] = useState(() => createDetailSession(api, setFound, memory.isLive));
@@ -500,7 +509,12 @@ function Answer({ api, memory, onBack, onParty, given }: Props & { onParty: () =
                 <Button kind="soft" title="다시 확인하기" onPress={() => void check()} />
               </>
             ) : null}
-            {eligibility?.cards.length === 0 ? <Note title="등록한 카드가 없어요">내 정보에서 카드를 등록한 뒤 다시 열어 주세요.</Note> : null}
+            {eligibility?.cards.length === 0 ? (
+              <>
+                <Note title="등록한 카드가 없어요">카드를 등록하고 돌아오면 이어서 답할 수 있어요.</Note>
+                <Button kind="soft" title="카드 등록하기" disabled={isSending} onPress={() => router.push('/me/pay')} />
+              </>
+            ) : null}
             {eligibility?.cards.map((one) => (
               <Check key={one.methodId} label={one.label} checked={one.methodId === methodId} disabled={isSending} onChange={() => setMethodId(one.methodId)} />
             ))}
@@ -511,6 +525,8 @@ function Answer({ api, memory, onBack, onParty, given }: Props & { onParty: () =
             </View>
           ) : null}
           {unmet.length ? <Rows items={unmet.map(([name, value]) => [name, value, 'warn'])} /> : null}
+          {eligibility && !eligibility.isPhoneVerified ? <Button kind="soft" title="휴대폰 번호 인증하기" disabled={isSending} onPress={() => router.push('/me/phone')} /> : null}
+          {eligibility && !eligibility.isLocationAgreed ? <Button kind="soft" title="위치 이용 동의하러 가기" disabled={isSending} onPress={() => router.push('/me/notification-settings')} /> : null}
           {eligibility && blockers.length ? <Note title="아직 수락할 수 없어요">{`남은 것: ${blockers.join(', ')}`}</Note> : null}
         </>
       ) : null}

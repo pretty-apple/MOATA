@@ -462,7 +462,8 @@ def test_settled_cars_get_the_best_local_seats(monkeypatch):
                 if not offer:
                     continue
                 followed += offer["status"] == "ACCEPTED" and (offer["candidate_id"] != "A" or offer["slot"] != SLOT)
-                own += bool(v in claims.own and claims.own[v].node == node and set(offer["calls"]).intersection(claims.own[v].calls))
+                if v in claims.own and claims.own[v].node == node:
+                    own += len(set(offer["calls"]).intersection(claims.own[v].calls))
             return (followed, real, own) if final else (followed, own, real)
 
         assert score([plan.held[v] for v in before]) == max(
@@ -470,11 +471,17 @@ def test_settled_cars_get_the_best_local_seats(monkeypatch):
         stages.append((dict(plan.held), claims, plan))
 
     monkeypatch.setattr(supply, "_rearrange", check)
-    for case in range(400):
-        parties = [call(str(i), size=rnd.randint(1, 4), source=rnd.choice(("ESTIMATE", "WAITING"))) for i in range(rnd.randint(2, 5))]
-        doc = with_parties(len(parties), *parties)
-        drivers, book = [], []
+    for case in range(500):
+        target = rnd.randint(2, 5)
+        pairs = int(case >= 400)
+        parties = [call(str(i), size=rnd.randint(1, 4), source=rnd.choice(("ESTIMATE", "WAITING"))) for i in range(target - pairs)]
         calls = [p["id"] for p in parties if p["source"] == "WAITING"]
+        drivers, book = [], []
+        if pairs:
+            parties.extend([call("x", pool_id="p"), call("y", size=rnd.randint(1, 2), pool_id="p")])
+            drivers.append(car("pair", seats=rnd.randint(3, 4), A=30))
+            book.append(held("pair", "A", calls=["x", "y"]))
+        doc = with_parties(target, *parties, pair_savings=pairs)
         for name in "abcd"[:rnd.randint(1, 4)]:
             drivers.append(car(name, seats=rnd.randint(1, 4), A=30))
             link = [calls.pop()] if calls and rnd.randrange(2) else []

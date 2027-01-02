@@ -339,6 +339,43 @@ def test_a_new_four_seater_leaves_the_first_call_with_its_car(p, accepted):  # n
         assert offers(p, "vehicle_id, seat_count") == [("V1", 1), ("V2", 1), ("V3", 4)]
 
 
+def test_a_saved_pair_keeps_both_links_before_a_single_call(p):  # noqa: F811
+    p.sql("delete from planning_places where place_id = 'B'")
+    p.sql("update vehicles set capacity = 4 where vehicle_id in ('V1', 'V2')")
+    p.sql("update registrations set capacity = 4 where vehicle_id in ('V1', 'V2')")
+    p.driver("V4", seats=2)
+    p.sql("update call_conditions set zone_id = 'A', headcount = case call_id when 'C-1042' then 1 else 2 end")
+
+    async def late_v3(pickup, vehicles, at, **kwargs):
+        rows = await estimate()(pickup, vehicles, at, **kwargs)
+        for r in rows:
+            if r["vehicle_id"] == "V3":
+                r["duration_seconds"] = 3000
+        return rows
+
+    def solo(n, size):
+        p.call(f"C-{n}", f"PT-{n}", p.at("13:04:00"), p.at("13:40:00"), [(f"P3-{n}", 0)], mode="SOLO")
+        p.sql("update call_conditions set zone_id = 'A', headcount = %s where call_id = %s", size, f"C-{n}")
+
+    pair(p)
+    replan(p, late_v3)
+    respond(p, "D-V1", "ACCEPTED")
+    solo(1044, 2)
+    replan(p, late_v3)
+    respond(p, "D-V2", "ACCEPTED")
+    plan(p, ask=forecast((1, 0)), eta=late_v3)
+    respond(p, "D-V4", "ACCEPTED")
+    assert cars(p) == {"C-1042": "V1", "C-1043": "V1", "C-1044": "V2"}
+    assert totals(p) == (2, 1)
+
+    solo(1045, 1)
+    solo(1046, 4)
+    for added in (1, 0):
+        made = replan(p)
+        assert cars(p) == {"C-1042": "V1", "C-1043": "V1", "C-1044": "V4", "C-1045": "V3", "C-1046": "V2"}
+        assert len(made.offers) == added and not made.closed and totals(p) == (3, 1)
+
+
 def test_a_saved_link_comes_before_a_temporary_overdue_claim(p):  # noqa: F811
     p.sql("delete from planning_places where place_id = 'B'")
     p.sql("update vehicles set capacity = case vehicle_id when 'V3' then 2 else 4 end")

@@ -167,9 +167,11 @@ class _Claims:
     early: set[str] = field(default_factory=set)  # 이 계획보다 앞선 구간으로 가고 있어, 자리가 없으면 그대로 둘 추천의 차
     waiting: set[str] = field(default_factory=set)  # expected로 자리를 비워 둔 차
 
-    def linked(self, v: str) -> bool:
-        """밀려온 호출을 이번에 맡긴 것과 이미 저장된 이음을 구분한다."""
-        return v in self.own and not set(self.own[v].calls).isdisjoint(self.offers[v].get("calls", ()))
+    def link_count(self, v: str) -> int:
+        """이번 자리에 이미 이어져 있던 호출 수. 임시로 맡긴 호출은 세지 않는다."""
+        if v not in self.own:
+            return 0
+        return len(set(self.own[v].calls).intersection(self.offers[v].get("calls", ())))
 
     def can_link(self, v: str, key: Key) -> bool:
         return v not in self.waiting or v in self.own or self.offers[v]["slot"] == key[0]
@@ -212,11 +214,12 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
     if goals:
         made.near = {d["vehicle_id"] for d in drivers.values() if d["state"] == "IDLE" and any(supply.can_offer(d, key) for key in goals)}
     # 도착 시간 합이 같으면 실제 호출을 먼저 채우고 기존 이음을 지킨다. 두 비용을 다 합쳐도 1초보다 작다.
-    forecast_cost = len(claims.own) + 1
-    scale = (len(seats) + 1) * forecast_cost
+    forecast_cost = 1
     for v, seat in claims.own.items():
-        if plan.held.get(v) == seat.node and claims.linked(v):
-            plan.costs[seat.node][v] = -1
+        if plan.held.get(v) == seat.node and (links := claims.link_count(v)):
+            plan.costs[seat.node][v] = -links
+            forecast_cost += links
+    scale = (len(seats) + 1) * forecast_cost
     costs = {}
     for node in plan.room:
         key, (need, forecast) = node
@@ -326,8 +329,9 @@ def _rearrange(plan: Assignment, claims: _Claims, *, final: bool = False) -> Non
         cars = set().union(*(plan.members[n] for n in nodes))
         if not cars or len(nodes) == 1:
             continue
-        # 한 단계의 차이가 그 아래 단계의 합보다 크도록 한다.
-        base = len(cars) + 1
+        links = {(v, claims.own[v].node): claims.link_count(v) for v in cars if v in claims.own}
+        # 동승 한 대의 이음은 두 건일 수 있다. 어느 단계의 합도 한 자리의 범위를 넘지 않게 한다.
+        base = max(len(cars), sum(links.values())) + 1
         # 새 차가 들어올 때까지는 저장된 이음을 지킨다. 그 뒤에는 실제 호출을 최대한 채운다.
         real, link = (base ** 2, base) if final else (base, base ** 2)
 
@@ -337,11 +341,14 @@ def _rearrange(plan: Assignment, claims: _Claims, *, final: bool = False) -> Non
                 return 0 if forecast else 1  # 동점이면 실제 호출 자리를 새 차에 남긴다.
             if forecast:
                 return 0
-            kept = claims.linked(v) and claims.own[v].node == node
-            return -(base ** 3 * claims.follows(v, key) + real + link * kept)
+            return -(base ** 3 * claims.follows(v, key) + real + link * links.get((v, node), 0))
 
         local = Assignment({n: plan.room[n] + len(plan.members[n]) for n in nodes})
         local.fill({n: {v: cost(v, n) for v in cars.intersection(plan.costs[n])} for n in nodes}, lambda *_: ())
+        # 새 차를 넣으면서 동승 두 호출을 지킨 배치가 이미 최선이면 그대로 둔다.
+        if final and any(count == 2 and plan.held[v] == n for (v, n), count in links.items()):
+            if sum(local.costs[plan.held[v]][v] for v in cars) == sum(local.costs[n][v] for v, n in local.held.items()):
+                continue
         for v, node in local.held.items():
             plan._move(v, node)
         if final:
@@ -386,7 +393,7 @@ def _settle(plan: Assignment, claims: _Claims, drivers: Mapping, uncounted: Mapp
         if group is claims.pending and group:
             _rearrange(plan, claims)
         for start in sorted({key[0] for keys in group.values() for key in keys}):  # 뒤 구간의 빈자리로 먼저 보내면 앞 구간이 빈다
-            for vehicle_id, keys in sorted(group.items(), key=lambda x: (not claims.linked(x[0]), len(x[1]), x[0])):
+            for vehicle_id, keys in sorted(group.items(), key=lambda x: (not claims.link_count(x[0]), len(x[1]), x[0])):
                 if vehicle_id not in plan.held and settle(vehicle_id, [k for k in keys if k[0] <= start]) and group is claims.expected:
                     claims.waiting.add(vehicle_id)
     for vehicle_id in sorted({*claims.ended, *claims.pending} - set(plan.held) - claims.early):

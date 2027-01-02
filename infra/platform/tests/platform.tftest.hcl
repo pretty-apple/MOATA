@@ -291,6 +291,12 @@ run "observability" {
     error_message = "api 파드가 지도 파일을 5분 넘게 받지 못하면 알림"
   }
   assert {
+    condition = { for r in yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules : r.alert => r.for } == {
+      NmmExtraNodes = "2h", NmmMapDownload = "5m", NmmAppDown = "5m", NmmCronFailing = "30m", NmmTrafficLost = "30m"
+    }
+    error_message = "앱·워커 중단, 정기 작업 실패, 교통 끊김을 알린다"
+  }
+  assert {
     condition = yamldecode(helm_release.monitoring.values[0]).alertmanager.config.route.routes[0].matchers == [
       "alertname =~ \"${join("|", [for r in yamldecode(helm_release.monitoring.values[0]).additionalPrometheusRulesMap.nmm.groups[0].rules : r.alert])}\""
     ]

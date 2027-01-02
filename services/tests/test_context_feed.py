@@ -692,8 +692,19 @@ def test_one_broken_source_does_not_stop_the_others(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "weather 실패: HTTP 500" in captured.err
-    assert "traffic 실패: ITS_API_KEY가 없음" in captured.err
+    assert "traffic 건너뜀: ITS_API_KEY가 없음" in captured.err
     assert not any("newTrafficInfo" in r.url.path for r in web["requests"])
+
+
+def test_missing_key_skips_only_that_source(
+    web, no_database, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.delenv("DATA_GO_API_KEY")
+    path = tmp_path / "feed.jsonl"
+    args = ["--source", "weather", "--source", "traffic", "--output", str(path)]
+    assert feed.main(args) == 0
+    assert {r["kind"] for r in lines(path.read_text(encoding="utf-8"))} == {"TRAFFIC"}
+    assert "weather 건너뜀: DATA_GO_API_KEY가 없음" in capsys.readouterr().err
 
 
 def test_store_without_the_store_module_says_why(web, no_database, monkeypatch, capsys):

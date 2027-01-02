@@ -45,7 +45,7 @@ def test_only_ci_kinds(objs):
 
 def test_event_schedule(objs: list[dict]) -> None:
     jobs = by_kind(objs, "CronJob")
-    assert set(jobs) == {"event-schedule"}
+    assert set(jobs) == {"event-schedule", "context-feed"}
     job = jobs["event-schedule"]["spec"]
     assert job["schedule"] == "0 */6 * * *" and job["concurrencyPolicy"] == "Forbid"
     pod = job["jobTemplate"]["spec"]["template"]["spec"]
@@ -60,6 +60,32 @@ def test_event_schedule(objs: list[dict]) -> None:
         "DB_USER": {"name": "nmm-db", "key": "DB_USER"},
         "DB_PASSWORD": {"name": "nmm-db", "key": "DB_PASSWORD"},
         "KOPIS_API_KEY": {"name": "nmm-app", "key": "KOPIS_API_KEY", "optional": True},
+    }
+    requests = app["resources"]["requests"]
+    assert requests["cpu"] and requests["memory"]
+
+
+def test_context_feed(objs: list[dict]) -> None:
+    job = by_kind(objs, "CronJob")["context-feed"]["spec"]
+    assert job["schedule"] == "*/10 * * * *" and job["concurrencyPolicy"] == "Forbid"
+    spec = job["jobTemplate"]["spec"]
+    assert spec["activeDeadlineSeconds"] < 600
+    pod = spec["template"]["spec"]
+    assert pod["restartPolicy"] == "Never"
+    assert pod["nodeSelector"] == {"nmm/pool": "app"}
+    [app] = pod["containers"]
+    assert (app["name"], app["image"]) == ("app", "nmm-services")
+    assert app["command"] == [
+        "python", "-m", "prediction.context_feed", "--store", "--source", "weather",
+        "--source", "forecast", "--source", "traffic", "--source", "city",
+    ]
+    assert app["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]
+    refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in app["env"]}
+    assert refs == {
+        "DB_USER": {"name": "nmm-db", "key": "DB_USER"},
+        "DB_PASSWORD": {"name": "nmm-db", "key": "DB_PASSWORD"},
+        "DATA_GO_API_KEY": {"name": "nmm-app", "key": "DATA_GO_API_KEY", "optional": True},
+        "ITS_API_KEY": {"name": "nmm-app", "key": "ITS_API_KEY", "optional": True},
     }
     requests = app["resources"]["requests"]
     assert requests["cpu"] and requests["memory"]

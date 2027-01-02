@@ -10,3 +10,4 @@ resources:
   - realtime.yaml
   - workers.yaml
   - event-schedule.yaml
+  - context-feed.yaml

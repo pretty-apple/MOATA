@@ -86,6 +86,10 @@ class RetryableError(SourceError):
     pass
 
 
+class KeyMissing(SourceError):
+    pass
+
+
 def _now():
     return datetime.now(timezone.utc)
 
@@ -100,7 +104,7 @@ def _sleep(seconds):
 def _get_key(name):
     key = os.getenv(name)
     if not key:
-        raise SourceError(f"{name}가 없음")
+        raise KeyMissing(f"{name}가 없음")
     return key
 
 
@@ -662,6 +666,8 @@ def run_source(name, append=None, write=None):
             # 받기가 끝난 뒤에 연결한다. 외부 응답을 기다리며 트랜잭션을 잡지 않는다
             text += f", 새로 저장 {store_records(records, append)}건"
         succeeded = True
+    except KeyMissing as error:
+        text, succeeded = f"건너뜀: {error}", True
     except SourceError as error:
         text, succeeded = f"실패: {error}", False
     except psycopg.errors.UndefinedTable:

@@ -1,17 +1,19 @@
-import { birthInput, Button, Check, digits, Failure, Field, Heading, Icon, Note, Person, phoneInput, Rows, Screen, useTask, Text, Badge, Choices, color, size } from '@moata/shared';
+import { birthInput, Button, Check, digits, Failure, Field, Heading, Icon, LinkRow, Note, Person, phoneInput, Rows, Screen, useTask, Text, Badge, Choices, color, size } from '@moata/shared';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Image, Share, StyleSheet, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { api as account, useSession } from '../auth/api';
 import { MainBar } from '../entry/main-bar';
+import { showToast } from '../entry/toast';
 import type { RideRoute } from '../ride-request/handoff';
 import { PlacePickerModal } from '../ride-request/place-picker';
 import {
   EMPTY_DETAIL, EMPTY_PARTY, EMPTY_RESPONSE, NOT_READY, acceptBlockers, acceptBody, checkReady, createDetailSession, createMemories, createPartySession,
   createResponseSession, isMobile, readEligibility, timeInput, timeText, unsureAnswer,
-  type Companion, type Current, type Dropoff, type Eligibility, type Mode, type PartyApi, type PartyMemory, type PhoneInvitation, type Readiness, type Roster, type RosterMember,
+  type Companion, type Current, type Dropoff, type Eligibility, type Mode, type PartyApi, type PartyMemory, type PhoneInvitation, type Readiness, type ResponseBody, type Roster, type RosterMember,
 } from './api';
 import { canPickContact, pickPhone } from './contacts';
 
@@ -23,6 +25,7 @@ type Props = { api: PartyApi; memory: PartyMemory; onBack: () => void };
 
 const STATUS_TEXT = { PENDING: '응답 기다리는 중', ACCEPTED: '수락함', DECLINED: '거절함', EXPIRED: '초대 만료됨' };
 const MODES: [Mode, string][] = [['PARTY_ONLY', '우리 일행끼리만 타기 (최대 3명)'], ['EXTERNAL_POOL', '다른 일행과 함께 타기 (우리 일행 최대 2명)']];
+const COMPANIONS_SHOWN = 3;
 const modeText = (mode: Mode) => (mode === 'EXTERNAL_POOL' ? '다른 일행과 함께 타기' : '우리 일행끼리만 타기');
 
 // start는 신청하다가 일행을 만들러 왔을 때 새 일행에 먼저 채워 둘 위치와 방식이다
@@ -30,11 +33,11 @@ type HomeProps = Props & { start?: (RideRoute & { mode?: Mode }) | null };
 
 export function PartyScreen(props: HomeProps) {
   const [isAnswering, setAnswering] = useState(false);
-  return isAnswering ? <Answer {...props} onBack={() => setAnswering(false)} /> : <Home {...props} onAnswer={() => setAnswering(true)} />;
+  return isAnswering ? <Answer {...props} onBack={() => setAnswering(false)} onParty={() => setAnswering(false)} /> : <Home {...props} onAnswer={() => setAnswering(true)} />;
 }
 
 // 링크나 알림처럼 초대 번호를 이미 아는 곳에서 여는 화면. 번호나 로그인이 바뀌면 앞 초대의 상태를 남기지 않는다
-export function InvitationScreen({ invitationId, ...props }: Props & { invitationId: string }) {
+export function InvitationScreen({ invitationId, ...props }: Props & { invitationId: string; onParty: () => void }) {
   const { session } = useSession();
   return <Answer key={JSON.stringify([session, invitationId])} {...props} given={invitationId} />;
 }
@@ -47,13 +50,13 @@ export function InvitationResponseScreen({ api, accountId, invitationId, onBack 
   return (
     <Answer
       key={JSON.stringify([session, accountId, invitationId ?? null])}
-      api={api} memory={partyMemory(session, accountId)} given={invitationId} onBack={onBack} isAlone
+      api={api} memory={partyMemory(session, accountId)} given={invitationId} onBack={onBack} onParty={onBack}
     />
   );
 }
 
-function PlacePick({ label, place, canUseHere, disabled, onChange }: {
-  label: string; place: Dropoff | null; canUseHere?: boolean; disabled: boolean; onChange: (place: Dropoff) => void;
+function PlacePick({ label, place, canUseHere, isRow, disabled, onChange }: {
+  label: string; place: Dropoff | null; canUseHere?: boolean; isRow?: boolean; disabled: boolean; onChange: (place: Dropoff) => void;
 }) {
   const [isPicking, setPicking] = useState(false);
   const confirm = (found: Dropoff) => {
@@ -62,8 +65,20 @@ function PlacePick({ label, place, canUseHere, disabled, onChange }: {
   };
   return (
     <>
-      {place ? <Rows items={[[label, place.name], ['주소', place.address]]} /> : null}
-      <Button kind="soft" title={place ? `${label} 바꾸기` : `${label} 지도에서 고르기`} disabled={disabled} onPress={() => setPicking(true)} />
+      {isRow && place ? (
+        <LinkRow
+          icon="pin" title={place.name} sub={place.address}
+          right={<Button small kind="outline" title="바꾸기" label={`${label} 바꾸기`} disabled={disabled} onPress={() => setPicking(true)} />}
+        />
+      ) : (
+        <>
+          {place ? <Rows items={[[label, place.name], ['주소', place.address]]} /> : null}
+          <Button
+            kind="soft" title={isRow ? '지도에서 고르기' : place ? `${label} 바꾸기` : `${label} 지도에서 고르기`} label={`${label} ${place ? '바꾸기' : '지도에서 고르기'}`}
+            disabled={disabled} onPress={() => setPicking(true)}
+          />
+        </>
+      )}
       {isPicking ? <PlacePickerModal label={label} start={place} canUseHere={canUseHere} onConfirm={confirm} onBack={() => setPicking(false)} /> : null}
     </>
   );
@@ -181,14 +196,19 @@ function Invite({ api, current, made, isSending, canEdit, onInvite }: {
   const [phone, setPhone] = useState('');
   const [companions, setCompanions] = useState<Companion[]>([]);
   const [problem, setProblem] = useState('');
+  const [showsAll, setShowsAll] = useState(false);
+  const [showsPhone, setShowsPhone] = useState(!canPickContact);
   const loading = useTask();
   useEffect(() => void loading.run(async () => setCompanions(await api.companions())), [api]);
   const pick = async () => {
     setProblem('');
     try {
       const picked = await pickPhone();
-      if (picked) setPhone(phoneInput(picked));
+      if (!picked) return;
+      setPhone(phoneInput(picked));
+      setShowsPhone(true);
     } catch (e) {
+      setShowsPhone(true);
       setProblem(e instanceof Error ? e.message : '연락처를 열지 못했어요.');
     }
   };
@@ -211,20 +231,30 @@ function Invite({ api, current, made, isSending, canEdit, onInvite }: {
     <>
       <Heading title="초대하기" />
       {companions.length ? <Text>전에 같이 탄 사람</Text> : null}
-      {companions.map((one) => (
+      {loading.busy && !companions.length ? <ActivityIndicator color={color.primary} accessibilityLabel="전에 같이 탄 사람을 불러오는 중" /> : null}
+      {(showsAll ? companions : companions.slice(0, COMPANIONS_SHOWN)).map((one) => (
         <Person
           key={one.participantId} mark={one.name.slice(0, 1)} title={one.name}
           right={<Button small kind="outline" title="초대" label={`${one.name}님 초대하기`} disabled={!canEdit || isSending} onPress={() => onInvite(one)} />}
         />
       ))}
+      {!showsAll && companions.length > COMPANIONS_SHOWN ? (
+        <Button kind="plain" title="더 보기" label={`전에 같이 탄 사람 ${companions.length - COMPANIONS_SHOWN}명 더 보기`} onPress={() => setShowsAll(true)} />
+      ) : null}
       {loading.error ? <Button kind="plain" title="전에 같이 탄 사람 다시 불러오기" busy={loading.busy} onPress={() => void loading.run(async () => setCompanions(await api.companions()))} /> : null}
       {canPickContact ? <Button kind="soft" title="연락처에서 고르기" disabled={!canEdit || isSending} onPress={() => void pick()} /> : null}
       <Failure>{problem}</Failure>
-      <Field
-        label="초대할 휴대폰 번호" icon="phone" value={phone} onChangeText={(text) => setPhone(phoneInput(text))} keyboardType="number-pad" maxLength={13}
-        placeholder="010 1234 5678" editable={!isSending} hint={phone && !isMobile(phone) ? '010으로 시작하는 번호 11자리를 입력해 주세요.' : ''}
-      />
-      <Button title="이 번호로 초대하기" busy={isSending} disabled={!canEdit || !isMobile(phone)} onPress={() => onInvite(digits(phone))} />
+      {showsPhone ? (
+        <>
+          <Field
+            label="초대할 휴대폰 번호" icon="phone" value={phone} onChangeText={(text) => setPhone(phoneInput(text))} keyboardType="number-pad" maxLength={13}
+            placeholder="010 1234 5678" editable={!isSending} hint={phone && !isMobile(phone) ? '010으로 시작하는 번호 11자리를 입력해 주세요.' : ''}
+          />
+          <Button title="이 번호로 초대하기" busy={isSending} disabled={!canEdit || !isMobile(phone)} onPress={() => onInvite(digits(phone))} />
+        </>
+      ) : (
+        <Button kind="plain" title="번호 직접 입력" disabled={!canEdit || isSending} onPress={() => setShowsPhone(true)} />
+      )}
       {made ? (
         <>
           <Rows items={[made.name ? ['초대한 사람', made.name] : ['초대한 번호', phoneInput(made.phone ?? '')], ['응답 기한', timeText(made.expiresAt)]]} />
@@ -305,8 +335,7 @@ function Members({ roster, isSending, canEdit, onRemove }: {
   );
 }
 
-// isAlone이면 onBack이 내 일행 화면으로 가지 않는다
-function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: string; isAlone?: boolean }) {
+function Answer({ api, memory, onBack, onParty, given }: Props & { onParty: () => void; given?: string }) {
   const [state, setState] = useState(EMPTY_RESPONSE);
   const [session] = useState(() => createResponseSession(api, randomUUID, setState, memory));
   const [found, setFound] = useState(EMPTY_DETAIL);
@@ -319,6 +348,7 @@ function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: strin
   const [dropoff, setDropoff] = useState<Dropoff | null>(null);
   const [methodId, setMethodId] = useState<string | null>(null);
   const [agreed, setAgreed] = useState({ pool: false, mixed: false });
+  const [isAccepting, setAccepting] = useState(false);
 
   // 앞에서 확인한 값을 그대로 믿지 않는다. 다시 확인하는 동안과 실패한 뒤에는 수락할 수 없다
   const check = () =>
@@ -344,6 +374,11 @@ function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: strin
     setMethodId(null);
     void check();
   }, [state.isCardLost]);
+  useEffect(() => {
+    if (state.result !== 'ACCEPTED') return;
+    showToast('초대를 수락했어요');
+    onParty();
+  }, [state.result]);
 
   const target = invitationId.trim();
   const { detail } = found;
@@ -362,15 +397,16 @@ function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: strin
     session.enter();
   };
 
+  const respond = (id: string, body: ResponseBody) => {
+    setAccepting(body.decision === 'ACCEPTED');
+    void session.respond(id, body);
+  };
+
+  if (state.result === 'ACCEPTED' || (state.isSending && isAccepting)) return <Accepting />;
   if (state.result) {
-    const isAccepted = state.result === 'ACCEPTED';
     return (
-      <Screen
-        title="초대 응답" onBack={onBack}
-        footer={<Button title={isAccepted && memory.mine && !given && !isAlone ? '내 일행 보기' : '확인'} onPress={onBack} />}>
-        <Note title={isAccepted ? '초대를 수락했어요' : '초대를 거절했어요'}>
-          {isAccepted ? '일행이 바뀌어 대표가 경로를 다시 만들어야 해요.' : '일행에 들어가지 않았어요.'}
-        </Note>
+      <Screen title="초대 응답" onBack={onBack} footer={<Button title="확인" onPress={onBack} />}>
+        <Note title="초대를 거절했어요">일행에 들어가지 않았어요.</Note>
       </Screen>
     );
   }
@@ -386,85 +422,141 @@ function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: strin
     needsMixedConsent: false, // 외부 동승은 같은 성별끼리만 탄다
   };
   const blockers = acceptBlockers(readiness, agreed);
-  const { isSending } = state;
+  const { isSending, isClosed } = state;
+  const unmet = !eligibility ? [] : ([
+    ['휴대폰 인증', '인증 필요', eligibility.isPhoneVerified],
+    ['본인 확인', '확인 필요', !isPool || eligibility.isIdentityVerified],
+    ['위치 이용 동의', '동의 필요', eligibility.isLocationAgreed],
+  ] as const).filter(([, , isMet]) => !isMet);
 
   return (
     <Screen
-      title="초대 응답" subtitle={given ? '초대 내용을 확인하고 답해 주세요.' : '받은 초대 번호를 입력하고 내용을 확인해 주세요.'} onBack={onBack}
+      title={given ? undefined : '받은 초대에 답하기'} subtitle={given ? undefined : '받은 초대 번호를 입력하고 내용을 확인해 주세요.'} onBack={onBack}
       footer={
         <>
-          <Failure>{state.error}</Failure>
+          {isClosed && detail ? null : <Failure>{state.error}</Failure>}
           {state.isCardLost ? <Note title="초대는 그대로예요">다른 카드를 골라 다시 수락하거나 거절할 수 있어요.</Note> : null}
           {unsure && !isSending ? (
             <>
               <Note title="보낸 응답의 결과를 확인하지 못했어요">
                 {`${unsure.decision === 'ACCEPTED' ? '수락' : '거절'}이 이미 저장됐을 수 있어요. 초대가 닫혔다고 나와도 같은 응답을 다시 보내면 결과를 확인할 수 있어요.`}
               </Note>
-              <Button title="같은 응답 다시 보내기" onPress={() => void session.respond(target, unsure)} />
+              <Button title="같은 응답 다시 보내기" onPress={() => respond(target, unsure)} />
             </>
           ) : null}
           {isSending && !detail ? <ActivityIndicator color={color.primary} accessibilityLabel="보내는 중" /> : null}
-          {detail && !state.isClosed ? (
+          {detail && isClosed ? <Button kind="outline" title="확인" onPress={onBack} /> : null}
+          {detail && !isClosed ? (
             <>
               <Button
-                title="수락하기" busy={isSending} disabled={blockers.length > 0}
-                onPress={() => void session.respond(detail.invitationId, acceptBody(readiness, agreed))}
+                kind={unsure ? 'soft' : 'primary'} title="수락하기" disabled={isSending || blockers.length > 0}
+                onPress={() => respond(detail.invitationId, acceptBody(readiness, agreed))}
               />
-              <Button kind="soft" title="거절하기" busy={isSending} onPress={() => void session.respond(detail.invitationId, { decision: 'DECLINED' })} />
+              <Button kind="outline" title="거절하기" busy={isSending} onPress={() => respond(detail.invitationId, { decision: 'DECLINED' })} />
             </>
           ) : null}
         </>
       }>
       {given ? null : <Field label="초대 번호" value={invitationId} onChangeText={changeTarget} maxLength={200} editable={!isSending} />}
+      {given && found.error ? <Text accessibilityRole="header" style={styles.lead}>초대를 불러오지 못했어요</Text> : null}
       <Failure>{found.error}</Failure>
-      {detail ? null : <Button kind="soft" title="초대 확인하기" busy={found.isLoading} disabled={!target} onPress={open} />}
+      {detail ? null : given && !found.error ? <Skeleton /> : (
+        <Button kind="soft" title={given ? '다시 불러오기' : '초대 확인하기'} busy={found.isLoading} disabled={!target} onPress={open} />
+      )}
       {detail ? (
         <>
+          <View style={styles.inviter}>
+            {detail.inviterName ? (
+              <View style={styles.face}><Text maxFontSizeMultiplier={1.3} style={styles.faceText}>{detail.inviterName.slice(0, 1)}</Text></View>
+            ) : null}
+            <Text accessibilityRole="header" style={styles.lead}>
+              {isClosed ? `${detail.inviterName ? `${detail.inviterName}님의 ` : ''}초대가\n끝났어요` : detail.inviterName ? `${detail.inviterName}님이\n함께 타자고 했어요` : '함께 타자는\n초대가 왔어요'}
+            </Text>
+            {isClosed ? <Failure>{state.error}</Failure> : null}
+          </View>
           <Rows
             items={[
-              ['초대한 사람', detail.inviterName ?? '제공되지 않음'],
-              ['이용 방식', modeText(detail.mode)],
-              ['출발지', detail.originName],
-              ['출발 주소', detail.originAddress ?? '제공되지 않음'],
-              ['출발 시각', timeText(detail.readyAt)],
-              ['응답 기한', timeText(detail.expiresAt)],
+              ['출발지', detail.originName, 'pin'],
+              ['출발 시각', timeText(detail.readyAt), 'clock'],
+              ['이용 방식', modeText(detail.mode), 'people'],
+              ['응답 기한', timeText(detail.expiresAt), 'clock'],
             ]}
           />
-          <PlacePick label="내 하차지" place={dropoff} disabled={isSending} onChange={setDropoff} />
-          {checking.busy ? <ActivityIndicator color={color.primary} accessibilityLabel="확인하는 중" /> : null}
-          {checking.error ? (
-            <>
-              <Failure>{checking.error}</Failure>
-              <Button kind="soft" title="다시 확인하기" onPress={() => void check()} />
-            </>
-          ) : null}
-          {eligibility ? (
-            <>
-              <Rows
-                items={[
-                  ['휴대폰 인증', eligibility.isPhoneVerified ? '확인됨' : '인증 필요'],
-                  ...(isPool ? [['본인 확인', eligibility.isIdentityVerified ? '확인됨' : '확인 필요'] as [string, string]] : []),
-                  ['위치 이용 동의', eligibility.isLocationAgreed ? '확인됨' : '동의 필요'],
-                  ['서비스·개인정보 약관', '수락할 때 확인해요'],
-                ]}
-              />
-              {eligibility.cards.length === 0 ? <Note title="등록한 카드가 없어요">내 정보에서 카드를 등록한 뒤 다시 열어 주세요.</Note> : null}
-              {eligibility.cards.map((one) => (
-                <Check key={one.methodId} label={`${one.label}로 결제`} checked={one.methodId === methodId} disabled={isSending} onChange={() => setMethodId(one.methodId)} />
-              ))}
-            </>
-          ) : null}
+        </>
+      ) : null}
+      {detail && !isClosed ? (
+        <>
+          <View style={styles.part}>
+            <Heading title="내 하차지" />
+            <PlacePick isRow label="내 하차지" place={dropoff} disabled={isSending} onChange={setDropoff} />
+          </View>
+          <View style={styles.section}>
+            <Heading title="결제 카드" />
+            {checking.busy ? <ActivityIndicator color={color.primary} accessibilityLabel="확인하는 중" /> : null}
+            {checking.error ? (
+              <>
+                <Failure>{checking.error}</Failure>
+                <Button kind="soft" title="다시 확인하기" onPress={() => void check()} />
+              </>
+            ) : null}
+            {eligibility?.cards.length === 0 ? <Note title="등록한 카드가 없어요">내 정보에서 카드를 등록한 뒤 다시 열어 주세요.</Note> : null}
+            {eligibility?.cards.map((one) => (
+              <Check key={one.methodId} label={one.label} checked={one.methodId === methodId} disabled={isSending} onChange={() => setMethodId(one.methodId)} />
+            ))}
+          </View>
           {isPool ? (
-            <Check label="다른 일행과 함께 타는 데 동의해요" checked={agreed.pool} disabled={isSending} onChange={(pool) => setAgreed({ ...agreed, pool })} />
+            <View style={styles.part}>
+              <Check label="다른 일행과 함께 타는 데 동의해요" checked={agreed.pool} disabled={isSending} onChange={(pool) => setAgreed({ ...agreed, pool })} />
+            </View>
           ) : null}
-          {blockers.length ? <Note title="아직 수락할 수 없어요">{`확인할 것: ${blockers.join(', ')}. 거절은 지금도 할 수 있어요.`}</Note> : null}
+          {unmet.length ? <Rows items={unmet.map(([name, value]) => [name, value, 'warn'])} /> : null}
+          {eligibility && blockers.length ? <Note title="아직 수락할 수 없어요">{`남은 것: ${blockers.join(', ')}`}</Note> : null}
         </>
       ) : null}
     </Screen>
   );
 }
 
+function Skeleton() {
+  return (
+    <View accessible accessibilityLabel="초대 내용을 불러오는 중" style={styles.inviter}>
+      <View style={styles.face} />
+      <View style={[styles.blank, { width: '58%', height: 30 }]} />
+      <View style={[styles.blank, { width: '75%', height: 30 }]} />
+      <Text style={styles.sub}>초대 내용을 불러오고 있어요</Text>
+      {[70, 120, 150, 130].map((width, i) => (
+        <View key={i} style={styles.blankRow}>
+          <View style={[styles.blank, { width: 64, height: 18 }]} />
+          <View style={[styles.blank, { width, height: 18 }]} />
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function Accepting() {
+  return (
+    <SafeAreaView accessibilityLiveRegion="polite" style={styles.accepting}>
+      <Image source={require('@moata/shared/assets/logo/symbol.png')} accessible={false} style={{ width: 100, height: 84 }} />
+      <Text accessibilityRole="header" style={styles.acceptingText}>초대를 수락하고 있어요</Text>
+      <Text style={styles.sub}>잠시만 기다려 주세요.</Text>
+      <ActivityIndicator color={color.primary} accessibilityLabel="수락하는 중" />
+    </SafeAreaView>
+  );
+}
+
 const styles = StyleSheet.create({
   joined: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   joinedText: { fontSize: size.text, fontWeight: '700', color: color.primaryText },
+  inviter: { gap: 14 },
+  face: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', backgroundColor: color.tint },
+  faceText: { fontSize: size.title, fontWeight: '800', color: color.primaryText },
+  lead: { fontSize: size.large, lineHeight: 37, fontWeight: '800', letterSpacing: -0.5, color: color.ink },
+  section: { gap: 10 },
+  part: { paddingTop: 18, gap: 10, borderTopWidth: 1, borderTopColor: color.line },
+  sub: { fontSize: size.text, lineHeight: 20, color: color.sub },
+  blank: { borderRadius: 8, backgroundColor: color.line },
+  blankRow: { flexDirection: 'row', justifyContent: 'space-between' },
+  accepting: { flex: 1, padding: 20, alignItems: 'center', justifyContent: 'center', gap: 14, backgroundColor: color.white },
+  acceptingText: { marginTop: 10, fontSize: size.title, fontWeight: '800', textAlign: 'center', color: color.ink },
 });

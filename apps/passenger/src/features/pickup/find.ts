@@ -39,7 +39,7 @@ export function metersBetween(from: LatLng, to: LatLng) {
   return Math.hypot(east, north);
 }
 
-function bearing(from: LatLng, to: LatLng) {
+export function bearing(from: LatLng, to: LatLng) {
   const { east, north } = offset(from, to);
   return (Math.atan2(east, north) * 180) / Math.PI;
 }

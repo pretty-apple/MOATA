@@ -1,23 +1,13 @@
 import { ApiError, Button, Check, Failure, Field, Heading, Icon, Note, Rows, Text, color, size, useIdempotencyKey, useStream, useTask } from '@moata/shared';
 import * as Location from 'expo-location';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { api } from '../auth/api';
+import { createAsked, PURPOSES, type Contact, type Purpose } from './asked';
 import { placeOf } from './place';
+import { StreetView, type StreetProps } from './street-view';
 
-const PURPOSES = {
-  FIND_VEHICLE: ['차량을 못 찾겠어요', '승차 지점에 도착했는데 차량이 보이지 않아요. 어디에 계신가요?'],
-  ASK_TO_WAIT: ['조금만 기다려 주세요', '승차 지점으로 가고 있어요. 조금만 기다려 주실 수 있나요?'],
-  ROAD_BLOCKED: ['길이 막혔어요', '가는 길이 막혀서 돌아가고 있어요. 차량이 계신 곳을 알려 주세요.'],
-} as const;
-type Purpose = keyof typeof PURPOSES;
-type Contact = {
-  request_id: string;
-  message: string;
-  status: 'CONNECTING' | 'IN_CALL' | 'COMPLETED' | 'NO_ANSWER' | 'FAILED';
-  result: { summary: string | null } | null;
-};
 const RESULT: Record<Contact['status'], string> = {
   CONNECTING: '기사님께 묻고 있어요. 2분쯤 걸릴 수 있어요',
   IN_CALL: 'AI가 기사님께 한 번 더 확인하고 있어요',
@@ -30,11 +20,13 @@ const REASON: Record<string, string> = {
   MESSAGE_NOT_APPROVED: '전화번호나 이메일 같은 연락처는 빼고 다시 써 주세요.',
 };
 const [CHECK_MS, PLACE_MS, SAME_MS] = [10_000, 2000, 30_000];
-const asked = new Map<string, Promise<Contact>>();
+const asked = createAsked();
 
 type Fix = Parameters<typeof placeOf>[0];
 
-export function AiCall({ callId, ride, latest }: { callId: string; ride: string; latest: () => Fix }) {
+type Props = { callId: string; ride: string; latest: () => Fix; findCar: RefObject<() => void>; street: StreetProps | null };
+
+export function AiCall({ callId, ride, latest, findCar, street }: Props) {
   const [purpose, setPurpose] = useState<Purpose>('FIND_VEHICLE');
   const [message, setMessage] = useState('');
   const [isWriting, setWriting] = useState(false);
@@ -94,31 +86,51 @@ export function AiCall({ callId, ride, latest }: { callId: string; ride: string;
         const body = { purpose: about, message: words, is_approved: true, confirmed_location: draft.current.place };
         return api.request<Contact>('POST', `/customer/calls/${callId}/contact-requests`, { body, idempotencyKey: keyFor({ body, round }) });
       };
-      const before = asked.get(ride);
-      const sending = post();
-      asked.set(ride, sending);
       try {
-        const next = await sending;
+        const next = await asked.send(ride, about, post);
         if (contact && isAnswered) setEarlier([...earlier, contact]);
         setContact(next);
         setPurpose(about);
         setPlaceless(!draft.current.place);
         setMessage('');
       } catch (e) {
-        if (asked.get(ride) === sending) {
-          if (before) asked.set(ride, before);
-          else asked.delete(ride);
-        }
         throw e instanceof ApiError && REASON[e.code] ? new ApiError(e.status, e.code, REASON[e.code]) : e;
       }
       setRound(round + 1);
       setApproved(false);
     });
 
+  findCar.current = () => {
+    if (asked.canFind(ride, contact)) void call('FIND_VEHICLE', PURPOSES.FIND_VEHICLE[1]);
+  };
+
   const talk = contact ? [...earlier, contact] : [];
+
+  const progress = (
+    <>
+      <Failure>{error}</Failure>
+      {talk.length ? (
+        <Rows
+          items={talk.flatMap((one) => [
+            ['나', one.message],
+            ...(one !== contact && one.result?.summary ? [['기사님', one.result.summary] as [string, string]] : []),
+          ] as [string, string][])}
+        />
+      ) : null}
+      {street && busy ? <Note title={RESULT.CONNECTING} /> : contact ? (
+        <View accessibilityLiveRegion="polite">
+          <Note title={RESULT[contact.status]}>{contact.result?.summary ? `${contact.result.summary}\nAI가 옮긴 말이라 틀릴 수 있어요.` : undefined}</Note>
+        </View>
+      ) : null}
+      {contact && isPlaceless ? <Note title="위치는 함께 보내지 못했어요">아래에서 내 위치를 따로 보낼 수 있어요.</Note> : null}
+    </>
+  );
 
   return (
     <>
+      {street ? <Heading title="기사님께 물어보기" /> : null}
+      {street ? progress : null}
+      {street ? <StreetView {...street} isWaiting={busy || calling} answer={(!busy && asked.isFinding(ride) && contact?.result?.summary) || ''} /> : null}
       <Note title="AI가 기사님께 대신 물어봐요">누르면 내 위치와 함께 바로 전해요. 내 전화번호는 보이지 않아요.</Note>
       <Heading title="전달할 내용" />
       {(Object.keys(PURPOSES) as Purpose[]).map((name) => (
@@ -133,21 +145,7 @@ export function AiCall({ callId, ride, latest }: { callId: string; ride: string;
           <Icon name="next" size={18} tint={color.faint} />
         </Pressable>
       ))}
-      <Failure>{error}</Failure>
-      {talk.length ? (
-        <Rows
-          items={talk.flatMap((one) => [
-            ['나', one.message],
-            ...(one !== contact && one.result?.summary ? [['기사님', one.result.summary] as [string, string]] : []),
-          ] as [string, string][])}
-        />
-      ) : null}
-      {contact ? (
-        <View accessibilityLiveRegion="polite">
-          <Note title={RESULT[contact.status]}>{contact.result?.summary ? `${contact.result.summary}\nAI가 옮긴 말이라 틀릴 수 있어요.` : undefined}</Note>
-        </View>
-      ) : null}
-      {contact && isPlaceless ? <Note title="위치는 함께 보내지 못했어요">아래에서 내 위치를 따로 보낼 수 있어요.</Note> : null}
+      {street ? null : progress}
       {isWriting ? (
         <>
           {(Object.keys(PURPOSES) as Purpose[]).map((name) => (

@@ -8,7 +8,6 @@ shortcut: 기사 취소 뒤 기존 조를 다시 묶는 재배차(Q10)와 남은
 """
 import logging
 import os
-import time
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -21,7 +20,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.outbox import add_event
-from dispatch import cancel_rules, group_rematch, presence, reregistration
+from dispatch import cancel_rules, group_rematch, presence, reregistration, service
 from dispatch import repository as repo
 from dispatch.schemas import CancelIn
 from fares.estimates import FareRule, has_cancel_fee
@@ -38,26 +37,16 @@ def _fee_enabled() -> bool:
     return os.getenv("CALL_CANCEL_FEE") == "1"
 
 
-async def _received_at(conn: AsyncConnection, started: float | None) -> datetime | None:
-    """수수료를 계산할 때는 DB 시각에서 인증과 연결 대기 등 요청을 받은 뒤 지난 시간을 뺀다."""
-    if not _fee_enabled():
-        return None
-    now = await repo.clock(conn)
-    if started is None:
-        return now
-    return now - timedelta(seconds=time.monotonic() - started)
-
-
 async def cancel_call(member_id: str, call_id: str, body: CancelIn, key: UUID, request_hash: str,
                       started: float | None = None) -> dict:
     async with db.connection() as conn:
         # 같은 키나 배차 잠금을 기다린 시간은 수수료에 넣지 않는다.
-        received_at = await _received_at(conn, started)
+        received_at = await service._received_at(conn, started) if _fee_enabled() else None
         return await once(conn, member_id, key, request_hash, lambda: _cancel(conn, member_id, call_id, body, received_at=received_at))
 
 
 async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: CancelIn, is_free: bool = False,
-                  received_at: datetime | None = None) -> dict:
+                  received_at: tuple[datetime, datetime] | None = None) -> dict:
     """거절은 모두 오류로 낸다. 아무것도 바뀌지 않고 키도 남지 않아 다시 확인한 뒤 새로 보낼 수 있다."""
     await _check_right(conn, member_id, call_id)  # 취소할 수 없는 사람이 배차 전체와 다른 일행의 호출을 잠그지 않게 먼저 거른다
     await repo.lock(conn)
@@ -77,7 +66,8 @@ async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: Can
     canceled = repo.Canceled(call_id, body.reason, body.detail, await repo.clock(conn))
     if reason in EXEMPT_EVENTS:
         await _note(conn, trip["trip_id"], reason, call_id, "CUSTOMER", canceled.at)
-    until = await restrict(conn, member_id, call_id, trip["trip_id"] if trip and call["status"] == "CONFIRMED" else None, canceled.at)
+    trip_id = trip["trip_id"] if trip and call["status"] == "CONFIRMED" else None
+    until = await restrict(conn, member_id, call_id, trip_id, canceled.at, checked_at=received_at and received_at[1])
     if received_at is not None and fee > 0:
         ride = await repo.row(conn, "select trip_party_id, ride_id from trip_parties join trip_passengers using (trip_party_id)"
                                     " where trip_id = %s and call_id = %s and participant_id = %s",
@@ -266,15 +256,17 @@ async def limited_until(conn: AsyncConnection, member_id: str, now: datetime) ->
     return found["until"]
 
 
-async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None, now: datetime) -> datetime | None:
+async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None, now: datetime,
+                   *, checked_at: datetime | None = None) -> datetime | None:
     """취소를 저장하기 직전에 부른다. 이 취소로 횟수가 차면 새 호출을 막는다. 막혀 있으면 풀리는 시각을 준다. 확정되지 않았으면 trip_id가 None이다.
 
     취소 전에 보여 준 것과 같은 기준으로 센다. 면제되는 취소는 이미 횟수가 찼어도 제한을 만들지 않는다. 운영자가 푼 제한을 되살리지 않기 위해서다.
     부르는 쪽은 배차 잠금과 회원 행을 쥐고 now를 읽어야 한다. 그래야 취소가 겹치지 않고, 제한이 시작된 뒤에 접수되는 호출이나 예약이 없다.
     """
-    found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
-    until = await _blocked_until(conn, member_id, found, now)
-    if until and found and found[1] and not await limited_until(conn, member_id, now):
+    checked_at = checked_at or now
+    found = await _count_self_cancels(conn, member_id, call_id, trip_id, checked_at)
+    until = await _blocked_until(conn, member_id, found, checked_at)
+    if until and now < until and found and found[1] and not await limited_until(conn, member_id, checked_at):
         await conn.execute("insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
                            " values (%s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %s, %s, %s)", (member_id, f"당일 자진 취소 {sum(found)}회", now, until))
     return until
@@ -282,20 +274,21 @@ async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id:
 
 async def estimate(member_id: str, call_id: str, started: float | None = None) -> dict:
     """지금 취소하면 확인해야 하는 수수료와 이용 제한. 취소와 같은 권한·가능 여부·계산을 쓰고 아무것도 바꾸지 않는다."""
-    async with db.connection() as conn, conn.transaction():
-        await conn.execute("set transaction isolation level repeatable read, read only")
-        received_at = await _received_at(conn, started)
-        await _check_right(conn, member_id, call_id)
-        call = await repo.row(conn, "select * from calls where call_id = %s", call_id)
-        call["limits"] = await repo.row(conn, "select * from call_conditions where call_id = %s", call_id)
-        trip = await repo.row(conn, "select t.* from trips t join trip_parties y using (trip_id) where y.call_id = %s and y.left_at is null"
-                                    " and t.status in ('ASSIGNED', 'IN_PROGRESS')", call_id)
-        _check_cancelable(call, trip)
-        fee, reason, free_until = await _read_fee(conn, call, trip, received_at)
-        trip_id = trip["trip_id"] if trip and call["status"] == "CONFIRMED" else None
-        # 안내에서는 면제 기록을 쓰지 않고 이번 취소만 횟수에서 뺀다.
-        counted_trip = None if reason in EXEMPT_EVENTS else trip_id
-        limit = await read_limit(conn, member_id, call_id, counted_trip, received_at)
+    async with db.connection() as conn:
+        received_at = await service._received_at(conn, started) if _fee_enabled() else None
+        async with conn.transaction():
+            await conn.execute("set transaction isolation level repeatable read, read only")
+            await _check_right(conn, member_id, call_id)
+            call = await repo.row(conn, "select * from calls where call_id = %s", call_id)
+            call["limits"] = await repo.row(conn, "select * from call_conditions where call_id = %s", call_id)
+            trip = await repo.row(conn, "select t.* from trips t join trip_parties y using (trip_id) where y.call_id = %s and y.left_at is null"
+                                        " and t.status in ('ASSIGNED', 'IN_PROGRESS')", call_id)
+            _check_cancelable(call, trip)
+            fee, reason, free_until = await _read_fee(conn, call, trip, received_at)
+            trip_id = trip["trip_id"] if trip and call["status"] == "CONFIRMED" else None
+            # 안내에서는 면제 기록을 쓰지 않고 이번 취소만 횟수에서 뺀다.
+            counted_trip = None if reason in EXEMPT_EVENTS else trip_id
+            limit = await read_limit(conn, member_id, call_id, counted_trip, received_at and received_at[1])
     result = {"call_id": call_id, "call_status": call["status"], "state_version": call["state_version"], "trip_id": trip_id,
               "can_cancel": True, "fee_krw": fee, "fee_reason": "FREE" if reason == "PICKUP_CHANGE_FAILED" else reason, **limit}
     if received_at is not None:
@@ -347,7 +340,7 @@ def _check(call: dict, trip: dict | None, body: CancelIn) -> None:
         raise ApiError(409, "STATE_VERSION_CONFLICT", "호출 상태가 바뀌었습니다. 다시 확인해 주세요.")
 
 
-async def _read_fee(conn: AsyncConnection, call: dict, trip: dict | None, received_at: datetime | None,
+async def _read_fee(conn: AsyncConnection, call: dict, trip: dict | None, received_at: tuple[datetime, datetime] | None,
                     is_free: bool = False) -> tuple[int, str, datetime | None]:
     """안내와 취소가 함께 쓰는 (금액, 사유, 무료 종료 시각). 스위치가 꺼지면 종전 기준으로 금액만 확인한다."""
     if is_free or not trip:
@@ -363,19 +356,21 @@ async def _read_fee(conn: AsyncConnection, call: dict, trip: dict | None, receiv
     else:
         from dispatch import pickup_change_failure  # 이 모듈의 _note를 사용한다
 
+        earliest, latest = received_at
         trip_id, call_id = trip["trip_id"], call["call_id"]
-        if call["status"] != "CONFIRMED" or not await _self_cancels(conn, None, call_id, trip_id, received_at):
+        if call["status"] != "CONFIRMED" or not await _self_cancels(conn, None, call_id, trip_id, latest):
             return 0, "FREE", None
-        if await pickup_change_failure.is_failed(conn, trip_id, call_id, received_at):
+        if await pickup_change_failure.is_failed(conn, trip_id, call_id, latest):
             return 0, pickup_change_failure.EVENT, None
         pickup = await repo.row(conn, "select coalesce(s.eta, p.pickup_at) as eta, s.arrived_at from proposals p"
                                       " left join trip_stops s on s.trip_id = %s and s.kind = 'PICKUP'"
                                       " where p.proposal_id = %s", trip_id, trip["final_proposal_id"])
-        if (pickup and pickup["eta"] and received_at > pickup["eta"] + timedelta(minutes=5)
-                and (pickup["arrived_at"] is None or pickup["arrived_at"] > received_at)):
+        # DB 응답 지연으로 수신 시각이 불확실하면 구간 안에서 무료일 수 있는 승객에게 청구하지 않는다.
+        if (pickup and pickup["eta"] and latest > pickup["eta"] + timedelta(minutes=5)
+                and (pickup["arrived_at"] is None or pickup["arrived_at"] > earliest)):
             return 0, "DRIVER_LATE", None
         free_until = trip["assigned_at"] + timedelta(seconds=60)
-        if received_at < free_until:
+        if earliest < free_until:
             return 0, "FREE_MINUTE", free_until
 
     policy = await repo.row(conn, "select fare_rule from fare_policies where policy_id = %s", call["policy_id"])

@@ -32,7 +32,8 @@ from test_trip_settlement import settled
 from test_trips import alight, arrive, board, complete, make_trip, own_numbers, start  # noqa: F401
 
 from core.http import ApiError
-from dispatch import cancel
+from dispatch import cancel, service
+from dispatch import repository as repo
 
 
 @pytest.fixture(autouse=True)
@@ -320,6 +321,60 @@ class TestCallCancelFee:
         assert not w.count("orders") and not w.count(
             "trip_events", "event_type = 'DRIVER_LATE'"
         )
+
+
+@pytest.mark.parametrize(
+    "clock, arrived, reason",
+    [
+        ("13:11:01", None, "DRIVER_LATE"),
+        ("13:11:01", "13:11:00.500", "DRIVER_LATE"),
+        ("13:01:01", None, "FREE_MINUTE"),
+    ],
+)
+def test_slow_clock_exemption(client, w, monkeypatch, clock, arrived, reason):  # noqa: F811
+    trip = confirm(w)
+    for _ in range(2):
+        canceled_earlier(w, w.at("03:00:00"))
+    if arrived:
+        w.sql(
+            "update trip_stops set arrived_at = %s where kind = 'PICKUP'", w.at(arrived)
+        )
+
+    # 세 번 모두 DB에서 시각을 읽은 뒤 응답만 2초 늦는다.
+    read_clock, elapsed = repo.clock, 0
+
+    async def slow_reply(conn):
+        nonlocal elapsed
+        now = await read_clock(conn)
+        elapsed += 2
+        w.sql("update fake.clock set at = at + interval '2 seconds'")
+        return now
+
+    timer = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr("core.http.time", timer)
+    monkeypatch.setattr(service, "time", timer)
+    monkeypatch.setattr(repo, "clock", slow_reply)
+
+    w.set(clock)
+    ask(
+        client,
+        w,
+        "P2",
+        "POST",
+        "/calls/C-1042/cancellations",
+        409,
+        "CANCEL_FEE_CHANGED",
+        headers=key(),
+        json={"reason": "CHANGE_OF_PLAN", "trip_id": trip, "confirmed_fee_krw": 2000},
+    )
+    assert w.statuses()["C-1042"] == "CONFIRMED"
+    assert not w.count("orders") and not w.count("sanctions")
+    assert not w.count("trip_events", "event_type = 'DRIVER_LATE'")
+
+    w.set(clock)
+    shown = ask(client, w, "P2", "GET", "/calls/C-1042/cancellation-estimate")
+    assert (shown["fee_krw"], shown["fee_reason"]) == (0, reason)
+    assert shown["will_be_restricted"] == (reason == "FREE_MINUTE")
 
 
 def test_connection_wait_keeps_the_free_minute(client, w, monkeypatch):  # noqa: F811

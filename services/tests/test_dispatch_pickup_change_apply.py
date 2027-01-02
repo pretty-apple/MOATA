@@ -9,11 +9,12 @@ from test_dispatch_customer_api import alternatives, ask, client, post  # noqa: 
 from test_dispatch_driver_api import call
 from test_dispatch_pickup_change import answer, changes, close_zone, drive, held_bays, make_dearer, proposed, ride, sweep  # noqa: F401
 from test_dispatch_pipeline import connect, w  # noqa: F401
-from test_dispatch_store import dsn  # noqa: F401
+from test_dispatch_store import dsn, race  # noqa: F401
 
 from boarding import contacts, riders, shares, voice
-from boarding.schemas import CheckInIn, ContactIn
+from boarding.schemas import CheckInIn, ContactIn, ScanIn
 from core.http import ApiError
+from dispatch import pickup_change
 from dispatch import repository as repo
 from trips import service as trips
 from trips.schemas import ArrivalIn
@@ -80,6 +81,35 @@ def test_passengers_check_in_again_at_the_new_pickup(ride, monkeypatch):
     assert again["check_in_id"] != first["check_in_id"] and (again["proposal_id"], again["arrived_count"]) == (proposal, 1)
     assert ride.w.sql("select proposal_id from check_ins where invalidated_at is null") == [(proposal,)]
     assert ride.w.one("select status from trip_passengers where participant_id = 'P1'") == "CHECKED_IN"
+
+
+@pytest.mark.parametrize("is_scan_first", [True, False])
+def test_scan_and_pickup_change_at_the_same_time(ride, monkeypatch, is_scan_first):
+    monkeypatch.setattr(riders, "db", SimpleNamespace(connection=ride.connect))
+    w, new = ride.w, asked(ride)
+    w.sql("update trip_stops set arrived_at = clock_timestamp() where kind = 'PICKUP'")
+    old, code, lat, lng, now = w.sql(
+        "select t.final_proposal_id, v.boarding_code, st_y(s.location::geometry), st_x(s.location::geometry), clock_timestamp()"
+        " from trips t join shifts using (shift_id) join vehicles v using (vehicle_id) join trip_stops s on s.trip_id = t.trip_id and s.kind = 'PICKUP'")[0]
+    rep = w.one("select current_rep_id from trip_parties where call_id = 'C-1042'")
+    body = ScanIn(trip_id=ride.trip, proposal_id=old, vehicle_code=code, is_all_on_board=True, lat=lat, lng=lng, accuracy_meters=8, located_at=now)
+
+    def scan(_):
+        return riders.scan_vehicle(w.member(rep), "C-1042", body)
+
+    def accept(conn):
+        return pickup_change.respond_as_driver(conn, "D-V1", new, {"version": 1, "attempt_no": 1, "decision": "ACCEPTED", "decline_reason": None}, uuid.uuid4(), "h")
+    if is_scan_first:
+        scanned, changed = race(w, scan, accept)
+        assert scanned["call_status"] == "BOARDED" and (changed.status_code, changed.error) == (409, "PROPOSAL_ALREADY_CLOSED")
+        assert w.one("select final_proposal_id from trips") == old
+        assert w.count("trip_events", "event_type = 'BOARDED' and actor = 'CUSTOMER'") == w.count("trip_passengers", "status = 'BOARDED'") > 0
+    else:
+        changed, scanned = race(w, accept, scan)
+        assert changed["result"] == "CONFIRMED" and (scanned.status_code, scanned.error) == (409, "ASSIGNMENT_CHANGED")
+        assert w.one("select final_proposal_id from trips") == new
+        assert w.count("trip_events", "event_type = 'BOARDED'") == w.count("trip_passengers", "status = 'BOARDED'") == 0
+        assert w.count("trip_parties", "pin_checked_at is not null") == 0
 
 
 def contact(ride, person, call_id):

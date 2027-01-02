@@ -159,7 +159,7 @@ def test_the_expiry_worker_and_a_reply_at_the_time_end_it_once(w, is_worker_firs
 def test_a_restarted_worker_does_not_ask_again_or_record_a_second_trip(w):
     pid, supply = offered(w)
     again = run(w, lambda c: service.open_attempt(c, pid, 1, 0, supply))
-    assert again["outcome"] == "REPLAY" and w.count("driver_requests") == 1
+    assert again["outcome"] == "REPLAY" and w.count("driver_requests") == len(w.events("dispatch.requested")) == 1
     run(w, accept(pid, supply))
     assert run(w, lambda c: service.open_attempt(c, pid, 1, 1, supply))["outcome"] == "REJECTED"
     assert w.count("driver_requests") == 1

@@ -2,7 +2,7 @@ import { Button, color, Text } from '@moata/shared';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { PlaceSearch } from '../ride-request/place-search';
+import { PlacePickerModal } from '../ride-request/place-picker';
 import { PlaceRow } from './PlaceRow';
 import { type Draft, LABELS } from './places';
 
@@ -25,7 +25,7 @@ export function FavoriteForm({
     onClose,
 }: Props) {
     const [draft, setDraft] = useState(start);
-    const [isFinding, setIsFinding] = useState(!start.place);
+    const [isFinding, setIsFinding] = useState(false);
     const { label, place } = draft;
     return (
         <View style={styles.form}>
@@ -45,24 +45,25 @@ export function FavoriteForm({
                 ))}
             </View>
             {place ? <PlaceRow title={place.name} address={place.address} /> : null}
+            <Button
+                small
+                kind={place ? 'plain' : 'soft'}
+                title={place ? '다른 장소로 바꾸기' : '지도에서 장소 고르기'}
+                disabled={busy}
+                onPress={() => setIsFinding(true)}
+            />
             {isFinding ? (
-                <PlaceSearch
+                <PlacePickerModal
                     label="장소"
+                    start={place}
                     canUseHere
-                    onChoose={(found) => {
+                    onConfirm={(found) => {
                         setDraft({ ...draft, place: found });
                         setIsFinding(false);
                     }}
+                    onBack={() => setIsFinding(false)}
                 />
-            ) : (
-                <Button
-                    small
-                    kind="plain"
-                    title="다른 장소로 바꾸기"
-                    disabled={busy}
-                    onPress={() => setIsFinding(true)}
-                />
-            )}
+            ) : null}
             <Button
                 title="저장하기"
                 busy={busy}

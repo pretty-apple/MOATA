@@ -1,7 +1,7 @@
 """배차 복구 워커: 만료 정리, 첫 기사 요청 인계, 다음 기사 요청. 아직 배포 설정에 넣지 않았다.
 
 DISPATCH_ETA_BASE_URL(길찾기 내부 원점)과 DISPATCH_ROUTE_COST_VERSION이 없거나 틀리면 만료 정리만 되고 기사 요청은 미뤄진다.
-즉시 단독·일행 전용 시작은 run의 solo로 공급자를 받을 때만 돈다. 시연 환경에서 DISPATCH_SOLO_VENUE_ID(행사장 ID)를 주면 켜진다.
+즉시 단독·일행 전용 시작과 예약의 견적·확보는 공급자를 받을 때만 돈다. DISPATCH_SOLO_VENUE_ID(행사장 ID)를 주면 둘 다 켜진다.
 기다리는 동승 호출의 첫 제안과 끝난 동승 호출을 다시 등록하는 회차는 DISPATCH_POOL_VENUE_ID를 줄 때만 돈다.
 둘 중 하나라도 켜면 API 프로세스와 DISPATCH_ROUTE_COST_VERSION이 같아야 하고, 이 프로세스에도 NAV_GRAPH_FILE이 있어야 한다.
 """
@@ -61,17 +61,12 @@ async def navigation_lifecycle():
 
 
 def solo_sources() -> pipeline.SoloPerCall | None:
-    """시연용 공급자(#453). 행사장을 지정하지 않으면 단독 시작은 차단된다. 운영 기준은 #287에서 정한다."""
+    """혼자 타기와 예약이 함께 쓰는 공급자(#453). 행사장을 지정하지 않으면 시작하지 않는다. 운영 기준은 #287에서 정한다."""
     venue_id = os.getenv("DISPATCH_SOLO_VENUE_ID", "").strip()
     version = os.getenv("DISPATCH_ROUTE_COST_VERSION", "")  # API와 글자 그대로 같아야 해서 다듬지 않는다
     if venue_id and not version.strip():
         log.warning("DISPATCH_ROUTE_COST_VERSION이 없어 혼자 타기 배차를 켜지 않음")
     return sources.venue_sources(venue_id, version) if venue_id and version.strip() else None
-
-
-def reservation_sources() -> pipeline.SoloSources | None:
-    """예약 확보의 공급자를 조립하는 곳. 보행·비용 공급이 없으면 등록과 마감 해제만 돌고 확보는 하지 않는다."""
-    return None
 
 
 def pool_supply(connect) -> reregistration.Supply | None:
@@ -126,7 +121,7 @@ class FirstOffer:
 
 async def run(connect, stop: asyncio.Event, *, estimate=None, cost_version: str | None = None, interval: float = INTERVAL,
               is_resuming: bool = False, solo: pipeline.SoloSources | pipeline.SoloPerCall | None = None,
-              reservation: pipeline.SoloSources | None = None, pool: reregistration.Supply | None = None,
+              reservation: pipeline.SoloSources | pipeline.SoloPerCall | None = None, pool: reregistration.Supply | None = None,
               waiting: Callable[[], Awaitable[dict]] | None = None, first: FirstOffer | None = None) -> None:
     """stop이 켜지면 돌던 회차를 마치고 끝낸다. 만료 정리는 느린 길찾기를 기다리지 않게 따로 돈다."""
     # solo나 first를 받으면 비용 버전의 근거는 그 공급자 하나다. 시작 때 값으로 고정하지 않는다
@@ -192,9 +187,9 @@ async def main():
     async with AsyncConnectionPool(database_url(), min_size=1, max_size=4, open=False) as db:
         async with eta_source(os.getenv("DISPATCH_ETA_BASE_URL")) as estimate, navigation_lifecycle():
             print("배차 복구 워커 시작", flush=True)
+            solo = solo_sources()
             await run(db.connection, stop, estimate=estimate, cost_version=os.getenv("DISPATCH_ROUTE_COST_VERSION"),
-                      solo=solo_sources(), reservation=reservation_sources(), pool=pool_supply(db.connection),
-                      waiting=waiting_offers(db.connection))
+                      solo=solo, reservation=solo, pool=pool_supply(db.connection), waiting=waiting_offers(db.connection))
 
 
 if __name__ == "__main__":

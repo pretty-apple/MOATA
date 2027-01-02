@@ -5,6 +5,7 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { api } from '../../features/auth/api';
 import { pathOf, type Target } from '../../features/entry/entry';
+import { MainBar } from '../../features/entry/main-bar';
 
 const PATH = '/customer/me/notifications';
 const CATEGORY = { INVITATION: '초대', DISPATCH: '배차', TRIP: '운행', PAYMENT: '결제', CASE: '문의', BENEFIT: '혜택' };
@@ -48,7 +49,7 @@ export default function Notifications() {
 
   return (
     <Screen
-      title="알림" onBack={() => router.dismissTo('/me')}
+      title="알림" onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))} bar={<MainBar active="알림" />}
       footer={<Button kind="soft" title="알림 설정" onPress={() => router.push('/me/notification-settings')} />}>
       <Failure>{failure}</Failure>
       {notices?.length === 0 ? <Note title="아직 받은 알림이 없어요." /> : null}

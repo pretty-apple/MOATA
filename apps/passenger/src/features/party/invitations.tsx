@@ -7,7 +7,7 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { api as account, useSession } from '../auth/api';
 import { MainBar } from '../entry/main-bar';
 import type { RideRoute } from '../ride-request/handoff';
-import { PlaceSearch } from '../ride-request/place-search';
+import { PlacePickerModal } from '../ride-request/place-picker';
 import {
   EMPTY_DETAIL, EMPTY_PARTY, EMPTY_RESPONSE, NOT_READY, acceptBlockers, acceptBody, checkReady, createDetailSession, createMemories, createPartySession,
   createResponseSession, isMobile, readEligibility, timeInput, timeText, unsureAnswer,
@@ -52,15 +52,19 @@ export function InvitationResponseScreen({ api, accountId, invitationId, onBack 
 }
 
 function PlacePick({ label, place, canUseHere, disabled, onChange }: {
-  label: string; place: Dropoff | null; canUseHere?: boolean; disabled: boolean; onChange: (place: Dropoff | null) => void;
+  label: string; place: Dropoff | null; canUseHere?: boolean; disabled: boolean; onChange: (place: Dropoff) => void;
 }) {
-  return place ? (
+  const [isPicking, setPicking] = useState(false);
+  const confirm = (found: Dropoff) => {
+    onChange(found);
+    setPicking(false);
+  };
+  return (
     <>
-      <Rows items={[[label, place.name], ['주소', place.address]]} />
-      <Button kind="soft" title={`${label} 바꾸기`} disabled={disabled} onPress={() => onChange(null)} />
+      {place ? <Rows items={[[label, place.name], ['주소', place.address]]} /> : null}
+      <Button kind="soft" title={place ? `${label} 바꾸기` : `${label} 지도에서 고르기`} disabled={disabled} onPress={() => setPicking(true)} />
+      {isPicking ? <PlacePickerModal label={label} start={place} canUseHere={canUseHere} onConfirm={confirm} onBack={() => setPicking(false)} /> : null}
     </>
-  ) : (
-    <PlaceSearch label={label} canUseHere={canUseHere} onChoose={onChange} />
   );
 }
 

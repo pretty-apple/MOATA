@@ -3,7 +3,7 @@ import uuid
 
 import pytest
 from test_dispatch_customer_api import ask, client, decision, post  # noqa: F401
-from test_dispatch_pickup_change import answer, close_zone, drive, make_dearer, proposed, ride, sweep  # noqa: F401
+from test_dispatch_pickup_change import answer, close_zone, make_dearer, proposed, ride, sweep  # noqa: F401
 from test_dispatch_pipeline import connect, w  # noqa: F401
 from test_dispatch_store import dsn  # noqa: F401
 
@@ -25,19 +25,17 @@ def choose(ride, shown, choice="FREE_CANCEL", person="P2", call="C-1042", status
     return post(ride.client, ride.w, person, f"/calls/{call}/recovery-decisions", decision(shown, choice), status, error, key)
 
 
-def fail(ride, how="driver"):  # noqa: F811
+def fail(ride, how="rep"):  # noqa: F811
     make_dearer(ride)
     proposal, _ = proposed(ride)
-    if how == "driver":
-        drive(ride, proposal, "DECLINED")
-    elif how == "rep":
+    if how == "rep":
         answer(ride, "P2", proposal, "DECLINED")
     else:
         ride.w.sql("update proposals set expires_at = clock_timestamp() where proposal_id = %s", proposal)
         sweep(ride)
 
 
-@pytest.mark.parametrize("how", ["driver", "rep", "time"])
+@pytest.mark.parametrize("how", ["rep", "time"])
 def test_a_failed_change_opens_a_free_cancel(ride, how):  # noqa: F811
     assert seen(ride) == NOTHING
     fail(ride, how)
@@ -128,5 +126,5 @@ def test_a_failure_of_a_lifted_control_does_not_count_for_another(ride):  # noqa
     assert seen(ride) == NOTHING
     sweep(ride)  # 새 통제의 변경안이 답을 기다린다
     assert seen(ride) == NOTHING
-    drive(ride, ride.w.one("select proposal_id from proposals where kind = 'CHANGE' and status = 'HELD'"), "DECLINED")
+    answer(ride, "P2", ride.w.one("select proposal_id from proposals where kind = 'CHANGE' and status = 'HELD'"), "DECLINED")
     assert seen(ride) == FAILED

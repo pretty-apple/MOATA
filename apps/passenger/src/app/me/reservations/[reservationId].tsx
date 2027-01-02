@@ -1,9 +1,16 @@
 import { Button, Failure, Note, Rows, Screen, useTask, color } from '@moata/shared';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import {
+    useFocusEffect,
+    useLocalSearchParams,
+    useNavigationContainerRef,
+    useRouter,
+} from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator } from 'react-native';
 
+import { api } from '../../../features/auth/api';
 import { won } from '../../../features/pay/fare';
+import { isRestricted, isShowing } from '../../../features/pickup/actions';
 import {
     getReservation,
     type ReservationDetail,
@@ -62,6 +69,7 @@ function buildRows(r: ReservationDetail): [string, string][] {
  */
 function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) {
     const router = useRouter();
+    const root = useNavigationContainerRef();
     const [found, setFound] = useState<ReservationDetail | null>(null);
     const [open, setOpen] = useState<'EDIT' | 'CANCEL' | null>(null);
     const { busy, error, run } = useTask();
@@ -75,8 +83,14 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
                 ? null
                 : old,
         );
+        return next;
     };
-    const load = () => run(refresh);
+    const load = () => run(async () => void (await refresh()));
+    /** 화면을 켜 둔 사이 바뀌었을 수 있는 수수료와 취소 횟수를 새로 읽고 연다. */
+    const openCancel = () =>
+        run(async () => {
+            if (canCancel(await refresh())) setOpen('CANCEL');
+        });
     useFocusEffect(useCallback(() => void load(), []));
 
     const close = () => setOpen(null);
@@ -139,9 +153,22 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
                         <CancelReservation
                             reservation={found}
                             onRefuse={refresh}
-                            onDone={() =>
-                                finish({ ...found, status: 'CANCELED' })
-                            }
+                            onDone={(restrictedUntil) => {
+                                finish({ ...found, status: 'CANCELED' });
+                                // 기다리다 다른 화면으로 갔으면 그 화면을 바꾸지 않는다
+                                if (
+                                    isShowing(
+                                        root.getCurrentRoute(),
+                                        ['me/reservations/[reservationId]'],
+                                        id,
+                                    ) &&
+                                    isRestricted(
+                                        restrictedUntil,
+                                        api.clock.past(),
+                                    )
+                                )
+                                    router.push('/me/restrictions');
+                            }}
                             onClose={close}
                         />
                     ) : null}
@@ -160,6 +187,7 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
                         <Button
                             kind="soft"
                             title="시각이나 장소 바꾸기"
+                            disabled={busy}
                             onPress={() => setOpen('EDIT')}
                         />
                     ) : null}
@@ -167,7 +195,8 @@ function ReservationView({ id, isEarlier }: { id: string; isEarlier: boolean }) 
                         <Button
                             kind="plain"
                             title="예약 취소"
-                            onPress={() => setOpen('CANCEL')}
+                            busy={busy}
+                            onPress={openCancel}
                         />
                     ) : null}
                     {canCallNow(found) ? (

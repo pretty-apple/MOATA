@@ -183,7 +183,7 @@ function mount(given: Offer = ALL) {
   /** version은 화면이 따로 조회한 배정의 버전이고, offer의 버전은 선택지 응답의 것이다. props는 승차 화면이 실제로 넘긴 값이다. */
   const server = {
     offer: given as Offer | Error, callId: 'C1', tripId: 'T1', version: 4, now: NOW, session: 1, post: async (_?: Resend): Promise<unknown> => SAVED, posts: [] as Post[], changes: 0, left: [] as string[],
-    props: {} as object, gets: {} as Record<string, unknown>, wait: Promise.resolve(),
+    route: { name: 'calls/[callId]/pickup', params: { callId: 'C1' } }, props: {} as object, gets: {} as Record<string, unknown>, wait: Promise.resolve(),
   };
   const createTask = () => {
     const mine = {
@@ -210,8 +210,8 @@ function mount(given: Offer = ALL) {
   const { CallActions, rematchOf } = load('./call-actions.tsx', {
     '@moata/shared': { ApiError, Button: 'Button', Check: 'Check', Failure: 'Failure', Note: 'Note', Rows: 'Rows', koreaTime,
       useIdempotencyKey: () => () => 'other-key', useSecondsLeft: () => null, useTask: () => task },
-    'expo-crypto': { randomUUID: () => `key-${++keys}` }, 'expo-router': { useRouter: () => ({ dismissTo: (to: string) => server.left.push(to) }), useFocusEffect: effectOf(true) },
-    react: { useState, useRef: (current: unknown) => useState({ current })[0], useCallback: (run: unknown) => run, useLayoutEffect: effectOf(false), createElement }, '../auth/api': { api: { clock: { now: () => server.now }, inSession: () => request }, useSession: () => ({ session: server.session, tokens: {} }) },
+    'expo-crypto': { randomUUID: () => `key-${++keys}` }, 'expo-router': { useRouter: () => ({ dismissTo: (to: string) => server.left.push(to), push: (to: string) => server.left.push(to) }), useNavigationContainerRef: () => ({ getCurrentRoute: () => server.route }), useFocusEffect: effectOf(true) },
+    react: { useState, useRef: (current: unknown) => useState({ current })[0], useCallback: (run: unknown) => run, useLayoutEffect: effectOf(false), createElement }, '../auth/api': { api: { clock: { now: () => server.now, past: () => server.now }, inSession: () => request }, useSession: () => ({ session: server.session, tokens: {} }) },
     '../call-recovery/recovery': recovery, './actions': actions, './rematch-panel': { RematchPanel }, './rematch-return': logic,
   });
   const look = () => {
@@ -254,6 +254,29 @@ test('재탐색 기한이 지나도 무료 취소는 고를 수 있다', async (
   await screen.tap('무료 취소 확정');
   assert.deepEqual(screen.server.posts.map((p) => p.body), [{ decision: 'FREE_CANCEL', state_version: 4 }]);
   assert.deepEqual(screen.server.left, ['/']);
+});
+
+test('취소해서 새 호출이 막혔고 화면에 머물러 있을 때만 홈 위에 이용 제한을 연다', async () => {
+  const later = new Date(NOW + 1000).toISOString();
+  for (const [until, leave, isOpened] of [
+    [null, null, false], [later, null, true], [new Date(NOW).toISOString(), null, false],
+    [later, (screen: Screen) => (screen.server.route = { name: 'me/index', params: { callId: '' } }), false],
+    // 배차 갱신이 먼저 와 버튼만 내려갔거나 호출 화면으로 바뀌었으면 떠난 것이 아니다
+    [later, (screen: Screen) => screen.remount(), true],
+    [later, (screen: Screen) => (screen.remount(), (screen.server.route.name = 'calls/[callId]/index')), true],
+  ] as const) {
+    const screen = mount();
+    screen.server.gets = {
+      '/customer/calls/C1': { call_id: 'C1', trip_id: 'T1', state_version: 4, status: 'CONFIRMED' },
+      '/customer/calls/C1/cancellation-estimate': { can_cancel: true, fee_krw: 0, fee_reason: '', today_cancel_count: 2, will_be_restricted: !!until, restricted_until: until },
+    };
+    screen.server.post = async () => (leave?.(screen), { call_id: 'C1', call_status: 'CANCELED', restricted_until: until });
+    await screen.tap('취소 비용 확인');
+    screen.look().checks[0].props.onChange();
+    await screen.tap('0원 확인 후 호출 취소');
+    await new Promise(setImmediate); // 화면이 내려가면 tap이 앞 화면의 요청을 기다리지 않는다
+    assert.deepEqual(screen.server.left, isOpened ? ['/', '/me/restrictions'] : ['/']);
+  }
 });
 
 test('성공 응답만으로 화면을 옮기지 않고 배정을 다시 조회하게 한다', async () => {
@@ -530,7 +553,7 @@ function mountPickup(screen: Screen) {
     '../../../features/pickup/call-actions': { CallActions: 'CallActions', rematchOf: screen.rematchOf }, '../../../features/pickup/assignment': assignment,
     '../../../features/pickup/arrival-received': { arrivalInbox: { end() {}, keepTrip() {} } },
     ...Object.fromEntries(['arrival', 'alternatives', 'ai-call', 'car-panel', 'driver-messages', 'changes', 'guide', 'share-location', 'walk'].map((name) => [`../../../features/pickup/${name}`, {}])),
-    '../../../features/benefits/BenefitsLink': {}, '../../../features/riding/map': {}, '../../../features/riding/parts': {},
+    '../../../features/benefits/BenefitsLink': {}, '../../../features/riding/map': {}, '../../../features/riding/parts': {}, '../../../../assets/home/find.png': 1,
   });
   /** 승차 화면을 다시 그리고, 넘긴 값 그대로 공용 화면을 다시 그린다. */
   const redraw = () => {

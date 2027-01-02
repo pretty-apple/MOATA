@@ -10,7 +10,7 @@ from test_dispatch_solo_inputs import Sources, area
 from test_dispatch_store import dsn, race, run, w  # noqa: F401
 
 from dispatch import repository as repo
-from dispatch import service
+from dispatch import reservation_quote, service
 from dispatch.reservation_quote import hold
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
@@ -98,12 +98,37 @@ def test_two_runs_at_once_hold_once(w):
 @pytest.mark.parametrize("change, error", [
     ("update calls set version = 2 where call_id = 'C-R'", "CALL_CHANGED"),
     ("update calls set status = 'CANCELED' where call_id = 'C-R'", "NOT_REQUESTED"),
-    ("update bays set status = 'CLOSED'", "NO_PICKUP_AT_SCHEDULED_TIME"),
+    ("update bays set status = 'CLOSED'", "BAY_TAKEN"),
+    ("update zones set status = 'CLOSED'", "ZONE_BLOCKED"),
 ])
 def test_change_while_waiting_for_the_quote_holds_nothing(w, change, error):
     prepare(w)
     assert do(w, quoter(w, during=lambda: w.sql(change)))["error"] == error
     assert held(w)[0] == [0, 0, 0, 0, 0]
+
+
+@pytest.mark.parametrize("change, error", [
+    ("update dispatch_pickup_policy set stop_seconds = stop_seconds + 30, revision = revision + 1", "BASIS_CHANGED"),
+    ("update zones set location = 'SRID=4326;POINT(127.08 37.52)'", "BASIS_CHANGED"),
+    ("update dispatch_pickup_policy set pickup_point_id = 'POINT-9' || zone_id", "BASIS_CHANGED"),
+    ("update zones set status = 'CLOSED'", "ZONE_BLOCKED"), ("update bays set status = 'CLOSED'", "BAY_TAKEN"),
+    ("update bays set status = 'CLOSED' && insert into zone_controls (zone_id, operator_id, starts_at, ends_at, reason, status)"
+     " select zone_id, '{operator}', timestamptz '2000-01-01', null, '행사 통제', 'ACTIVE' from zones", "ZONE_BLOCKED"),
+], ids=["승차 정책", "지점 위치", "지점 교체", "구역 닫힘", "칸 닫힘", "통제와 칸 닫힘"])
+def test_a_place_that_changes_after_the_last_route_holds_nothing(w, monkeypatch, change, error):
+    """길을 마지막으로 물은 뒤 저장하기 직전에 바뀐 지점을 옛 길과 보행 시간으로 확보하지 않는다."""
+    prepare(w)
+    secure = reservation_quote.secure
+
+    operator = w.add("operators", auth_subject=str(uuid4()), password_hash="x", display_name="운영자", role="ADMIN")
+
+    async def changed(*args):
+        for one in change.format(operator=operator).split(" && "):
+            w.sql(one)
+        return await secure(*args)
+    monkeypatch.setattr(reservation_quote, "secure", changed)
+    assert said(do(w)) == ("REJECTED", error)
+    assert held(w) == NOTHING
 
 
 def test_expired_quote_holds_nothing(w):

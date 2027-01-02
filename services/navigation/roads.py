@@ -1,4 +1,5 @@
 """길찾기가 읽는 도로망. 도로마다 객체를 두지 않고 숫자 배열에 담아 파일로 주고받는다."""
+import hashlib
 import json
 import os
 import sys
@@ -93,9 +94,11 @@ class Graph:
     version: str
     osm_sha256: str
     prev_states: Rows = field(init=False)  # 거꾸로 찾을 때 쓴다. 이 상태로 올 수 있는 앞 상태들
+    map_version: str = field(init=False)
 
     def __post_init__(self):
         self.prev_states = _prev_states(self)
+        self.map_version = _map_version(self)
 
 
 def pack_edges(edges: list[Edge]) -> Edges:
@@ -144,6 +147,17 @@ def _prev_states(graph: Graph) -> Rows:
             found[free[next_state]] = state
             free[next_state] += 1
     return Rows(firsts, found)
+
+
+def _map_version(graph: Graph) -> str:
+    digest = hashlib.sha256(graph.version.encode())
+    turns = sorted(graph.turns.items())
+    for values in (graph.next_edges.first, graph.next_edges.values, graph.turn_states,
+                   [value for state, onward in turns for value in (state, len(onward), *onward)],
+                   [state for uturn in sorted(graph.uturns) for state in uturn]):
+        digest.update(array("q", [len(values)]))
+        digest.update(array("i", values))
+    return digest.hexdigest()
 
 
 def _firsts(sizes: Iterable[int]) -> array:

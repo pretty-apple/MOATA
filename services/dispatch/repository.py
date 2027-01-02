@@ -33,6 +33,12 @@ VILLAGE = re.compile(r"[가-힣]+\d*리")
 LOT = re.compile(r"산?\d+(?:-\d+)?(?:번지)?,?")
 
 
+# 이 호출들의 승차장 변경을 거절했거나 답하지 않은 기사. 같은 승객을 다시 맡기지 않는다
+REFUSED = """
+    from offer_parties o join proposals c using (proposal_id) join driver_requests q using (proposal_id)
+     where c.kind = 'CHANGE' and c.close_reason = 'NO_DRIVER' and q.driver_id is not null and o.call_id = any({0})"""
+
+
 class Canceled(NamedTuple):
     """승객이 취소한 호출. 함께 풀려나는 상대 호출에는 사유와 상세 내용을 남기지 않는다."""
     call_id: str
@@ -112,7 +118,7 @@ async def load_proposal(conn: AsyncConnection, proposal_id: str, is_asking: bool
     p["attempts"] = await rows(conn, "select * from driver_requests where proposal_id = %s order by attempt_no for update", proposal_id)
     p |= await row(conn, "select job_id, candidate_id, zone_id, held_at, rep_by, secure_by, quote_id, quote_until, snapshot"
                          " from dispatch_context where proposal_id = %s", proposal_id)
-    p |= {"calls": calls, "shown_plan": p["route_plan"], "route_plan": p["snapshot"]["route_plan"]}
+    p |= {"calls": calls, "shown_plan": p["route_plan"], "route_plan": p["snapshot"]["route_plan"], "refused": await find_refused(conn, list(calls))}
     events = await rows(conn, "select kind, call_id, notified_at from dispatch_events where proposal_id = %s and version = %s and kind = any(%s)",
                         proposal_id, p["version"], [HANDOFF, "REP_ACCEPTED"])
     p["handoffs"] = [e["notified_at"] is not None for e in events if e["kind"] == HANDOFF]
@@ -126,6 +132,16 @@ async def load_proposal(conn: AsyncConnection, proposal_id: str, is_asking: bool
     if p["reservation"]:
         p["expires_at"] = p["reservation"]["expires_at"]
     return p
+
+
+async def find_refused(conn: AsyncConnection, call_ids: list[str]) -> set[str]:
+    return {r["driver_id"] for r in await rows(conn, "select q.driver_id " + REFUSED.format("%s"), call_ids)}
+
+
+async def find_refusals(conn: AsyncConnection, call_ids: list[str]) -> dict[str, list[str]]:
+    """{기사: 승차장 변경을 거절한 호출}. 매칭은 조합마다 그 호출이 든 것만 피한다."""
+    return {r["driver_id"]: r["calls"] for r in await rows(
+        conn, "select q.driver_id, array_agg(distinct o.call_id order by o.call_id) as calls " + REFUSED.format("%s") + " group by 1", call_ids)}
 
 
 async def load_current(conn: AsyncConnection, proposal_id: str, is_asking: bool = False) -> tuple[dict | None, datetime]:
@@ -464,7 +480,8 @@ async def load_needs(conn: AsyncConnection, now: datetime, except_id: str | None
     """차가 필요하지만 아직 요청을 열지 않은 다른 조. 요청 중인 차는 load_drivers의 asked_by로 이미 빠진다. late는 요청이 끝난 것으로 볼 제안이다."""
     return await rows(
         conn, "select p.proposal_id, x.zone_id, p.pickup_at, r.seat_count, x.rep_by is not null as is_pool,"
-        " array(select driver_id from driver_requests q where q.proposal_id = p.proposal_id and driver_id is not null) as tried,"
+        " array(select driver_id from driver_requests q where q.proposal_id = p.proposal_id and driver_id is not null"
+        f"   union select q.driver_id {REFUSED.format('array(select y.call_id from offer_parties y where y.proposal_id = p.proposal_id)')}) as tried,"
         " (select case when count(distinct coalesce(k.taxi_type, '')) = 1 then min(k.taxi_type) end from offer_parties o"
         "   left join call_conditions k using (call_id) where o.proposal_id = p.proposal_id) as taxi_type"
         " from proposals p join dispatch_context x using (proposal_id) join reservations r using (proposal_id)"

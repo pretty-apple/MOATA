@@ -80,6 +80,33 @@ def test_waypoint_is_kept_from_the_quote_to_the_trip(w, worker):  # noqa: F811
 
 
 @needs_db
+@pytest.mark.parametrize("headcount", [1, 2, 4])
+def test_reopened_app_sees_the_first_request_again(w, worker, headcount):  # noqa: F811
+    w.driver("V2")
+    for table in ("vehicles", "registrations"):
+        w.sql(f"update {table} set capacity = 4 where vehicle_id = 'V1'")
+    w.sql("update call_conditions set zone_id = 'B', headcount = %s where call_id = %s", headcount, CALL)
+    start(worker)
+    worker.cycle()
+
+    def pending(driver):
+        view = engine_adapter.request_viewer(service.request_view)
+        return run(w, lambda c: views.driver_current(c, driver, view, views.trip_view))["pending_request"]
+    event, = (e[4] for e in w.events("dispatch.requested"))
+    before = written(w), w.count("outbox")
+    for _ in range(2):
+        shown = pending("D-V1")
+        assert {k: shown[k] for k in event} == event and shown["can_respond"]
+    assert (event["passenger_count"], len(event["dropoff_areas"])) == (headcount, 1)
+    assert (written(w), w.count("outbox")) == before  # 조회는 요청을 다시 보내지 않는다
+    assert pending("D-V2") is None
+
+    body = {"version": 1, "attempt_no": 1, "decision": "REJECTED", "decline_reason": None}
+    run(w, lambda c: service.reply_driver(c, "D-V1", event["proposal_id"], body, uuid.uuid4(), "decline", w.supply()))
+    assert pending("D-V1") is None
+
+
+@needs_db
 @pytest.mark.parametrize("change, reasons", [
     ({"status": "NO_ROUTE"}, ["UNREACHABLE"]), ({"status": None}, ["WALK_MISSING"]), ({"seconds": 301}, []),
     ({"route": "NO_ROUTE"}, ["NO_ROUTE"]), ({"route": "ERROR"}, ["COST_FAILED"]), ({"venue": "다른 행사장"}, [])],

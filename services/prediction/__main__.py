@@ -192,6 +192,33 @@ def hourly(args):
     run_hourly(args.data, args.tables, args.rides, args.output)
 
 
+def egress(args):
+    from prediction.egress import forecast_egress
+    from prediction.scenarios import SCENARIOS, shift_scenario
+
+    if args.scenario not in SCENARIOS:
+        raise ValueError(f"없는 시나리오입니다: {args.scenario}")
+    past = SCENARIOS[args.scenario]
+    now = contract.parse_utc(args.started_at)
+    scenario = shift_scenario(past, past.story_started_at, now)
+    result = forecast_egress(
+        list(scenario.sessions),
+        list(scenario.hours),
+        scenario.zone_shares,
+        now,
+        is_replay=True,
+    )
+    write(args.output, dumps(result))
+    print("예시로 넣은 값:", *scenario.examples, sep="\n- ")
+
+
+def event_day(args):
+    from prediction.event_day import predict_event_taxi
+
+    table = predict_event_taxi(args.data, args.tables, args.rides, args.day)
+    print(table[table.hour >= 17].round(1).to_string(index=False))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="prediction", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -280,6 +307,21 @@ def main(argv=None):
         tables={},
         rides={},
         output={},
+    )
+    add(
+        egress,
+        "지난 행사를 재생할 때 10분마다 나올 사람 예측",
+        scenario={**text, "required": False, "default": "jamsil-2024-08-03"},
+        started_at=text,
+        output={},
+    )
+    add(
+        event_day,
+        "행사 하루에 늘어나는 시간별 택시 승차 (시나리오의 hours)",
+        data={},
+        tables={},
+        rides={},
+        day=text,
     )
     args = parser.parse_args(argv)
     try:

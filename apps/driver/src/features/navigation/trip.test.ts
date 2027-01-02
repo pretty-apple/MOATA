@@ -181,17 +181,17 @@ for (const stage of [0, 1, 2, 3]) {
   });
 }
 
-test('승차장 도착 뒤에는 남은 하차지까지의 경로선을 그린다', () => {
+test('승차장 도착 뒤에는 지나온 길을 빼고 남은 하차지까지의 경로선을 그린다', () => {
   const ends = (state: TripState) => {
     const line = tripLine(state);
     return [line[0], line.at(-1)!].map((p) => Math.round((p.lng - 127) * METERS * Math.cos((37.5 * Math.PI) / 180)));
   };
   assert.deepEqual(ends(begin()), [0, 1000]);
   assert.deepEqual(ends(run(begin(), confirm(0, 10_000))), [1000, 4000]);
-  assert.deepEqual(ends(run(begin(), confirm(0, 10_000), confirm(1, 20_000))), [1000, 4000]);
+  assert.deepEqual(ends(run(begin(), confirm(0, 10_000), confirm(1, 20_000))), [2000, 4000]);
   const again = changeRoute(run(begin(), confirm(0, 10_000)), remaining(1200, 2000, 3000, 4000));
   assert.deepEqual(ends(again), [1200, 4000]);
-  assert.deepEqual(ends(run(again, confirm(1, 20_000))), [1200, 4000]);
+  assert.deepEqual(ends(run(again, confirm(1, 20_000))), [2000, 4000]);
 });
 
 test('좌표가 1개인 경로는 바로 도착 상태이고 끝까지 오류가 없다', () => {

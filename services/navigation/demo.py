@@ -33,9 +33,18 @@ class Jam:
 _jams: dict[str, Jam] = {}
 
 
+def _is_on() -> bool:
+    return os.getenv("NAV_DEMO") == "1"
+
+
 def _only_in_demo() -> None:
-    if os.getenv("NAV_DEMO") != "1":
+    if not _is_on():
         raise HTTPException(404)
+
+
+def jam_of(driver_id: str) -> service.Jam | None:
+    jam = _jams.get(driver_id)
+    return (jam.road_name, jam.kmh) if _is_on() and jam and _clock() < jam.until else None
 
 
 router = APIRouter(prefix="/api/v1/driver/nav-demo", dependencies=[Depends(_only_in_demo)])
@@ -73,9 +82,8 @@ async def read_trip(request: Request, user: Driver):
 
 @router.post("/route")
 async def read_route(request: Request, user: Driver, body: RouteIn):
-    jam = _jams.get(user)
-    now = (await service.congested(jam.road_name, jam.kmh)
-           if jam and _clock() < jam.until else None)
+    jam = jam_of(user)
+    now = await service.congested(*jam) if jam else None
     return ok(request, await service.calculate_route(body, now), "시연 경로 계산을 완료했습니다.")
 
 

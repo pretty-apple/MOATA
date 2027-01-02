@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import type { Place } from '../ride-request/handoff';
-import { PlaceSearch } from '../ride-request/place-search';
+import { PlacePickerModal } from '../ride-request/place-picker';
 
 type Props = {
     label: string;
@@ -13,7 +13,7 @@ type Props = {
     isOptional?: boolean;
 };
 
-/** 고른 장소를 보여 주고, 바꿀 때만 검색을 연다. */
+/** 고른 장소를 보여 주고, 바꿀 때만 지도를 연다. */
 export function PlaceField({ label, place, busy, onChange, isOptional }: Props) {
     const [isFinding, setIsFinding] = useState(false);
     return (
@@ -27,13 +27,9 @@ export function PlaceField({ label, place, busy, onChange, isOptional }: Props) 
                 <Button
                     small
                     kind="soft"
-                    title={
-                        isFinding
-                            ? '검색 닫기'
-                            : `${label} ${place ? '바꾸기' : '추가'}`
-                    }
+                    title={`${label} ${place ? '바꾸기' : '추가'}`}
                     disabled={busy}
-                    onPress={() => setIsFinding(!isFinding)}
+                    onPress={() => setIsFinding(true)}
                 />
                 {isOptional && place ? (
                     <Button
@@ -46,13 +42,14 @@ export function PlaceField({ label, place, busy, onChange, isOptional }: Props) 
                 ) : null}
             </View>
             {isFinding ? (
-                <PlaceSearch
+                <PlacePickerModal
                     label={label}
-                    disabled={busy}
-                    onChoose={(found) => {
+                    start={place}
+                    onConfirm={(found) => {
                         onChange(found);
                         setIsFinding(false);
                     }}
+                    onBack={() => setIsFinding(false)}
                 />
             ) : null}
         </View>

@@ -1,10 +1,11 @@
-import { addNaverMapAuthFailureListener, NaverMapMarkerOverlay, NaverMapPathOverlay, NaverMapView } from '@mj-studio/react-native-naver-map';
-import { color, Failure, size, Text } from '@moata/shared';
-import { useEffect, useMemo, useState } from 'react';
-import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import { addNaverMapAuthFailureListener, NaverMapMarkerOverlay, NaverMapPathOverlay, NaverMapView, type NaverMapViewRef } from '@mj-studio/react-native-naver-map';
+import { color, Failure } from '@moata/shared';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { PixelRatio, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import type { LatLng } from './guide';
-import { overviewCamera, SHEET_OVERLAP, type MapProps } from './map-props';
+import { CAR, CAR_3D, CENTER_ZOOM, FOLLOW, followPadding, overviewCamera, ROUTE, SHEET_OVERLAP, type MapProps } from './map-props';
+import { Pin, PIN } from './pin';
 
 const REASONS: Record<string, string> = {
   800: '앱에 지도 키가 없어요. apps/driver/.env.local에 NAVER_MAPS_CLIENT_ID를 적고, apps/driver에서 npx expo prebuild --clean을 실행한 뒤 앱을 다시 빌드해 주세요.',
@@ -13,10 +14,13 @@ const REASONS: Record<string, string> = {
 };
 
 const PADDING = { bottom: SHEET_OVERLAP };
+const MIDDLE = { x: 0.5, y: 0.5 };
+// 안드로이드는 무늬 간격을 실제 픽셀로 받는다
+const ARROW_GAP = Platform.OS === 'android' ? PixelRatio.getPixelSizeForLayoutSize(ROUTE.arrowGap) : ROUTE.arrowGap;
 
 const coord = ({ lat, lng }: LatLng) => ({ latitude: lat, longitude: lng });
 
-export function NavigationMap({ line, stops, car, follow, moveMs, height }: MapProps) {
+export function NavigationMap({ line, stops, car, follow, moveMs, height, focus, center }: MapProps) {
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -31,31 +35,43 @@ export function NavigationMap({ line, stops, car, follow, moveMs, height }: MapP
       }
     };
   }, []);
-  const coords = useMemo(() => line.map(coord), [line]);
+  // 무늬는 첫 좌표부터 놓인다. 차가 나아가도 세모가 길 위에 머물도록 목적지부터 그리고, 세모 그림은 거꾸로 둔다
+  const coords = useMemo(() => line.map(coord).reverse(), [line]);
   const { width } = useWindowDimensions();
-  const overview = useMemo(() => overviewCamera([...line, ...stops], width, height), [line, stops, width, height]);
+  const overview = useMemo(() => overviewCamera(focus ?? [...line, ...stops], width, height), [line, stops, focus, width, height]);
+  // 고른 자리가 있으면 시트 높이가 바뀌어도 전체 보기로 돌아가지 않는다
+  const still = useMemo(() => (center ? { ...coord(center), zoom: CENTER_ZOOM, bearing: 0, tilt: 0 } : overview), [center, overview]);
+  const isFollowing = follow && !!car;
+  const padding = useMemo(() => (isFollowing ? { ...PADDING, top: followPadding(height) } : PADDING), [isFollowing, height]);
+  const map = useRef<NaverMapViewRef>(null);
+  useEffect(() => {
+    if (center) map.current?.animateCameraTo({ ...coord(center), zoom: CENTER_ZOOM, duration: 300 });
+  }, [center]);
   if (error) return <View style={styles.failure}><Failure>{error}</Failure></View>;
   if (!listening) return null;
   return (
     <NaverMapView
+      ref={map}
       style={styles.map}
-      camera={follow && car ? { ...coord(car), zoom: 16.5, bearing: car.heading, tilt: 0 } : overview}
-      animationDuration={follow && car ? moveMs : 300} animationEasing={follow && car ? 'Linear' : 'EaseOut'}
-      isUseTextureViewAndroid isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} mapPadding={PADDING}
-      locationOverlay={car ? {
+      camera={isFollowing ? { ...coord(car), ...FOLLOW, bearing: car.heading } : still}
+      animationDuration={isFollowing ? moveMs : 300} animationEasing={isFollowing ? 'Linear' : 'EaseOut'}
+      isUseTextureViewAndroid isShowZoomControls={false} isShowLocationButton={false} isShowScaleBar={false} mapPadding={padding}
+      locationOverlay={car && !isFollowing ? {
         isVisible: true, position: coord(car), bearing: car.heading, circleRadius: 0,
-        image: require('../../../assets/navigation/car.png'), imageWidth: 56, imageHeight: 56,
+        image: require('../../../assets/navigation/car.png'), imageWidth: CAR, imageHeight: CAR,
       } : { isVisible: false }}>
-      {coords.length > 1 ? <NaverMapPathOverlay coords={coords} width={10} color={color.primary} outlineWidth={2} outlineColor={color.white} /> : null}
+      {coords.length > 1 ? (
+        <NaverMapPathOverlay
+          coords={coords} width={isFollowing ? ROUTE.guiding : ROUTE.overview} color={color.primary} outlineWidth={ROUTE.outline} outlineColor={ROUTE.outlineColor}
+          patternImage={require('../../../assets/navigation/route-arrow.png')} patternInterval={ARROW_GAP}
+        />
+      ) : null}
+      {isFollowing ? (
+        <NaverMapMarkerOverlay {...coord(car)} image={require('../../../assets/navigation/car-3d.png')} width={CAR_3D} height={CAR_3D} anchor={MIDDLE} zIndex={1} />
+      ) : null}
       {stops.map((stop) => (
-        <NaverMapMarkerOverlay key={`${stop.name}/${stop.active}`} {...coord(stop)} width={190} height={48} anchor={{ x: 0.5, y: 0.87 }}>
-          <View key={`${stop.name}/${stop.active}`} collapsable={false} style={styles.stop}>
-            <View style={[styles.bubble, stop.active ? styles.activeBubble : null]}>
-              {stop.order ? <Text maxFontSizeMultiplier={1} style={[styles.order, stop.active ? styles.activeOrder : null]}>{stop.order}</Text> : null}
-              <Text maxFontSizeMultiplier={1} numberOfLines={1} style={[styles.name, stop.active ? styles.activeName : null]}>{stop.name}</Text>
-            </View>
-            <View style={[styles.dot, stop.active ? styles.activeDot : null]} />
-          </View>
+        <NaverMapMarkerOverlay key={`${stop.name}/${stop.lat}/${stop.lng}/${stop.active}`} {...coord(stop)} {...PIN}>
+          <Pin key={`${stop.name}/${stop.lat}/${stop.lng}/${stop.active}`} {...stop} />
         </NaverMapMarkerOverlay>
       ))}
     </NaverMapView>
@@ -65,13 +81,4 @@ export function NavigationMap({ line, stops, car, follow, moveMs, height }: MapP
 const styles = StyleSheet.create({
   map: { flex: 1 },
   failure: { flex: 1, justifyContent: 'center', padding: 24 },
-  stop: { width: 190, height: 48, alignItems: 'center' },
-  bubble: { height: 30, paddingHorizontal: 10, borderRadius: 9, borderWidth: 1, borderColor: color.primarySoft, backgroundColor: color.white, flexDirection: 'row', alignItems: 'center', gap: 7 },
-  activeBubble: { borderColor: color.primary, backgroundColor: color.primary },
-  order: { fontSize: size.item, fontWeight: '800', color: color.primaryText },
-  activeOrder: { color: color.white },
-  name: { flexShrink: 1, fontSize: size.item, fontWeight: '800', color: color.ink },
-  activeName: { color: color.white },
-  dot: { marginTop: 3, width: 14, height: 14, borderRadius: 7, borderWidth: 3, borderColor: color.primary, backgroundColor: color.white },
-  activeDot: { borderColor: color.white, backgroundColor: color.primary },
 });

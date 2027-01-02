@@ -1,14 +1,22 @@
 import { failureOf } from '../pool/state.ts';
+import type { Card } from './api';
 import {
   dropReview, forget, isClosed, pendingOf, readConfirm, rejectReview, setSent, type PartyCheck, type Review, type RideFlow, type Sent, type Ticket,
 } from './conditions.ts';
-import type { CreatedCall, RideConditions, RidePlan } from './handoff';
+import type { CreatedCall, RideConditions, RideRoute } from './handoff';
+
+export const ON_SITE = 'ON_SITE';
+
+export function pickMethod(picked: string, cards: Card[] | null): string {
+  if (picked === ON_SITE || !cards) return picked;
+  return (cards.find((card) => card.method_id === picked) ?? cards.find((card) => card.is_default) ?? cards[0])?.method_id ?? ON_SITE;
+}
 
 /**
  * POST /customer/calls의 본문. 같은 신청이면 글자까지 같아야 같은 Idempotency-Key를 다시 쓴다. 없는 선택값은 JSON에서 빠진다.
  * 일행끼리만 타면 다른 팀과 맞출 조건을 보내지 않는다. 우회 한도는 일행이 확인한 경로에 저장된 값을 서버가 쓴다.
  */
-export function callBody({ origin, destination, pickupZone }: RidePlan, conditions: RideConditions, methodId: string, readyAt: string) {
+export function callBody({ origin, destination }: RideRoute, conditions: RideConditions, methodId: string, readyAt: string) {
   const isPartyOnly = conditions.mode === 'PARTY_ONLY';
   return {
     mode: conditions.mode,
@@ -16,7 +24,6 @@ export function callBody({ origin, destination, pickupZone }: RidePlan, conditio
     route_plan_id: conditions.routePlanId,
     origin,
     destination,
-    preferred_zone_id: pickupZone?.pickupZoneId,
     taxi_type: conditions.taxiType,
     headcount: conditions.headcount,
     ready_at: readyAt,
@@ -25,18 +32,18 @@ export function callBody({ origin, destination, pickupZone }: RidePlan, conditio
     wait_limit_minutes: conditions.waitLimitMinutes,
     detour_limit_minutes: isPartyOnly ? undefined : conditions.detourLimitMinutes,
     max_size: isPartyOnly ? undefined : conditions.maxSize,
-    payment_type: 'CARD' as const,
-    method_id: methodId,
+    payment_type: methodId === ON_SITE ? ('ON_SITE' as const) : ('CARD' as const),
+    method_id: methodId === ON_SITE ? undefined : methodId,
   };
 }
 
 /** 초 아래는 버린다. 휴대폰 시계가 서버보다 조금 빨라도 미래 시각이 되지 않게 한다. */
-const readyAtOf = (minutes: number, now: number) => new Date(Math.floor(now / 1000) * 1000 + minutes * 60_000).toISOString().replace('.000Z', 'Z');
+const readyAtOf = (now: number) => new Date(Math.floor(now / 1000) * 1000).toISOString().replace('.000Z', 'Z');
 
 type CallBody = ReturnType<typeof callBody>;
 
 const statusOf = (e: unknown) => (e instanceof Error && 'status' in e ? Number(e.status) : 0);
-const isRefused = (e: unknown) => statusOf(e) >= 400 && statusOf(e) < 500;
+export const isRefused = (e: unknown) => statusOf(e) >= 400 && statusOf(e) < 500;
 
 /**
  * 신청을 누를 때마다 부른다. 준비 시각은 그때 정해 build에 넘긴다.
@@ -59,8 +66,8 @@ export function createResend<B extends { ready_at: string }, T>(send: (body: B) 
     }
   }
 
-  return async (readyInMinutes: number, build: (readyAt: string) => B): Promise<T> => {
-    const make = () => build(readyAtOf(readyInMinutes, now()));
+  return async (build: (readyAt: string) => B): Promise<T> => {
+    const make = () => build(readyAtOf(now()));
     const body = make();
     if (!unanswered || JSON.stringify({ ...unanswered, ready_at: '' }) !== JSON.stringify({ ...body, ready_at: '' })) return post(body);
     try {
@@ -75,8 +82,8 @@ export function createResend<B extends { ready_at: string }, T>(send: (body: B) 
 
 export function createApply<T>(send: (body: CallBody) => Promise<T>, now?: () => number) {
   const resend = createResend(send, now);
-  return (plan: RidePlan, conditions: RideConditions, methodId: string): Promise<T> =>
-    resend(conditions.readyInMinutes, (readyAt) => callBody(plan, conditions, methodId, readyAt));
+  return (route: RideRoute, conditions: RideConditions, methodId: string): Promise<T> =>
+    resend((readyAt) => callBody(route, conditions, methodId, readyAt));
 }
 
 /** 일행이 확인한 경로와 지금 경로가 다르다. 같은 내용으로 다시 보내도 계속 거절되므로 P06에서 다시 확인해야 한다. */
@@ -118,7 +125,7 @@ export function createVisit() {
 
 /** P07에서 신청을 누르고 다시 확인한 뒤에 만든다. now는 준비 시각을 셀 기준이다. */
 export const newTicket = (review: Review, methodId: string, key: string, now: number): Ticket => ({
-  ...review, key, body: callBody(review.plan, review.conditions, methodId, readyAtOf(review.conditions.readyInMinutes, now)),
+  ...review, key, body: callBody(review.plan, review.conditions, methodId, readyAtOf(now)),
 });
 
 /**
@@ -158,11 +165,11 @@ export async function sendTicket(flow: RideFlow, ticket: Ticket, send: SendCall,
 type SendCall = (body: CallBody, key: string, canResend: () => boolean) => Promise<{ call_id: string; state_version: number }>;
 
 // 서버가 준비 시각을 봐주는 범위(calls/create.py의 READY_DELAY, READY_AHEAD)와 같다.
-// 서버는 0, 5, 10분 가운데 맞는 것을 고르므로 5분 뒤로 신청한 본문이 5분 늦게 닿으면 "지금"으로 접수된다. 처음 고른 분에 맞을 때만 다시 보낸다
+// 이보다 늦으면 접수되지 않는다
 const READY_DELAY = 10_000;
 const READY_AHEAD = 3_000;
-function isOnTime({ body, conditions }: Ticket, now: number) {
-  const late = now - (Date.parse(body.ready_at) - conditions.readyInMinutes * 60_000);
+function isOnTime({ body }: Ticket, now: number) {
+  const late = now - Date.parse(body.ready_at);
   return late >= -READY_AHEAD && late <= READY_DELAY;
 }
 
@@ -210,9 +217,10 @@ export async function resend(
   return sendTicket(flow, ticket, send, isHere);
 }
 
-export type Recovery = 'ROUTE' | 'CONDITIONS' | 'CARD' | 'CALL' | 'UNPAID';
+export type Recovery = 'ROUTE' | 'CONDITIONS' | 'CARD' | 'CALL' | 'UNPAID' | 'RESTRICTED';
 const RECOVERY: Record<string, Recovery> = {
   ROUTE_VERSION_CONFLICT: 'ROUTE', INVALID_CALL_CONDITION: 'CONDITIONS', PAYMENT_METHOD_NOT_FOUND: 'CARD', ACTIVE_CALL_EXISTS: 'CALL', UNPAID_SHARE_EXISTS: 'UNPAID',
+  CALL_RESTRICTED: 'RESTRICTED', // 동행자가 막혔을 때도 온다. 누구인지는 서버가 알리지 않는다
 };
 /** 거절된 신청을 어디서 고칠지. 모르면 null이고 서버의 말만 보여 준다. */
 export const recoveryOf = (e: unknown): Recovery | null => (e instanceof Error && 'code' in e ? (RECOVERY[String(e.code)] ?? null) : null);

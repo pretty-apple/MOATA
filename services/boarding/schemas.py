@@ -1,11 +1,12 @@
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool, model_validator
 
 from core.http import text
 
 Lat = Annotated[float, Field(ge=-90, le=90)]
 Lng = Annotated[float, Field(ge=-180, le=180)]
+Accuracy = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 ParticipantIds = Annotated[list[text(50)], Field(min_length=1, max_length=20)]
 
 
@@ -13,6 +14,17 @@ class BoardingIn(BaseModel):
     trip_id: text(50)
     pin: Annotated[str, Field(pattern=r"^[0-9]{4}$")] | None = None
     participant_ids: ParticipantIds
+
+
+class ScanIn(BaseModel):
+    trip_id: text(50)
+    proposal_id: text(50)
+    vehicle_code: text(50)
+    is_all_on_board: StrictBool
+    lat: Lat
+    lng: Lng
+    accuracy_meters: Accuracy
+    located_at: AwareDatetime
 
 
 class NoShowIn(BaseModel):

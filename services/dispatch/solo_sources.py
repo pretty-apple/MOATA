@@ -1,4 +1,4 @@
-"""배차 워커가 혼자 타기·일행 전용에 쓰는 보행·도로 공급 (#453). 보행은 잠실 도보 지도, 도로는 내비 길찾기로 계산한다.
+"""배차 워커가 혼자 타기·일행 전용·예약에 쓰는 보행·도로 공급 (#453). 보행은 잠실 도보 지도, 도로는 내비 길찾기로 계산한다.
 
 시연 환경에서 행사장을 지정했을 때만 켠다. 운영 구역과 도보 한도의 기준은 #287에서 정한다.
 비용 버전은 동승과 같은 설정값을 쓴다. 수락은 API 프로세스가 대조하는데, 교통 스냅샷 ID(#288 traffic_source)는 프로세스마다 달라
@@ -85,16 +85,17 @@ def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, 
                 log.warning("쓸 수 있는 승차 구역이 없어 배차를 시작하지 않음: %s (%s)", call_id,
                             "고른 구역이 행사장 밖이거나 승차 정책이 없음" if call["zone_id"] else "걸어서 갈 거리에 구역이 없거나 행사장 ID·승차 정책이 맞지 않음")
             return None
+        limit = call["scheduled_at"] or call["wait_limit_at"]  # 예약의 대기 마감은 분 내림 값이라 승차 시각보다 이를 수 있다
         # 승차는 마감 전에 시작하면 되고 정차는 그 뒤에 끝날 수 있다
         stop = timedelta(seconds=max(z["stop_seconds"] for z in zones))
-        area = {"zone_ids": [z["zone_id"] for z in zones], "until": call["wait_limit_at"] + stop}
+        area = {"zone_ids": [z["zone_id"] for z in zones], "until": limit + stop}
 
         async def within(_: str) -> dict:
             return area
 
         async def is_current(asked: str, valid_until: datetime) -> bool:
             return asked == version and await clock() < valid_until
-        return SoloSources(within, walks, legs_source(roads(clock, version, call["wait_limit_at"], calculate, current), cost_version, clock),
+        return SoloSources(within, walks, legs_source(roads(clock, version, limit, calculate, current), cost_version, clock),
                            cost_version, JOB_SECONDS, is_current)
     return SoloPerCall(build, cost_version)
 

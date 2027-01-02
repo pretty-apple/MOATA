@@ -1,19 +1,18 @@
 import { Button, Check, color, Failure, Pair, Rows, size, Text } from '@moata/shared';
 import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Modal, ScrollView, StyleSheet, View } from 'react-native';
+import { Modal, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Heading } from '../navigation/parts';
 import { choose, exitsOf, keep, pickedOf, signOf, toggle, type Choice } from './early';
-import { MeterField, Option } from './inputs';
-import { isDone, meterProblem, names, type Party, type Stop, type Trip } from './rules';
+import { Option } from './inputs';
+import { isDone, names, type Party, type Stop, type Trip } from './rules';
 
-type Props = { trip: Trip; busy: boolean; error: string; onClose: () => void; onSend: (stop: Stop, party: Party, meter: number) => void };
+type Props = { trip: Trip; busy: boolean; error: string; onClose: () => void; onSend: (stop: Stop, party: Party) => void };
 
 export function EarlyForm({ trip, busy, error, onClose, onSend }: Props) {
   const [picking, setPicking] = useState<Choice>({ sequence: null, ids: [] });
   const [seen, setSeen] = useState(() => signOf(trip, keep(trip, picking)));
   const [checking, setChecking] = useState(false);
-  const [meter, setMeter] = useState('');
   const [sent, setSent] = useState<string[]>([]);
   const exits = exitsOf(trip);
   const choice = keep(trip, picking);
@@ -36,22 +35,20 @@ export function EarlyForm({ trip, busy, error, onClose, onSend }: Props) {
     if (!busy) onClose();
   };
   const confirming = checking && !changed && picked;
-  const problem = picked && picked.exit.meter === null ? meterProblem(meter, trip.meter_total_krw) : '';
   const send = () => {
-    if (!picked || problem) return;
+    if (!picked) return;
     setSent(choice.ids);
-    onSend(picked.exit.stop, picked.party, picked.exit.meter ?? Number(meter));
+    onSend(picked.exit.stop, picked.party);
   };
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={close}>
-      <KeyboardAvoidingView behavior="padding" style={styles.dim}>
+      <View style={styles.dim}>
         <View accessibilityViewIsModal style={styles.form}>
           {confirming ? (
             <ScrollView style={styles.scroll} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
               <Heading title="하차를 확인해 주세요" subtitle="요금은 운행이 끝난 뒤 정산해요" />
               <Rows items={[['승객', `일행 ${picked.party.order} · ${names(picked.party.members)}`], ['내리는 곳', picked.exit.stop.name]]} />
-              {picked.exit.meter === null ? <MeterField text={meter} onChange={setMeter} last={trip.meter_total_krw} disabled={busy} /> : null}
             </ScrollView>
           ) : (
             <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
@@ -84,11 +81,11 @@ export function EarlyForm({ trip, busy, error, onClose, onSend }: Props) {
           {error && sent.length ? <Failure>{error}</Failure> : null}
           <Pair left={<Button kind="outline" title={confirming ? '이전' : '닫기'} disabled={busy} onPress={() => (confirming ? pick(choice) : close())} />}>
             {confirming
-              ? <Button title="하차 확인" busy={busy} disabled={!!problem} onPress={send} />
+              ? <Button title="하차 완료" busy={busy} onPress={send} />
               : <Button title="다음" busy={busy} disabled={!picked} onPress={() => pick(choice, true)} />}
           </Pair>
         </View>
-      </KeyboardAvoidingView>
+      </View>
     </Modal>
   );
 }

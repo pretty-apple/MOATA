@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { CallDetail, State, View } from './recovery.ts';
-import { claimFirstOpen, isWaitOver, ongoingId, textOf, watchOf } from './screen.ts';
+import { callTabHref, claimFirstOpen, claimUnpaidLookup, endUnpaidLookup, isWaitOver, ongoingId, textOf, watchOf } from './screen.ts';
 
 const LIMIT = '2026-12-28T00:10:00Z';
 const BEFORE = Date.parse(LIMIT) - 1;
@@ -32,6 +32,8 @@ test('제안을 받았거나 배정된 호출은 대기 한도가 지나도 끝�
 test('이용 중인 호출만 다시 열 수 있다', () => {
   for (const stage of ['SEARCHING', 'PROPOSAL', 'WAITING', 'PICKUP', 'RIDING']) assert.equal(ongoingId(at({ stage })), 'call_1', stage);
   for (const stage of ['IDLE', 'NONE', 'LOADING', 'LEFT', 'ENDED', 'RECHECK', 'FAILED', 'UNAVAILABLE', 'INVALID']) assert.equal(ongoingId(at({ stage })), null, stage);
+  assert.equal(ongoingId(at({ stage: 'LEFT', status: 'ALIGHTED' })), 'call_1');
+  assert.equal(ongoingId(at({ stage: 'LEFT', status: 'NO_SHOW' })), null);
 });
 
 test('끝난 이유와 볼 수 없는 이유를 구분해 알린다', () => {
@@ -65,4 +67,23 @@ test('대기 한도와 제안 기한에 맞춰 다시 확인한다', () => {
 
 test('로그인마다 처음 한 번만 진행 중인 호출로 보낸다', () => {
   assert.deepEqual([claimFirstOpen(1), claimFirstOpen(1), claimFirstOpen(2), claimFirstOpen(2)], [true, false, true, false]);
+});
+
+test('내지 않은 요금은 확인이 끝날 때까지 다시 찾고, 그동안 새로 부른 호출로는 저절로 보내지 않는다', () => {
+  assert.deepEqual([claimUnpaidLookup(3), claimUnpaidLookup(3)], [true, true]);
+  assert.equal(claimFirstOpen(3), false);
+  endUnpaidLookup(3);
+  assert.equal(claimUnpaidLookup(3), false);
+});
+
+test('진행 중인 호출로 이미 보냈으면 내지 않은 요금을 찾지 않는다', () => {
+  assert.equal(claimFirstOpen(4), true);
+  assert.equal(claimUnpaidLookup(4), false);
+});
+
+test('택시 호출 메뉴는 부른 택시가 있으면 그 호출을, 먼저 내렸거나 타지 않았으면 운행 화면을, 없으면 호출 시트를 연다', () => {
+  const current = (status?: string) => ({ call: { call_id: 'C1' }, my_ride: status ? { status } : null });
+  assert.equal(callTabHref(null), '/ride-request');
+  assert.deepEqual([undefined, 'WAITING'].map((one) => callTabHref(current(one))), Array(2).fill({ pathname: '/calls/[callId]', params: { callId: 'C1' } }));
+  assert.deepEqual(['ALIGHTED', 'NO_SHOW'].map((one) => callTabHref(current(one))), Array(2).fill({ pathname: '/calls/[callId]/ride', params: { callId: 'C1' } }));
 });

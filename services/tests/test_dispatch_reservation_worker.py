@@ -12,9 +12,10 @@ from test_dispatch_solo_inputs import Sources, area
 from test_dispatch_store import dsn, run, w  # noqa: F401
 from test_fare_estimates import rule
 
-import worker_dispatch
-from dispatch import cancel, expiry, pipeline, recovery, service
+from dispatch import cancel, engine_adapter, expiry, pipeline, recovery, service, views
 from dispatch.reservation_registration import advance
+from dispatch.solo_sources import venue_sources
+from navigation.schemas import RouteOut
 
 pytestmark = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 JOB = f"rsv-{CALL}-v1"
@@ -67,6 +68,79 @@ def test_reservation_goes_from_registration_to_one_driver_request(w, monkeypatch
     assert [w.count(t) for t in ("proposals", "reservations", "driver_requests")] == [1, 1, 1]
 
 
+def venue(seconds=120, walk="OK", route="OK", venue_id="VENUE-1", turn="OK"):
+    """워커가 실제로 쓰는 공급자. 길찾기 답만 대역이다."""
+    async def find(here, pickup):
+        return walk and {"status": walk, "walk_seconds": seconds if walk == "OK" else None, "polyline": None}
+
+    async def calculate(req, traffic):
+        if req.waypoints:  # 경유지에 도착한 방향 때문에 돌아가는 길
+            legs = [{"from": a, "to": b, "distance_meters": m, "duration_seconds": s} for a, b, m, s in (("POINT-02", "VIA", 5300, 910), ("VIA", "STOP-1", 7000, 1200))]
+            return RouteOut(status=turn, distance_meters=12300, duration_seconds=2110, legs=legs) if turn == "OK" else RouteOut(status=turn)
+        return RouteOut(status=route, distance_meters=5200, duration_seconds=900) if route == "OK" else RouteOut(status=route)
+
+    async def current():
+        return None
+    return venue_sources(venue_id, "MAP-2", find=find, calculate=calculate, current=current)
+
+
+@pytest.mark.parametrize("taxi", ["MEDIUM", "DELUXE"])
+def test_venue_supply_holds_a_time_later_than_the_floored_wait_limit(w, monkeypatch, taxi):
+    prepare(w, monkeypatch, taxi)
+    w.sql("update calls set scheduled_at = scheduled_at + interval '30 seconds' where call_id = %s", CALL)  # 대기 마감은 13:12:00 그대로다
+    w.sql("update call_conditions set ready_at = ready_at + interval '30 seconds' where call_id = %s", CALL)
+    sources = venue()
+    assert cycle(w, sources)[JOB]["outcome"] == "APPLIED"
+    assert w.one("select start_at from reservations") == w.at("13:12:30")
+    assert cycle(w, sources) == {}
+    assert [w.count(t) for t in ("proposals", "reservations", "driver_requests", "trips")] == [1, 1, 1, 0]
+    assert answer(w, w.supply({("V1", "A"): "13:08:00"}))["data"]["proposal_status"] == "CONFIRMED"
+
+
+def add_waypoint(w):
+    w.sql("update calls set via = 'SRID=4326;POINT(127.09 37.51)', via_name = '모아빌딩', via_address = '서울 송파구 잠실동 27-1' where call_id = %s", CALL)
+
+
+def test_a_waypoint_the_car_cannot_drive_on_from_holds_nothing(w, monkeypatch):
+    """경유지까지와 경유지부터는 각각 갈 수 있어도, 도착한 방향에서 이어 갈 수 없으면 확보하지 않는다."""
+    prepare(w, monkeypatch)
+    add_waypoint(w)
+    assert cycle(w, venue(turn="NO_ROUTE"))[JOB]["error"] == "NO_ROUTE"
+    assert [w.count(t) for t in ("proposals", "reservations", "driver_requests")] == [0, 0, 0]
+
+
+def test_waypoint_of_a_reservation_is_kept_to_the_trip(w, monkeypatch):
+    prepare(w, monkeypatch)
+    w.sql("update call_conditions set headcount = 3 where call_id = %s", CALL)
+    add_waypoint(w)
+    assert cycle(w, venue())[JOB]["outcome"] == "APPLIED"
+    plan, quote = w.sql("select snapshot -> 'route_plan', snapshot -> 'quote' from dispatch_context")[0]
+    assert [(leg["from"], leg["to"], len(leg["on_board"])) for leg in plan["legs"]] == [("POINT-02", "VIA", 1), ("VIA", "STOP-1", 1)]
+    assert [plan["passenger_times"][0]["solo_seconds"], *(leg["distance_m"] for leg in plan["legs"])] == [2110, 5300, 7000]  # 한 번에 계산한 두 구간
+    assert len(quote["leg_fares_krw"]) == 2 and sum(quote["leg_fares_krw"]) == quote["estimated_income_krw"]
+    event, = (e[4] for e in w.events("dispatch.requested"))
+    shown = run(w, lambda c: views.driver_current(c, "D-V1", engine_adapter.request_viewer(service.request_view), views.trip_view))["pending_request"]
+    for seen in (event, shown):
+        assert (seen["via_areas"], len(seen["dropoff_areas"]), seen["passenger_count"]) == (["송파구 잠실동"], 1, 3)
+    assert answer(w, w.supply({("V1", "A"): "13:08:00"}))["data"]["proposal_status"] == "CONFIRMED"
+
+
+@pytest.mark.parametrize("given, reason", [
+    ({"walk": "NO_ROUTE"}, "NO_PICKUP_AT_SCHEDULED_TIME"), ({"walk": None}, "WALK_MISSING"), ({"route": "NO_ROUTE"}, "NO_ROUTE"),
+    ({"route": "ERROR"}, "COST_FAILED"), ({"venue_id": "다른 행사장"}, None), ({"seconds": 301}, None),
+], ids=["걸어갈 수 없음", "보행 계산 실패", "차로 갈 수 없음", "길찾기 실패", "행사장 밖", "탐색 한도 초과"])
+def test_without_usable_grounds_the_reservation_waits_and_ends_free(w, monkeypatch, given, reason):
+    prepare(w, monkeypatch)
+    sources = venue(**given)
+    for _ in range(2):
+        assert cycle(w, sources).get(JOB, {}).get("error") == reason
+    assert [w.count(t) for t in ("proposals", "reservations", "dispatch_member_holds", "driver_requests")] == [0, 0, 0, 0]
+    w.set("13:12:00")
+    cycle(w, sources)
+    assert run(w, cancel.close_expired_waiting) == 1
+    assert w.one("select status from calls where call_id = %s", CALL) == "UNMATCHED" and w.count("order_shares", "cancel_fee > 0") == 0
+
+
 @pytest.mark.parametrize("taxi, other", [("DELUXE", "MEDIUM"), ("MEDIUM", "DELUXE")])
 def test_reservation_goes_only_to_the_car_of_its_type(w, monkeypatch, taxi, other):
     w.driver("V2")
@@ -90,7 +164,6 @@ def test_without_suppliers_the_reservation_is_registered_but_not_held(w, monkeyp
     prepare(w, monkeypatch)
     assert cycle(w, None) == {}
     assert w.count("dispatch_jobs") == 1 and w.count("proposals") == 0
-    assert worker_dispatch.reservation_sources() is None
 
 
 def test_cost_that_changed_just_before_saving_holds_nothing(w, monkeypatch):

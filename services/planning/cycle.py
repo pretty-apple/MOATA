@@ -53,6 +53,7 @@ async def _snapshot(conn, venue_id: str, origins: list[str], read_forecast: Read
             raise PlanningError("CONTROL_UNKNOWN")  # 통제를 한 번도 읽지 못했으면 열려 있다고 보지 않는다
         last = await repo.row(conn, "select plan_id, generation from planning_runs where event_venue_id = %s order by generation desc limit 1", venue_id)
         points = await repo.rows(conn, "select distinct candidate_id from planning_targets where plan_id = %s", last["plan_id"]) if last else []
+        offered = await repo.rows(conn, "select shift_id from zone_recommendations where event_venue_id = %s and closed_at is null", venue_id)
         pinned = await (await conn.execute(PINNED, {"venue": venue_id})).fetchall()
         start, centers = window_start(now), await site_map.read_centers(conn, origins)
         found = await site_map.read_places(conn, venue_id)
@@ -60,7 +61,8 @@ async def _snapshot(conn, venue_id: str, origins: list[str], read_forecast: Read
         return {"now": now, "start": start, "control_version": saved["control_version"], "generation": last["generation"] + 1 if last else 1,
                 "centers": centers, "previous": dict(filter(None, (split_candidate_id(p["candidate_id"]) for p in points))), "pinned": dict(pinned),
                 "map": await site_map.read(conn, found, start, saved["blocks"], calls.proposals_of(ledger)), "fleet": await fleet.read(conn, now, centers),
-                "ledger": ledger, "asked": await calls.read_asked(conn, venue_id), "forecast": await read_forecast(conn, venue_id, now)}
+                "offered": {r["shift_id"] for r in offered}, "ledger": ledger,
+                "asked": await calls.read_asked(conn, venue_id), "forecast": await read_forecast(conn, venue_id, now)}
 
 
 def _forecast_doc(venue_id: str, s: Mapping) -> dict:
@@ -94,7 +96,7 @@ async def run(connect, venue_id: str, origins: list[str], read_forecast: ReadFor
     doc["rows"] = [{**r, "parties": [{**p, "walks": walks[p["id"]]} if p["id"] in walks else p for p in r["parties"]]} for r in doc["rows"]]
     # 팀이 많으면 몇 초가 걸린다. 그동안 통제 반영이 멈추지 않게 다른 스레드에서 돌린다
     zones = await asyncio.to_thread(build_zones, doc, settings, geo, generated=spots, asked=s["asked"])
-    supply = await fleet.locate(s["fleet"], zones, estimate, s["now"])
+    supply = await fleet.locate(s["fleet"], zones, estimate, s["now"], s["offered"])
     basis = {"start": s["start"], "centers": s["centers"], "ledger": s["ledger"], "free": s["map"]["free"], "settings": settings}
     async with connect() as conn:
         zones, made, is_partial = await ledger.publish(conn, zones, supply, basis)

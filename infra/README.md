@@ -107,8 +107,8 @@ kubectl -n nmm delete job migrate --ignore-not-found
 (kubectl kustomize k8s/migrate) -replace "image: nmm-services$", "image: $IMG" | kubectl apply -f -
 kubectl -n nmm wait --for=condition=complete job/migrate --timeout=5m
 kubectl apply -k k8s/
-foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox","worker-payments","worker-dispatch") { kubectl -n nmm set image deployment/$d "*=$IMG" }
-foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox","worker-payments","worker-dispatch") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
+foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox","worker-payments","worker-dispatch","worker-plan") { kubectl -n nmm set image deployment/$d "*=$IMG" }
+foreach ($d in "api","realtime","worker-predict","worker-match","worker-outbox","worker-payments","worker-dispatch","worker-plan") { kubectl -n nmm rollout status deployment/$d --timeout=5m }
 ```
 
 - Windows에서 `docker login`이 `The stub received bad data`로 실패하면 토큰이 Windows 자격 증명 저장소에 안 들어가는 것이다. 빈 `DOCKER_CONFIG` 폴더의 `config.json`에 `auths`를 직접 적어 push하고, 끝나면 그 파일을 지운다

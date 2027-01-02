@@ -90,7 +90,7 @@ def test_four_riders_keep_one_reference_to_the_representative():
 
 
 def through(first="OK", last="OK"):
-    return ready(headcount=3, via_id="VIA", legs=[
+    return ready(headcount=3, via_ids={"POINT-01": "VIA"}, legs=[
         leg(duration=600, distance=3000, status=first) | {"to": "VIA"}, leg("VIA", duration=400, distance=2500, status=last)])
 
 
@@ -112,7 +112,7 @@ def test_waypoint_needs_both_legs(ways):
 
 def test_waypoint_without_its_legs_is_refused():
     with pytest.raises(InvalidInput) as e:
-        pick(ready(via_id="VIA"))
+        pick(ready(via_ids={"POINT-01": "VIA"}))
     assert e.value.reason == "COST_MISSING"
 
 

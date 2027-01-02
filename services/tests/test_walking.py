@@ -1,5 +1,6 @@
 import asyncio
 import gzip
+import hashlib
 import json
 import math
 import threading
@@ -8,6 +9,7 @@ from xml.sax.saxutils import quoteattr
 
 import pytest
 
+from dispatch.solo_sources import walker
 from navigation import walking
 from navigation.walking import find_walk_route
 from tools.pack_walk import pack
@@ -46,7 +48,7 @@ def build(tmp_path, monkeypatch):
 def walk(here, pickup):
     found = asyncio.run(find_walk_route(here, pickup))
     if found and found["status"] == "OK":
-        assert set(found) == {"status", "walk_seconds", "polyline"}
+        assert set(found) == {"status", "walk_seconds", "polyline", "crossing"}
         assert type(found["walk_seconds"]) is int
         assert len(found["polyline"]) >= 2
         assert all(set(p) == {"lat", "lng"} for p in found["polyline"])
@@ -136,17 +138,17 @@ def test_route_follows_the_way(build):
 
 def test_same_place_takes_no_time():
     place = at(0, 0)
-    assert walk(place, dict(place)) == {"status": "OK", "walk_seconds": 0, "polyline": [place, place]}
+    assert walk(place, dict(place)) == {"status": "OK", "walk_seconds": 0, "polyline": [place, place], "crossing": None}
 
 
 def test_within_ten_meters_is_straight():
     here, pickup = at(0, 0), at(0, 9)
-    assert walk(here, pickup) == {"status": "OK", "walk_seconds": round(9 / 1.2), "polyline": [here, pickup]}
+    assert walk(here, pickup) == {"status": "OK", "walk_seconds": round(9 / 1.2), "polyline": [here, pickup], "crossing": None}
 
 
 def test_same_place_across_the_date_line():
     east, west = {"lat": 0, "lng": 180}, {"lat": 0, "lng": -180}
-    assert walk(east, west) == {"status": "OK", "walk_seconds": 0, "polyline": [east, west]}
+    assert walk(east, west) == {"status": "OK", "walk_seconds": 0, "polyline": [east, west], "crossing": None}
 
 
 def test_both_places_on_the_same_spot_of_a_way(build):
@@ -307,3 +309,132 @@ def test_real_map_reaches_the_demo_pickup(here):
     assert found["status"] == "OK"
     straight = walking.meters(here, (37.5154, 127.0731))
     assert straight / 1.2 <= found["walk_seconds"] + 1 <= straight / 1.2 * 3
+
+
+CROSSING = {"highway": "footway", "footway": "crossing"}
+BIG = {"highway": "primary"}
+OVER = {**STREET, 9: (at(0, 150),), 10: (at(50, 150),), 11: (at(-50, 150),)}
+
+
+def over_big_road(build, *kinds, road=BIG):
+    ways = [([1, 9, 2], kind) for kind in kinds]
+    made = build(OVER, [*ways, ([10, 9, 11], road)])
+    assert build(OVER, [([10, 9, 11], road), *ways]) == made
+    return [mark for *_, mark in made["edges"]]
+
+
+@pytest.mark.parametrize("tags, mark", [
+    (FOOT, 0), ({"highway": "steps"}, 1), (CROSSING, 2), ({"highway": "path", "path": "crossing"}, 2),
+    ({"highway": "crossing", "foot": "yes"}, 2), ({"highway": "steps", "footway": "crossing"}, 3),
+    ({"highway": "footway", "footway": "sidewalk", "crossing": "no"}, 0),
+])
+def test_stairs_and_crossings_are_marked(build, tags, mark):
+    assert over_big_road(build, tags) == [mark, mark]
+
+
+@pytest.mark.parametrize("one, other, mark", [
+    (CROSSING, CROSSING, 2), (CROSSING, FOOT, 0), (CROSSING, {"highway": "steps"}, 0),
+    ({"highway": "steps", "footway": "crossing"}, CROSSING, 2),
+])
+def test_a_mark_stays_only_when_every_way_has_it(build, one, other, mark):
+    assert over_big_road(build, one, other) == over_big_road(build, other, one) == [mark, mark]
+
+
+@pytest.mark.parametrize("kind, mark", [
+    *((kind + link, 2) for kind in ("motorway", "trunk", "primary", "secondary", "tertiary") for link in ("", "_link")),
+    ("service", 0), ("residential", 0), ("unclassified", 0), ("living_street", 0), ("construction", 0),
+])
+def test_only_crossings_over_a_big_road_are_marked(build, kind, mark):
+    made = build(OVER, [([1, 9, 2], CROSSING), ([10, 9, 11], {"highway": kind, "foot": "no"})])
+    assert [m for *_, m in made["edges"]] == [mark, mark]
+
+
+def test_crossing_under_a_bridge_is_not_marked(build):
+    made = build(OVER, [([1, 2], CROSSING), ([10, 11], {**BIG, "bridge": "yes", "layer": "1"})])
+    assert made["edges"] == [[0, 1, 0]]
+
+
+ROAD = {1: (at(0, 0),), 2: (at(0, 100),), 3: (at(0, 110),), 4: (at(0, 120),), 5: (at(0, 200),),
+        6: (at(0, 230),), 7: (at(0, 300),), 8: (at(300, 0),), 9: (at(0, 215),), 10: (at(50, 110),), 11: (at(50, 215),),
+        12: (at(0, 30),), 13: (at(0, 50),)}
+ROAD_WAYS = [([10, 3], BIG), ([11, 9], {"highway": "tertiary"}), ([8, 1, 12], FOOT), ([12, 13], CROSSING), ([13, 2], FOOT),
+             ([2, 3, 4], CROSSING), ([4, 5], FOOT), ([5, 9, 6], CROSSING), ([6, 7], FOOT)]
+
+
+@pytest.mark.parametrize("here, pickup, place, far", [
+    (at(0, 0), at(0, 300), at(0, 100), 100),
+    (at(0, 300), at(0, 0), at(0, 230), 70),
+    (at(0, 150), at(0, 0), at(0, 120), 30),
+    (at(0, 37.4), at(0, 160), at(0, 100), 63),
+    (at(40, 60), at(0, 160), at(0, 100), 40),
+    (at(200, 0), at(0, 160), at(0, 100), 300),
+    (at(0, 60), at(0, 105), at(0, 100), 40),
+    (at(0, 105), at(0, 300), at(0, 105), 0),
+    (at(0, 105), at(0, 0), at(0, 105), 0),
+    (at(0, 202), at(0, 228), at(0, 202), 0),
+    (at(0, 100), at(0, 300), at(0, 100), 0),
+], ids=["처음 것", "반대로 걸으면 반대쪽 것", "가운데에서 반대쪽", "선분 중간에서 출발", "길에서 떨어져 출발", "모퉁이를 돌아서",
+        "횡단보도 위에서 도착", "횡단보도 중간에서 출발", "중간에서 되돌아 나옴", "같은 횡단보도 안", "횡단보도 끝에서 건넘"])
+def test_first_crossing_on_the_way(build, here, pickup, place, far):
+    build(ROAD, ROAD_WAYS)
+    found = walk(here, pickup)["crossing"]
+    assert set(found) == {"lat", "lng", "meters"} and type(found["meters"]) is int
+    assert (found["lat"], found["lng"]) == near(place)
+    assert found["meters"] == pytest.approx(far, abs=1)
+
+
+@pytest.mark.parametrize("here, pickup", [
+    (at(0, 20), at(0, 80)), (at(0, 120), at(0, 200)), (at(0, 100), at(0, 0)), (at(0, 0), at(0, 100)),
+    (at(40, 110), at(-40, 110)), (at(0, 106), at(0, 114)),
+], ids=["같은 쪽", "횡단보도 사이", "횡단보도 끝에서 반대로", "횡단보도 앞에서 도착", "붙인 점이 같음", "10m 안"])
+def test_no_crossing_on_the_way(build, here, pickup):
+    build(ROAD, ROAD_WAYS)
+    assert walk(here, pickup)["crossing"] is None
+
+
+def test_crossing_is_walked_at_flat_speed(build):
+    assert over_big_road(build, CROSSING) == [2, 2]
+    assert walk(at(0, 0), at(0, 300))["walk_seconds"] == 250
+    assert over_big_road(build, {"highway": "steps", "footway": "crossing"}) == [3, 3]
+    walking._read.cache_clear()
+    assert walk(at(0, 0), at(0, 300))["walk_seconds"] == 500
+
+
+DEMO_PICKUPS = [(37.51547, 127.07485), (37.5154, 127.0731), (37.5154, 127.07684), (37.51092, 127.07472)]
+WALKS = [
+    (37.515, 127.1138, 3497), (37.5188, 127.1106, 3533), (37.5097, 127.0898, 1672), (37.5164, 127.096, 2227),
+    (37.5153, 127.1042, 2575), (37.5189, 127.1278, 5027), (37.5073, 127.0906, 1518), (37.5217, 127.0652, 2692),
+    (37.5116, 127.1228, 4278), (37.5246, 127.093, 2771), (37.5093, 127.1269, 4582), (37.5053, 127.1063, 2832),
+    (37.5123, 127.1172, 3953), (37.5197, 127.0857, 1621), (37.5167, 127.1022, 2295), (37.5094, 127.0932, 1899),
+    (37.5125, 127.1111, 3320), (37.5183, 127.1004, 2907), (37.5117, 127.1142, 3484), (37.5082, 127.0889, 1664)]
+
+
+def test_real_map_keeps_its_times_and_lines():
+    lines = []
+    for number, (lat, lng, seconds) in enumerate(WALKS):
+        here, pickup = {"lat": lat, "lng": lng}, dict(zip(("lat", "lng"), DEMO_PICKUPS[number % 4]))
+        found = walk(here, pickup)
+        assert found["walk_seconds"] == seconds
+        lines.append([[p["lat"], p["lng"]] for p in found["polyline"]])
+        [answer] = asyncio.run(walker()(here, [{"pickup_point_id": "p", **pickup}]))
+        assert answer == {"pickup_point_id": "p", "status": "OK", "walk_seconds": seconds, "source": "ROUTE"}
+    assert hashlib.sha256(json.dumps(lines).encode()).hexdigest() == "0a50ae98764e49b8ac156b7c5f397f18f665f9fede2d188b639fc745d322599e"
+
+
+def test_real_map_keeps_its_shape():
+    made = json.loads(gzip.decompress(walking.MAP_FILE.read_bytes()))
+    shape = [made["points"], [[a, b, mark & 1] for a, b, mark in made["edges"]]]
+    assert (len(made["points"]), len(made["edges"]), sum(mark & 1 for *_, mark in made["edges"])) == (27907, 32752, 358)
+    assert hashlib.sha256(json.dumps(shape).encode()).hexdigest() == "99ddfaf54d107a02225dbff543282bfdd2d592d2112dfedc15f4ce5912bb907a"
+    assert sum(mark >> 1 for *_, mark in made["edges"]) > 500
+
+
+@pytest.mark.parametrize("here, pickup, place", [
+    ((37.5114653, 127.0746982), DEMO_PICKUPS[3], (37.5108179, 127.0708949)),
+    ((37.511368, 127.074077), DEMO_PICKUPS[3], (37.5108179, 127.0708949)),
+    ((37.5106988, 127.0738822), DEMO_PICKUPS[3], None),
+    ((37.5121306, 127.0758076), DEMO_PICKUPS[0], None),
+], ids=["올림픽로 건너편", "진입로 횡단보도 옆", "같은 쪽", "같은 쪽에서 진입로를 지남"])
+def test_real_map_skips_driveway_crossings(here, pickup, place):
+    found = walk(*(dict(zip(("lat", "lng"), spot)) for spot in (here, pickup)))["crossing"]
+    assert (found and (found["lat"], found["lng"])) == place

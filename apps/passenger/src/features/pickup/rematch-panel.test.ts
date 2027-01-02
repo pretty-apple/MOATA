@@ -552,8 +552,8 @@ function mountPickup(screen: Screen) {
     '../../../features/auth/api': { api: { clock: {}, inSession: () => request }, useSession: () => ({ session: screen.server.session }) },
     '../../../features/pickup/call-actions': { CallActions: 'CallActions', rematchOf: screen.rematchOf }, '../../../features/pickup/assignment': assignment,
     '../../../features/pickup/arrival-received': { arrivalInbox: { end() {}, keepTrip() {} } },
-    ...Object.fromEntries(['arrival', 'alternatives', 'ai-call', 'car-panel', 'driver-messages', 'changes', 'guide', 'share-location', 'walk'].map((name) => [`../../../features/pickup/${name}`, {}])),
-    '../../../features/benefits/BenefitsLink': {}, '../../../features/riding/map': {}, '../../../features/riding/parts': {}, '../../../../assets/home/find.png': 1,
+    ...Object.fromEntries(['arrival', 'alternatives', 'ai-call', 'car-panel', 'driver-messages', 'changes', 'guide', 'share-location', 'walk', 'car-location', 'find', 'find-card', 'place', 'use-still', 'use-tracker'].map((name) => [`../../../features/pickup/${name}`, {}])),
+    '../../../features/benefits/BenefitsLink': {}, '../../../features/riding/map': {}, '../../../features/ride-request/format': {}, '../../../features/riding/parts': {}, 'react-native-safe-area-context': {}, '../../../../assets/home/find.png': 1,
   });
   /** 승차 화면을 다시 그리고, 넘긴 값 그대로 공용 화면을 다시 그린다. */
   const redraw = () => {

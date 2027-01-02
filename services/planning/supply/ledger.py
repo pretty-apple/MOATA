@@ -241,7 +241,8 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     venue_id = context["venue_id"]
     drivers = await fleet.load(conn) if drivers is None else drivers
     at, found = await repo.clock(conn), await site_map.read_places(conn, venue_id)
-    _check_places(doc, found, await controls.read_blocks(conn, venue_id, at), at)
+    blocks = await controls.read_blocks(conn, venue_id, at)
+    _check_places(doc, found, blocks, at)
     latest = await calls.read_ledger(conn, venue_id, basis["start"], basis["centers"], found)
     gone = calls.find_gone(basis["ledger"], latest)
     # 이 계획이 태우는 일행의 제안만 빈 칸으로 센다. 계산하는 동안 새로 생긴 제안의 칸은 남의 자리다
@@ -259,6 +260,18 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     await _read_calls(conn, venue_id, book, latest)
     # 호출의 지점이 바뀌어도 도착 여부는 기사가 수락한 지점에서 잰다.
     destinations = {r["candidate_id"]: site_map.find(found, r["candidate_id"]) for r in book if r["status"] == "ACCEPTED"}
+    # 지점이 바뀐 호출은 새 구간에 원래 목적지를 쓸 수 있는지도 확인한다. 같은 지점은 _check_places에서 확인했다.
+    linked = {c: r for r in book if r["status"] == "ACCEPTED" and r["slot_end"] <= at for c in r.get("calls", ())}
+    for row in refitted["rows"]:
+        for site in row["selected"]:
+            for party in site["parties"]:
+                r = linked.get(party["id"])
+                if not r or r["candidate_id"] == site["candidate_id"]:
+                    continue
+                begin = parse(row["start"])
+                if (not places.is_ready(destinations[r["candidate_id"]], r["place_key"], begin, begin + SLOT)
+                        or controls.is_stopped(controls.windows(blocks, r["zone_id"]), begin + SLOT, at)):
+                    r.setdefault("blocked_slots", set()).add(row["start"])
     fresh = fleet.refresh(supply, refitted, drivers, at, basis["centers"], destinations)
     made = await asyncio.to_thread(decide, refitted, fresh, book, utc_z(at), blocked=blocked)  # 차가 많으면 오래 걸려 통제 반복을 멈추게 한다
     return {"doc": refitted, "made": made, "ended": ended, "at": at, "map": found,

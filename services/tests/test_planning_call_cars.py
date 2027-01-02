@@ -1,10 +1,10 @@
 """다시 계획해도 앞서 부른 차가 자기 호출을 맡는지 실제 DB로 확인한다."""
 import pytest
-from planning_world import estimate, forecast, offers
+from planning_world import control, estimate, forecast, offers
 from test_dispatch_store import dsn, w  # noqa: F401
 from test_migrations import world  # noqa: F401
 from test_planning_guard import next_venue, only, venue_2
-from test_planning_ledger import p, plan, respond, waiting  # noqa: F401
+from test_planning_ledger import apply_controls, p, plan, respond, waiting  # noqa: F401
 from test_planning_recheck import move_to, pair, see_all, totals
 
 from planning.contract import PlanningError
@@ -246,6 +246,57 @@ def test_a_withdrawn_offer_does_not_block_the_accepted_car_for_a_pair(p):  # noq
     assert not replan(p).offers and totals(p) == (1, 0)
     assert offers(p) == [("D-V1", "B", "CLOSED", "RECHECK"), ("D-V2", "B", "ACCEPTED", None)]
     assert cars(p) == {"C-1042": "V2", "C-1043": "V2"}
+
+
+@pytest.mark.parametrize("pickup, second_place", [("13:15:00", "B"), ("13:20:00", "A")])
+def test_an_accepted_car_beats_an_earlier_pending_offer_for_a_pair(p, pickup, second_place):  # noqa: F811
+    waiting(p, ready=pickup)
+    p.sql("update call_conditions set zone_id = 'A' where call_id = 'C-1042'")
+    replan(p)
+    advance(p, "13:04:04")
+    waiting(p, "C-1043")
+    p.sql("update call_conditions set zone_id = %s where call_id = 'C-1043'", second_place)
+    replan(p)
+    respond(p, "D-V2", "ACCEPTED")
+    assert offers(p, "vehicle_id, candidate_id, slot_at, status") == [
+        ("V1", "A", p.at(pickup), "OFFERED"), ("V2", second_place, p.at("13:15:00"), "ACCEPTED")]
+    assert cars(p) == {"C-1042": "V1", "C-1043": "V2"}
+    p.sql("update call_conditions set zone_id = 'A'")
+    pair(p, pickup=pickup)
+    for _ in range(2):
+        assert not replan(p).offers and totals(p) == (1, 0)
+        assert cars(p) == {"C-1042": "V2", "C-1043": "V2"}
+
+
+def test_the_only_car_takes_the_real_call_before_a_smaller_forecast_party(p):  # noqa: F811
+    only(p, "V1")
+    p.sql("delete from planning_places where place_id = 'B'")
+    p.sql("update vehicles set capacity = 3 where vehicle_id = 'V1'")
+    p.sql("update registrations set capacity = 3 where vehicle_id = 'V1'")
+    waiting(p)
+    p.sql("update call_conditions set zone_id = 'A', headcount = 3 where call_id = 'C-1042'")
+    for _ in range(2):
+        _, made = plan(p, ask=forecast((1, 0)))
+        assert [(r["target"], r["no_candidate"]) for r in made.rows if r["target"]] == [(2, 1)]
+        assert offers(p, "vehicle_id, seat_count") == [("V1", 3)]
+        assert cars(p) == {"C-1042": "V1"}
+
+
+@pytest.mark.parametrize("blocked", ["control", "permission"])
+def test_an_ended_offer_needs_its_original_place_in_the_new_slot(p, blocked):  # noqa: F811
+    accept(p)
+    if blocked == "control":
+        control(p, "A", starts="13:30:00")
+    else:
+        p.sql("update planning_places set valid_to = %s where place_id = 'A'", p.at("13:20:00"))
+    assert apply_controls(p) == 0
+    p.sql("update call_conditions set zone_id = 'B' where call_id = 'C-1042'")
+    advance(p, "13:20:01")
+    made = replan(p)
+    assert not made.moved and totals(p) == (0, 1)
+    assert offers(p, "candidate_id, slot_at, status, close_reason") == [
+        ("A", p.at("13:15:00"), "CLOSED", "WINDOW_END"), ("B", p.at("13:35:00"), "OFFERED", None)]
+    assert apply_controls(p) == 0
 
 
 def test_a_failure_after_saving_calls_rolls_back_the_recommendations_too(p, monkeypatch):  # noqa: F811

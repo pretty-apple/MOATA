@@ -167,6 +167,25 @@ def with_parties(target, *parties, **site):
     return doc
 
 
+def test_a_pair_prefers_the_accepted_car_that_can_arrive_before_the_slot():
+    doc = with_parties(1, party(1, "p"), party(2, "p"), pair_savings=1)
+    book = [held("x", "A", calls=["1-p"]), held("y", "B", calls=["2-p"])]
+    made = decide(doc, fleet(car("x", A=700), car("y", A=300)), book, NOW)
+    assert row(made, "A")["secured"] == 1 and made.calls == {"rx": (), "ry": ("1-p", "2-p")}
+    assert not made.closed
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_forecast_seat_matching_one_call_does_not_displace_another_call(linked):
+    doc = with_parties(3, call("small"), call("large", size=3), party(1, source="ESTIMATE"))
+    book = [held("x", "A", calls=["small"])] if linked else []
+    made = decide(doc, fleet(car("x", A=10), car("y", seats=2, A=10)), book, NOW)
+    assigned = {o["driver_id"]: o["calls"] for o in made.offers}
+    if linked:
+        assigned["x"] = made.calls["rx"]
+    assert assigned == {"x": ("large",), "y": ("small",)}
+
+
 def test_only_as_many_large_cars_as_large_parties_are_needed():
     doc = with_parties(3, party(4), party(1), party(1))
     made = decide(doc, fleet(car("x", A=10, seats=3), car("y", A=20, seats=3), car("z", A=30, seats=4)), [], NOW)

@@ -23,8 +23,11 @@ log = logging.getLogger("uvicorn.error")
 JOB_SECONDS = 60
 KEPT_WALKS = 2000
 ZONES = """
-    select z.zone_id, d.pickup_point_id, st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng,
-           d.stop_seconds from zones z join dispatch_pickup_policy d using (zone_id) where z.event_venue_id = %s order by z.zone_id"""
+    select v.event_venue_id, z.zone_id, d.pickup_point_id, d.stop_seconds,
+           st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng
+      from event_venues v left join (zones z join dispatch_pickup_policy d using (zone_id))
+        using (event_venue_id)
+     where v.event_venue_id = any(%s) order by z.zone_id"""
 
 
 def walker(find: Callable = walking.find_walk_route) -> Callable:
@@ -49,9 +52,49 @@ def walker(find: Callable = walking.find_walk_route) -> Callable:
     return walks
 
 
+def _parse_venue_ids(value: str) -> list[str]:
+    venue_ids = []
+    for part in value.split(","):
+        venue_id = part.strip()
+        if not venue_id:
+            log.warning("DISPATCH_SOLO_VENUE_ID에서 빈 행사장 ID를 건너뜀")
+        elif venue_id in venue_ids:
+            log.warning("DISPATCH_SOLO_VENUE_ID에서 중복 행사장 ID를 건너뜀: %s", venue_id)
+        else:
+            venue_ids.append(venue_id)
+    return venue_ids
+
+
+def _nearest_venue_zones(zones: list[dict], answers: list[dict]) -> list[dict]:
+    seconds = {
+        a["pickup_point_id"]: a["walk_seconds"]
+        for a in answers
+        if a["status"] == "OK" and a["walk_seconds"] is not None
+    }
+    # 답이 없는 지점은 남겨 수집이 보류하게 하고, 멀다고 확인한 지점만 뺀다
+    zones = [
+        z for z in zones
+        if seconds.get(z["pickup_point_id"], 0) <= solo_inputs.SEARCH_WALK_SECONDS
+    ]
+    if len({z["event_venue_id"] for z in zones}) <= 1:
+        return zones
+    nearest = min(
+        (z for z in zones if z["pickup_point_id"] in seconds),
+        key=lambda z: (seconds[z["pickup_point_id"]], z["zone_id"]),
+        default=None,
+    )
+    if not nearest:
+        return []
+    return [z for z in zones if z["event_venue_id"] == nearest["event_venue_id"]]
+
+
 def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, calculate=navigation.calculate_route,
-                  current=current_traffic) -> SoloPerCall:
-    """venue_id의 승차 구역만 쓴다. 고른 구역이 그 밖이면 보류한다. 고르지 않았으면 걸어서 SEARCH_WALK_SECONDS 안인 구역만 준다."""
+                  current=current_traffic) -> SoloPerCall | None:
+    """고른 구역이 설정한 행사장 밖이면 보류한다. 고르지 않았으면 도보로 가장 가까운 행사장에서 SEARCH_WALK_SECONDS 안인 구역만 준다."""
+    venue_ids = _parse_venue_ids(venue_id)
+    if not venue_ids:
+        return None
+    missing: set[str] = set()
     noted: set[str] = set()
     walks = walker(find)
 
@@ -65,18 +108,20 @@ def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, 
 
         async with conn.transaction():
             call = await repo.row(conn, DEMO_CALL, call_id)
-            zones = await repo.rows(conn, ZONES, venue_id)
+            rows = await repo.rows(conn, ZONES, venue_ids)
         if not call or not call["wait_limit_at"]:
             return None
+        for unknown in set(venue_ids) - {r["event_venue_id"] for r in rows} - missing:
+            log.warning("등록되지 않은 행사장 ID를 건너뜀: %s", unknown)
+            missing.add(unknown)
+        zones = [r for r in rows if r["zone_id"] is not None]
         if call["zone_id"]:
             zones = [z for z in zones if z["zone_id"] == call["zone_id"]]
         else:
             # 직선으로도 먼 곳은 묻지 않는다. 지도 밖의 먼 구역 하나가 답이 없어 호출 전체를 보류시키지 않게 한다
             near = solo_inputs.SEARCH_WALK_SECONDS * walking.WALK_SPEED
             zones = [z for z in zones if walking.meters((call["lat"], call["lng"]), (z["lat"], z["lng"])) <= near]
-            seconds = {a["pickup_point_id"]: a["walk_seconds"] for a in await walks(call, zones)}
-            # 답이 없는 지점은 남겨 수집이 보류하게 하고, 멀다고 확인한 지점만 뺀다
-            zones = [z for z in zones if (seconds.get(z["pickup_point_id"]) or 0) <= solo_inputs.SEARCH_WALK_SECONDS]
+            zones = _nearest_venue_zones(zones, await walks(call, zones))
         if not zones:
             if call_id not in noted:  # 회차마다 되풀이하지 않는다
                 if len(noted) >= KEPT_WALKS:

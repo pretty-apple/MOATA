@@ -88,6 +88,20 @@ class InviteIn(BaseModel):
     phone: Annotated[str, Field(pattern=r"^010[0-9]{8}$")]
 
 
+class CompanionInviteIn(BaseModel):
+    channel: Literal["COMPANION"]
+    participant_id: text(100)
+
+
+class Companion(BaseModel):
+    participant_id: str
+    display_name: str
+
+
+class Companions(BaseModel):
+    items: list[Companion]
+
+
 class Invited(BaseModel):
     invitation_id: str
     invite_status: str
@@ -278,7 +292,7 @@ async def list_members(request: Request, user: Customer, group_id: str) -> Envel
 
 
 async def _invite(conn: AsyncConnection, user: str, session_id: str, group_id: str, phone: str) -> dict:
-    """번호를 받을 사람으로 적은 초대를 만든다. 아무에게도 보내지 않고, 그 번호를 쓰는 회원이 있는지도 알리지 않는다."""
+    """번호를 받을 사람으로 적은 초대를 만든다. 그 번호를 쓰는 회원에게는 워커가 알리고, 회원이 있는지는 답에 적지 않는다."""
     no_group = ApiError(404, "GROUP_NOT_FOUND", "일행을 찾을 수 없습니다.")
     # 구성원이 아니면 남의 일행을 잠그거나 기다리지 않게 먼저 거른다
     if not await row(conn, "select 1 from party_members where party_id = %s and member_id = %s and invite_status = 'ACCEPTED'", group_id, user):
@@ -327,14 +341,43 @@ async def _invite(conn: AsyncConnection, user: str, session_id: str, group_id: s
         " returning participant_id, invitation_id, invite_status, invite_expires_at",
         group_id, max(p["invite_seq"] for p in people) + 1, phone, now)
     await conn.execute("insert into invitation_events (participant_id, action, occurred_at) values (%s, 'INVITED', %s)", (made["participant_id"], now))
+    await add_event(conn, "invitation.created", "INVITATION", made["invitation_id"], {}, dedupe_key=f"invitation:{made['invitation_id']}:created")
     return {"invitation_id": made["invitation_id"], "invite_status": made["invite_status"], "invite_url": f"{INVITE_URL}{made['invitation_id']}",
             "expires_at": utc_z(made["invite_expires_at"])}
 
 
+COMPANIONS = """
+      from party_members me
+      join trip_passengers mine on mine.participant_id = me.participant_id and mine.status in ('BOARDED', 'ALIGHTED')
+      join trip_passengers theirs on theirs.trip_party_id = mine.trip_party_id and theirs.status in ('BOARDED', 'ALIGHTED')
+      join party_members them on them.participant_id = theirs.participant_id and them.member_id <> me.member_id
+      join members u on u.member_id = them.member_id and u.status = 'ACTIVE' and u.phone_verified
+     where me.member_id = %s"""
+
+
+@router.get("/companions")
+async def read_companions(request: Request, user: Customer) -> Envelope[Companions]:
+    async with db.connection() as conn:
+        items = await rows(
+            conn, "select participant_id, display_name from (select distinct on (u.member_id) them.participant_id, u.name as display_name, theirs.boarded_at"
+            f"{COMPANIONS} order by u.member_id, theirs.boarded_at desc nulls last) found"
+            " order by boarded_at desc nulls last, participant_id limit 20", user)
+    return ok(request, {"items": items}, "함께 탄 사람 조회를 완료했습니다.")
+
+
 @router.post("/groups/{group_id}/invitations", status_code=201)
-async def create_invitation(request: Request, user: Customer, group_id: str, key: IdempotencyKey, body: InviteIn) -> Envelope[Invited]:
+async def create_invitation(
+    request: Request, user: Customer, group_id: str, key: IdempotencyKey, body: Annotated[InviteIn | CompanionInviteIn, Body(discriminator="channel")],
+) -> Envelope[Invited]:
     async def work():
-        return ok(request, await _invite(conn, user, request.state.session_id, group_id, body.phone), "일행 초대를 완료했습니다.")
+        if body.channel == "PHONE":
+            phone = body.phone
+        else:
+            companion = await row(conn, f"select u.phone {COMPANIONS} and them.participant_id = %s", user, body.participant_id)
+            if not companion:
+                raise ApiError(404, "COMPANION_NOT_FOUND", "지금 초대할 수 없는 분입니다.")
+            phone = companion["phone"]
+        return ok(request, await _invite(conn, user, request.state.session_id, group_id, phone), "일행 초대를 완료했습니다.")
 
     async with db.connection() as conn, conn.transaction():
         try:

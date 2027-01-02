@@ -18,11 +18,18 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.moata.passenger"
+      "package": "com.moata.passenger",
+      "blockedPermissions": ["android.permission.WRITE_CONTACTS"]
     },
     "plugins": [
       "expo-router",
       "expo-secure-store",
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "일행으로 초대할 사람을 연락처에서 고르려고 써요. 연락처는 서버로 보내지 않아요."
+        }
+      ],
       [
         "expo-location",
         {

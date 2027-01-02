@@ -38,10 +38,11 @@ def shares(api, trip):
     }
 
 
-def test_report_before_settlement_holds_only_the_reporter(api, work):  # noqa: F811
+@pytest.mark.parametrize("category", ["NO_SHOW", "EARLY_DROPOFF"])
+def test_report_before_settlement_holds_only_the_reporter(api, work, category):  # noqa: F811
     trip = make_trip(api.conn, parties=[{"가": 1, "나": 1}], fares=(9000,))
-    first = report(api, trip, "나")
-    report(api, trip, "나")
+    first = report(api, trip, "나", category)
+    report(api, trip, "나", category)
     work()
     assert shares(api, trip) == {
         "가": (4500, "UNPAID", "BILLED", False, None),
@@ -58,6 +59,7 @@ def test_report_before_settlement_holds_only_the_reporter(api, work):  # noqa: F
     "case",
     [
         {"status": "RESOLVED"},
+        {"category": "EARLY_DROPOFF", "status": "RESOLVED"},
         {"category": "VEHICLE_MISMATCH"},
         {"ride_of": "가"},
     ],

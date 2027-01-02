@@ -136,6 +136,7 @@ function ProposalStatus({ callId, proposalId, onChange, writer }: Props) {
           ]}
         />
       ) : null}
+      {proposal ? <Text style={styles.hint}>먼저 내려도 제안에서 본 비율대로 요금을 내요.</Text> : null}
       <Failure>{myFare === 'failed' ? '예상 요금을 확인할 수 없어요.' : ''}</Failure>
       <Failure>{answering.error}</Failure>
       {phase !== 'respond' ? reload : null}

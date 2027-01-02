@@ -296,32 +296,72 @@ def test_booking_fee_is_part_of_the_share(api, ride, parties, mode, name):  # no
     assert f"{name}(분담금에 들어 있음): 1,500원" in text
 
 
-@pytest.mark.parametrize(
-    "parties, is_held", [([{"가": 1}, {"나": 1}], True), ([{"가": 1, "나": 1}], False)]
-)
-def test_real_pg_does_not_bill_external_pool(api, monkeypatch, parties, is_held):
-    """팀에 알리고 켜기 전까지(#600) 외부 동승은 진짜 돈을 청구하지 않는다."""
+def settle_with_real_pg(api, monkeypatch, trip):
+    """진짜 결제사일 때처럼 정산하고 {사람: 보류했는지}와 첫 사람의 미납액을 준다."""
     from accounts.customer import unpaid_amount
     from core.db import db
     from fares.service import settle_trip
     from payments import pg
 
     monkeypatch.setattr(pg, "FAKE", False)
-    trip = make_trip(api.conn, parties=parties, fares=(9000,))
 
     async def settle():
         async with db.connection() as conn:
             await settle_trip(conn, trip.id)
             return await unpaid_amount(conn, trip.people["가"].member)
 
-    # 보류한 금액은 미납이 아니라서 다음 호출을 막지 않는다
-    assert api.client.portal.call(settle) == (0 if is_held else 4500)
-    assert api.sql(
-        "select distinct billing_hold, settlement_status, s.status, amount from"
-        " order_shares s join trip_passengers using (ride_id) join trip_parties using"
-        " (trip_party_id) where trip_id = %s",
+    unpaid = api.client.portal.call(settle)
+    names = {p.ride: n for n, p in trip.people.items()}
+    rows = api.sql(
+        "select ride_id, billing_hold, settlement_status, s.status from order_shares s"
+        " join trip_passengers using (ride_id) join trip_parties using (trip_party_id)"
+        " where trip_id = %s",
         trip.id,
-    ) == [(is_held, "ESTIMATED" if is_held else "BILLED", "UNPAID", 4500)]
+    )
+    for _, is_held, settled, status in rows:
+        assert (settled, status) == ("ESTIMATED" if is_held else "BILLED", "UNPAID")
+    return {names[ride]: is_held for ride, is_held, *_ in rows}, unpaid
+
+
+@pytest.mark.parametrize(
+    "case, held, unpaid",
+    [
+        ("모두 탐", {"가": False, "나": False, "다": False}, 3783),
+        ("일행 중 일부만", {"가": False, "다": False}, 7566),
+        ("한 일행만", {"가": False, "나": False}, 5300),
+        ("중단", {"가": False, "나": False, "다": True}, 4185),
+        ("1인 금액 없음", {"가": True, "나": True, "다": True}, 0),
+    ],
+)
+def test_real_pg_bills_the_quoted_pool(api, monkeypatch, case, held, unpaid):
+    """승객이 본 견적대로 계산한 외부 동승만 진짜 돈을 청구한다."""
+    absent = {"일행 중 일부만": ("나",), "한 일행만": ("다",)}.get(case, ())
+    trip = quoted_trip(
+        api,
+        shares={"가": 3783, "나": 3783} if case == "1인 금액 없음" else QUOTED,
+        absent=absent,
+        is_interrupted=case == "중단",
+    )
+    if case == "한 일행만":
+        api.sql(
+            "update trip_segments set meter_fare = 0 where trip_id = %s and"
+            " rider_count = 0",
+            trip.id,
+        )
+    assert settle_with_real_pg(api, monkeypatch, trip) == (held, unpaid)
+
+
+@pytest.mark.parametrize(
+    "parties, is_held", [([{"가": 1}, {"나": 1}], True), ([{"가": 1, "나": 1}], False)]
+)
+def test_real_pg_holds_the_pool_without_a_quote(api, monkeypatch, parties, is_held):
+    """견적 기록이 없으면 승객이 본 금액을 알 수 없다. 일행끼리 타기는 견적과 상관없다."""
+    trip = make_trip(api.conn, parties=parties, fares=(9000,))
+    # 보류한 금액은 미납이 아니라서 다음 호출을 막지 않는다
+    assert settle_with_real_pg(api, monkeypatch, trip) == (
+        {"가": is_held, "나": is_held},
+        0 if is_held else 4500,
+    )
 
 
 def test_demo_trip_skips_used_phones(api, monkeypatch):

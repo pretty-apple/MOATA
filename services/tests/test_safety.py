@@ -528,3 +528,63 @@ def test_report_and_settlement_together(api):
             settled, made = pool.submit(settle, api, x), pool.submit(report, api, x, a)
             settled, made = settled.result(10), made.result(10)
         assert settled is True and hold(api, a)[3:] == (True, "ESTIMATED", made["case_id"])
+
+
+def dropped(api, x, who, category="EARLY_DROPOFF"):
+    """목적지 전에 내려 줬다는 신고. 문의 화면에서 보낸다."""
+    body = {"category": category, "body": "목적지 전에 내려 줬어요.", "trip_id": x.id}
+    return api("POST", "/customer/cases", who.token, 201, headers=key(), json=body)
+
+
+def test_early_dropoff_holds_only_my_share(api, work):  # noqa: F811
+    x = finished(api, work)
+    a, b, c = x.people
+    others = shares(api, b, c)
+    made = dropped(api, x, a)
+    assert set(made) == {"case_id", "case_no", "category", "status", "created_at"}
+    assert hold(api, a) == (3000, 3000, "UNPAID", True, "ESTIMATED", made["case_id"])
+    share_id, = api.sql("select share_id from order_shares where ride_id = %s", a.ride)[0]
+    assert sorted(api.sql("select trip_id, ride_id, share_id from case_links where case_id = %s", made["case_id"]), key=str) == sorted(
+        [(x.id, a.ride, None), (None, None, share_id)], key=str)
+    assert (unpaid(api, a), unpaid(api, b)) == (0, 6000)
+    pay(api, a, 3000, 409, "BILLING_ON_HOLD")
+    assert shares(api, b, c) == others
+
+
+def test_early_dropoff_holds_once(api, work):  # noqa: F811
+    x = finished(api, work)
+    a = x.people[0]
+    dropped(api, x, a)
+    # 운영자가 확인하고 다시 청구했다
+    api.sql("update order_shares set billing_hold = false, hold_case_id = null, settlement_status = 'BILLED' where ride_id = %s", a.ride)
+    dropped(api, x, a)
+    assert len(cases(api, a)) == 2
+    assert hold(api, a) == (3000, 3000, "UNPAID", False, "BILLED", None)
+    pay(api, a, 3000)
+
+
+def test_early_dropoff_keeps_paid_and_other_reports(api, work):  # noqa: F811
+    x = finished(api, work)
+    a, b, _ = x.people
+    pay(api, a, 3000)
+    before = shares(api, *x.people)
+    dropped(api, x, a)
+    dropped(api, x, b, "EXTRA_CHARGE")
+    assert shares(api, *x.people) == before
+
+
+@pytest.mark.parametrize("is_settled_first", [True, False])
+def test_early_dropoff_and_settlement_in_order(api, is_settled_first):
+    x = finished(api, None)
+    a = x.people[0]
+    jobs = [lambda: settle(api, x), lambda: dropped(api, x, a)]
+    with ThreadPoolExecutor(2) as pool:
+        with transaction() as conn:
+            conn.execute("select 1 from trips where trip_id = %s for update", (x.id,))
+            sent = []
+            for i, job in enumerate(jobs if is_settled_first else jobs[::-1]):
+                sent.append(pool.submit(job))
+                wait_for(api, i + 1)
+        settled, made = [s.result(10) for s in (sent if is_settled_first else sent[::-1])]
+    assert settled is True
+    assert hold(api, a)[3:] == (True, "ESTIMATED", made["case_id"])

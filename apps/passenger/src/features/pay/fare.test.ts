@@ -9,6 +9,7 @@ import {
     buildShareRows,
     findApproved,
     getPayState,
+    splitRule,
 } from './fare.ts';
 
 const plain: Breakdown = {
@@ -44,7 +45,19 @@ test('줄을 모두 더하면 낼 금액과 같다', () => {
 });
 
 test('0원인 줄은 보여 주지 않는다', () => {
-    assert.deepEqual(buildShareRows(plain), [['탄 구간의 내 몫', '9,000원']]);
+    assert.deepEqual(buildShareRows(plain), [
+        ['제안 비율로 나눈 내 몫', '9,000원'],
+    ]);
+});
+
+test('외부 동승만 제안 비율로 나눴다고 알린다', () => {
+    assert.match(splitRule('EXTERNAL_POOL'), /제안에서 본 비율/);
+    for (const mode of ['SOLO', 'PARTY_ONLY'] as const) {
+        assert.match(splitRule(mode), /직접 탄 구간/);
+        assert.deepEqual(buildShareRows({ ...plain, mode }), [
+            ['탄 구간의 내 몫', '9,000원'],
+        ]);
+    }
 });
 
 test('타지 않은 구간은 나누지 않는다', () => {

@@ -1,10 +1,12 @@
 from uuid import UUID
 
+from psycopg import AsyncConnection
+
 from core.audit import audit
 from core.db import db
 from core.http import ApiError
 from core.idempotency import once
-from payments import benefits, pg, views
+from payments import benefits, views
 from payments.finalized import add_finalized_event
 from payments.locks import fetch_one, lock_payment, lock_share
 from payments.schemas import HoldDecisionIn
@@ -18,6 +20,28 @@ NON_BOARDING_CASE = (
     "(select l.case_id from case_links l join cases using (case_id) where l.ride_id ="
     " s.ride_id and kind = 'REPORT' and category = 'NO_SHOW' order by case_no limit 1)"
 )
+
+# 승객이 이렇게 신고하면 운영자가 확인할 때까지 그 승객에게 청구하지 않는다
+HOLDING_REPORTS = ("NO_SHOW", "EARLY_DROPOFF")
+
+
+async def hold_share(
+    conn: AsyncConnection, share_id: str, order_id: str, case_id: str
+) -> bool:
+    """신고한 승객의 청구를 보류했으면 True. 냈거나 결제 중인 금액은 그대로 둔다.
+
+    부르는 쪽이 분담금을 잠근 뒤에 부른다.
+    """
+    held = await conn.execute(
+        "update order_shares set billing_hold = true, settlement_status = 'ESTIMATED',"
+        " hold_case_id = %s where share_id = %s and status = 'UNPAID' and not exists"
+        " (select 1 from payments where share_id = %s and status in ('PENDING',"
+        " 'CHECKING', 'APPROVED'))",
+        (case_id, share_id, share_id),
+    )
+    if held.rowcount:
+        await _update_order(conn, order_id)
+    return held.rowcount == 1
 
 
 async def decide_hold(
@@ -33,9 +57,8 @@ async def decide_hold(
             raise ApiError(409, "SHARE_ALREADY_VOIDED", "이미 청구를 취소했습니다.")
         found = await fetch_one(
             conn,
-            f"select coalesce(hold_case_id, {NON_BOARDING_CASE}) as case_id, c.mode,"
-            f" {IS_INTERRUPTED} as is_interrupted from order_shares s join orders"
-            " using (order_id) join trip_parties tp using (trip_party_id) join calls c on c.call_id = tp.call_id where"
+            f"select coalesce(hold_case_id, {NON_BOARDING_CASE}) as case_id,"
+            f" {IS_INTERRUPTED} as is_interrupted from order_shares s where"
             " share_id = %s",
             (share_id,),
         )
@@ -46,10 +69,6 @@ async def decide_hold(
                 "BILLING_NOT_HELD",
                 "청구를 보류했거나, 미탑승 신고가 있거나, 운행이 중단된 분담금만 처리할"
                 " 수 있습니다.",
-            )
-        if not is_void and found.mode == "EXTERNAL_POOL" and not pg.FAKE:
-            raise ApiError(
-                409, "BILLING_NOT_READY", "같이 타기 요금은 아직 청구할 수 없습니다."
             )
         refunds = []
         if is_void:

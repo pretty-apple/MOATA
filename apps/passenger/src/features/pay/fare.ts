@@ -17,6 +17,12 @@ export const PARTY_STATE: Record<PartyShare['payment_state'], string> = {
     UNPAID: '결제 전',
 };
 
+/** 결제할 금액을 어떻게 나눴는지. 외부 동승은 먼저 내려도 제안에서 본 비율 그대로다. */
+export const splitRule = (mode: Breakdown['mode']) =>
+    mode === 'EXTERNAL_POOL'
+        ? '제안에서 본 비율대로 나눠서 각자 결제해요.'
+        : '직접 탄 구간만 나눠서 각자 결제해요.';
+
 /** 구간 몫에서 낼 금액까지. 줄을 모두 더하면 낼 금액과 같다. */
 export function buildShareRows(b: Breakdown): Row[] {
     // 정산한 뒤 운영자가 금액을 고쳤으면 그 차이도 보여 준다. 숨기면 합이 맞지 않는다
@@ -27,7 +33,14 @@ export function buildShareRows(b: Breakdown): Row[] {
             b.cap_adjustment_krw -
             b.coupon_discount_krw -
             b.point_discount_krw);
-    const rows: Row[] = [['탄 구간의 내 몫', won(b.subtotal_krw)]];
+    const rows: Row[] = [
+        [
+            b.mode === 'EXTERNAL_POOL'
+                ? '제안 비율로 나눈 내 몫'
+                : '탄 구간의 내 몫',
+            won(b.subtotal_krw),
+        ],
+    ];
     if (b.booking_fee_krw)
         rows.push([
             b.mode === 'EXTERNAL_POOL' ? '동승 호출료' : '예약료',

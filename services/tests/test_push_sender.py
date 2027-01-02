@@ -435,5 +435,19 @@ def test_only_an_open_recommendation_is_pushed(api, fcm, send):
             send()
         [(message, _)] = fcm.sent
         assert message["token"] == phone and int(message["android"]["ttl"].removesuffix("s")) <= 25
+
+        fcm.answers[phone] = [lambda: save("CLOSED", 25) or 503]
+        save("OFFERED", 25)
+        emit(api, "zone.recommended", driver.shift, {"recommendation_id": "zrc-push"}, scope="SHIFT")
+        publish(api)
+        send()
+        assert len(fcm.sent) == 2
+
+        api.sql("update drivers set is_dispatch_notification_enabled = false where driver_id = (select driver_id from shifts where shift_id = %s)", driver.shift)
+        save("OFFERED", 25)
+        emit(api, "zone.recommended", driver.shift, {"recommendation_id": "zrc-push"}, scope="SHIFT")
+        publish(api)
+        send()
+        assert len(fcm.sent) == 2
     finally:
         api.sql("delete from zone_recommendations where recommendation_id = 'zrc-push'")

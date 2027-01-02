@@ -104,8 +104,9 @@ INSERT = f"""
              when 'message.received' then not f.payload ? 'kind'
              else true end
       union all
-      select f.outbox_id, f.dedupe_key, null, s.driver_id, f.category, f.title, null, null, true
-        from found f join shifts s on f.entity_kind = 'SHIFT' and s.shift_id = f.entity_key
+      select f.outbox_id, f.dedupe_key, null, s.driver_id, f.category, f.title, null, null,
+             f.event_type <> 'zone.recommended' or d.is_dispatch_notification_enabled
+        from found f join shifts s on f.entity_kind = 'SHIFT' and s.shift_id = f.entity_key join drivers d on d.driver_id = s.driver_id
        where case f.event_type
              when 'pickup.change_proposed' then exists (select 1 from proposals p where p.proposal_id = f.payload->>'proposal_id'
                                                            and p.status = 'HELD' and p.expires_at > clock_timestamp())

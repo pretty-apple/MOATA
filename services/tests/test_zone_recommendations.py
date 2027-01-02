@@ -203,6 +203,23 @@ def test_ending_the_shift_ends_it_too(w):  # noqa: F811
     assert events(w) == [("S-V1", "zrc-1")]
 
 
+def test_an_unanswered_one_stays_expired_when_the_shift_ends_first(w):  # noqa: F811
+    w.sql("update calls set status = 'CANCELED'")
+    add_offer(w)
+    w.sql("update zone_recommendations set expires_at = %s", w.at("13:04:02"))
+    run(w, lambda c: shifts.end(c, "D-V1", "S-V1"))
+    assert w.sql("select status, close_reason from zone_recommendations") == [("EXPIRED", "EXPIRED")]
+
+
+def test_an_accepted_one_disappears_after_its_slot_even_without_the_worker(client, p):  # noqa: F811
+    offer, driver = asked(p)
+    answer(client, p, offer, driver)
+    p.set("13:24:59")
+    assert current(client, p, driver)["status"] == "ACCEPTED"
+    p.set("13:25:00")
+    assert current(client, p, driver) is None
+
+
 def test_two_answers_at_once_give_one_result(client, p):  # noqa: F811
     offer, driver = asked(p)
     from planning.supply import ledger

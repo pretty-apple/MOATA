@@ -26,7 +26,8 @@ CLAIM = """
                         when 'invitation.created' then (select case when i.invite_status = 'PENDING' then i.invite_expires_at else o.created_at end
                                                           from party_members i where i.invitation_id = o.entity_key) end,
       o.created_at + case when n.category in ('INVITATION', 'DISPATCH', 'TRIP') then interval '10 minutes' else interval '1 day' end
-    ) - clock_timestamp())::float, o.event_type = 'case.replied' or o.entity_kind = 'CASE' or n.target_type = 'CASE'"""
+    ) - clock_timestamp())::float, o.event_type = 'case.replied' or o.entity_kind = 'CASE' or n.target_type = 'CASE',
+      case when o.event_type = 'zone.recommended' then o.payload ->> 'recommendation_id' end"""
 
 
 async def _case_push_block(conn, notice_id: str) -> str | None:
@@ -49,18 +50,21 @@ async def _find_devices(conn, app: str, user_id: str) -> list[tuple[str, str]]:
 
 
 async def _send(db: AsyncConnectionPool, push: Fcm, app: str, user_id: str, device: tuple[str, str], until: float, message: dict,
-                case_notice: str | None = None) -> str:
+                case_notice: str | None = None, offer: str | None = None) -> str:
     try:
         for attempt in range(2):
             if attempt:
                 await asyncio.sleep(RETRY_SECONDS)
             await push.log_in()
-            if attempt or case_notice:
+            if attempt or case_notice or offer:
                 async with db.connection() as conn:
                     if device not in await _find_devices(conn, app, user_id):
                         return "NO_DEVICE"
                     if case_notice and (blocked := await _case_push_block(conn, case_notice)):
                         return blocked
+                    if offer and not await (await conn.execute(
+                            "select 1 from zone_recommendations where recommendation_id = %s and status = 'OFFERED'", (offer,))).fetchone():
+                        return "EXPIRED"
             left = int(until - time.monotonic())
             if left < 1:
                 return "EXPIRED"
@@ -78,7 +82,7 @@ async def send_pending(db: AsyncConnectionPool, push: Fcm) -> int:
     async with db.connection() as conn:
         claimed = await (await conn.execute(CLAIM, (BATCH,))).fetchall()
         now = time.monotonic()
-        for notice_id, member_id, driver_id, title, target_type, target_id, left, is_case in claimed:
+        for notice_id, member_id, driver_id, title, target_type, target_id, left, is_case, offer in claimed:
             if is_case and (blocked := await _case_push_block(conn, notice_id)):
                 results[notice_id] = {blocked}
                 continue
@@ -91,7 +95,7 @@ async def send_pending(db: AsyncConnectionPool, push: Fcm) -> int:
                        "android": {"priority": "HIGH", "notification": {"channel_id": "default", "tag": notice_id}}}
             app, user_id = ("customer", member_id) if member_id else ("driver", driver_id)
             for device in await _find_devices(conn, app, user_id):
-                jobs.append((notice_id, device, _send(db, push, app, user_id, device, now + left, message, notice_id if is_case else None)))
+                jobs.append((notice_id, device, _send(db, push, app, user_id, device, now + left, message, notice_id if is_case else None, offer)))
     if not claimed:
         return 0
     answers = await asyncio.gather(*(job for _, _, job in jobs))

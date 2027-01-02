@@ -48,7 +48,9 @@ def count_capacity(settings: Mapping, bays: int, turn_seconds: int, crowd: int, 
 
 
 class _Planner:
-    def __init__(self, context: dict, settings: Mapping, geo: Mapping, sites: list[dict], closed: Collection[str], rows: list[dict]):
+    def __init__(self, context: dict, settings: Mapping, geo: Mapping, sites: list[dict], closed: Collection[str], rows: list[dict],
+                 fixed: Collection[str]):
+        self.fixed = fixed
         self.settings, self.sites, self.now = settings, {s["candidate_id"]: s for s in sites}, context["issued_at"]
         self.open: list[dict[str, dict]] = []
         self.capacity: list[dict[str, int]] = []
@@ -142,11 +144,11 @@ def _assign(planner: _Planner, work: list[tuple[str, int, dict]]) -> dict[str, t
     same: dict[tuple, list[str]] = {}
     for name, rank, options in work:
         same.setdefault((rank, tuple(sorted(options.items()))), []).append(name)
-    groups = [Group(key, len(names), key[0], dict(key[1])) for key, names in same.items()]
-    found = {}
-    for key, counts in place(groups, planner.rooms, OPENING_COST_SECONDS).items():
-        nodes = [n for n, _ in sorted(key[1], key=lambda o: (o[0][0], o[1], o[0][1])) for _ in range(counts[n])]
-        found |= dict(zip(sorted(same[key]), nodes, strict=False))
+    groups = [Group(i, len(names), rank, dict(options)) for i, ((rank, options), names) in enumerate(same.items())]
+    placed, found = place(groups, planner.rooms, OPENING_COST_SECONDS, planner.fixed), {}
+    for i, ((_, options), names) in enumerate(same.items()):
+        nodes = [n for n, _ in sorted(options, key=lambda o: (o[0][0], o[1], o[0][1])) for _ in range(placed[i][n])]
+        found |= dict(zip(sorted(names), nodes, strict=False))
     return found
 
 
@@ -197,8 +199,9 @@ def _read_units(rows: list[dict], origins: list[str], starts: list[str], max_sea
 
 
 def build_zones(forecast: dict, settings: Mapping, geo: dict, closed: Collection[str] = (), previous: Mapping[str, int] | None = None, *,
-                generated: list[dict] | None = None, asked: Mapping[str, str] | None = None) -> dict:
-    """forecast 문서와 지도로 zones 문서를 만든다. previous = {도로 구간: 지금 쓰는 지점의 거리}, asked = {호출: 이미 물은 대체 지점}.
+                generated: list[dict] | None = None, asked: Mapping[str, str] | None = None, accepted: Collection[str] = ()) -> dict:
+    """forecast 문서와 지도로 zones 문서를 만든다. previous = {도로 구간: 지금 쓰는 지점의 거리}, asked = {호출: 이미 물은 대체 지점},
+    accepted = 추천을 수락한 기사가 가는 지점.
 
     settings의 is_walk_aligned를 켜면 걸어서 다음 구간에 닿는 예측 일행을 그 구간의 수요로 센다.
     generated는 curb.generate의 결과다. 주지 않으면 여기서 만든다.
@@ -213,11 +216,12 @@ def build_zones(forecast: dict, settings: Mapping, geo: dict, closed: Collection
     if len({s["candidate_id"] for s in sites}) != len(sites) or not all(s["candidate_id"] for s in sites):
         raise PlanningError("DUPLICATE_CANDIDATE")
     max_seats = settings["max_pool_seats"]
-    context["plan_id"] = "p-" + fingerprint([context, geo, sorted(closed), dict(settings), generated, asked or {}, forecast["rows"]])
+    context["plan_id"] = "p-" + fingerprint([context, geo, sorted(closed), dict(settings), generated, asked or {}, sorted(accepted), forecast["rows"]])
 
     starts = slot_starts(context)
     units = _read_units(forecast["rows"], context["origins"], starts, max_seats)
-    planner = _Planner(context, settings, geo, sites, closed, forecast["rows"])
+    # 가고 있는 기사와 답을 기다리는 승객의 지점은 닫지 않는다. 약속한 일행은 우선순위가 가장 앞이라 따로 지키지 않아도 된다
+    planner = _Planner(context, settings, geo, sites, closed, forecast["rows"], {*accepted, *(asked or {}).values()})
     # 닫힌 지점의 이름이 열린 지점의 표시 구역이나 배차 구역과 같으면 적지 않는다. 받는 쪽이 구역 전체가 막힌 것으로 읽는다
     open_zones = {s.get(k) for s in sites if not s["closed"] for k in ("zone_id", "dispatch_zone_id")}
     closed = sorted({*closed, *({s["candidate_id"] for s in sites if s["closed"]} - open_zones)})

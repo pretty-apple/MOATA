@@ -1,7 +1,9 @@
 """승차 지점과 목표 대수의 순수 계산. planning_kit은 v4.1 인계 규격의 고정 입력과 기대값이다."""
 import copy
 import itertools
+import math
 import random
+import time
 from collections import Counter
 
 import pytest
@@ -205,6 +207,186 @@ def test_the_placement_matches_an_exhaustive_search():
             used.update(counts)
         assert all(0 <= c <= rooms.capacity[n] for n, c in used.items())
         assert (tuple(missed[i] for i in sorted({g.priority for g in groups})), cost) == brute_force(groups, rooms)
+
+
+def left_out(groups, placed):
+    """우선순위마다 못 태운 일행 수"""
+    missed = Counter()
+    for g in groups:
+        missed[g.priority] += g.count - sum(placed[g.key].values())
+    return tuple(missed[i] for i in sorted(missed))
+
+
+def is_within(rooms, placed):
+    used = sum(placed.values(), Counter())
+    lanes = Counter()
+    for n, c in used.items():
+        lanes[rooms.lane(n)] += c
+    return all(c <= rooms.capacity[n] for n, c in used.items()) and all(c <= rooms.lane_limits[lane[1]] for lane, c in lanes.items())
+
+
+def test_narrowing_never_leaves_out_a_party_that_all_points_could_take(monkeypatch):
+    monkeypatch.setattr(placement, "MAX_POINTS", 1)
+    rnd = random.Random(7)
+    for _ in range(200):
+        nodes = [(slot, k) for slot in (0, 1) for k in "ABC"]
+        rooms = placement.Rooms({n: rnd.randint(0, 2) for n in nodes}, {"A": "L", "B": rnd.choice("LM"), "C": "M"}, {"L": rnd.randint(1, 2), "M": 1})
+        groups = [placement.Group(i, rnd.randint(1, 2), rnd.randint(0, 1), {n: rnd.randint(0, 9) for n in nodes if rnd.random() < .6}) for i in range(rnd.randint(1, 3))]
+        placed = placement.place(groups, rooms, 5)
+        assert is_within(rooms, placed) and left_out(groups, placed) == brute_force(groups, rooms)[0]
+
+
+@pytest.mark.parametrize("seed, reach, is_at_once", [(200, 430, False), (200, 120, False), (7, 120, True)])
+def test_many_points_are_placed_in_time(seed, reach, is_at_once):
+    """지점 25곳과 조건이 다른 일행 60묶음. 지점이 몰려 있고 모두 첫 구간에 나오면 어디든 갈 수 있는 일행이 많아 가장 오래 걸린다."""
+    rnd = random.Random(seed)
+    at = {f"p{n:02}": (rnd.uniform(-reach, reach), rnd.uniform(-reach, reach)) for n in range(25)}
+    groups = []
+    for n in range(60):
+        here = rnd.uniform(-reach, reach), rnd.uniform(-reach, reach)
+        walks = {k: round(math.dist(here, to)) for k, to in at.items()}
+        rank, first = (0, 0) if is_at_once else (n % 3, n % 2)
+        groups.append(placement.Group(n, rnd.randint(1, 3), rank, {(s, k): w + 10_000 * (s > first) for k, w in walks.items() if w <= 360 for s in range(first, 2)}))
+    rooms = placement.Rooms({(s, k): 5 for s in (0, 1) for k in at}, {k: f"L{int(k[1:]) // 3}" for k in at}, {f"L{n}": 10 for n in range(9)})
+    begin = time.perf_counter()
+    placed = placement.place(groups, rooms, 180)
+    assert time.perf_counter() - begin < 10
+    assert is_within(rooms, placed) and not any(left_out(groups, placed))
+
+
+def test_many_groups_at_few_points_are_placed_in_time():
+    """지점은 8곳뿐이지만 첫 구간에 40묶음, 다음 구간에 20묶음이 나온다. 한 구간씩 더 기다릴 수 있다."""
+    rnd = random.Random(572)
+    sites = [f"p{n:02}" for n in range(8)]
+    groups = []
+    for i in range(60):
+        first = 0 if i < 40 else 1
+        walks = {k: rnd.randint(30, 120) + 4 * (60 - i) for k in sites}
+        costs = {
+            (s, k): w + 10_000 * (s > first)
+            for k, w in walks.items()
+            for s in (first, first + 1)
+        }
+        groups.append(placement.Group(i, 1, 0, costs))
+    rooms = placement.Rooms(
+        {(s, k): 10 for s in range(3) for k in sites},
+        {k: f"L{j // 3}" for j, k in enumerate(sites)},
+        {f"L{n}": 20 for n in range(3)},
+    )
+    begin = time.perf_counter()
+    placed = placement.place(groups, rooms, 180)
+    assert time.perf_counter() - begin < 10
+    assert is_within(rooms, placed) and not any(left_out(groups, placed))
+
+
+def test_stopping_early_keeps_as_many_parties_at_each_priority(monkeypatch):
+    """36묶음이 진입로 둘을 함께 쓴다. 자리는 20대뿐이다."""
+    rnd = random.Random(7)
+    nodes = [(0, k) for k in "ABCD"]
+    rooms = placement.Rooms(
+        dict.fromkeys(nodes, 6),
+        {"A": "L", "B": "L", "C": "M", "D": "M"},
+        {"L": 10, "M": 10},
+    )
+    groups = [
+        placement.Group(i, 1, i % 3, {n: rnd.randint(1, 100) for n in nodes})
+        for i in range(36)
+    ]
+    missed = left_out(groups, placement._fill(groups, rooms, set(nodes)))
+    for limit in (0, 2_000, placement.MAX_LOOKS):
+        monkeypatch.setattr(placement, "MAX_LOOKS", limit)
+        placed = placement.place(groups, rooms, 180)
+        assert is_within(rooms, placed) and left_out(groups, placed) == missed
+
+
+def test_many_groups_with_nowhere_to_go_are_left_out():
+    groups = [placement.Group(i, 1, 0, {}) for i in range(31)]
+    placed = placement.place(groups, placement.Rooms({}, {}, {}), 180)
+    assert left_out(groups, placed) == (31,)
+
+
+@pytest.mark.parametrize("fixed", [[], [f"p{n:02}" for n in range(20)]])
+def test_a_crowd_is_placed_in_time(fixed):
+    """540팀이 한꺼번에 나와 자리가 모자란다. 처음부터 나누는 일을 되풀이하면 한도를 넘는다."""
+    sites = [f"p{n:02}" for n in range(25)]
+    groups = [placement.Group(i, 9, 0, {(s, k): 30 + round((24 - j) * i / 5) + 10_000 * s for j, k in enumerate(sites) for s in (0, 1)}) for i in range(60)]
+    rooms = placement.Rooms({(s, k): 10 for s in (0, 1) for k in sites}, {k: f"L{j // 3}" for j, k in enumerate(sites)}, {f"L{n}": 30 for n in range(9)})
+    begin = time.perf_counter()
+    placed = placement.place(groups, rooms, 180, fixed)
+    assert time.perf_counter() - begin < 10
+    assert is_within(rooms, placed) and left_out(groups, placed) == (40,)
+
+
+def spread(*groups, lanes=None, room=3, limit=3, rest=None):
+    """지점 p00~p10에 나눈 결과의 쓰는 지점. groups = (일행 수, {지점 번호: 비용})"""
+    sites = [f"p{n:02}" for n in range(11)]
+    rooms = placement.Rooms({(0, k): room.get(k, rest) if rest else room for k in sites}, {k: k for k in sites} | (lanes or {}), dict.fromkeys(("shared", "x", "y", "z"), limit))
+    made = [placement.Group(i, count, 0, {(0, f"p{n:02}"): c for n, c in costs.items()}) for i, (count, costs) in enumerate(groups)]
+    return lambda fixed=(): {k for counts in placement.place(made, rooms, 180, fixed).values() for (_, k), c in counts.items() if c}
+
+
+def test_the_first_of_equal_points_is_picked():
+    same, lanes = {n: 60 for n in reversed(range(11))}, {f"p{n:02}": f"L{10 - n:02}" for n in range(11)}  # 진입로 이름은 거꾸로다
+    assert spread((1, same), lanes=lanes)() == {"p00"}
+    assert spread((9, same), lanes=lanes, room=1)() == {f"p{n:02}" for n in range(9)}
+
+
+def test_an_equal_point_is_not_passed_over_for_sharing_a_lane_with_a_lower_number():
+    assert spread((1, {n: 10 if n in (1, 2) else 100 for n in range(11)}), lanes={"p00": "x", "p02": "x"})() == {"p01"}
+
+
+def test_an_occupied_point_on_the_same_lane_does_not_break_a_tie():
+    sites = [f"p{n:02}" for n in range(9)]
+    rooms = placement.Rooms({(0, k): 2 for k in sites}, {k: k for k in sites} | {"p00": "x", "p02": "x"}, {"x": 2})
+    first = placement.Group(0, 1, 0, {(0, "p00"): 10})
+    new = placement.Group(1, 1, 1, {(0, k): 10 if k in ("p01", "p02") else 100 for k in sites[1:]})
+    assert placement.place([first, new], rooms, 180)[1] == {(0, "p01"): 1}
+
+
+def test_every_swap_is_compared_before_one_is_taken():
+    """걷는 시간이 비슷한 지점이 여럿이다. 처음 나아지는 것을 바로 고르면 지점 둘에서 멈춘다."""
+    near = [(4, (17, 10, 37, 14, 43, 20)), (2, (34, 38, 18, 42, 14, 31)), (4, (19, 9, 37, 14, 42, 18))]
+    assert spread(*((count, dict(enumerate([*costs, 100, 100, 100, 100]))) for count, costs in near), room={"p00": 10}, rest=5)() == {"p00"}
+
+
+def test_a_point_narrowed_out_is_opened_when_it_is_cheaper():
+    assert spread(*((2, {n: 10 if n == near else 300 for n in range(9)}) for near in range(9)))() == {f"p{n:02}" for n in range(9)}
+
+
+def test_a_kept_point_gets_its_party_when_the_shared_lane_frees_up():
+    """p07과 p08은 진입로를 함께 쓴다. 추릴 때 빠진 p09를 열어야 p08에 갈 자리가 난다."""
+    used = spread(*((2, {n: 10}) for n in range(8)), (1, {8: 10, 0: 300}), (1, {9: 10, 7: 150}), lanes={"p07": "shared", "p08": "shared"})
+    assert used(["p08"]) >= {"p08", "p09"}
+
+
+RING = {"p05": "x", "p10": "x", "p06": "y", "p08": "y", "p07": "z", "p09": "z"}
+
+
+def test_points_that_only_help_together_are_opened():
+    """한 대만 들어가는 진입로 셋이 맞물려 있다. p08·p09·p10을 한꺼번에 열어야 가까운 곳에 탄다."""
+    alone, near = [(1, {n: 30}) for n in range(5)], [(1, {0: 25, 5: 300, 8: 40}), (1, {0: 25, 6: 300, 9: 40}), (1, {0: 25, 7: 300, 10: 40})]
+    assert spread(*alone, *near, lanes=RING, room=1, limit=1)() == {"p00", "p01", "p02", "p03", "p04", "p08", "p09", "p10"}
+
+
+def test_narrowing_does_not_change_who_rides_when_room_is_short():
+    alone, near = [(1, {n: 10}) for n in range(5)], [(1, {0: 25, 5: 50, 8: 30}), (1, {0: 25, 6: 50, 9: 30}), (1, {0: 25, 7: 300, 10: 100}), (1, {0: 25, 7: 200})]
+    assert "p10" in spread(*alone, *near, lanes=RING, room=1, limit=1)()
+    lanes = {f"p{n:02}": "shared" for n in range(11)}  # 모두 합쳐 세 대
+    assert "p08" in spread(*((2, {n: 300}) for n in range(8)), (1, {8: 10}), lanes=lanes)()
+
+
+@pytest.mark.parametrize("count", [3, 9])
+@pytest.mark.parametrize("kept, is_used", [({}, False), ({"accepted": ["last"]}, True), ({"asked": {"call": "last"}}, True)])
+def test_a_point_someone_is_heading_to_is_not_closed(count, kept, is_used):
+    """지점이 적든 많든 같다. last만 가까운 팀이 하나이고 나머지는 둘이다. 한 팀이 아끼는 시간은 지점을 여는 비용보다 작아 그냥 두면 last가 닫힌다."""
+    geo, sites = one_by_one("A"), ["last", *(f"p{n}" for n in range(count - 1))]
+    geo["candidates"] = [{**geo["candidates"][0], "candidate_id": k, "zone_id": k, "lane": k, "waiting_space_people": 12} for k in sites]
+    parties = [party(1, id=f"t{n}", walks={k: 10 if k == site else 110 for k in sites}) for n, site in enumerate([*sites, *sites[1:]])]
+    doc = build_zones(asking(*((0, p) for p in parties)), SETTINGS, geo, **kept)
+    assert ("last" in goals(doc)[0]) is is_used and not doc["rows"][1]["unplaced"]
+    call = party(1, "WAITING", id="call", hold="last", version=1)
+    doc = build_zones(asking((0, call), *((0, p) for p in parties)), SETTINGS, geo)
+    assert goals(doc)[0]["last"] == 2 and not doc["review"]  # 약속한 일행이 있으면 가까운 팀도 함께 탄다
 
 
 def one_by_one(*sites, **changed):

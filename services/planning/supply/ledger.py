@@ -78,7 +78,7 @@ class _Lost(Exception):
 
 
 async def read_open(conn: AsyncConnection, venue_id: str) -> list[dict]:
-    found = await repo.rows(conn, f"{OPEN} where event_venue_id = %s and closed_at is null order by recommendation_id", venue_id)
+    found = await repo.rows(conn, f"{OPEN} where event_venue_id = %s and closed_at is null order by created_at, vehicle_id", venue_id)
     return [{**r, "slot": utc_z(r["slot_at"])} for r in found]
 
 
@@ -189,6 +189,7 @@ async def publish(conn: AsyncConnection, doc: dict, supply: dict, basis: Mapping
         if len(await _close(conn, ending, now["at"])) < len(ending):  # 잠겨 있어 닫지 못한 추천이 남았는데 새로 추천하면 한 자리에 두 대가 수락한다
             raise PlanningError("BUSY")
         await _save_offers(conn, doc, made, now["at"])
+        await _save_calls(conn, made)
         await _save_idle(conn, context["plan_id"], made.near)
         await calls.save_review(conn, doc, now["map"], now["at"])
         pools = {p["pool_id"] for row in doc["rows"] for s in row["selected"] for p in s["parties"] if p.get("pool_id")}
@@ -222,7 +223,8 @@ async def _decide_locked(conn: AsyncConnection, doc: dict, supply: dict, basis: 
     await repo.lock_drivers(conn, shifts)
     await conn.execute(SESSIONS, (shifts,))
     drivers = await fleet.load(conn)  # 모든 근무를 읽어 오래 걸린다. 통제를 넣는 쪽이 기다리지 않게 구역보다 먼저 읽는다
-    await controls.lock_zones(conn, [s["dispatch_zone_id"] for row in doc["rows"] for s in row["selected"]])
+    zones = [s["dispatch_zone_id"] for row in doc["rows"] for s in row["selected"]]
+    await controls.lock_zones(conn, zones + [o["zone_id"] for o in offers])
     await controls.lock_venue(conn, context["venue_id"])
     if (await controls.sync(conn, context["venue_id"], await repo.clock(conn)))["control_version"] != context["control_version"]:
         raise PlanningError("STALE_CONTROL")
@@ -240,14 +242,14 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     venue_id = context["venue_id"]
     drivers = await fleet.load(conn) if drivers is None else drivers
     at, found = await repo.clock(conn), await site_map.read_places(conn, venue_id)
-    _check_places(doc, found, await controls.read_blocks(conn, venue_id, at), at)
+    blocks = await controls.read_blocks(conn, venue_id, at)
+    _check_places(doc, found, blocks, at)
     latest = await calls.read_ledger(conn, venue_id, basis["start"], basis["centers"], found)
     gone = calls.find_gone(basis["ledger"], latest)
     # 이 계획이 태우는 일행의 제안만 빈 칸으로 센다. 계산하는 동안 새로 생긴 제안의 칸은 남의 자리다
     own = calls.proposals_of([c for c in basis["ledger"] if c["call"] not in gone])
     capacity = await _read_capacity(conn, doc, found, basis, own)
     refitted = refit(doc, gone, capacity, basis["settings"])
-    fresh = fleet.refresh(supply, refitted, drivers, at, basis["centers"])
     blocked = {i for r in await repo.rows(conn, BLOCKED, venue_id, at - COOLDOWN) for i in r.values()}
     if only is not None:
         blocked |= {d["shift_id"] for d in supply["drivers"]} - only
@@ -256,9 +258,55 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     # 지금 만료시킬 추천의 유예는 아직 저장 전이라 BLOCKED에 없다
     blocked |= {r[k] for r in offered if ended.get(r["id"]) == "EXPIRED" for k in ("driver_id", "vehicle_id", "shift_id")}
     book = [r for r in offered if r["plan_id"] and r["id"] not in ended]
+    await _read_calls(conn, venue_id, book, latest)
+    # 호출의 지점이 바뀌어도 도착 여부는 기사가 수락한 지점에서 잰다.
+    destinations = {r["candidate_id"]: site_map.find(found, r["candidate_id"]) for r in book if r["status"] == "ACCEPTED"}
+    # 지점이 바뀐 호출은 새 구간에 원래 목적지를 쓸 수 있는지도 확인한다. 같은 지점은 _check_places에서 확인했다.
+    linked = {c: r for r in book if r["status"] == "ACCEPTED" and r["slot_end"] <= at for c in r.get("calls", ())}
+    for row in refitted["rows"]:
+        for site in row["selected"]:
+            for party in site["parties"]:
+                r = linked.get(party["id"])
+                if not r or r["candidate_id"] == site["candidate_id"]:
+                    continue
+                begin = parse(row["start"])
+                if (not places.is_ready(destinations[r["candidate_id"]], r["place_key"], begin, begin + SLOT)
+                        or controls.is_stopped(controls.windows(blocks, r["zone_id"]), begin + SLOT, at)):
+                    r.setdefault("blocked_slots", set()).add(row["start"])
+    fresh = fleet.refresh(supply, refitted, drivers, at, basis["centers"], destinations)
     made = await asyncio.to_thread(decide, refitted, fresh, book, utc_z(at), blocked=blocked)  # 차가 많으면 오래 걸려 통제 반복을 멈추게 한다
     return {"doc": refitted, "made": made, "ended": ended, "at": at, "map": found,
             "is_partial": bool(gone) or refitted["rows"] != doc["rows"] or refitted["review"] != doc["review"]}
+
+
+async def _read_calls(conn: AsyncConnection, venue_id: str, book: list[dict], latest: Sequence[dict]) -> None:
+    """앞 구간 예약처럼 이번 계획에 없는 호출도 아직 기다리면 그 차의 몫이다."""
+    if not book:
+        return
+    offers = {r["id"]: r for r in book}
+    links = await repo.rows(conn, "select recommendation_id, call_id from planning_call_cars where recommendation_id = any(%s) order by call_id", list(offers))
+    waiting = {c["call"] for c in latest if c["status"] != "ASSIGNED" and c["hold_state"] != "PAUSED"}
+    outside = {r["call_id"] for r in links} - {c["call"] for c in latest}
+    if outside:  # 구간 밖의 예약과 다른 행사장으로 옮긴 호출을 구분한다.
+        waiting.update(c["call_id"] for c in await calls._read_calls(conn, venue_id) if c["call_id"] in outside
+                       and c["status"] in ("REQUESTED", "PROVISIONAL") and c["hold_status"] != "PAUSED")
+    for r in links:
+        offer = offers[r["recommendation_id"]]
+        if r["call_id"] in waiting:
+            offer.setdefault("calls", []).append(r["call_id"])
+        else:
+            offer["has_departed"] = True
+
+
+async def _save_calls(conn: AsyncConnection, made: Decision) -> None:
+    if made.calls:
+        await conn.execute("delete from planning_call_cars where recommendation_id = any(%s)", (list(made.calls),))
+    for o in made.offers:
+        made.calls[o["id"]] = o.pop("calls")
+    links = {c: i for i, group in made.calls.items() for c in group}
+    if links:
+        await conn.execute("insert into planning_call_cars (call_id, recommendation_id) select unnest(%s::text[]), unnest(%s::text[])"
+                           " on conflict (call_id) do update set recommendation_id = excluded.recommendation_id", (list(links), list(links.values())))
 
 
 async def _save_idle(conn: AsyncConnection, plan_id: str, near: Collection[str] | None) -> None:

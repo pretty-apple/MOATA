@@ -279,11 +279,21 @@ def test_two_venues_wanting_the_same_car_both_get_one(p):  # noqa: F811
     add_place(p, "Z2", "Z2", event_venue_id="VENUE-2", kind="SITE", walk_point="SRID=4326;POINT(127.0731 37.5154)")
     run(p, lambda c: ledger.apply_controls(c, "VENUE-2"))
 
+    waiting_now = "select count(distinct pid) from pg_locks join pg_stat_activity using (pid) where not granted and datname = current_database()"
+
     async def main():
+        all_read = asyncio.Barrier(2)
         async with await psycopg.AsyncConnection.connect(p.dsn) as other:
             await other.execute("select 1 from drivers for update")
-            both = [asyncio.create_task(cycle.run(connect_to(p), v, [ORIGIN], forecast((1, 0)), estimate(), walk=walk)) for v in ("VENUE-1", "VENUE-2")]
-            await asyncio.sleep(.4)
+            both = [asyncio.create_task(cycle.run(connect_to(p), v, [ORIGIN], forecast((1, 0), before=all_read.wait), estimate(), walk=walk))
+                    for v in ("VENUE-1", "VENUE-2")]
+            async with asyncio.timeout(20):
+                while True:
+                    await other.execute("select pg_stat_clear_snapshot()")
+                    if (await (await other.execute(waiting_now)).fetchone())[0] >= 2:
+                        break
+                    assert not any(t.done() for t in both)  # 둘 다 기다리고 있어야 겹친 것이다
+                    await asyncio.sleep(.02)
             await other.commit()
             await asyncio.gather(*both)
     asyncio.run(main())

@@ -337,22 +337,24 @@ def test_a_waypoint_job_saved_in_the_old_form_is_collected_again(w, worker, monk
     resume = stop_before_hold(monkeypatch)
     worker.start()
     resume()
-    basis = w.one("select basis from dispatch_jobs")
+    request, basis = w.sql("select request_body, basis from dispatch_jobs")[0]
     found = basis[CALL]["resume"]
     (via,) = found.pop("via_ids").values()
     found["via_id"] = "VIA"
-    for leg in (*found["route_costs"], *found["route_legs"]):
+    for leg in (*request["route_costs"], *found["route_costs"], *found["route_legs"]):
         leg |= {k: "VIA" for k in ("from", "to") if leg[k] == via}
-    w.sql("update dispatch_jobs set basis = %s", Jsonb(basis))
+    assert {(c["from"], c["to"]) for c in request["route_costs"]} == {(c["from"], c["to"]) for c in found["route_costs"]} == {("POINT-01", "VIA"), ("VIA", "STOP-1")}
+    w.sql("update dispatch_jobs set request_body = %s, basis = %s", Jsonb(request), Jsonb(basis))
+    asked = len(worker.sources.asked_legs)
     for _ in range(2):
         worker.start()
-        assert written(w) == (1, 0, 0, 0, 0)
+        assert written(w) == (1, 0, 0, 0, 0) and len(worker.sources.asked_legs) == asked
     if not is_open:
         worker.sources.change = lambda answers: [a | ({"status": "NO_ROUTE"} if a["from"].startswith("VIA") else {}) for a in answers]
     w.set("13:05:30")
     w.seen("V1", "13:05:30")
     worker.start()
-    assert written(w) == ((2, 1, 1, 0, 0) if is_open else (1, 0, 0, 0, 0))
+    assert written(w) == ((2, 1, 1, 0, 0) if is_open else (1, 0, 0, 0, 0)) and len(worker.sources.asked_legs) > asked
 
 
 @needs_db

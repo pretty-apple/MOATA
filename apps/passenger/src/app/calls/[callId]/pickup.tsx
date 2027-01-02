@@ -6,6 +6,7 @@ import * as Location from 'expo-location';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ActivityIndicator, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { api, useSession } from '../../../features/auth/api';
 import { BenefitsLink } from '../../../features/benefits/BenefitsLink';
@@ -13,21 +14,31 @@ import { AiCall } from '../../../features/pickup/ai-call';
 import { arrivalInbox } from '../../../features/pickup/arrival-received';
 import { createAssignment, watchOf, type Assigned } from '../../../features/pickup/assignment';
 import { CarPanel } from '../../../features/pickup/car-panel';
+import { isLate, nextCar, type Car } from '../../../features/pickup/car-location';
 import { DriverMessages } from '../../../features/pickup/driver-messages';
 import { createChanges, isPending, watchOf as watchChanges } from '../../../features/pickup/changes';
+import { crossingOf, findNext, metersBetween, NO_CROSSING, nextCrossing, noteOf, pollMs, type Guidance } from '../../../features/pickup/find';
+import { FindCard } from '../../../features/pickup/find-card';
 import { createGuide, isMoveBlocked } from '../../../features/pickup/guide';
+import { placeOf } from '../../../features/pickup/place';
 import { ShareLocation } from '../../../features/pickup/share-location';
+import { useStill } from '../../../features/pickup/use-still';
+import { useTracker } from '../../../features/pickup/use-tracker';
 import { walkMap } from '../../../features/pickup/walk';
+import { distance } from '../../../features/ride-request/format';
 import { RideMap } from '../../../features/riding/map';
 import { MapPage } from '../../../features/riding/parts';
 
 type Row = [string, string, IconName];
 const TAXI = { MEDIUM: '중형', LARGE: '대형', DELUXE: '모범' };
 const AI_CALL = require('../../../../assets/home/find.png');
-const GUIDE_WATCH = { every: 10_000, deadline: null };
+const SIDE = 20;
+const CARD_TOP = 54;
+const CARD_HEIGHT = 64;
+const QUICK_ROOM = 108;
 
-/** 권한은 AiCall이 묻고 위치도 계속 받는다. 여기서는 이미 받은 위치만 쓴다. */
-async function locate() {
+/** 첫 위치를 받기 전에 휴대폰이 마지막으로 알던 위치. 권한은 useTracker가 묻는다. */
+async function locateLast() {
   if (!(await Location.getForegroundPermissionsAsync()).granted) return null;
   const found = await Location.getLastKnownPositionAsync({ maxAge: 30_000, requiredAccuracy: 100 });
   return found && { lat: found.coords.latitude, lng: found.coords.longitude };
@@ -111,8 +122,10 @@ function Assignment({ callId, session }: { callId: string; session: number }) {
 
 function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; session: number; recheck: () => Promise<void>; failure: ReactNode }) {
   const { call_id: callId, vehicle } = trip;
+  const { found, heading, isDenied, latest } = useTracker();
+  const isStill = useStill();
   const ride = JSON.stringify([session, callId, trip.trip_id, vehicle.plate_number]);
-  const store = useMemo(() => createGuide({ request: api.inSession(session), assignment: trip, onDoubt: () => void recheck(), locate }), []); // 배정이 바뀌면 key가 달라져 새로 만든다
+  const store = useMemo(() => createGuide({ request: api.inSession(session), assignment: trip, onDoubt: () => void recheck(), locate: async () => placeOf(latest(), Date.now()) ?? (await locateLast()) }), []); // 배정이 바뀌면 key가 달라져 새로 만든다
   const { guide, isHeld, error } = useSyncExternalStore(store.subscribe, store.get, store.get);
   const changes = useMemo(() => createChanges({ request: api.inSession(session), callId }), [session, callId]);
   const change = useSyncExternalStore(changes.subscribe, changes.get, changes.get);
@@ -121,7 +134,34 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   const [hasLine, setHasLine] = useState(false);
   if (!hasLine && walk?.line.length) setHasLine(true);
   const isBlocked = isMoveBlocked(trip, guide) || isPending(change.data) || !!change.data?.current?.is_closed;
-  useLive(store, api.clock, GUIDE_WATCH);
+  const [car, setCar] = useState<Car | null>(null);
+  useStream('customer', api, (event) => setCar((shown) => nextCar(shown, event, trip.trip_id)));
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const me = useMemo(() => found && { lat: found.coords.latitude, lng: found.coords.longitude, accuracy: found.coords.accuracy, at: found.timestamp }, [found]);
+  const [count, setCount] = useState(NO_CROSSING);
+  const counted = nextCrossing(count, guide, me?.accuracy ?? null);
+  if (counted !== count) setCount(counted);
+  const pickup = walk?.pins[0] ?? null;
+  const isCarLate = !car || isLate(car, api.clock.now());
+  const isArrived = !!trip.boarding_deadline_at;
+  const last = useRef<Guidance | null>(null);
+  const guidance = walk && pickup
+    ? findNext({ isHidden: isBlocked || isHeld || !!failure, fix: me, heading, pickup, line: walk.line, crossing: counted.place, isArrived, car, isCarLate, now: Date.now() }, last.current)
+    : null;
+  last.current = guidance;
+  const carSeconds = isCarLate || isArrived ? null : trip.driver_eta_seconds ?? null;
+  const note = guidance && noteOf(guidance, carSeconds);
+  const { top } = useSafeAreaInsets();
+  const [cardHeight, setCardHeight] = useState(CARD_HEIGHT);
+  useLive(store, api.clock, { every: pollMs(me, pickup, guide && crossingOf(guide)), deadline: null });
+  const hasFix = !!me;
+  useEffect(() => {
+    if (hasFix) void store.settled().then(store.refresh);
+  }, [hasFix, store]);
   useLive(changes, api.clock, watchChanges(change.data, isBlocked));
   useStream('customer', api, changes.onEvent);
   const goBack = useGoBack();
@@ -137,7 +177,15 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   return (
     <MapPage
       title="승차 안내" subtitle={isHeld ? undefined : isBlocked ? '지금은 이동하지 마세요.' : '차량 번호를 확인하고 타세요.'}
-      map={walk && !isBlocked ? (height) => <RideMap {...walk} car={null} fit={hasLine ? 1 : 0} height={height} /> : null} onBack={goBack}
+      map={walk && !isBlocked ? (height) => (
+        <View style={{ flex: 1 }}>
+          <RideMap
+            {...walk} car={isCarLate ? null : car} fit={hasLine ? 1 : 0} height={height}
+            follow={{ me, heading, isStill, cover: guidance ? cardHeight + 10 : 0, carName: isArrived || !car || !pickup ? '내 택시' : `오는 중 · ${distance(Math.round(metersBetween(car, pickup) / 10) * 10)}` }}
+          />
+          {guidance ? <FindCard guidance={guidance} walkSeconds={guide?.walk_seconds ?? null} carSeconds={carSeconds} isDenied={isDenied} isStill={isStill} top={top + CARD_TOP} onHeight={setCardHeight} /> : null}
+        </View>
+      ) : null} onBack={goBack} inset={SIDE} lowest={guidance ? top + CARD_TOP + cardHeight + QUICK_ROOM : undefined}
       quick={guide ? { label: 'AI 차량 찾기', image: AI_CALL, findY: () => aiCallY.current } : undefined}>
       {failure}
       {isBlocked && !isHeld && !isPending(change.data) ? <Note title="승차 지점이 막혔어요">배차는 그대로예요. 지금은 승차 지점으로 이동하지 말고 기다려 주세요. 풀리면 다시 안내할게요.</Note> : null}
@@ -150,8 +198,9 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       ) : null}
       {guide ? (
         <>
-          <Plate large number={guide.vehicle.plate_number} about={[guide.vehicle.color, guide.vehicle.model, TAXI[guide.vehicle.taxi_type]].filter(Boolean).join(' · ')} />
-          <CarPanel trip={failure ? { ...trip, driver_eta_seconds: null } : trip} isBlocked={isBlocked} onRefresh={async () => void (await Promise.all([recheck(), store.load()]))} />
+          <Plate large={guidance?.kind === 'CAR_NEAR'} number={guide.vehicle.plate_number} about={[guide.vehicle.color, guide.vehicle.model, TAXI[guide.vehicle.taxi_type]].filter(Boolean).join(' · ')} />
+          {note ? <Note title={note.title}>{note.body}</Note> : null}
+          <CarPanel car={car} trip={failure ? { ...trip, driver_eta_seconds: null } : trip} isBlocked={isBlocked} onRefresh={async () => void (await Promise.all([recheck(), store.load()]))} />
         </>
       ) : null}
       {!isHeld && !failure ? <DriverMessages key={ride} callId={callId} session={session} tripId={trip.trip_id} driver={driver} /> : driver(null)}
@@ -172,7 +221,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       {guide ? (
         <>
           <View style={{ gap: 20 }} onLayout={({ nativeEvent: { layout } }) => (aiCallY.current = layout.y)}>
-            <AiCall key={ride} callId={encodeURIComponent(callId)} ride={ride} />
+            <AiCall key={ride} callId={encodeURIComponent(callId)} ride={ride} latest={latest} />
           </View>
           <ShareLocation callId={encodeURIComponent(callId)} />
           <BenefitsLink callId={callId} />

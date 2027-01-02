@@ -5,15 +5,18 @@ import { StyleSheet } from 'react-native';
 
 import { type Card, listCards } from '../pay/api';
 import { nameCard } from '../pay/cards';
+import { createLatest } from './latest';
 
 /** 화면에 돌아올 때마다 카드를 다시 불러온다. 고른 카드가 없어졌으면 기본 카드로 바꾼다. */
 export function useCards() {
     const [cards, setCards] = useState<Card[] | null>(null);
     const [cardId, setCardId] = useState('');
     const { error, run } = useTask();
-    const load = () =>
-        run(async () => {
-            const found = await listCards();
+    const [latest] = useState(() => createLatest(listCards));
+    const load = () => {
+        latest.ask(); // run은 앞선 조회가 끝나기 전이면 아무것도 하지 않는다
+        return run(async () => {
+            const found = await latest.read();
             const main = found.find((card) => card.is_default) ?? found[0];
             setCards(found);
             setCardId((old) =>
@@ -22,6 +25,7 @@ export function useCards() {
                     : (main?.method_id ?? ''),
             );
         });
+    };
     useFocusEffect(useCallback(() => void load(), []));
     return { cards, cardId, setCardId, error, load };
 }

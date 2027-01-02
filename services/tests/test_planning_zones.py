@@ -254,10 +254,10 @@ def test_many_points_are_placed_in_time(seed, reach, is_at_once):
     assert is_within(rooms, placed) and not any(left_out(groups, placed))
 
 
-def spread(*groups, lanes=None, room=3, limit=3):
+def spread(*groups, lanes=None, room=3, limit=3, rest=None):
     """지점 p00~p10에 나눈 결과의 쓰는 지점. groups = (일행 수, {지점 번호: 비용})"""
     sites = [f"p{n:02}" for n in range(11)]
-    rooms = placement.Rooms({(0, k): room for k in sites}, {k: k for k in sites} | (lanes or {}), dict.fromkeys(("shared", "x", "y", "z"), limit))
+    rooms = placement.Rooms({(0, k): room.get(k, rest) if rest else room for k in sites}, {k: k for k in sites} | (lanes or {}), dict.fromkeys(("shared", "x", "y", "z"), limit))
     made = [placement.Group(i, count, 0, {(0, f"p{n:02}"): c for n, c in costs.items()}) for i, (count, costs) in enumerate(groups)]
     return lambda fixed=(): {k for counts in placement.place(made, rooms, 180, fixed).values() for (_, k), c in counts.items() if c}
 
@@ -266,6 +266,16 @@ def test_the_first_of_equal_points_is_picked():
     same, lanes = {n: 60 for n in reversed(range(11))}, {f"p{n:02}": f"L{10 - n:02}" for n in range(11)}  # 진입로 이름은 거꾸로다
     assert spread((1, same), lanes=lanes)() == {"p00"}
     assert spread((9, same), lanes=lanes, room=1)() == {f"p{n:02}" for n in range(9)}
+
+
+def test_an_equal_point_is_not_passed_over_for_sharing_a_lane_with_a_lower_number():
+    assert spread((1, {n: 10 if n in (1, 2) else 100 for n in range(11)}), lanes={"p00": "x", "p02": "x"})() == {"p01"}
+
+
+def test_every_swap_is_compared_before_one_is_taken():
+    """걷는 시간이 비슷한 지점이 여럿이다. 처음 나아지는 것을 바로 고르면 지점 둘에서 멈춘다."""
+    near = [(4, (17, 10, 37, 14, 43, 20)), (2, (34, 38, 18, 42, 14, 31)), (4, (19, 9, 37, 14, 42, 18))]
+    assert spread(*((count, dict(enumerate([*costs, 100, 100, 100, 100]))) for count, costs in near), room={"p00": 10}, rest=5)() == {"p00"}
 
 
 def test_a_point_narrowed_out_is_opened_when_it_is_cheaper():
@@ -294,18 +304,18 @@ def test_narrowing_does_not_change_who_rides_when_room_is_short():
     assert "p08" in spread(*((2, {n: 300}) for n in range(8)), (1, {8: 10}), lanes=lanes)()
 
 
-@pytest.mark.parametrize("kept, is_used", [({}, False), ({"accepted": ["p8"]}, True), ({"asked": {"call": "p8"}}, True)])
-def test_a_point_someone_is_heading_to_is_not_closed(kept, is_used):
-    """지점 아홉 곳 가운데 p8만 가까운 팀이 하나이고 나머지는 둘이다. 한 팀이 아끼는 시간은 지점을 여는 비용보다 작아 그냥 두면 p8이 닫힌다."""
-    geo, sites = one_by_one("A"), [f"p{n}" for n in range(9)]
+@pytest.mark.parametrize("count", [3, 9])
+@pytest.mark.parametrize("kept, is_used", [({}, False), ({"accepted": ["last"]}, True), ({"asked": {"call": "last"}}, True)])
+def test_a_point_someone_is_heading_to_is_not_closed(count, kept, is_used):
+    """지점이 적든 많든 같다. last만 가까운 팀이 하나이고 나머지는 둘이다. 한 팀이 아끼는 시간은 지점을 여는 비용보다 작아 그냥 두면 last가 닫힌다."""
+    geo, sites = one_by_one("A"), ["last", *(f"p{n}" for n in range(count - 1))]
     geo["candidates"] = [{**geo["candidates"][0], "candidate_id": k, "zone_id": k, "lane": k, "waiting_space_people": 12} for k in sites]
-    near = [*sites, *sites[:8]]
-    parties = [party(1, id=f"t{n}", walks={k: 10 if k == site else 110 for k in sites}) for n, site in enumerate(near)]
+    parties = [party(1, id=f"t{n}", walks={k: 10 if k == site else 110 for k in sites}) for n, site in enumerate([*sites, *sites[1:]])]
     doc = build_zones(asking(*((0, p) for p in parties)), SETTINGS, geo, **kept)
-    assert ("p8" in goals(doc)[0]) is is_used and not doc["rows"][1]["unplaced"]
-    call = party(1, "WAITING", id="call", hold="p8", version=1)
+    assert ("last" in goals(doc)[0]) is is_used and not doc["rows"][1]["unplaced"]
+    call = party(1, "WAITING", id="call", hold="last", version=1)
     doc = build_zones(asking((0, call), *((0, p) for p in parties)), SETTINGS, geo)
-    assert goals(doc)[0]["p8"] == 2 and not doc["review"]  # 약속한 일행이 있으면 가까운 팀도 함께 탄다
+    assert goals(doc)[0]["last"] == 2 and not doc["review"]  # 약속한 일행이 있으면 가까운 팀도 함께 탄다
 
 
 def one_by_one(*sites, **changed):

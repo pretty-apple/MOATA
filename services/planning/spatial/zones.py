@@ -50,7 +50,7 @@ def count_capacity(settings: Mapping, bays: int, turn_seconds: int, crowd: int, 
 class _Planner:
     def __init__(self, context: dict, settings: Mapping, geo: Mapping, sites: list[dict], closed: Collection[str], rows: list[dict],
                  fixed: Collection[str]):
-        self.fixed = fixed  # 지점이 많아 추릴 때도 빼지 않는다
+        self.fixed = fixed
         self.settings, self.sites, self.now = settings, {s["candidate_id"]: s for s in sites}, context["issued_at"]
         self.open: list[dict[str, dict]] = []
         self.capacity: list[dict[str, int]] = []
@@ -220,8 +220,8 @@ def build_zones(forecast: dict, settings: Mapping, geo: dict, closed: Collection
 
     starts = slot_starts(context)
     units = _read_units(forecast["rows"], context["origins"], starts, max_seats)
-    fixed = {*accepted, *(asked or {}).values(), *(p["hold"] for u in units for p in u if p.get("hold"))}
-    planner = _Planner(context, settings, geo, sites, closed, forecast["rows"], fixed)
+    # 가고 있는 기사와 답을 기다리는 승객의 지점은 닫지 않는다. 약속한 일행은 우선순위가 가장 앞이라 따로 지키지 않아도 된다
+    planner = _Planner(context, settings, geo, sites, closed, forecast["rows"], {*accepted, *(asked or {}).values()})
     # 닫힌 지점의 이름이 열린 지점의 표시 구역이나 배차 구역과 같으면 적지 않는다. 받는 쪽이 구역 전체가 막힌 것으로 읽는다
     open_zones = {s.get(k) for s in sites if not s["closed"] for k in ("zone_id", "dispatch_zone_id")}
     closed = sorted({*closed, *({s["candidate_id"] for s in sites if s["closed"]} - open_zones)})

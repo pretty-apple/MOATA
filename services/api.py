@@ -36,6 +36,7 @@ from navigation.router import router as navigation_router
 from notifications.router import router as notifications_router
 from payments.router import router as payments_router
 from places.router import router as places_router
+from planning.admin_api import router as planning_admin_router
 from prediction.replays import router as replays_router
 from prediction.router import router as prediction_router
 from reservations.router import router as reservations_router
@@ -72,7 +73,8 @@ async def lifespan(app):
 app = FastAPI(title="nmm api", lifespan=lifespan)
 http.install(app)
 app.add_api_route("/metrics", metrics.endpoint, include_in_schema=False)
-app.include_router(rides_router)
+if os.getenv("TEST_ROUTES") == "1":
+    app.include_router(rides_router)
 app.include_router(accounts_router)
 app.include_router(pool_preferences_router)
 app.include_router(driver_trip_router)
@@ -99,6 +101,7 @@ app.include_router(prediction_router)
 app.include_router(replays_router)
 app.include_router(matching_router)
 app.include_router(dispatch_admin_router)
+app.include_router(planning_admin_router)
 app.include_router(fare_estimate_router)
 app.include_router(trips_router)
 app.include_router(dispatch_router)

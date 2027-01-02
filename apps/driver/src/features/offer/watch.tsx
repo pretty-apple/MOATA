@@ -21,7 +21,7 @@ const linksOf = (duty: Duty) =>
 function offerOf(duty: Duty): Offer {
   const made = offers.get(duty);
   if (made) return made;
-  const offer = createOffer(linksOf(duty));
+  const offer = createOffer({ ...linksOf(duty), judge: changeStoreOf(duty).judge });
   offers.set(duty, offer);
   return offer;
 }
@@ -56,12 +56,16 @@ function Watch() {
   const router = useRouter();
   const { duty } = useDuty();
   const { offer, current } = useOffer();
-  useChange();
+  const { change: store, end } = useChange();
   const change = changeOf(current);
-  const { every, deadline } = change ? watchChange(current) : watchOf(current);
+  const [ofChange, ofOffer] = [watchChange(current, end), watchOf(current)];
+  const [every, deadline] = [ofChange.every ?? ofOffer.every, ofChange.deadline ?? ofOffer.deadline];
   const request = requestOf(current);
-  useStream('driver', api, offer.onEvent);
-  useEffect(() => keepFresh({ clock: api.clock, every, deadline, load: () => void (AppState.currentState !== 'background' && duty.refresh()) }), [duty, every, deadline]);
+  useStream('driver', api, (event) => {
+    store.judge.onEvent(event);
+    offer.onEvent(event);
+  });
+  useEffect(() => keepFresh({ clock: api.clock, every, deadline, load: () => void (AppState.currentState !== 'background' && store.poll()) }), [store, every, deadline]);
   useEffect(() => {
     if (request) router.navigate({ pathname: '/offer/[id]', params: { id: request.proposal_id } });
   }, [request?.proposal_id, request?.version, request?.attempt_no]);

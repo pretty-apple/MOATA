@@ -9,7 +9,7 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
-from accounts.customer import KOREA, unpaid_amount
+from accounts.customer import KOREA, call_restricted, unpaid_amount
 from boarding.guide import WALK_METERS_PER_SECOND
 from calls.follow_up import find_follow_up, follow_up_exists
 from core.auth import unauthorized
@@ -17,6 +17,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from core.pages import read_page
+from dispatch.cancel import read_limit
 from dispatch.repository import clock, row
 from fares.estimates import FareRule, cancel_fee
 from fares.quotes import price_route, read_current_policy
@@ -193,8 +194,10 @@ async def _check_member(
         now,
         now,
     )
-    if sanction or status != "ACTIVE":
+    if status != "ACTIVE":
         raise ApiError(403, "CALL_RESTRICTED", "이용이 제한된 상태입니다.")
+    if sanction:
+        raise await call_restricted(conn, member_id, now, "이용이 제한된 상태입니다.")
     if await unpaid_amount(conn, member_id):
         raise ApiError(
             409, "UNPAID_SHARE_EXISTS", "미결제 금액을 먼저 결제해 주세요."
@@ -295,9 +298,13 @@ async def list_reservations(member_id: str, query: ReservationQuery) -> dict:
 async def get_reservation(member_id: str, reservation_id: str) -> dict:
     """leave_at은 승차 구역까지 걸어갈 시간을 뺀 시각이다. 구역이 없으면 승차 시각이다.
 
-    cancel_fee_krw는 지금 취소하면 낼 수수료다. 취소할 수 없는 예약이면 null이다.
+    cancel_fee_krw는 지금 취소하면 낼 수수료다. today_cancel_count, will_be_restricted,
+    restricted_until은 오늘 취소한 횟수와, 지금 취소하면 새 호출과 예약이 막히는지와
+    풀리는 시각이다. 취소할 수 없는 예약이면 모두 null이다.
     """
-    async with db.connection() as conn:
+    async with db.connection() as conn, conn.transaction():
+        # 읽는 사이 취소가 끝나도 상태와 횟수가 어긋나지 않게 한 시점의 값을 읽는다
+        await conn.execute("set transaction isolation level repeatable read, read only")
         found = await _fetch(conn, member_id, reservation_id)
         extra = await row(
             conn,
@@ -316,9 +323,23 @@ async def get_reservation(member_id: str, reservation_id: str) -> dict:
             " coalesce(bays.zone_id, k.zone_id) where c.call_id = %s",
             found["call_id"],
         )
+        is_cancelable = found["status"] in CANCELABLE
+        # 배차된 뒤의 취소만 횟수에 든다
+        limit = (
+            await read_limit(
+                conn,
+                member_id,
+                found["call_id"],
+                extra["trip_id"] if extra["is_assigned"] else None,
+            )
+            if is_cancelable
+            else dict.fromkeys(
+                ("today_cancel_count", "will_be_restricted", "restricted_until")
+            )
+        )
     walk = timedelta(seconds=(extra["walk_meters"] or 0) / WALK_METERS_PER_SECOND)
     fee = None
-    if found["status"] in CANCELABLE:
+    if is_cancelable:
         fee = cancel_fee(
             FareRule.model_validate(extra["fare_rule"]),
             extra["mode"],
@@ -333,6 +354,7 @@ async def get_reservation(member_id: str, reservation_id: str) -> dict:
         "leave_at": utc_z(extra["scheduled_at"] - walk),
         "fail_reason": extra["fail_reason"],
         "cancel_fee_krw": fee,
+        **limit,
     }
 
 

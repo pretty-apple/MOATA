@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from test_nav_engine import BLOCK, at, block, build  # noqa: F401
+from test_nav_engine import BLOCK, VIA, VIA_WAYS, at, block, build  # noqa: F401
 from test_navigation import jam, use_map  # noqa: F401
 
 from dispatch import planning, route_cost_supply
@@ -162,6 +162,37 @@ def test_each_direction_is_asked_of_navigation_as_it_was_queried():
     assert [(a["from"], a["to"], a["distance_m"]) for a in got] == [("P1", "S1", 5200), ("P2", "S1", 5200)]
     assert [(r.origin.point_id, r.destination.point_id, r.depart_at) for r in asked] == [("P1", "S1", NOW), ("P2", "S1", NOW)]
     assert (asked[0].origin.lat, asked[0].destination.lng) == (P["lat"], D["lng"])
+
+
+def test_a_waypoint_turn_is_measured_on_real_roads(build, use_map):  # noqa: F811
+    """좌회전이 막힌 길. 경유지부터 따로 물으면 바로 꺾는 짧은 길이 나오고, 이어서 물으면 돌아가는 길이 나온다."""
+    use_map(VIA, VIA_WAYS, restrictions=[("no_left_turn", 1, [2], 5)])
+    start, via, stop = ({"lat": lat, "lng": lng} for lat, lng in (at(-100, 0), at(50, 0), at(100, 200)))
+    last = {"from": "VIA@P1", "to": "S1", "origin": via, "destination": stop}
+    queries = [{"from": "P1", "to": "VIA@P1", "origin": start, "destination": via}, last | {"after": {"point_id": "P1", **start}}]
+    supply = route_supply(navigation.calculate_route)
+    (apart,), (first, joined) = asyncio.run(supply([last], NOW)), asyncio.run(supply(queries, NOW))
+    assert first["status"] == joined["status"] == apart["status"] == "OK" and first["distance_meters"] == pytest.approx(150, abs=2)
+    assert joined["distance_meters"] > apart["distance_meters"] + 500
+
+
+def test_a_leg_after_a_waypoint_keeps_the_way_it_was_reached():
+    """경유지 앞뒤 두 구간은 한 번에 계산한 경로에서 함께 나온다."""
+    asked, answers = [], iter([
+        RouteOut(status="OK", distance_meters=12200, duration_seconds=2100, legs=[
+            {"from": "P1", "to": "VIA", "distance_meters": 5200, "duration_seconds": 900},
+            {"from": "VIA", "to": "S1", "distance_meters": 7000, "duration_seconds": 1200}]),
+        RouteOut(status="NO_ROUTE")])
+
+    async def calculate(req):
+        asked.append([p.point_id for p in (req.origin, *req.waypoints, req.destination)])
+        return next(answers)
+    via = {"lat": 37.5, "lng": 127.0}
+    queries = [{"from": "P1", "to": "VIA", "origin": P, "destination": via}, {"from": "VIA", "to": "S1", "origin": via, "destination": D, "after": {"point_id": "P1", **P}}]
+    got = [row for _ in range(2) for row in asyncio.run(route_supply(calculate)(queries, NOW))]
+    assert [(r["from"], r["status"], r["distance_meters"], r["duration_seconds"]) for r in got] == [
+        ("P1", "OK", 5200, 900), ("VIA", "OK", 7000, 1200), ("P1", "NO_ROUTE", None, None), ("VIA", "NO_ROUTE", None, None)]
+    assert asked == [["P1", "VIA", "S1"]] * 2
 
 
 @pytest.mark.parametrize("status, reason", [("OK", "INVALID"), ("NO_ROUTE", "INVALID"), ("TIMEOUT", "SUPPLY_FAILED")])

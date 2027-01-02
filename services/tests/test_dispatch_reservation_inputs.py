@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 from test_dispatch_solo_inputs import NOTHING_WRITTEN, POINT, Sources, area, control, reserve
 from test_dispatch_store import dsn, run, w  # noqa: F401
 
+from dispatch import planning
 from dispatch.basis import canonical
 from dispatch.reservation_inputs import choose, collect, enter
 
@@ -101,6 +102,27 @@ def test_scheduled_time_releases_without_asking_for_supply(w):
 def test_job_that_is_not_a_reservation_is_refused(w):
     w.add("dispatch_jobs", job_id="J-plain", request_body=Jsonb({}), basis="{}")
     assert ask(w, job="J-plain")["reason"] == "NOT_RESERVATION_JOB"
+
+
+def test_expired_costs_are_told_apart_from_failed_ones(w):
+    reservation(w)
+
+    class Broken(Sources):
+        error = planning.CostsUnavailable("STALE")
+
+        async def legs(self, queries, depart_at):
+            raise self.error
+    sources = Broken(w)
+    assert ask(w, sources=sources)["reason"] == "COST_STALE"
+    sources.error = planning.CostsUnavailable("SUPPLY_FAILED")
+    assert ask(w, sources=sources)["reason"] == "COST_FAILED"
+
+
+def test_a_stop_longer_than_the_supplied_range_is_not_a_control(w):
+    """조회 범위를 정한 뒤 정차 시간이 늘었다. 다음 회차에 새 범위로 다시 본다."""
+    reservation(w)
+    w.sql("update dispatch_pickup_policy set stop_seconds = 3600")
+    assert ask(w)["reason"] == "BASIS_CHANGED"
 
 
 def test_routes_are_asked_for_the_scheduled_departure(w):

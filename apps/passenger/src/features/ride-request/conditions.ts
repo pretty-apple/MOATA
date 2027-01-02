@@ -1,8 +1,8 @@
-// P04 → P06 → P07의 "우리 일행끼리 타기". 화면 없이 시험할 수 있는 판단만 둔다.
+// P04 → P06 → P07의 같이 타기. 화면 없이 시험할 수 있는 판단만 둔다.
 // 지금 일행과 경로는 화면을 열 때마다 서버에서 다시 읽고, 주소의 값은 그것과 맞는지 볼 때만 쓴다.
-import type { Current, PartyApi, Plan, Roster } from '../party/api.ts';
+import type { Current, Mode, PartyApi, Plan, Roster } from '../party/api.ts';
 import type { Preferences } from '../pool/api';
-import { LIMITS, OPTIONS } from '../pool/state.ts';
+import { createPendingKey, LIMITS, OPTIONS } from '../pool/state.ts';
 import type { callBody, Recovery } from './call';
 import {
   confirmHref, readRideConditions, readRideRoute, type CreatedCall, type Place, type RideConditions, type RideRoute,
@@ -10,7 +10,8 @@ import {
 
 type Params = Parameters<typeof readRideRoute>[0];
 
-const SEATS = 3; // 나를 포함해 일행끼리 탈 수 있는 인원
+const SEATS = { PARTY_ONLY: 3, EXTERNAL_POOL: 2 }; // 나를 포함한 우리 일행
+const POOL_SIZE = 3;
 const SAME_POINT = 1e-6; // 도 단위. 서버가 신청을 받을 때 쓰는 기준과 같다
 
 // 화면에 그대로 보일 말이다. status가 있어야 useLive가 문장을 바꾸지 않는다
@@ -38,8 +39,9 @@ const isChoice = ({ walkLimitMinutes: walk, waitLimitMinutes: wait, detourLimitM
 
 export function readPartyConditions(params: Params): RideConditions | null {
   const found = isRepeated(params) ? null : readRideConditions(params);
-  const isRight = !!found && found.mode === 'PARTY_ONLY' && found.taxiType === 'MEDIUM' && !!found.groupId
-    && found.headcount >= 2 && found.headcount <= SEATS && isChoice(found);
+  if (!found || found.mode === 'SOLO' || found.taxiType !== 'MEDIUM' || !found.groupId || found.headcount > SEATS[found.mode] || !isChoice(found)) return null;
+  const isRight = found.mode === 'PARTY_ONLY' ? found.headcount >= 2
+    : found.genderRule === 'SAME_GENDER' && OPTIONS.max_size.includes(found.maxSize!) && found.maxSize! > found.headcount;
   return isRight ? found : null;
 }
 
@@ -57,8 +59,13 @@ export function readSaved(raw: Preferences): Saved {
 
 export const choiceOf = ({ maxSize: _, ...saved }: Saved, picked: Partial<Choice>): Choice => ({ ...saved, ...picked });
 
-export const conditionsOf = (party: Party, choice: Choice): RideConditions | null =>
-  isChoice(choice) ? { mode: 'PARTY_ONLY', taxiType: 'MEDIUM', headcount: party.acceptedIds.length, groupId: party.groupId, ...choice } : null;
+export function conditionsOf({ mode, groupId, acceptedIds, isRepresentative }: Party, choice: Choice, savedSize = POOL_SIZE): RideConditions | null {
+  if (!isChoice(choice)) return null;
+  const common = { mode, taxiType: 'MEDIUM' as const, headcount: acceptedIds.length, groupId, ...choice };
+  if (mode === 'PARTY_ONLY') return common;
+  const maxSize = isRepresentative ? savedSize : POOL_SIZE;
+  return maxSize > acceptedIds.length ? { ...common, genderRule: 'SAME_GENDER', maxSize } : null;
+}
 
 // ---- 지금 일행
 
@@ -70,45 +77,50 @@ export type Party = {
   pendingCount: number; // 신청하면 마감되는 초대. 서버는 대표에게만 알려 준다
   readyAt: string | null;
   route: RideRoute | null; // 일행의 출발지와 내 하차지. 대표에게만 필요하다
+  mode: Mode;
+  routeVersion: number | null;
+  unagreed: { name: string | null; isMe: boolean }[];
 };
-type StopKind = 'NONE' | 'ALONE' | 'POOL' | 'UNSURE' | 'CHANGED' | 'ROUTE';
+type StopKind = 'NONE' | 'ALONE' | 'MODE' | 'UNSURE' | 'CHANGED' | 'ROUTE' | 'CONSENT';
 export type PartyBlock = { kind: 'CALL'; callId: string } | { kind: StopKind };
 export type PartyCheck = { kind: 'READY'; party: Party } | PartyBlock;
 
 export const STOP_TEXT: Record<StopKind, { title: string; note: string; fix: 'PARTY' | 'CONDITIONS' | 'ROUTE' }> = {
-  NONE: { title: '함께 탈 일행이 아직 없어요', note: '일행을 만들고 초대한 사람이 수락하면 신청할 수 있어요.', fix: 'PARTY' },
+  NONE: { title: '함께 탈 일행이 아직 없어요', note: '일행을 만들고 초대한 사람이 수락하면 신청할 수 있어요. 다른 일행과 함께 타기는 초대 없이 혼자 만든 일행도 신청할 수 있어요.', fix: 'PARTY' },
   ALONE: { title: '아직 함께 탈 사람이 없어요', note: '초대한 사람이 한 명 이상 수락해야 신청할 수 있어요. 나를 포함해 3명까지 타요.', fix: 'PARTY' },
-  POOL: {
-    title: '다른 일행과 함께 타는 일행이에요',
-    note: '대표의 동승 동의를 저장할 방법이 아직 없어 신청할 수 없어요. 일행을 끝내고 우리 일행끼리만 타는 일행으로 다시 만들어 주세요.', fix: 'PARTY',
+  MODE: {
+    title: '지금 일행은 다른 방식으로 만들었어요', note: '일행을 만든 뒤에는 방식을 바꿀 수 없어요. 일행을 끝내고 원하는 방식으로 다시 만들어 주세요.', fix: 'PARTY',
   },
   UNSURE: {
     title: '이 일행으로는 신청할 수 없어요', note: '대표, 인원, 위치 가운데 맞지 않는 것이 있어요. 이용할 수 없는 사람이 있으면 일행에서 뺀 뒤 다시 확인해 주세요.', fix: 'PARTY',
   },
   CHANGED: { title: '일행이나 조건을 다시 확인해 주세요', note: '지금 일행과 앞에서 고른 내용이 다르거나 신청할 수 없는 조건이에요.', fix: 'CONDITIONS' },
   ROUTE: { title: '경로가 바뀌었어요', note: '일행 모두 새 경로를 확인한 뒤 다시 신청해 주세요.', fix: 'ROUTE' },
+  CONSENT: { title: '아직 동의하지 않은 사람이 있어요', note: '다른 일행과 함께 타려면 일행 모두 동의해야 해요. 누구의 동의가 필요한지 확인해 주세요.', fix: 'CONDITIONS' },
 };
 
 type Reads = Pick<PartyApi, 'current' | 'currentCall' | 'roster'>;
 
 function checkParty(current: Current, roster: Roster): PartyCheck {
-  const { groupId, participantId, isRepresentative, readyAt, origin } = current;
+  const { groupId, participantId, isRepresentative, readyAt, origin, mode } = current;
+  const isPool = mode === 'EXTERNAL_POOL';
   const accepted = roster.members.filter((one) => one.status === 'ACCEPTED');
   const representatives = accepted.filter((one) => one.isRepresentative);
   const me = accepted.find((one) => one.isMe);
   const destination = roster.myDropoff;
   const isSure = me?.participantId === participantId && me.isRepresentative === isRepresentative && representatives.length === 1
     && new Set(roster.members.map((one) => one.participantId)).size === roster.members.length
-    && roster.confirmedCount === accepted.length && accepted.length <= SEATS && (!isRepresentative || (!!origin && !!destination));
+    && roster.confirmedCount === accepted.length && accepted.length <= SEATS[mode] && (!isRepresentative || (!!origin && !!destination))
+    && (!isPool || (roster.routeVersion !== null && accepted.every((one) => one.isPoolAgreed !== null)));
   if (!isSure) return { kind: 'UNSURE' };
-  if (current.mode !== 'PARTY_ONLY') return { kind: 'POOL' };
-  if (accepted.length === 1) return { kind: 'ALONE' };
+  if (!isPool && accepted.length === 1) return { kind: 'ALONE' };
   return {
     kind: 'READY',
     party: {
       groupId, participantId, isRepresentative, readyAt, acceptedIds: accepted.map((one) => one.participantId),
       pendingCount: roster.members.filter((one) => one.status === 'PENDING').length,
       route: isRepresentative && origin && destination ? { origin, destination } : null,
+      mode, routeVersion: roster.routeVersion, unagreed: isPool ? accepted.filter((one) => !one.isPoolAgreed).map(({ name, isMe }) => ({ name, isMe })) : [],
     },
   };
 }
@@ -135,8 +147,26 @@ export async function readRideParty(api: Reads, plan: RideRoute, conditions: Rid
   const found = await readParty(api);
   if (found.kind !== 'READY') return found;
   const { party } = found;
-  const isSame = party.groupId === conditions.groupId && party.acceptedIds.length === conditions.headcount && isSameRide(party, plan);
+  const isSame = party.groupId === conditions.groupId && party.mode === conditions.mode && party.acceptedIds.length === conditions.headcount && isSameRide(party, plan);
   return isSame ? found : { kind: 'CHANGED' };
+}
+
+// ---- 다른 일행과 함께 타기의 동의
+
+export const canAgree = ({ unagreed }: Party) => unagreed.some((one) => one.isMe);
+export const othersToAgree = ({ unagreed }: Party) => unagreed.filter((one) => !one.isMe).map((one) => one.name ?? '일행');
+
+export function createConsent(api: Pick<PartyApi, 'agreePool'>, newKey: () => string) {
+  const keys = createPendingKey(newKey);
+  return ({ groupId, participantId, routeVersion }: Party) => api.agreePool({ groupId, participantId }, routeVersion!, keys.keyFor([groupId, routeVersion]));
+}
+
+export function consentProblem(e: unknown, { acceptedIds }: Party): string | null {
+  const code = e instanceof Error && 'code' in e ? e.code : null;
+  if (code === 'ROUTE_VERSION_CONFLICT') return '일행이나 경로가 바뀌었어요. 지금 일행을 확인한 뒤 다시 동의해 주세요.';
+  if (code !== 'POOL_NOT_ELIGIBLE') return null;
+  return acceptedIds.length === 1 ? '본인 확인을 마친 회원만 다른 일행과 함께 탈 수 있어요.'
+    : '본인 확인을 마치지 않은 사람이 있거나 일행의 성별이 서로 달라요. 모두 본인 확인을 마친 같은 성별이어야 신청할 수 있어요.';
 }
 
 // ---- 확인한 경로
@@ -163,7 +193,8 @@ export async function readConfirm(api: Reads & Pick<PartyApi, 'latestPlan'>, { p
   if (found.kind !== 'READY') return found;
   try {
     const now = checkRoute(found.party, await api.latestPlan(checked.groupId, found.party.participantId));
-    return JSON.stringify(now) === JSON.stringify(checked) ? found : { kind: 'ROUTE' };
+    if (JSON.stringify(now) !== JSON.stringify(checked)) return { kind: 'ROUTE' };
+    return found.party.unagreed.length ? { kind: 'CONSENT' } : found;
   } catch (e) {
     if (isRouteGone(e)) return { kind: 'ROUTE' };
     throw e;
@@ -183,7 +214,7 @@ export type Sent = { ticket: Ticket } & (
   | { kind: 'EXPIRED' } // 접수되지 않은 것을 확인했고, 그때 정한 준비 시각으로는 더 보낼 수 없다
 );
 export type RideFlow = {
-  start: RideRoute | null; // P04 → P05. 새 일행의 처음 위치
+  start: (RideRoute & { mode?: Mode }) | null; // P04 → P05. 새 일행의 처음 위치와 방식
   review: Review | null; // P06 → P07. 일행 모두가 확인한 경로
   sent: Sent | null; // setSent로만 바꾼다
 };

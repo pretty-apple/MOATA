@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
 
-from navigation.walking import EAST, MAP_FILE, NORTH, SCALE, SOUTH, WEST
+from navigation.walking import CROSSING, EAST, MAP_FILE, NORTH, SCALE, SOUTH, STAIRS, WEST
 
 WALKWAYS = {"footway", "path", "pedestrian", "steps", "living_street", "residential", "service", "unclassified", "track", "road"}
 BIG_ROADS = {road + link for road in ("motorway", "trunk", "primary", "secondary", "tertiary") for link in ("", "_link")}
@@ -25,8 +25,13 @@ def is_walkable(tags: dict[str, str]) -> bool:
             and foot != "use_sidepath" and tags.get("indoor") != "yes" and is_open(tags))
 
 
-def read_ways(osm: str | Path) -> tuple[dict[int, tuple[int, int]], dict[tuple[int, int], bool]]:
-    points, segments = {}, {}
+def mark_way(tags: dict[str, str]) -> int:
+    is_crossing = "crossing" in (tags.get("highway"), tags.get("footway"), tags.get("path"))
+    return STAIRS * (tags["highway"] == "steps") | CROSSING * is_crossing
+
+
+def read_ways(osm: str | Path) -> tuple[dict[int, tuple[int, int]], dict[tuple[int, int], int]]:
+    points, segments, ways, big_road_nodes = {}, {}, [], set()
     events = ET.iterparse(osm, events=("start", "end"))
     _, root = next(events)
     for event, item in events:
@@ -37,18 +42,24 @@ def read_ways(osm: str | Path) -> tuple[dict[int, tuple[int, int]], dict[tuple[i
             lat, lng = float(item.get("lat")), float(item.get("lon"))
             if SOUTH <= lat <= NORTH and WEST <= lng <= EAST and is_open(tags) and tags.get("locked") != "yes":
                 points[int(item.get("id"))] = round(lat * SCALE), round(lng * SCALE)
-        elif item.tag == "way" and is_walkable(tags):
+        elif item.tag == "way":
             refs = [int(nd.get("ref")) for nd in item.iter("nd")]
-            is_stairs = tags["highway"] == "steps"
-            for a, b in zip(refs, refs[1:]):
-                if a != b and a in points and b in points:
-                    pair = min(a, b), max(a, b)
-                    segments[pair] = segments.get(pair, True) and is_stairs
+            if tags.get("highway") in BIG_ROADS:
+                big_road_nodes.update(refs)
+            elif is_walkable(tags):
+                ways.append((refs, mark_way(tags)))
         root.clear()
+    for refs, mark in ways:
+        if big_road_nodes.isdisjoint(refs):
+            mark &= ~CROSSING
+        for a, b in zip(refs, refs[1:]):
+            if a != b and a in points and b in points:
+                pair = min(a, b), max(a, b)
+                segments[pair] = segments.get(pair, mark) & mark
     return points, segments
 
 
-def find_parts(segments: dict[tuple[int, int], bool]) -> list[list[int]]:
+def find_parts(segments: dict[tuple[int, int], int]) -> list[list[int]]:
     links = defaultdict(list)
     for a, b in segments:
         links[a].append(b)
@@ -74,7 +85,7 @@ def pack(osm: str | Path, out: str | Path) -> dict:
     points, segments = read_ways(osm)
     index = {node: i for i, node in enumerate(find_parts(segments)[0])}
     made = {"points": [points[node] for node in index],
-            "edges": [[index[a], index[b], int(stairs)] for (a, b), stairs in sorted(segments.items()) if a in index]}
+            "edges": [[index[a], index[b], mark] for (a, b), mark in sorted(segments.items()) if a in index]}
     with open(out, "wb") as file, gzip.GzipFile("", "wb", 9, file, mtime=0) as packed:
         packed.write(json.dumps(made, separators=(",", ":")).encode())
     return made

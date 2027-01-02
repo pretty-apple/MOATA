@@ -6,7 +6,7 @@ import { Back, Badge, Facts, Failed, Filter, Icon, List } from '../components.ts
 import { label, time, tone } from '../labels.ts'
 
 type Decision = 'APPROVED' | 'NEEDS_INFO' | 'REJECTED'
-type Vehicle = { plate_number: string; taxi_type: string; capacity: number }
+type Vehicle = { plate_number: string; taxi_type: string; capacity: number; ownership: string; company_name: string | null; model: string | null; color: string | null }
 type Summary = { application_id: string; type: string; driver_id: string; status: string; submitted_at: string; reviewed_at: string | null; version: number }
 type Detail = Summary & {
   driver_name: string
@@ -14,14 +14,15 @@ type Detail = Summary & {
   reason: string | null
   requested_vehicle: Vehicle
   current_vehicle: Vehicle | null
+  sharing_drivers: { driver_id: string; driver_name: string; affiliation: string | null }[]
   documents: { document_id: string; kind: string; url: string; is_owner_matched: boolean | null; result: string }[]
   previous_applications: { application_id: string; status: string; reason: string | null; submitted_at: string }[]
 }
 
 const DECISIONS: [Decision, string][] = [['APPROVED', '승인'], ['NEEDS_INFO', '보완 요청'], ['REJECTED', '반려']]
-const REASONS = ['사진이 흐려서 글자를 읽을 수 없어요.', '서류 이름이 신청한 기사와 달라요.', '서류 유효기간이 지났어요.', '얼굴 사진에 얼굴이 잘 보이지 않아요.', '차량등록증의 차량번호가 신청 내용과 달라요.']
+const REASONS = ['사진이 흐려서 글자를 읽을 수 없어요.', '서류 이름이 신청한 기사와 달라요.', '서류 유효기간이 지났어요.', '얼굴 사진에 얼굴이 잘 보이지 않아요.', '차량등록증의 차량번호가 신청 내용과 달라요.', '차량등록증의 소유자가 소속 회사와 달라요.', '주민등록번호 뒷자리를 가리고 다시 올려 주세요.']
 const options = (codes: string[]) => codes.map((code) => <option key={code} value={code}>{label(code)}</option>)
-const vehicleText = (vehicle: Vehicle | null) => vehicle && `${vehicle.plate_number} · ${label(vehicle.taxi_type)} · ${vehicle.capacity}명`
+const vehicleText = (vehicle: Vehicle | null) => vehicle && [label(vehicle.ownership), vehicle.company_name, vehicle.plate_number, label(vehicle.taxi_type), `${vehicle.capacity}명`, vehicle.color, vehicle.model].filter(Boolean).join(' · ')
 
 export function ApplicationList() {
   const { query, turn, onSearch } = useSearch('status=SUBMITTED')
@@ -74,6 +75,7 @@ export function ApplicationDetail({ id }: { id: string }) {
                   ...(data.reason && { '보완·반려 사유': data.reason }),
                   '지금 차량': vehicleText(data.current_vehicle),
                   '신청한 차량': vehicleText(data.requested_vehicle),
+                  ...(data.sharing_drivers.length > 0 && { '같은 차를 쓰는 기사': data.sharing_drivers.map((d) => `${d.driver_name}(${d.affiliation ?? '소속 없음'})`).join(', ') }),
                 }} />
               </section>
               <section className="card narrow">
@@ -124,6 +126,7 @@ function DecisionForm({ detail, reload }: { detail: Detail; reload: () => void }
   const [error, setError] = useState('')
   const sent = useRef({ body: '', key: '' })
   const approve = decision === 'APPROVED'
+  const isCompany = detail.requested_vehicle.ownership === 'CORPORATE'
 
   async function send(event: FormEvent) {
     event.preventDefault()
@@ -156,7 +159,7 @@ function DecisionForm({ detail, reload }: { detail: Detail; reload: () => void }
         </div>
       </fieldset>
       {approve ? (
-        <label className="check"><input type="checkbox" checked={matched} disabled={busy} onChange={(event) => setMatched(event.target.checked)} />서류 이름이 신청한 기사와 같아요</label>
+        <label className="check"><input type="checkbox" checked={matched} disabled={busy} onChange={(event) => setMatched(event.target.checked)} />{isCompany ? `면허증과 자격증 이름은 기사와, 차량등록증 소유자는 ${detail.requested_vehicle.company_name}와(과) 같아요` : '서류 이름이 신청한 기사와 같아요'}</label>
       ) : (
         <>
           <label>기사에게 보여 줄 사유<textarea value={reason} maxLength={500} rows={3} required disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>

@@ -1,0 +1,456 @@
+{
+  "paused": [],
+  "context": {
+    "version": "moata.v4.1",
+    "mode": "REPLAY",
+    "dispatch_enabled": false,
+    "venue_id": "JAMSIL",
+    "replay_id": "demo",
+    "generation": 1,
+    "control_version": 1,
+    "model_version": "session-4.1",
+    "fleet_id": "base",
+    "plan_id": "f-eb4d24530e40af0a8fa4dc30",
+    "map_version": "jamsil-demo-1",
+    "issued_at": "2024-08-03T11:50:00Z",
+    "valid_until": "2024-08-03T11:52:00Z",
+    "bucket_at": "2024-08-03T12:00:00Z",
+    "origins": [
+      "다사62004575",
+      "다사62254600",
+      "다사62504600"
+    ],
+    "forecast_id": "f-eb4d24530e40af0a8fa4dc30"
+  },
+  "stage": "forecast",
+  "volume_mode": "SESSION_CURVES",
+  "events": [
+    {
+      "id": "game",
+      "name": "야구",
+      "attendance": 15527,
+      "end": "2024-08-03T12:00:00Z",
+      "leaving_people": 4658,
+      "taxi_people": 186,
+      "taxi_rate": 0.04,
+      "quality": "ASSUMPTION"
+    },
+    {
+      "id": "fan",
+      "name": "팬미팅",
+      "attendance": 10500,
+      "end": "2024-08-03T11:55:00Z",
+      "leaving_people": 6300,
+      "taxi_people": 252,
+      "taxi_rate": 0.04,
+      "quality": "ASSUMPTION"
+    },
+    {
+      "id": "concert",
+      "name": "콘서트",
+      "attendance": 2880,
+      "end": "2024-08-03T12:00:00Z",
+      "leaving_people": 1584,
+      "taxi_people": 63,
+      "taxi_rate": 0.04,
+      "quality": "ASSUMPTION"
+    }
+  ],
+  "rows": [
+    {
+      "slot": 0,
+      "start": "2024-08-03T12:00:00Z",
+      "origin": "다사62004575",
+      "exits": 1793,
+      "taxi_people": 72,
+      "parties": [
+        {
+          "id": "est-0-다사62004575-0",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62004575-1",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62004575-3",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62004575-4",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62004575-6",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62004575-7",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62004575-9",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        }
+      ],
+      "app_people": 9,
+      "background": 1,
+      "new_people": 10
+    },
+    {
+      "slot": 0,
+      "start": "2024-08-03T12:00:00Z",
+      "origin": "다사62254600",
+      "exits": 2559,
+      "taxi_people": 102,
+      "parties": [
+        {
+          "id": "demo-call",
+          "size": 2,
+          "hold": "B",
+          "pool": false,
+          "source": "WAITING",
+          "slot": 0,
+          "version": 1,
+          "hold_state": "HELD",
+          "pool_id": null,
+          "pool_version": 1,
+          "consent": false,
+          "route_ok": false,
+          "zone": null
+        },
+        {
+          "id": "est-0-다사62254600-0",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62254600-1",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62254600-3",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62254600-4",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62254600-6",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62254600-7",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62254600-9",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        }
+      ],
+      "app_people": 12,
+      "background": 0,
+      "new_people": 10
+    },
+    {
+      "slot": 0,
+      "start": "2024-08-03T12:00:00Z",
+      "origin": "다사62504600",
+      "exits": 1452,
+      "taxi_people": 58,
+      "parties": [
+        {
+          "id": "est-0-다사62504600-0",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62504600-1",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62504600-3",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62504600-4",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62504600-6",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-0-다사62504600-7",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        }
+      ],
+      "app_people": 7,
+      "background": 1,
+      "new_people": 8
+    },
+    {
+      "slot": 1,
+      "start": "2024-08-03T12:05:00Z",
+      "origin": "다사62004575",
+      "exits": 2811,
+      "taxi_people": 112,
+      "parties": [
+        {
+          "id": "est-1-다사62004575-0",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62004575-1",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62004575-3",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62004575-4",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62004575-6",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62004575-7",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62004575-9",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62004575-10",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62004575-12",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62004575-13",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        }
+      ],
+      "app_people": 13,
+      "background": 1,
+      "new_people": 14
+    },
+    {
+      "slot": 1,
+      "start": "2024-08-03T12:05:00Z",
+      "origin": "다사62254600",
+      "exits": 2051,
+      "taxi_people": 83,
+      "parties": [
+        {
+          "id": "est-1-다사62254600-0",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62254600-1",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62254600-3",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62254600-4",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62254600-6",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62254600-7",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62254600-9",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        }
+      ],
+      "app_people": 10,
+      "background": 0,
+      "new_people": 10
+    },
+    {
+      "slot": 1,
+      "start": "2024-08-03T12:05:00Z",
+      "origin": "다사62504600",
+      "exits": 1876,
+      "taxi_people": 74,
+      "parties": [
+        {
+          "id": "est-1-다사62504600-0",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62504600-1",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62504600-3",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62504600-4",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62504600-6",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62504600-7",
+          "size": 2,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        },
+        {
+          "id": "est-1-다사62504600-9",
+          "size": 1,
+          "pool": true,
+          "hold": null,
+          "source": "ESTIMATE"
+        }
+      ],
+      "app_people": 9,
+      "background": 1,
+      "new_people": 10
+    }
+  ]
+}

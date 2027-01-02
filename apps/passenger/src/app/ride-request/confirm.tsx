@@ -19,7 +19,7 @@ import { minuteRange, minutes, won } from '../../features/ride-request/format';
 import { matchingHref, PATHS } from '../../features/ride-request/handoff';
 import { openOnly, PartyStop, RestartRide } from '../../features/ride-request/restart';
 
-/** P07 신청 전 지연 안내. 일행끼리 타기는 P06에서 모두가 확인한 경로로만 열린다. 주소를 직접 열면 처음부터 다시 고른다. */
+/** P07 신청 전 지연 안내. 같이 타기는 P06에서 모두가 확인한 경로로만 열린다. 주소를 직접 열면 처음부터 다시 고른다. */
 export default function Confirm() {
   const params = useLocalSearchParams();
   const { tokens, session } = useSession();
@@ -138,6 +138,7 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
           {recovery === 'CARD' || recovery === 'UNPAID' ? (
             <Button kind="soft" title={recovery === 'CARD' ? '내 카드 확인하기' : '미결제 요금 확인하기'} onPress={() => router.push('/me/pay')} />
           ) : null}
+          {recovery === 'RESTRICTED' ? <Button kind="soft" title="내 이용 제한 확인하기" onPress={() => router.push('/me/restrictions')} /> : null}
           {block ? (
             <PartyStop block={block} plan={plan} conditions={conditions} />
           ) : isUnknown ? (
@@ -166,7 +167,7 @@ function ConfirmRide({ session, flow, review }: { session: number; flow: RideFlo
         items={[
           ['출발지', origin.name],
           ['목적지', destination.name],
-          ['탑승 조건', `중형 · 우리 일행 ${conditions.headcount}명만 · 성별 상관없음`],
+          ['탑승 조건', conditions.mode === 'EXTERNAL_POOL' ? `중형 · 우리 일행 ${conditions.headcount}명 · 다른 일행까지 최대 ${conditions.maxSize}명 · 같은 성별끼리` : `중형 · 우리 일행 ${conditions.headcount}명만 · 성별 상관없음`],
           ['예상 요금', option?.min_fare_estimate_krw == null ? won(null) : `${won(option.min_fare_estimate_krw)}~`],
         ]}
       />

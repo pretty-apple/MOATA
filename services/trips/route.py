@@ -7,8 +7,8 @@ from core.db import db
 from core.http import ApiError, ok
 from dispatch import repository as repo
 from dispatch import via
-from navigation import service
-from navigation.schemas import Coordinate, Heading, RouteIn, RoutePoint
+from navigation import demo, service
+from navigation.schemas import Coordinate, FasterRouteIn, FasterRouteOut, Heading, Leg, RouteIn, RouteOut, RoutePoint
 
 router = APIRouter(prefix="/api/v1/driver")
 
@@ -49,4 +49,18 @@ async def read_route(request: Request, user: Driver, trip_id: str, body: Positio
     *waypoints, destination = await _goals(user, trip_id)
     origin = RoutePoint(point_id="start", **body.model_dump())
     route = RouteIn(depart_at=datetime.now(timezone.utc), origin=origin, waypoints=waypoints, destination=destination)
-    return ok(request, via.hide(await service.calculate_route(route)), "운행 경로 계산을 완료했습니다.")
+    return ok(request, via.hide(await service.calculate_tracked_route(route, demo.jam_of(user))), "운행 경로 계산을 완료했습니다.")
+
+
+@router.post("/trips/{trip_id}/faster-route")
+async def read_faster_route(request: Request, user: Driver, trip_id: str, body: FasterRouteIn):
+    goals = await _goals(user, trip_id)
+    found = await service.find_faster_route(goals, body.track, body.along_meters, demo.jam_of(user))
+    if await _goals(user, trip_id) != goals:
+        found = FasterRouteOut(status="STALE")
+    return ok(request, found.model_copy(update={
+        "current_legs": _hide_via(found.current_legs), "route": found.route and via.hide(found.route)}), "빠른 길 확인을 완료했습니다.")
+
+
+def _hide_via(legs: list[Leg]) -> list[Leg]:
+    return via.hide(RouteOut(status="OK", legs=legs)).legs

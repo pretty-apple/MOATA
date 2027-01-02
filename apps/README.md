@@ -19,6 +19,7 @@ npm start             # 평소에는 이것만. 설치된 앱이 여기에 붙�
 
 - 이미 `android/`, `ios/` 폴더가 있으면 네이티브 모듈, `app.json`, `app.config.js`, 지도 키를 바꾼 뒤 `npx expo prebuild --clean`을 먼저 실행한다. 안 하면 바뀐 설정이 앱에 들어가지 않는다.
 - 지도는 승객 앱은 `apps/passenger/.env.local`, 기사 앱은 `apps/driver/.env.local`의 `NAVER_MAPS_CLIENT_ID`를 읽는다. 네이버 콘솔에 앱 ID(`com.moata.passenger`, `com.moata.driver`)도 등록해야 한다. 키를 넣거나 바꿨으면 그 앱 폴더에서 `npx expo prebuild --clean` 뒤 `npm run android`나 `npm run ios`로 다시 빌드한다. 키가 없어도 앱은 켜지고 지도 자리에 안내가 나온다.
+- 승객 앱의 거리 사진(승차 안내의 "차가 안 보여요 · 주변 사진 보기")은 `apps/passenger/.env.local`의 `EXPO_PUBLIC_NAVER_MAPS_CLIENT_ID`를 읽는다. 네이버 콘솔의 Web 서비스 URL에 개발할 때는 `http://localhost:8000`, 배포 앱은 `EXPO_PUBLIC_API_URL`의 주소를 등록한다. 값이 없거나 인증에 실패하면 사진 대신 지도가 나온다. 이 값도 누구나 볼 수 있으므로 Client ID만 적는다.
 - 기사 앱을 브라우저로 열면 그림으로 된 예시 지도가 나온다. `apps/driver/.env.local`에 `EXPO_PUBLIC_NAVER_MAPS_CLIENT_ID`를 적고 네이버 콘솔의 Web 서비스 URL에 여는 주소(예: `http://localhost:8082`)를 등록하면 네이버 지도가 나온다. 이 값은 화면 코드에 들어가 누구나 볼 수 있으므로 Client ID만 적고 Secret은 적지 않는다.
 - 휴대폰 푸시는 Android만 된다. Firebase에서 받은 `google-services.json`은 저장소 밖에 두고, `apps/passenger/.env.local`과 `apps/driver/.env.local`의 `GOOGLE_SERVICES_JSON`에 그 파일의 전체 경로를 적은 뒤 앱을 다시 만든다. 서버는 `FCM_SERVICE_ACCOUNT`를 읽는다. 둘 중 하나라도 없으면 푸시만 오지 않는다.
 - 인증번호는 `docker compose logs api`에 찍힌다.

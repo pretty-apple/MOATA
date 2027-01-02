@@ -4,6 +4,8 @@ EKS의 부하 발생기 노드(Karpenter `loadgen`, Spot)에서 k6를 돌려 `ht
 결과는 Prometheus로 들어가 Grafana 대시보드 "nmm 부하 테스트"에 앱 지표와 겹쳐 보인다.
 로컬·소규모는 `services/tools/loadtest.py`를 그대로 쓴다.
 
+`/api/requests`와 `/ws`는 배포 서버에서 닫혀 있다(#623). 이 시나리오를 돌리는 동안만 `api`와 `realtime`에 `TEST_ROUTES=1`을 주고, 끝나면 지운다.
+
 ## 시나리오 (`scenarios/`, 진입점 `main.js`)
 
 | 환경 변수 | 시나리오 | 내용 |

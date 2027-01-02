@@ -15,6 +15,7 @@ from prediction.egress import (
     calculate_left_share,
     calculate_rides,
     forecast_egress,
+    list_reasons,
     split_people,
 )
 from prediction.scenarios import JAMSIL_2024_08_03 as JAMSIL
@@ -100,6 +101,13 @@ def test_reasons_leave_out_unknown_values():
     assert reasons(unknown) == ["약 40분 뒤 종료 예상"]
     assert reasons(unknown, NOW + timedelta(hours=1)) == ["행사가 끝남"]
     assert reasons(GAME, NOW + timedelta(hours=1)) == ["10점 차", "행사가 끝남"]
+
+
+@pytest.mark.parametrize("seconds", [1, 20, 30, 59])
+def test_event_is_not_over_until_it_ends(seconds):
+    now = GAME.expected_end_at - timedelta(seconds=seconds)
+    assert list_reasons(GAME, now) == ["10점 차", "9회 진행 중", "약 1분 뒤 종료 예상"]
+    assert list_reasons(GAME, GAME.expected_end_at) == ["10점 차", "행사가 끝남"]
 
 
 def test_ten_minute_rides_add_up_to_hourly_model():

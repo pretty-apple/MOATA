@@ -3,7 +3,7 @@
 확정된 호출은 승객이 화면에서 본 trip_id를 함께 보내야 취소된다. 확정을 모르고 보낸 취소가 새 운행까지 취소하지 않게 한다.
 시간을 정해 둔 예약은 수수료 청구까지 하는 시간 예약 취소(/customer/reservations)가 맡는다. 여기서는 거절한다.
 shortcut: 수수료는 확인만 하고 청구하지 않는다. 청구는 정산 쪽이 정해지면 붙인다.
-shortcut: 이용 제한(CAN-05)은 취소 전에 알려 주기만 한다. 취소할 때 sanctions에 AUTO 제한을 남기는 일은 아직 없다.
+당일 자진 취소가 정한 횟수에 이르면 취소와 같은 트랜잭션에 sanctions의 AUTO 제한을 남긴다(CAN-05). 접수와 예약은 그 표를 보고 막는다.
 shortcut: 기사 취소 뒤 기존 조를 다시 묶는 재배차(Q10)와 남은 일행의 선택(P17)은 여기서 처리하지 않는다.
 """
 import logging
@@ -55,6 +55,7 @@ async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: Can
         raise ApiError(409, "CANCEL_FEE_CHANGED", "취소 수수료가 바뀌었습니다. 다시 확인해 주세요.")
 
     canceled = repo.Canceled(call_id, body.reason, body.detail, await repo.clock(conn))
+    until = await restrict(conn, member_id, call_id, trip["trip_id"] if trip and call["status"] == "CONFIRMED" else None, canceled.at)
     if call["status"] == "PROVISIONAL":
         await _leave_proposal(conn, call["active_proposal_id"], canceled)
     else:
@@ -63,7 +64,8 @@ async def _cancel(conn: AsyncConnection, member_id: str, call_id: str, body: Can
         await repo.bump(conn, call_id)
         if trip:
             await _leave_trip(conn, trip, calls, canceled)
-    return {"call_id": call_id, "call_status": "CANCELED", "fee_krw": fee, "canceled_at": utc_z(canceled.at), "restricted_until": None}
+    return {"call_id": call_id, "call_status": "CANCELED", "fee_krw": fee, "canceled_at": utc_z(canceled.at),
+            "restricted_until": until and utc_z(until)}
 
 
 async def cancel_by_driver(driver_id: str, trip_id: str, body, key: UUID, request_hash: str) -> dict:
@@ -194,19 +196,51 @@ SELF_CANCELS = """
                     where t.trip_id = d.trip_id and t.event_type = 'DEPART_WITH_REMAINING' and t.reason = d.call_id))"""
 
 
-async def _read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None) -> dict:
-    """당일 자진 취소 횟수와, 지금 취소하면 새 호출이 막히는지. 누가 한 취소인지 모르는 기록이 있으면 세지 않고 모두 None이다."""
-    now = await repo.clock(conn)
+async def _count_self_cancels(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None, now: datetime) -> tuple[int, int] | None:
+    """(당일 자진 취소 횟수, 지금 하려는 취소가 더할 횟수). 누가 한 취소인지 모르는 기록이 있으면 None이다."""
     async with conn.cursor(row_factory=dict_row) as cur:
         found = await (await cur.execute(SELF_CANCELS, {
             "member": member_id, "call": call_id, "trip": trip_id, "since": cancel_rules.korean_day(now)})).fetchall()
     past = [f["member_id"] for f in found if not f["is_this"]]
     if None in past:
         log.error("회원 %s의 당일 취소 가운데 취소한 대표를 알 수 없는 기록이 있음", member_id)
-        return {"today_cancel_count": None, "will_be_restricted": None, "restricted_until": None}
-    count = past.count(member_id)
-    until = cancel_rules.restricted_until(count + (len(found) - len(past)), now)
-    return {"today_cancel_count": count, "will_be_restricted": until is not None, "restricted_until": until and utc_z(until)}
+        return None
+    return past.count(member_id), len(found) - len(past)
+
+
+async def read_limit(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None) -> dict:
+    """당일 자진 취소 횟수와, 지금 취소하면 새 호출이 막히는지. 셀 수 없으면 횟수는 None이고, 이미 막혀 있을 때만 막힌다고 답한다."""
+    now = await repo.clock(conn)
+    found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
+    until = await _blocked_until(conn, member_id, found, now)
+    return {"today_cancel_count": found and found[0], "will_be_restricted": until is not None if found or until else None,
+            "restricted_until": until and utc_z(until)}
+
+
+async def _blocked_until(conn: AsyncConnection, member_id: str, found: tuple[int, int] | None, now: datetime) -> datetime | None:
+    """이 취소 뒤에 새 호출이 막히는 시각. 횟수에 들지 않거나 셀 수 없는 취소는 새로 막지 않으므로 이미 걸려 있는 제한만 본다."""
+    return cancel_rules.restricted_until(sum(found), now) if found and found[1] else await limited_until(conn, member_id, now)
+
+
+async def limited_until(conn: AsyncConnection, member_id: str, now: datetime) -> datetime | None:
+    """지금 걸려 있는 당일 자진 취소 제한이 풀리는 시각. AUTO는 restrict만 만들고 아무도 시각을 고치지 않아 언제나 그날 23시다."""
+    found = await repo.row(conn, "select max(ends_at) as until from sanctions where member_id = %s and source_type = 'AUTO' and action = 'CALL_LIMIT'"
+                                 " and status = 'ACTIVE' and starts_at <= %s and ends_at > %s", member_id, now, now)
+    return found["until"]
+
+
+async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id: str | None, now: datetime) -> datetime | None:
+    """취소를 저장하기 직전에 부른다. 이 취소로 횟수가 차면 새 호출을 막는다. 막혀 있으면 풀리는 시각을 준다. 확정되지 않았으면 trip_id가 None이다.
+
+    취소 전에 보여 준 것과 같은 기준으로 센다. 면제되는 취소는 이미 횟수가 찼어도 제한을 만들지 않는다. 운영자가 푼 제한을 되살리지 않기 위해서다.
+    부르는 쪽은 배차 잠금과 회원 행을 쥐고 now를 읽어야 한다. 그래야 취소가 겹치지 않고, 제한이 시작된 뒤에 접수되는 호출이나 예약이 없다.
+    """
+    found = await _count_self_cancels(conn, member_id, call_id, trip_id, now)
+    until = await _blocked_until(conn, member_id, found, now)
+    if until and found and found[1] and not await limited_until(conn, member_id, now):
+        await conn.execute("insert into sanctions (member_id, source_type, action, status, reason, starts_at, ends_at)"
+                           " values (%s, 'AUTO', 'CALL_LIMIT', 'ACTIVE', %s, %s, %s)", (member_id, f"당일 자진 취소 {sum(found)}회", now, until))
+    return until
 
 
 async def estimate(member_id: str, call_id: str) -> dict:
@@ -221,7 +255,7 @@ async def estimate(member_id: str, call_id: str) -> dict:
         _check_cancelable(call, trip)
         fee = await _read_fee(conn, call, trip)
         trip_id = trip["trip_id"] if trip and call["status"] == "CONFIRMED" else None
-        limit = await _read_limit(conn, member_id, call_id, trip_id)
+        limit = await read_limit(conn, member_id, call_id, trip_id)
     if fee is None:
         raise ApiError(503, "CANCEL_FEE_UNAVAILABLE", "취소 수수료를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.")
     return {"call_id": call_id, "call_status": call["status"], "state_version": call["state_version"], "trip_id": trip_id,

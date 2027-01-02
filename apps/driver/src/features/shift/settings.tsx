@@ -1,10 +1,10 @@
 import { randomUUID } from 'expo-crypto';
 import { ApiError, Button, Check, Failure, Field, Heading, LinkRow, Note, Pair, useIdempotencyKey, useTask } from '@moata/shared';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 
 import { api } from '../auth/api';
-import { canCancel, canEnd, endShift, preferencesPath, reasons, type Preferences } from './controls';
+import { canCancel, canEnd, endShift, preferencesPath, reasons, sendCancel, type Preferences } from './controls';
 import { Select } from '../trip/inputs';
 import { useDuty } from './provider';
 
@@ -35,7 +35,7 @@ export function DispatchSettings() {
   </>;
 }
 
-export function EndShift({ kind = 'primary' }: { kind?: 'primary' | 'outline' }) {
+export function EndShift({ kind = 'primary', beside }: { kind?: 'primary' | 'outline'; beside?: ReactNode }) {
   const { duty, state: { me, current, error } } = useDuty();
   const request = api.inSession(api.getSession());
   const task = useTask();
@@ -51,6 +51,7 @@ export function EndShift({ kind = 'primary' }: { kind?: 'primary' | 'outline' })
     });
   }
 
+  const button = <Button kind={kind} title="영업 종료" busy={task.busy} onPress={() => me && shiftId && setEnding({ duty, driver: me.driver_id, shift: shiftId })} />;
   return <>
     <Failure>{task.error}</Failure>
     {shiftId && me && !error && canEnd(me, current) ? confirming ? <>
@@ -58,7 +59,7 @@ export function EndShift({ kind = 'primary' }: { kind?: 'primary' | 'outline' })
       <Pair left={<Button kind="outline" title="계속 영업" onPress={() => setEnding(undefined)} />}>
         <Button title="영업 종료 확인" busy={task.busy} onPress={finish} />
       </Pair>
-    </> : <Button kind={kind} title="영업 종료" busy={task.busy} onPress={() => setEnding({ duty, driver: me.driver_id, shift: shiftId })} /> : null}
+    </> : beside ? <Pair left={button}>{beside}</Pair> : button : beside}
   </>;
 }
 
@@ -92,8 +93,8 @@ export function CancelTrip({ id, shownVersion }: { id: string; shownVersion?: nu
       await duty.sync();
       if (!valid()) throw new ApiError(409, 'STALE_TRIP', '배차 상태가 바뀌어 취소할 수 없어요.');
       try {
-        const result = await request<{ trip_id: string; status: string }>('POST', path,
-          { body, idempotencyKey: keyFor({ path, body }), canResend: valid });
+        const result = await sendCancel(duty, id, () => request<{ trip_id: string; status: string }>('POST', path,
+          { body, idempotencyKey: keyFor({ path, body }), canResend: valid }));
         if (result.trip_id === id && result.status === 'CANCELED' && valid()) duty.set({ current: null });
       } finally {
         await duty.load();

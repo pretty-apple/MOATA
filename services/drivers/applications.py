@@ -8,29 +8,42 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from drivers import files
+from drivers.registrations import check_shared
 from drivers.schemas import ApplicationIn
 
 REQUIRED = {"SIGNUP": ["DRIVER_LICENSE", "DRIVER_PHOTO", "TAXI_LICENSE", "VEHICLE_REGISTRATION"], "VEHICLE_CHANGE": ["VEHICLE_REGISTRATION"]}
 MAX_UNUSED = 30
 VEHICLE = ("plate_number", "taxi_type", "capacity")
+OWNER = ("ownership", "company_name")  # 차량등록증의 명의를 대조할 사람
+LOOKS = ("model", "color")
 
 
 def invalid() -> ApiError:
     return ApiError(400, "INVALID_REQUEST", "유효하지 않은 요청입니다.")
 
 
-def plate_duplicated() -> ApiError:
-    return ApiError(409, "PLATE_NUMBER_DUPLICATED", "이미 등록된 차량번호입니다.")
-
-
 def vehicle_of(data: dict) -> dict:
-    return {name: data[name] for name in VEHICLE}
+    """신청한 차량. 개인·법인을 묻기 전의 신청은 개인택시로 본다."""
+    return {**{name: data[name] for name in VEHICLE}, "ownership": data.get("ownership", "PERSONAL"),
+            **{name: data.get(name) for name in ("company_name", *LOOKS)}}
+
+
+def _registered(data: dict) -> dict:
+    """차량등록증으로 확인하는 값. 모델과 색상만 고치면 등록증을 다시 받지 않는다."""
+    vehicle = vehicle_of(data)
+    return {name: vehicle[name] for name in (*VEHICLE, *OWNER)}
 
 
 async def current_registration(conn: AsyncConnection, driver_id: str) -> tuple | None:
     return await (await conn.execute(
-        "select r.registration_id, r.plate, r.taxi_type, r.capacity, r.valid_from from registrations r join applications a using (application_id)"
+        "select r.registration_id, r.plate, r.taxi_type, r.capacity, r.valid_from, r.ownership,"
+        " case when r.ownership = 'CORPORATE' then d.affiliation end, v.model, v.color"
+        " from registrations r join applications a using (application_id) join drivers d using (driver_id) join vehicles v on v.vehicle_id = r.vehicle_id"
         " where a.driver_id = %s and r.valid_to is null", (driver_id,))).fetchone()
+
+
+def current_vehicle(row: tuple) -> dict:
+    return {"plate_number": row[1], "taxi_type": row[2], "capacity": row[3], "ownership": row[5], "company_name": row[6], "model": row[7], "color": row[8]}
 
 
 async def _view(conn: AsyncConnection, driver_id: str) -> dict | None:
@@ -84,16 +97,12 @@ async def _submit(conn: AsyncConnection, driver_id: str, body: ApplicationIn) ->
             raise invalid()
         previous = last[3]
 
-    data = body.model_dump(include=set(VEHICLE))
+    data = body.model_dump(include={*VEHICLE, *OWNER, *LOOKS})
     if body.type == "SIGNUP":
         data["taxi_license_no"] = body.taxi_license_no or (previous and previous["taxi_license_no"])
         if not data["taxi_license_no"]:
             raise invalid()
-    taken = await (await conn.execute(
-        "select 1 from registrations r join applications a using (application_id) where r.plate = %s and r.valid_to is null and a.driver_id <> %s",
-        (body.plate_number, driver_id))).fetchone()
-    if taken:
-        raise plate_duplicated()
+    await check_shared(conn, driver_id, data)
 
     cur = await conn.execute(
         "select kind from documents where document_id = any(%s) and driver_id = %s and application_id is null for update", (body.document_ids, driver_id))
@@ -104,7 +113,7 @@ async def _submit(conn: AsyncConnection, driver_id: str, body: ApplicationIn) ->
     kept = []
     if previous and last[2] == "NEEDS_INFO":
         cur = await conn.execute("select document_id, kind from documents where application_id = %s and result = 'VERIFIED'", (last[0],))
-        changed = {"VEHICLE_REGISTRATION": vehicle_of(previous) != vehicle_of(data),
+        changed = {"VEHICLE_REGISTRATION": _registered(previous) != _registered(data),
                    "TAXI_LICENSE": previous.get("taxi_license_no") != data.get("taxi_license_no")}
         kept = [(document_id, kind) for document_id, kind in await cur.fetchall() if kind not in kinds and not changed.get(kind)]
     if {*kinds, *(kind for _, kind in kept)} != set(required):
@@ -136,5 +145,5 @@ async def read_vehicle(driver_id: str) -> dict | None:
         if not row:
             return None
         pending = await (await conn.execute("select application_id from applications where driver_id = %s and status = 'SUBMITTED'", (driver_id,))).fetchone()
-    return {"registration_id": row[0], "plate_number": row[1], "taxi_type": row[2], "capacity": row[3], "valid_from": utc_z(row[4]),
+    return {"registration_id": row[0], **current_vehicle(row), "valid_from": utc_z(row[4]),
             "pending_application_id": pending and pending[0]}

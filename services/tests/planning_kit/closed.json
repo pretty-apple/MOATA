@@ -1,0 +1,424 @@
+{
+  "context": {
+    "version": "moata.v4.1",
+    "mode": "REPLAY",
+    "dispatch_enabled": false,
+    "venue_id": "JAMSIL",
+    "replay_id": "demo",
+    "generation": 2,
+    "control_version": 2,
+    "model_version": "session-4.1",
+    "fleet_id": "base",
+    "plan_id": "p-c393b008a364d3ccfe52003d",
+    "map_version": "jamsil-demo-1",
+    "issued_at": "2024-08-03T11:50:00Z",
+    "valid_until": "2024-08-03T11:52:00Z",
+    "bucket_at": "2024-08-03T12:00:00Z",
+    "origins": [
+      "다사62004575",
+      "다사62254600",
+      "다사62504600"
+    ],
+    "forecast_id": "f-39f3509b414276360add5ac6"
+  },
+  "stage": "zones",
+  "closed": [
+    "B"
+  ],
+  "rows": [
+    {
+      "start": "2024-08-03T12:00:00Z",
+      "selected": [
+        {
+          "zone": "A",
+          "candidate_id": "A",
+          "cutoff_lead_seconds": 0,
+          "capacity": 9,
+          "parties": [
+            {
+              "id": "est-0-다사62004575-0",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62004575",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-0-다사62004575-1",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62004575",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-0-다사62004575-3",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62004575",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-0-다사62254600-0",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            },
+            {
+              "id": "est-0-다사62254600-1",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            },
+            {
+              "id": "est-0-다사62254600-3",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            },
+            {
+              "id": "est-0-다사62254600-4",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            },
+            {
+              "id": "est-0-다사62254600-6",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            },
+            {
+              "id": "est-0-다사62254600-7",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            }
+          ],
+          "teams": 9,
+          "confirmed_pairs": 0,
+          "candidate_pairs": 4,
+          "pair_savings": 2,
+          "target_cars": 7,
+          "solo_cars": 9,
+          "passenger_point": "walk_A",
+          "driver_point": "curb_A",
+          "approach": "in_A",
+          "side": "right",
+          "policy_revision": 1
+        },
+        {
+          "zone": "C",
+          "candidate_id": "C",
+          "cutoff_lead_seconds": 0,
+          "capacity": 9,
+          "parties": [
+            {
+              "id": "est-0-다사62504600-0",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62504600",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-0-다사62504600-1",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62504600",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-0-다사62504600-3",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62504600",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-0-다사62504600-4",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62504600",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-0-다사62254600-9",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            }
+          ],
+          "teams": 5,
+          "confirmed_pairs": 0,
+          "candidate_pairs": 2,
+          "pair_savings": 1,
+          "target_cars": 4,
+          "solo_cars": 5,
+          "passenger_point": "walk_C",
+          "driver_point": "curb_C",
+          "approach": "in_C",
+          "side": "right",
+          "policy_revision": 1
+        }
+      ],
+      "unplaced": [],
+      "capacity": {
+        "A": 9,
+        "C": 9
+      }
+    },
+    {
+      "start": "2024-08-03T12:05:00Z",
+      "selected": [
+        {
+          "zone": "A",
+          "candidate_id": "A",
+          "cutoff_lead_seconds": 0,
+          "capacity": 10,
+          "parties": [
+            {
+              "id": "est-1-다사62004575-0",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62004575",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-1-다사62004575-1",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62004575",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-1-다사62004575-3",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62004575",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-1-다사62254600-0",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            },
+            {
+              "id": "est-1-다사62254600-1",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            },
+            {
+              "id": "est-1-다사62254600-3",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            },
+            {
+              "id": "est-1-다사62254600-4",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            },
+            {
+              "id": "est-1-다사62254600-6",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            },
+            {
+              "id": "est-1-다사62254600-7",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62254600",
+              "walk_sec": 240
+            }
+          ],
+          "teams": 9,
+          "confirmed_pairs": 0,
+          "candidate_pairs": 4,
+          "pair_savings": 2,
+          "target_cars": 7,
+          "solo_cars": 9,
+          "passenger_point": "walk_A",
+          "driver_point": "curb_A",
+          "approach": "in_A",
+          "side": "right",
+          "policy_revision": 1
+        },
+        {
+          "zone": "C",
+          "candidate_id": "C",
+          "cutoff_lead_seconds": 0,
+          "capacity": 9,
+          "parties": [
+            {
+              "id": "est-1-다사62504600-0",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62504600",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-1-다사62504600-1",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62504600",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-1-다사62504600-3",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62504600",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-1-다사62504600-4",
+              "size": 2,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62504600",
+              "walk_sec": 90
+            },
+            {
+              "id": "est-1-다사62504600-6",
+              "size": 1,
+              "pool": true,
+              "hold": null,
+              "source": "ESTIMATE",
+              "origin": "다사62504600",
+              "walk_sec": 90
+            }
+          ],
+          "teams": 5,
+          "confirmed_pairs": 0,
+          "candidate_pairs": 2,
+          "pair_savings": 1,
+          "target_cars": 4,
+          "solo_cars": 5,
+          "passenger_point": "walk_C",
+          "driver_point": "curb_C",
+          "approach": "in_C",
+          "side": "right",
+          "policy_revision": 1
+        }
+      ],
+      "unplaced": [],
+      "capacity": {
+        "A": 10,
+        "C": 9
+      }
+    }
+  ],
+  "review": [
+    {
+      "id": "demo-call",
+      "size": 2,
+      "hold": "B",
+      "pool": false,
+      "source": "WAITING",
+      "slot": 0,
+      "version": 1,
+      "hold_state": "HELD",
+      "pool_id": null,
+      "pool_version": 1,
+      "consent": false,
+      "route_ok": false,
+      "zone": null,
+      "origin": "다사62254600",
+      "state": "RECONSENT_REQUIRED",
+      "alternative": "C",
+      "reason": "REVIEW",
+      "control_version": 2,
+      "generation": 2,
+      "closed": [
+        "B"
+      ]
+    }
+  ],
+  "road_controls": {
+    "sim-road1": {
+      "blocked_m": [
+        [
+          0,
+          20
+        ],
+        [
+          120,
+          144
+        ],
+        [
+          220,
+          240
+        ]
+      ],
+      "half": 8.0
+    }
+  },
+  "generated": []
+}

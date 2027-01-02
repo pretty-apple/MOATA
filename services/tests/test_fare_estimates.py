@@ -11,7 +11,8 @@ from test_dispatch_store import dsn, hold, pytestmark as needs_db, record, regis
 from core.http import ApiError
 from dispatch import service
 from fares import quotes
-from fares.estimates import FareRule, Leg, Party, allocate, cancel_fee, leg_fares, meter_fare, pick_level, quote_alone, quote_pool
+from fares.estimates import FareRule, Leg, Party, allocate, cancel_fee, leg_fares, meter_fare, pick_level, quote_alone, quote_pool, surcharge_percent
+from fares.rules import Passenger, PoolParty, Segment, split_pool
 
 RULE = importlib.import_module("migrations.versions.0015_seoul_fare").RULE
 DAY = datetime(2026, 12, 24, 5, tzinfo=timezone.utc)
@@ -56,6 +57,26 @@ def test_leftover_won_goes_in_order(total, weights, shares):
     assert allocate(total, weights) == shares
 
 
+@pytest.mark.parametrize("clock", ["21:00:00", "22:30:00", "23:12:00"])
+@pytest.mark.parametrize("agreed_cap", [None, 7000])
+def test_settlement_matches_the_quote(clock, agreed_cap):
+    """미터가 예상과 같으면 정산이 제안에서 본 1인 금액과 1원도 다르지 않다."""
+    parties = [party("A", 5372, 535, agreed_cap=agreed_cap), party("B", 11500, 1119, people=2)]
+    legs = [Leg(5372, 535, ("A0", "B0", "B1")), Leg(6275, 599, ("B0", "B1"))]
+    found = 0
+    for level in parties[0].rule.pool.levels:
+        quote = quote_pool(parties, "MEDIUM", legs, korea(clock), level)
+        if quote is None:
+            continue
+        found += 1
+        segments = [Segment(str(i), i, i + 1, won, len(leg.on_board)) for i, (won, leg) in enumerate(zip(quote["leg_fares_krw"], legs))]
+        riders = [Passenger("A0", "A", 0, 1), Passenger("B0", "B", 0, 2), Passenger("B1", "B", 0, 2)]
+        seen = [{s["participant_id"]: s["estimate_krw"] for s in p["shares"]} for p in quote["parties"]]
+        pool = [PoolParty(p["solo_estimate_krw"], p["offered_cap_krw"], people) for p, people in zip(quote["parties"], seen)]
+        assert split_pool(segments, riders, quote["pool_fee_krw"], pool)[2] == seen[0] | seen[1]
+    assert found
+
+
 def test_both_sides_gain():
     quote = pooled()
     assert [p["solo_estimate_krw"] for p in quote["parties"]] == [14800, 22300]
@@ -67,13 +88,42 @@ def test_both_sides_gain():
         assert sum(s["estimate_krw"] for s in p["shares"]) == p["pooled_estimate_krw"]
 
 
+def quoted_at(clock):
+    """한 명인 첫 팀을 먼저 내려 주고 두 명인 둘째 팀이 더 간다."""
+    parties = [party("A", 5372, 535), party("B", 11500, 1119, people=2)]
+    legs = [Leg(5372, 535, ("A0", "B0", "B1")), Leg(6275, 599, ("B0", "B1"))]
+    return quote_pool(parties, "MEDIUM", legs, korea(clock), parties[0].rule.pool.levels[2])
+
+
+@pytest.mark.parametrize("clock, income, paid", [
+    ("21:00:00", 18536, [7049, 11487]), ("22:30:00", 22197, [8444, 13753]), ("23:12:00", 25859, [9806, 16053]), ("02:30:00", 22197, [8444, 13753])])
+def test_pool_is_offered_at_night_too(clock, income, paid):
+    quote = quoted_at(clock)
+    assert quote["estimated_income_krw"] == income
+    assert [p["pooled_estimate_krw"] for p in quote["parties"]] == paid
+    assert all(p["pooled_estimate_krw"] <= p["solo_estimate_krw"] * 0.9 for p in quote["parties"])
+
+
+@pytest.mark.parametrize("taxi_type, clock, percent", [
+    ("MEDIUM", "21:59:59", 0), ("MEDIUM", "22:00:00", 20), ("MEDIUM", "22:59:59", 20), ("MEDIUM", "23:00:00", 40), ("MEDIUM", "01:59:59", 40),
+    ("MEDIUM", "02:00:00", 20), ("MEDIUM", "03:59:59", 20), ("MEDIUM", "04:00:00", 0),
+    ("DELUXE", "21:59:59", 0), ("DELUXE", "23:30:00", 20), ("DELUXE", "04:00:00", 0)])
+def test_fee_cap_rises_with_the_night_surcharge(taxi_type, clock, percent):
+    # 두 팀이 같은 곳에 가면 많이 아껴서 호출료가 늘 상한에 걸린다
+    level = {"waiting_per_taxi": 0, "driver_percent": 60, "idle_seconds": 180, "extra_seconds": 0}
+    parties = [party(name, 11500, 1119, fee_cap_krw=1000, levels=[level]) for name in "AB"]
+    quote = quote_pool(parties, taxi_type, [Leg(11500, 1119, ("A0", "B0"))], korea(clock), parties[0].rule.pool.levels[0])
+    assert surcharge_percent(rule().meters[taxi_type], korea(clock)) == percent
+    assert quote["pool_fee_krw"] == 2 * (1000 + percent * 10)
+
+
 def test_driver_gets_more_when_taxis_are_short():
     calm, crowded = pooled(0), pooled(2, fee_cap_krw=None)
     assert (calm["driver_percent"], crowded["driver_percent"]) == (30, 60)
     assert calm["pool_fee_krw"] < crowded["pool_fee_krw"]
-    limited = pooled(2)
+    limited = pooled(2, fee_cap_krw=3000)
     assert limited["pool_fee_krw"] < crowded["pool_fee_krw"]
-    assert max(limited["pool_fee_krw"] * p["solo_estimate_krw"] / 37100 for p in limited["parties"]) <= 4000
+    assert max(limited["pool_fee_krw"] * p["solo_estimate_krw"] / 37100 for p in limited["parties"]) <= 4200  # 23:30은 할증 40%
 
 
 @pytest.mark.parametrize("changes", [{"meters": 30000}, {"min_discount_percent": 40}, {"min_driver_gain_percent": 200}, {"fee_cap_krw": 0}])

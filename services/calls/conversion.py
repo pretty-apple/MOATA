@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 
-from accounts.customer import unpaid_amount
+from accounts.customer import call_restricted, unpaid_amount
 from boarding.current import call_not_found
 from calls import create
 from calls.schemas import ConversionIn, ConversionQuery
@@ -269,7 +269,7 @@ def _check_quote(quote: dict | None, body: ConversionIn, call_id: str, member_id
         raise _changed()
 
 
-async def _check_people(conn: AsyncConnection, members: dict[str, dict], party_id: str, now: datetime) -> None:
+async def _check_people(conn: AsyncConnection, member_id: str, members: dict[str, dict], party_id: str, now: datetime) -> None:
     """접수(calls.create)와 같은 자격. 지금 바꾸는 호출 하나만 진행 중인 호출에서 뺀다."""
     ids = list(members)
     found = await row(
@@ -279,8 +279,10 @@ async def _check_people(conn: AsyncConnection, members: dict[str, dict], party_i
               "   where m.member_id = any(%s) and m.invite_status = 'ACCEPTED' and party_id <> %s"
               "   and (c.status in ('REQUESTED', 'PROVISIONAL', 'CONFIRMED', 'BOARDED') or c.call_id is null and p.party_status = 'ACTIVE')) as is_elsewhere",
         ids, now, now, ids, party_id)
-    if found["is_restricted"] or any(m["status"] != "ACTIVE" for m in members.values()):
+    if any(m["status"] != "ACTIVE" for m in members.values()):
         raise ApiError(403, "CALL_RESTRICTED", "호출 이용이 제한된 회원이 있습니다.")
+    if found["is_restricted"]:
+        raise await call_restricted(conn, member_id, now, "호출 이용이 제한된 회원이 있습니다.")
     if found["is_elsewhere"]:
         raise create._active_call()
     if any([await unpaid_amount(conn, i) for i in ids]):
@@ -384,7 +386,7 @@ async def _prepare(conn: AsyncConnection, member_id: str, session_id: str, call_
     create._check_session(login_until, now)
     _check_quote(quote, body, call_id, member_id, now)
     basis = _check_convertible(facts, member_id, body.target_mode, now)
-    await _check_people(conn, members, call["party_id"], now)
+    await _check_people(conn, member_id, members, call["party_id"], now)
     policy = await _read_policy(conn, now)
     if policy["policy_id"] != policy_id or _to_saved(facts, basis, policy, member_id) != quote["basis"]:
         raise _changed()

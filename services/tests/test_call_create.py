@@ -498,6 +498,21 @@ def test_restricted_member(api, action, who):
     post(api, g.rep, together(api, g))
 
 
+def test_self_cancel_limit_tells_when_it_ends(api):
+    """본인의 당일 자진 취소 제한만 풀리는 시각을 알려 준다. 동행자의 제한과 운영자의 제한은 알리지 않는다."""
+    g = group(api, 2)
+    ends_at = (datetime.now(timezone.utc) + timedelta(hours=1)).replace(microsecond=0)
+    clock = f"{ends_at + timedelta(hours=9):%H:%M}"
+
+    def told():
+        return send(api, g.rep, together(api, g), key()).json()
+    for who in (1, 0):
+        add(api, "sanctions", member_id=g.people[who].id, source_type="AUTO", action="CALL_LIMIT", status="ACTIVE", reason="당일 자진 취소 3회", ends_at=ends_at)
+        assert told()["error"] == "CALL_RESTRICTED" and (f"{clock}까지" in told()["message"]) == (who == 0)
+    add(api, "sanctions", member_id=g.rep.id, source_type="AUTO", action="SUSPENSION", status="ACTIVE", reason="정지")
+    assert told()["error"] == "CALL_RESTRICTED" and clock not in told()["message"]
+
+
 def test_suspended_companion(api):
     g = group(api, 2)
     api.sql("update members set status = 'SUSPENDED' where member_id = %s", g.people[1].id)

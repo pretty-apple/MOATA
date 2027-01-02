@@ -2,7 +2,7 @@ import { birthInput, Button, Check, digits, Failure, Field, Heading, Icon, Note,
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Share, StyleSheet, View } from 'react-native';
 
 import { api as account, useSession } from '../auth/api';
 import { MainBar } from '../entry/main-bar';
@@ -11,8 +11,9 @@ import { PlacePickerModal } from '../ride-request/place-picker';
 import {
   EMPTY_DETAIL, EMPTY_PARTY, EMPTY_RESPONSE, NOT_READY, acceptBlockers, acceptBody, checkReady, createDetailSession, createMemories, createPartySession,
   createResponseSession, isMobile, readEligibility, timeInput, timeText, unsureAnswer,
-  type Current, type Dropoff, type Eligibility, type Mode, type PartyApi, type PartyMemory, type PhoneInvitation, type Readiness, type Roster, type RosterMember,
+  type Companion, type Current, type Dropoff, type Eligibility, type Mode, type PartyApi, type PartyMemory, type PhoneInvitation, type Readiness, type Roster, type RosterMember,
 } from './api';
+import { canPickContact, pickPhone } from './contacts';
 
 // 화면을 닫았다가 다시 열어도 같은 로그인 동안은 남는다. 로그아웃, 탈퇴, 만료로 로그인이 바뀌면 이 화면이 열려 있지 않아도 모든 계정의 기억을 바로 비운다
 export const partyMemory = createMemories(account.getSession);
@@ -24,8 +25,8 @@ const STATUS_TEXT = { PENDING: '응답 기다리는 중', ACCEPTED: '수락함',
 const MODES: [Mode, string][] = [['PARTY_ONLY', '우리 일행끼리만 타기 (최대 3명)'], ['EXTERNAL_POOL', '다른 일행과 함께 타기 (우리 일행 최대 2명)']];
 const modeText = (mode: Mode) => (mode === 'EXTERNAL_POOL' ? '다른 일행과 함께 타기' : '우리 일행끼리만 타기');
 
-// start는 신청하다가 일행을 만들러 왔을 때 새 일행에 먼저 채워 둘 위치다
-type HomeProps = Props & { start?: RideRoute | null };
+// start는 신청하다가 일행을 만들러 왔을 때 새 일행에 먼저 채워 둘 위치와 방식이다
+type HomeProps = Props & { start?: (RideRoute & { mode?: Mode }) | null };
 
 export function PartyScreen(props: HomeProps) {
   const [isAnswering, setAnswering] = useState(false);
@@ -71,7 +72,7 @@ function PlacePick({ label, place, canUseHere, disabled, onChange }: {
 function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: () => void }) {
   const [state, setState] = useState({ ...EMPTY_PARTY, mine: memory.mine });
   const [session] = useState(() => createPartySession(api, memory, randomUUID, setState));
-  const [mode, setMode] = useState<Mode>('PARTY_ONLY');
+  const [mode, setMode] = useState<Mode>(start?.mode ?? 'PARTY_ONLY');
   const [origin, setOrigin] = useState<Dropoff | null>(start?.origin ?? null);
   const [dropoff, setDropoff] = useState<Dropoff | null>(start?.destination ?? null);
   const [day, setDay] = useState('');
@@ -109,7 +110,7 @@ function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: 
           <>
             <Members roster={roster} isSending={isSending} canEdit={canEdit} onRemove={(participantId) => void session.remove(participantId)} />
             {current && roster.canManage ? (
-              <Invite current={current} made={state.invitation} isSending={isSending} canEdit={canEdit} onInvite={(phone) => void session.invite(phone)} />
+              <Invite api={api} current={current} made={state.invitation} isSending={isSending} canEdit={canEdit} onInvite={(to) => void session.invite(to)} />
             ) : null}
           </>
         ) : isLoading ? (
@@ -174,11 +175,31 @@ function Home({ api, memory, onBack, onAnswer, start }: HomeProps & { onAnswer: 
   );
 }
 
-// 번호로 초대를 만들고 초대 번호를 보여 준다. 보내는 것은 대표가 직접 한다
-function Invite({ current, made, isSending, canEdit, onInvite }: {
-  current: Current; made: PhoneInvitation | null; isSending: boolean; canEdit: boolean; onInvite: (phone: string) => void;
+function Invite({ api, current, made, isSending, canEdit, onInvite }: {
+  api: PartyApi; current: Current; made: PhoneInvitation | null; isSending: boolean; canEdit: boolean; onInvite: (to: string | Companion) => void;
 }) {
   const [phone, setPhone] = useState('');
+  const [companions, setCompanions] = useState<Companion[]>([]);
+  const [problem, setProblem] = useState('');
+  const loading = useTask();
+  useEffect(() => void loading.run(async () => setCompanions(await api.companions())), [api]);
+  const pick = async () => {
+    setProblem('');
+    try {
+      const picked = await pickPhone();
+      if (picked) setPhone(phoneInput(picked));
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : '연락처를 열지 못했어요.');
+    }
+  };
+  const share = async (one: PhoneInvitation) => {
+    setProblem('');
+    try {
+      await Share.share({ message: `모아타에서 함께 타자고 초대했어요. 앱에서 초대받은 휴대폰 번호로 로그인하고 열어 주세요.\n${one.url ?? ''}\n초대 번호: ${one.invitationId}` });
+    } catch {
+      setProblem('공유 창을 열지 못했어요. 위 초대 번호를 직접 전해 주세요.');
+    }
+  };
   if (!current.readyAt) {
     return (
       <Note title="출발 시각이 없어 초대할 수 없어요">
@@ -188,18 +209,28 @@ function Invite({ current, made, isSending, canEdit, onInvite }: {
   }
   return (
     <>
+      <Heading title="초대하기" />
+      {companions.length ? <Text>전에 같이 탄 사람</Text> : null}
+      {companions.map((one) => (
+        <Person
+          key={one.participantId} mark={one.name.slice(0, 1)} title={one.name}
+          right={<Button small kind="outline" title="초대" label={`${one.name}님 초대하기`} disabled={!canEdit || isSending} onPress={() => onInvite(one)} />}
+        />
+      ))}
+      {loading.error ? <Button kind="plain" title="전에 같이 탄 사람 다시 불러오기" busy={loading.busy} onPress={() => void loading.run(async () => setCompanions(await api.companions()))} /> : null}
+      {canPickContact ? <Button kind="soft" title="연락처에서 고르기" disabled={!canEdit || isSending} onPress={() => void pick()} /> : null}
+      <Failure>{problem}</Failure>
       <Field
         label="초대할 휴대폰 번호" icon="phone" value={phone} onChangeText={(text) => setPhone(phoneInput(text))} keyboardType="number-pad" maxLength={13}
         placeholder="010 1234 5678" editable={!isSending} hint={phone && !isMobile(phone) ? '010으로 시작하는 번호 11자리를 입력해 주세요.' : ''}
       />
-      <Button title="초대 만들기" busy={isSending} disabled={!canEdit || !isMobile(phone)} onPress={() => onInvite(digits(phone))} />
+      <Button title="이 번호로 초대하기" busy={isSending} disabled={!canEdit || !isMobile(phone)} onPress={() => onInvite(digits(phone))} />
       {made ? (
         <>
-          <Rows items={[['초대한 번호', phoneInput(made.phone)], ['응답 기한', timeText(made.expiresAt)]]} />
+          <Rows items={[made.name ? ['초대한 사람', made.name] : ['초대한 번호', phoneInput(made.phone ?? '')], ['응답 기한', timeText(made.expiresAt)]]} />
           <Text selectable accessibilityLabel={`초대 번호 ${made.invitationId}`}>{made.invitationId}</Text>
-          <Note title="위 초대 번호를 직접 전해 주세요">
-            모아타가 문자를 보내지 않아요. 받은 사람은 초대한 휴대폰 번호로 인증한 계정에서 내 정보, 일행·초대, 받은 초대에 답하기를 차례로 열어 초대 번호를 입력하면 돼요.
-          </Note>
+          <Note title="모아타 회원이면 초대 알림이 가요">상대가 알림을 눌러 수락하면 일행에 들어와요. 회원이 아니거나 알림을 못 받았으면 초대 링크를 보내 주세요.</Note>
+          <Button kind="soft" title="초대 링크 보내기" onPress={() => void share(made)} />
         </>
       ) : (
         <Note title="같은 번호를 다시 초대하면 앞 초대는 취소돼요">초대는 1시간 동안 열려 있어요.</Note>
@@ -359,7 +390,7 @@ function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: strin
 
   return (
     <Screen
-      title="초대 응답" subtitle="받은 초대 번호를 입력하고 내용을 확인해 주세요." onBack={onBack}
+      title="초대 응답" subtitle={given ? '초대 내용을 확인하고 답해 주세요.' : '받은 초대 번호를 입력하고 내용을 확인해 주세요.'} onBack={onBack}
       footer={
         <>
           <Failure>{state.error}</Failure>
@@ -384,7 +415,7 @@ function Answer({ api, memory, onBack, given, isAlone }: Props & { given?: strin
           ) : null}
         </>
       }>
-      <Field label="초대 번호" value={invitationId} onChangeText={changeTarget} maxLength={200} editable={!isSending} />
+      {given ? null : <Field label="초대 번호" value={invitationId} onChangeText={changeTarget} maxLength={200} editable={!isSending} />}
       <Failure>{found.error}</Failure>
       {detail ? null : <Button kind="soft" title="초대 확인하기" busy={found.isLoading} disabled={!target} onPress={open} />}
       {detail ? (

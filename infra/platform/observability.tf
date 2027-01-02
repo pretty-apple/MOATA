@@ -93,7 +93,7 @@ resource "helm_release" "monitoring" {
         route = {
           receiver = "null"
           group_by = ["alertname"]
-          routes   = [{ matchers = ["alertname =~ \"NmmExtraNodes|NmmMapDownload\""], receiver = "sns" }]
+          routes   = [{ matchers = ["alertname =~ \"NmmExtraNodes|NmmMapDownload|NmmAppDown|NmmCronFailing|NmmTrafficLost\""], receiver = "sns" }]
         }
         receivers = [
           { name = "null" },
@@ -117,6 +117,24 @@ resource "helm_release" "monitoring" {
             for         = "5m"
             labels      = { severity = "warning" }
             annotations = { summary = "새 api 파드가 지도 파일을 5분 넘게 받지 못해 켜지지 않아요. kubectl -n nmm logs {{ $labels.pod }} -c map 으로 까닭을 보세요." }
+            }, {
+            alert       = "NmmAppDown"
+            expr        = "kube_deployment_status_replicas_available{namespace=\"nmm\"} == 0"
+            for         = "5m"
+            labels      = { severity = "critical" }
+            annotations = { summary = "{{ $labels.deployment }}가 5분 넘게 한 대도 켜져 있지 않아요. kubectl -n nmm get pods -l app={{ $labels.deployment }} 로 보세요." }
+            }, {
+            alert       = "NmmCronFailing"
+            expr        = "kube_cronjob_status_last_schedule_time{namespace=\"nmm\"} - on(namespace, cronjob) kube_cronjob_status_last_successful_time{namespace=\"nmm\"} > 3600 or (kube_cronjob_status_last_schedule_time{namespace=\"nmm\"} unless on(namespace, cronjob) kube_cronjob_status_last_successful_time{namespace=\"nmm\"})"
+            for         = "30m"
+            labels      = { severity = "warning" }
+            annotations = { summary = "정기 작업 {{ $labels.cronjob }}이 계속 실패해요. kubectl -n nmm get jobs 에서 찾아 로그를 보세요." }
+            }, {
+            alert       = "NmmTrafficLost"
+            expr        = "min(nmm_traffic_links{job=\"api\"}) == 0"
+            for         = "30m"
+            labels      = { severity = "warning" }
+            annotations = { summary = "실시간 교통을 30분 넘게 받지 못해 고정 속도로 길을 찾아요. api 로그의 '교통 정보를 받지 못함'을 보세요." }
           }]
         }]
       }

@@ -30,7 +30,7 @@ docker compose down                                        # 끄기 (데이터 �
 | 앱별 WebSocket | `/api/v1/customer/stream`, `/api/v1/driver/stream`. 토큰 확인까지만 있고 이벤트 전달은 아직 없다 |
 | 서류 파일 | AWS의 비공개 버킷(환경 변수 `DOCUMENTS_BUCKET`). `api`만 올리고 읽을 수 있다. 업로드 코드와 라이브러리(`boto3`, `python-multipart`)는 그 API를 만들 때 넣는다 |
 
-`/api/requests`, `/api/groups/...`, `/ws`는 처음 만든 시험용이다. `/ws`는 로그인 없이 모든 이벤트를 모두에게 보내므로 실제 사용자 정보를 싣지 않는다.
+`/api/requests`, `/api/groups/...`, `/ws`는 처음 만든 시험용이고 `TEST_ROUTES=1`일 때만 열린다(`docker-compose.yml`에서만 켠다). `/ws`는 로그인 없이 모든 이벤트를 모두에게 보내므로 실제 사용자 정보를 싣지 않는다.
 
 ## 한 바퀴 흐름
 
@@ -113,7 +113,7 @@ docker compose run --rm -e OSRM_HOST=http://osrm:5000 api python -m tools.nav_ch
 ```
 
 - `NAV_DEMO=1`일 때만 시연용 주소 `/api/v1/driver/nav-demo/trip`, `/route`, `/traffic`이 열린다. 기사 로그인이 필요하고, 배포 환경에서는 켜지 않는다.
-- `PUT /api/v1/driver/nav-demo/traffic`에 `{"road_name": "올림픽로", "kmh": 5}`를 보내면 그 기사의 시연 경로에서만 그 도로가 막힌다. 도로 이름은 지도와 똑같이 적는다. 한 번에 한 도로이고, 다시 보내면 바뀐다. `DELETE`로 끄거나 30분 뒤 저절로 꺼진다. 다른 기사와 배차 도착 시간은 바뀌지 않는다.
+- `PUT /api/v1/driver/nav-demo/traffic`에 `{"road_name": "올림픽로", "kmh": 5}`를 보내면 그 기사의 시연 경로와 실제 운행의 경로·빠른 길 확인에서만 그 도로가 막힌다. 도로 이름은 지도와 똑같이 적는다. 한 번에 한 도로이고, 다시 보내면 바뀐다. `DELETE`로 끄거나 30분 뒤 저절로 꺼진다. 다른 기사와 배차 도착 시간은 바뀌지 않는다.
 - 길찾기는 OSRM 없이 동작한다. OSRM은 결과를 비교할 때만 쓴다. 비교가 끝나면 `docker compose --profile osrm stop osrm`으로 끈다.
 - 기사 앱에서 보는 방법은 [apps/README.md](apps/README.md)의 "길 안내 시연"에 있다.
 
@@ -129,6 +129,7 @@ docker compose run --rm --build --no-deps -v "$PWD/services/navigation:/app/navi
 
 - 신호 대기 시간은 들어 있지 않다.
 - 범위 밖은 계산하지 않고 `None`을 준다. 두 곳이 10m 이내일 때만 범위와 상관없이 답한다.
+- 선분의 세 번째 값은 비트다. 1은 계단, 2는 큰 도로(`tertiary` 이상)를 건너는 횡단보도다. 길을 따라 처음 만나는 그런 횡단보도를 `crossing`으로 함께 준다. 지도에 횡단보도가 없는 곳에서 큰 도로를 건너는 경로도 있어, `crossing`이 없다고 건널 필요가 없는 것은 아니다.
 - 계단을 피하는 경로는 없다. 계단은 절반 속도로 계산할 뿐이다.
 - 출처: © OpenStreetMap contributors. `walk_jamsil.json.gz`는 OpenStreetMap 데이터로 만들었고 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)을 따른다.
 
@@ -147,7 +148,7 @@ docker compose run --rm --build --no-deps -v "$PWD/osrm:/out" api python -m tool
 
 `roads.osm`을 새로 받으면 도로 번호가 바뀌므로 두 번째 명령을 다시 실행한다(약 35초). 이 도구는 ITS를 부르지 않는다.
 
-`.env`에 `ITS_API_KEY`를 넣고 `NAV_TRAFFIC=1`로 켜면 `api`가 5분마다 ITS에서 속도를 받는다(서버 한 대당 하루 288번, 다시 켤 때마다 1번 더). 기본은 꺼짐이다. 꺼져 있거나 키·짝짓기 파일이 없으면 ITS를 부르지 않고 고정 속도로 길을 찾는다.
+`.env`에 `ITS_API_KEY`를 넣고 `NAV_TRAFFIC=1`로 켜면 `api`가 5분마다 ITS에서 속도를 받는다(서버 한 대당 하루 288번, 다시 켤 때마다 1번 더). ITS를 받지 못하면 `SEOUL_API_KEY`로 서울시 도시데이터에서 잠실 주변 속도만 받는다. 기본은 꺼짐이다. 꺼져 있거나 키·짝짓기 파일이 없으면 ITS를 부르지 않고 고정 속도로 길을 찾는다.
 
 ```bash
 NAV_TRAFFIC=1 docker compose up -d --build --force-recreate api

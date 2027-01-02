@@ -1,4 +1,5 @@
 import { ApiError, type Api } from '@moata/shared/src/api.ts';
+import { isUnsure } from '@moata/shared/src/respond.ts';
 
 import { isShiftId, type Current, type Duty, type Me } from './duty.ts';
 
@@ -99,4 +100,25 @@ export function canCancel(current: Current | null, id: string, version: number) 
   const trip = current?.trip as { state_version?: number } | null;
   return beforeBoarding(current, id) && Number.isSafeInteger(version) && version >= 0 &&
     (trip?.state_version === undefined || trip.state_version === version);
+}
+
+const cancels = new WeakMap<Duty, Set<string>>();
+export const hasSentCancel = (duty: Duty, tripId: string) => !!cancels.get(duty)?.has(tripId);
+
+export async function sendCancel<T>(duty: Duty, tripId: string, send: () => Promise<T>): Promise<T> {
+  const sent = cancels.get(duty) ?? new Set<string>();
+  const wasSent = sent.has(tripId);
+  cancels.set(duty, sent.add(tripId));
+  try {
+    return await send();
+  } catch (e) {
+    if (!wasSent && e instanceof ApiError && !isUnsure(e)) sent.delete(tripId);
+    throw e;
+  }
+}
+
+export function standingOf({ me, current, error }: { me: Me | null; current: Current | null; error: string }) {
+  if (error || !me || !current) return 'UNKNOWN';
+  if (me.shift?.duty_status === 'ONLINE' && current.duty_status === 'ONLINE') return 'ONLINE';
+  return !me.shift && current.duty_status === 'OFFLINE' ? 'OFFLINE' : 'UNKNOWN';
 }

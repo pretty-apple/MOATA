@@ -6,6 +6,7 @@ shortcut: 지금은 모든 이벤트를 모든 앱에 보낸다. 앱이 붙으�
 import asyncio
 import json
 import logging
+import os
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -188,7 +189,6 @@ async def health():
     return {"ok": True, "clients": len(clients) + len(streams)}
 
 
-@app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
     clients.add(ws)
@@ -197,6 +197,10 @@ async def ws_endpoint(ws: WebSocket):
             await ws.receive_text()  # 앱이 보내는 ping. ALB 연결 유지 시간 안에 계속 와야 한다
     except WebSocketDisconnect:
         clients.discard(ws)
+
+
+if os.getenv("TEST_ROUTES") == "1":
+    app.add_api_websocket_route("/ws", ws_endpoint)
 
 
 async def _open_shift(driver_id: str) -> str | None:

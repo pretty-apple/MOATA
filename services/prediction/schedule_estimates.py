@@ -8,6 +8,9 @@ SOLD = {
     "FC001247-03": 0.937,
     "FC002049-01": 0.483,
 }
+SMALL_SHOWS = {"FC001247-04": 0.257, "FC001247-05": 0.241}
+PARK_HALLS = "FC001247-"
+LATE, LATE_BELOW = timedelta(minutes=45), timedelta(minutes=150)
 LONGEST = timedelta(hours=4)
 BEFORE_END, AFTER_END = timedelta(hours=1), timedelta(hours=2)
 SLOT = timedelta(minutes=5)
@@ -19,15 +22,32 @@ def fill(sessions: list[dict]) -> list[dict]:
 
 def _fill(session: dict) -> dict:
     kind = "CONCERT" if session["kind"] == "FAN_MEETING" else session["kind"]
+    hall = session["kopis_hall_id"]
+    sold = SOLD.get(hall)
+    if kind == "OTHER" and hall in SMALL_SHOWS:
+        kind, sold = "CONCERT", SMALL_SHOWS[hall]
     filled = {**session, "kind": kind, "estimated": []}
     if session["expected_end_at"] is None and kind in RUNTIME:
         filled["expected_end_at"] = session["starts_at"] + RUNTIME[kind]
         filled["estimated"].append("expected_end_at")
-    capacity, sold = session["capacity"], SOLD.get(session["kopis_hall_id"])
+    elif _ends_late(session, kind):
+        filled["expected_end_at"] += LATE
+        filled["estimated"].append("expected_end_at")
+    capacity = session["capacity"]
     if session["attendance"] is None and kind == "CONCERT" and capacity and sold:
         filled["attendance"] = round(capacity * sold)
         filled["estimated"].append("attendance")
     return filled
+
+
+def _ends_late(session: dict, kind: str) -> bool:
+    return (
+        kind == "CONCERT"
+        and session["kind"] != "OTHER"
+        and (session["kopis_hall_id"] or "").startswith(PARK_HALLS)
+        and session["expected_end_at"] is not None
+        and session["expected_end_at"] - session["starts_at"] < LATE_BELOW
+    )
 
 
 def is_near(session: dict, starts: list) -> bool:

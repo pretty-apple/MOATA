@@ -70,21 +70,22 @@ def _ability(driver: Mapping) -> dict:
     return {"seats": min(driver["capacity"], driver["vehicle_capacity"]), "can_pool": driver["is_pool_dispatch_enabled"], "taxi_type": driver["taxi_type"]}
 
 
-async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime) -> dict:
+async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime, offered: Collection[str] = ()) -> dict:
     """계획에 뽑힌 지점까지의 경로를 붙여 decide가 받는 공급 문서로 만든다.
 
     내비가 한 곳도 답하지 못하면 빈 차가 0대인 것과 구분해 멈춘다. 한 지점만 실패하면 그 지점에는 추천하지 않는다.
     """
     sites = _sites(doc)
-    # 수락한 차는 구간이 시작한 뒤에 닿아도 끝나기 전이면 자리를 지킨다. 끝나는 시각까지 올 수 있는 차에 묻는다
+    # 이미 추천한 차는 직선거리만 보고 빼면 같은 호출에 다른 차를 또 부른다
     seconds = (max((parse(row["start"]) for row in doc["rows"]), default=at) - at).total_seconds() + SLOT_SECONDS
     routes: dict[str, dict] = {d["shift_id"]: {} for d in snapshot["drivers"]}
     unknown: dict[str, list] = {d["shift_id"]: [] for d in snapshot["drivers"]}
     deadline, asked, answered = time.monotonic() + ETA_SECONDS, 0, 0
     for candidate_id, site in sites.items():
         lng, lat = site["driver_point"]
-        near = [d for d in snapshot["drivers"]
-                if distance_meters((d["lat"], d["lng"]), (lat, lng)) <= MAX_METERS_PER_SECOND * seconds]
+        far = {d["shift_id"] for d in snapshot["drivers"]
+               if distance_meters((d["lat"], d["lng"]), (lat, lng)) > MAX_METERS_PER_SECOND * seconds}
+        near = [d for d in snapshot["drivers"] if d["shift_id"] in offered or d["shift_id"] not in far]
         if not near:
             continue
         pickup = {"pickup_point_id": candidate_id, "lat": lat, "lng": lng, "heading_degrees": site["heading"]}
@@ -96,8 +97,9 @@ async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime) -> dic
             if row["status"] not in ("OK", "NO_ROUTE"):
                 unknown[shift_of[row["driver_id"], row["vehicle_id"]]].append(candidate_id)
             if row["status"] == "OK":  # 요청한 방향으로 들어오는 경로만 답하므로 지점의 방향을 그대로 적는다
-                routes[shift_of[row["driver_id"], row["vehicle_id"]]][candidate_id] = {
-                    "approach": site["approach"], "eta_sec": row["duration_seconds"], "distance_m": row["distance_meters"]}
+                shift_id = shift_of[row["driver_id"], row["vehicle_id"]]
+                routes[shift_id][candidate_id] = {"approach": site["approach"], "eta_sec": row["duration_seconds"],
+                                                  "distance_m": row["distance_meters"], "is_far": shift_id in far}
     if asked and not answered:
         raise PlanningError("ETA_UNKNOWN")
     if asked > answered:
@@ -108,12 +110,13 @@ async def locate(snapshot: Mapping, doc: Mapping, estimate, at: datetime) -> dic
     return {"snapshot_id": snapshot["snapshot_id"], "map_version": doc["context"]["map_version"], "drivers": drivers}
 
 
-def refresh(supply: Mapping, doc: Mapping, rows: Collection[Mapping], now: datetime, centers: Mapping[str, tuple]) -> dict:
+def refresh(supply: Mapping, doc: Mapping, rows: Collection[Mapping], now: datetime, centers: Mapping[str, tuple],
+            destinations: Mapping | None = None) -> dict:
     """저장하기 직전에 다시 읽은 기사로 고친 공급. 부를 수 없게 된 차는 뺀다.
 
     계산한 뒤 멀리 움직였거나 계산하는 동안 다시 보인 차는 도착 시간을 모르는 차로 둔다. 새로 부르지는 않고, 이미 추천한 차인지 볼 때만 쓴다.
     """
-    measured, sites = {d["shift_id"]: d for d in supply["drivers"]}, _sites(doc)
+    measured, sites = {d["shift_id"]: d for d in supply["drivers"]}, {**(destinations or {}), **_sites(doc)}
     reasons = _check_all(rows, now, centers)
     drivers = []
     for seen in rows:

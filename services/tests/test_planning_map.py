@@ -336,6 +336,7 @@ def test_the_map_cannot_hold_places_that_would_break_control_checks(w, change, e
 
 def test_the_downgrade_keeps_approved_places_and_waits_for_a_promise_being_saved(world):  # noqa: F811
     from sqlalchemy.exc import DBAPIError
+    from test_migrations import wait_for_lock
     w = world  # noqa: F811
     add_sites(w, "A")
     with pytest.raises(DBAPIError, match="승차 지점"):
@@ -348,7 +349,7 @@ def test_the_downgrade_keeps_approved_places_and_waits_for_a_promise_being_saved
             await other.execute("insert into planning_call_holds (call_id, event_venue_id, candidate_id, place_key, slot_at, version, status, control_version, updated_at)"
                                 " values ('C-1042', 'VENUE-1', 'A', 'k', now(), 1, 'HELD', 1, now())")
             task = asyncio.create_task(asyncio.to_thread(w.down, "0020"))
-            await asyncio.sleep(.5)
+            await asyncio.to_thread(wait_for_lock, w)
             await other.commit()
             return (await asyncio.gather(task, return_exceptions=True))[0]
     assert "약속" in str(asyncio.run(main())) and w.count("planning_call_holds") == 1

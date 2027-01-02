@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 Node = tuple[int, str]  # (구간, 지점)
 INFINITY = float("inf")
 MAX_POINTS = 8  # 구간마다 배정 계산에 먼저 넣을 지점 수. 지점을 바꿔 볼 때마다 모든 일행을 다시 나누므로, 많으면 계획이 제시간에 끝나지 않는다
+MAX_GROUPS = 30  # 묶음이 많으면 매번 처음부터 나누느라 10초를 넘길 수 있다
 MAX_LOOKS = 5_000_000  # 지점이 많을 때 견줘 볼 자리 수. 일행과 지점이 어떻게 몰려 있든 M1에서 4초쯤이다
 
 
@@ -40,10 +41,14 @@ def place(groups: Sequence[Group], rooms: Rooms, opening_cost: int, fixed: Colle
     """우선순위대로 가장 많이 태우고, 그다음 (걷는 비용 + 여는 지점 × opening_cost)가 작아지게 지점을 줄인다.
 
     모든 조합을 세지 않는다. 지점을 하나씩 닫거나 바꿔 보며 더 나아지지 않을 때 멈춘다. 태우는 일행 수는 줄이지 않는다.
-    fixed는 닫아 보지 않을 지점이다. 가는 것이 나은 일행이 있으면 늘 쓴다. 지점이 많으면 먼저 추린다.
+    fixed는 닫아 보지 않을 지점이다. 가는 것이 나은 일행이 있으면 늘 쓴다.
+    구간별 지점 수나 전체 일행 묶음 수가 많으면 지점을 바꿀 때 자리를 잃은 일행만 다시 나눈다.
     """
     nodes = {n for g in groups for n in g.costs if rooms.capacity.get(n, 0) > 0}
-    if max(Counter(slot for slot, _ in nodes).values(), default=0) > MAX_POINTS:
+    if nodes and (
+        len(groups) > MAX_GROUPS
+        or max(Counter(slot for slot, _ in nodes).values()) > MAX_POINTS
+    ):
         return _place_many(groups, rooms, nodes, opening_cost, fixed)
     keep = {n for n in nodes if n[1] in fixed}
     best = _score(groups, _fill(groups, rooms, nodes), opening_cost)

@@ -254,6 +254,37 @@ def test_many_points_are_placed_in_time(seed, reach, is_at_once):
     assert is_within(rooms, placed) and not any(left_out(groups, placed))
 
 
+def test_many_groups_at_few_points_are_placed_in_time():
+    """지점은 8곳뿐이지만 첫 구간에 40묶음, 다음 구간에 20묶음이 나온다. 한 구간씩 더 기다릴 수 있다."""
+    rnd = random.Random(572)
+    sites = [f"p{n:02}" for n in range(8)]
+    groups = []
+    for i in range(60):
+        first = 0 if i < 40 else 1
+        walks = {k: rnd.randint(30, 120) + 4 * (60 - i) for k in sites}
+        costs = {
+            (s, k): w + 10_000 * (s > first)
+            for k, w in walks.items()
+            for s in (first, first + 1)
+        }
+        groups.append(placement.Group(i, 1, 0, costs))
+    rooms = placement.Rooms(
+        {(s, k): 10 for s in range(3) for k in sites},
+        {k: f"L{j // 3}" for j, k in enumerate(sites)},
+        {f"L{n}": 20 for n in range(3)},
+    )
+    begin = time.perf_counter()
+    placed = placement.place(groups, rooms, 180)
+    assert time.perf_counter() - begin < 10
+    assert is_within(rooms, placed) and not any(left_out(groups, placed))
+
+
+def test_many_groups_with_nowhere_to_go_are_left_out():
+    groups = [placement.Group(i, 1, 0, {}) for i in range(31)]
+    placed = placement.place(groups, placement.Rooms({}, {}, {}), 180)
+    assert left_out(groups, placed) == (31,)
+
+
 @pytest.mark.parametrize("fixed", [[], [f"p{n:02}" for n in range(20)]])
 def test_a_crowd_is_placed_in_time(fixed):
     """540팀이 한꺼번에 나와 자리가 모자란다. 처음부터 나누는 일을 되풀이하면 한도를 넘는다."""

@@ -99,32 +99,43 @@ def collect_city(conn):
 
 def publish_demand():
     """설정이 없으면 아무것도 하지 않는다."""
-    venue, profiles = (os.getenv(name) for name in DEMAND_SETTINGS)
-    if not venue or not profiles:
+    venues, profiles = (os.getenv(name) for name in DEMAND_SETTINGS)
+    if not venues or not profiles:
         return
-    began = time.perf_counter()
-    try:
-        from prediction import demand_worker
+    for venue in dict.fromkeys(filter(None, map(str.strip, venues.split(",")))):
+        began = time.perf_counter()
+        try:
+            from prediction import demand_worker
 
-        with psycopg.connect(
-            database_url(), autocommit=True, connect_timeout=5, options=DEMAND_LIMITS
-        ) as conn:
-            header, rows, is_new = demand_worker.run_once(
-                conn, venue, json.loads(profiles)
+            given = json.loads(profiles)
+            if given and all(isinstance(v, dict) for v in given.values()):
+                if venue not in given:
+                    print(
+                        f"{venue}: DEMAND_PROFILES에 이 행사장의 값이 없음", flush=True
+                    )
+                    continue
+                given = given[venue]
+            with psycopg.connect(
+                database_url(),
+                autocommit=True,
+                connect_timeout=5,
+                options=DEMAND_LIMITS,
+            ) as conn:
+                header, rows, is_new = demand_worker.run_once(conn, venue, given)
+        except Exception as e:  # 어떤 오류에도 다음 차례를 이어 간다
+            print(
+                f"{venue} 새 호출 예상을 발행하지 못함, 다음 차례에 다시:"
+                f" {describe_error(e)}",
+                flush=True,
             )
-    except Exception as e:  # 어떤 오류에도 다음 차례를 이어 간다
+            continue
+        unknown = sum(r["status"] == "UNKNOWN" for r in rows)
         print(
-            f"새 호출 예상을 발행하지 못함, 다음 차례에 다시: {describe_error(e)}",
+            f"[{header['as_of']:%H:%M:%S}Z] {venue} 새 호출 예상 {header['status']}"
+            f" {header['reason'] or ''} {len(rows)}칸(미상 {unknown}),"
+            f" {'저장' if is_new else '이미 있음'}, {time.perf_counter() - began:.3f}초",
             flush=True,
         )
-        return
-    unknown = sum(r["status"] == "UNKNOWN" for r in rows)
-    print(
-        f"[{header['as_of']:%H:%M:%S}Z] 새 호출 예상 {header['status']}"
-        f" {header['reason'] or ''} {len(rows)}칸(미상 {unknown}),"
-        f" {'저장' if is_new else '이미 있음'}, {time.perf_counter() - began:.3f}초",
-        flush=True,
-    )
 
 
 def wait_next(interval):

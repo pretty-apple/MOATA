@@ -581,6 +581,59 @@ def test_broken_settings_do_not_stop_demand(monkeypatch, connected, capsys):
     assert "JSONDecodeError" in capsys.readouterr().out
 
 
+@pytest.fixture
+def runs(monkeypatch, connected):
+    calls = []
+
+    def run_once(conn, venue_id, profiles):
+        calls.append((venue_id, profiles))
+        if venue_id == "venue_broken":
+            raise ValueError("OUT_OF_ORDER")
+        return {"as_of": AS_OF, "status": "OK", "reason": None}, [], True
+
+    monkeypatch.setattr(worker, "run_once", run_once)
+    return calls
+
+
+def test_each_venue_is_published_once_even_after_another_fails(monkeypatch, runs, capsys):
+    set_demand(monkeypatch, " venue_broken, venue_b,,venue_b ")
+    worker_predict.publish_demand()
+    assert runs == [("venue_broken", PROFILES), ("venue_b", PROFILES)]
+    failed, done = capsys.readouterr().out.splitlines()
+    assert "venue_broken" in failed and "OUT_OF_ORDER" in failed
+    assert "venue_b " in done and "저장" in done
+
+
+def test_connection_failure_of_one_venue_does_not_stop_the_next(monkeypatch, runs, capsys):
+    tries = []
+
+    def connect(*args, **kwargs):
+        tries.append(1)
+        if len(tries) == 1:
+            raise psycopg.OperationalError("password=secret")
+        return nullcontext()
+
+    monkeypatch.setattr(worker_predict.psycopg, "connect", connect)
+    set_demand(monkeypatch, "venue_a,venue_b")
+    worker_predict.publish_demand()
+    assert runs == [("venue_b", PROFILES)]
+    assert "secret" not in capsys.readouterr().out
+
+
+def test_venue_profiles_are_never_shared(monkeypatch, runs, capsys):
+    profiles = '{"venue_a": {"test_only": 1}, "venue_c": {"test_only": 3}}'
+    set_demand(monkeypatch, "venue_a,venue_b,venue_c", profiles)
+    worker_predict.publish_demand()
+    assert runs == [("venue_a", {"test_only": 1}), ("venue_c", {"test_only": 3})]
+    assert "venue_b: DEMAND_PROFILES에 이 행사장의 값이 없음" in capsys.readouterr().out
+
+
+def test_one_set_of_profiles_may_hold_a_direction(monkeypatch, runs):
+    set_demand(monkeypatch, "venue_a", '{"app_share": 1, "direction": {"다사67004650": 1}}')
+    worker_predict.publish_demand()
+    assert runs == [("venue_a", {"app_share": 1, "direction": {"다사67004650": 1}})]
+
+
 def test_null_population_does_not_end_the_old_worker(monkeypatch, connected, capsys):
     """city_snapshots.population_next가 JSON null이면 그 차례만 건너뛴다."""
     row = (AS_OF, 100, None, None, None, None, None)

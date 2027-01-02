@@ -165,9 +165,16 @@ def proposals_of(ledger: Sequence[Mapping]) -> list[str]:
 
 
 async def read_asked(conn: AsyncConnection, venue_id: str) -> dict[str, str]:
-    """{호출: 이미 물은 대체 지점}"""
-    return {r["call_id"]: r["alternative_id"] for r in await repo.rows(
-        conn, "select call_id, alternative_id from planning_call_holds where event_venue_id = %s and alternative_id is not null", venue_id)}
+    """REQUESTED 또는 PROVISIONAL 상태인 호출에 물은 대체 지점을 호출별로 읽는다."""
+    rows = await repo.rows(
+        conn,
+        """select h.call_id, h.alternative_id
+             from planning_call_holds h join calls c using (call_id)
+            where h.event_venue_id = %s and h.alternative_id is not null
+              and c.status in ('REQUESTED', 'PROVISIONAL')""",
+        venue_id,
+    )
+    return {r["call_id"]: r["alternative_id"] for r in rows}
 
 
 def ids_in(doc: Mapping) -> list[str]:

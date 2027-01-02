@@ -463,6 +463,13 @@ def test_a_call_that_left_no_longer_keeps_its_spot(p):  # noqa: F811
     assert run(p, pinned) == {}
 
 
+def test_a_canceled_call_no_longer_keeps_its_alternative(p):  # noqa: F811
+    asked(p)
+    assert run(p, lambda c: calls.read_asked(c, "VENUE-1")) == {"C-1042": "B"}
+    p.sql("update calls set status = 'CANCELED' where call_id = 'C-1042'")
+    assert run(p, lambda c: calls.read_asked(c, "VENUE-1")) == {}
+
+
 def test_a_promised_spot_stays_where_the_passenger_agreed(p):  # noqa: F811
     p.sql("update planning_places set permission = 'UNKNOWN'")
     add_curb(p)

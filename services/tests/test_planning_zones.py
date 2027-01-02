@@ -279,6 +279,26 @@ def test_many_groups_at_few_points_are_placed_in_time():
     assert is_within(rooms, placed) and not any(left_out(groups, placed))
 
 
+def test_stopping_early_keeps_as_many_parties_at_each_priority(monkeypatch):
+    """36묶음이 진입로 둘을 함께 쓴다. 자리는 20대뿐이다."""
+    rnd = random.Random(7)
+    nodes = [(0, k) for k in "ABCD"]
+    rooms = placement.Rooms(
+        dict.fromkeys(nodes, 6),
+        {"A": "L", "B": "L", "C": "M", "D": "M"},
+        {"L": 10, "M": 10},
+    )
+    groups = [
+        placement.Group(i, 1, i % 3, {n: rnd.randint(1, 100) for n in nodes})
+        for i in range(36)
+    ]
+    missed = left_out(groups, placement._fill(groups, rooms, set(nodes)))
+    for limit in (0, 2_000, placement.MAX_LOOKS):
+        monkeypatch.setattr(placement, "MAX_LOOKS", limit)
+        placed = placement.place(groups, rooms, 180)
+        assert is_within(rooms, placed) and left_out(groups, placed) == missed
+
+
 def test_many_groups_with_nowhere_to_go_are_left_out():
     groups = [placement.Group(i, 1, 0, {}) for i in range(31)]
     placed = placement.place(groups, placement.Rooms({}, {}, {}), 180)

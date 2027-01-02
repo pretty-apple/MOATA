@@ -32,7 +32,9 @@ const REASON: Record<string, string> = {
 const [CHECK_MS, PLACE_MS, SAME_MS] = [10_000, 2000, 30_000];
 const asked = new Map<string, Promise<Contact>>();
 
-export function AiCall({ callId, ride }: { callId: string; ride: string }) {
+type Fix = Parameters<typeof placeOf>[0];
+
+export function AiCall({ callId, ride, latest }: { callId: string; ride: string; latest: () => Fix }) {
   const [purpose, setPurpose] = useState<Purpose>('FIND_VEHICLE');
   const [message, setMessage] = useState('');
   const [isWriting, setWriting] = useState(false);
@@ -42,7 +44,6 @@ export function AiCall({ callId, ride }: { callId: string; ride: string }) {
   const [earlier, setEarlier] = useState<Contact[]>([]);
   const [round, setRound] = useState(0);
   const check = useRef(() => {});
-  const fix = useRef<Location.LocationObject | null>(null);
   const draft = useRef({ id: '', at: 0, place: null as ReturnType<typeof placeOf> });
   const keyFor = useIdempotencyKey();
   const { busy, error, run } = useTask();
@@ -77,23 +78,8 @@ export function AiCall({ callId, ride }: { callId: string; ride: string }) {
     if (type === 'contact.updated' && data.request_id === contact?.request_id) check.current();
   });
 
-  useEffect(() => {
-    let watching: Location.LocationSubscription | undefined;
-    let ended = false;
-    const watch = async () => {
-      if (!(await Location.requestForegroundPermissionsAsync()).granted || ended) return;
-      watching = await Location.watchPositionAsync({ accuracy: Location.Accuracy.High, timeInterval: 5000, distanceInterval: 0 }, (next) => (fix.current = next));
-      if (ended) watching.remove();
-    };
-    watch().catch(() => {});
-    return () => {
-      ended = true;
-      watching?.remove();
-    };
-  }, []);
-
   const findPlace = async () => {
-    const ready = placeOf(fix.current, Date.now());
+    const ready = placeOf(latest(), Date.now());
     if (ready || !(await Location.getForegroundPermissionsAsync()).granted) return ready;
     const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), PLACE_MS));
     return placeOf(await Promise.race([Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }), late]), Date.now());

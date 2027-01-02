@@ -488,14 +488,16 @@ async def list_actual_sessions(
 
 
 def main() -> int:
+    from prediction.baseball_schedule import collect_baseball
+
     api_key = os.getenv("KOPIS_API_KEY", "").strip()
     if not api_key:
-        log.error("KOPIS_API_KEY가 없어 일정을 수집하지 않습니다")
-        return 1
+        log.error("KOPIS_API_KEY가 없어 공연 일정을 수집하지 않습니다")
     try:
         with psycopg.connect(database_url(), autocommit=True) as conn:
             today = datetime.now(KOREA).date()
-            return 0 if collect_schedule(conn, api_key, today) else 1
+            is_complete = collect_baseball(conn, today)
+            return 0 if api_key and collect_schedule(conn, api_key, today) and is_complete else 1
     except ScheduleError as error:
         log.error("%s", error)
     except (psycopg.Error, ValueError) as error:

@@ -9,6 +9,7 @@ SOLD = {
     "FC002049-01": 0.483,
     "FC001837-02": 0.486,
 }
+BASEBALL_FANS = {23750: 21734, 18000: 17542}
 SMALL_SHOWS = {"FC001247-04": 0.257, "FC001247-05": 0.241}
 PARK_HALLS = "FC001247-"
 JAMSIL_HALLS = {"FC002049-01", "FC001837-02"}
@@ -43,6 +44,8 @@ def _fill(session: dict) -> dict:
             filled["attendance"] = previous
         elif kind == "CONCERT" and capacity and sold:
             filled["attendance"] = round(capacity * sold)
+        elif kind == "BASEBALL":
+            filled["attendance"] = BASEBALL_FANS.get(capacity)
         if filled["attendance"] is not None:
             filled["estimated"].append("attendance")
     return filled

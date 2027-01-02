@@ -3,9 +3,11 @@ import pytest
 from planning_world import estimate, forecast, offers
 from test_dispatch_store import dsn, w  # noqa: F401
 from test_migrations import world  # noqa: F401
+from test_planning_guard import next_venue, only, venue_2
 from test_planning_ledger import p, plan, respond, waiting  # noqa: F401
 from test_planning_recheck import move_to, pair, see_all, totals
 
+from planning.contract import PlanningError
 from planning.supply import calls
 
 
@@ -160,6 +162,90 @@ def test_the_first_car_takes_a_pair_then_keeps_the_call_at_its_place(p, moved): 
         p.sql("update call_conditions set zone_id = 'B' where call_id = 'C-1042'")
     replan(p)
     assert cars(p) == ({"C-1042": "V3", "C-1043": "V2"} if moved else separate)
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_a_four_seater_can_swap_teams_in_the_same_slot(p, accepted):  # noqa: F811
+    only(p, "V1", "V2")
+    p.sql("update vehicles set capacity = case vehicle_id when 'V1' then 4 else 2 end")
+    p.sql("update registrations set capacity = case vehicle_id when 'V1' then 4 else 2 end")
+    p.sql("update call_conditions set zone_id = 'A', headcount = case call_id when 'C-1042' then 1 else 4 end")
+    waiting(p)
+    replan(p)
+    assert cars(p) == {"C-1042": "V1"}
+    if accepted:
+        respond(p, "D-V1", "ACCEPTED")
+    waiting(p, "C-1043")
+    for added in (1, 0):
+        made = replan(p)
+        assert len(made.offers) == added and not any(r["no_candidate"] for r in made.rows)
+        assert cars(p) == {"C-1042": "V2", "C-1043": "V1"}
+        assert totals(p) == ((1, 1) if accepted else (0, 2))
+
+
+def test_a_car_keeps_its_team_if_another_can_take_the_large_team(p):  # noqa: F811
+    only(p, "V1", "V2")
+    p.sql("update call_conditions set zone_id = 'A', headcount = case call_id when 'C-1042' then 1 else 3 end")
+    accept(p)
+    waiting(p, "C-1043")
+    replan(p)
+    assert cars(p) == {"C-1042": "V1", "C-1043": "V2"}
+
+
+def test_a_call_changing_venues_releases_the_old_offer(p):  # noqa: F811
+    next_venue(p)
+    waiting(p)
+    p.sql("update call_conditions set zone_id = 'A'")
+    replan(p)
+    old = p.one("select recommendation_id from zone_recommendations")
+    p.sql("update call_conditions set zone_id = 'Z2'")
+    replan(p)
+    venue_2(p, ask=forecast((0, 0)))
+    with pytest.raises(PlanningError, match="CLOSED"):
+        respond(p, "D-V1", "ACCEPTED", old)
+    driver, new = p.sql("select driver_id, recommendation_id from zone_recommendations where candidate_id = 'Z2'")[0]
+    assert respond(p, driver, "ACCEPTED", new) == "ACCEPTED"
+    assert offers(p, "candidate_id, status, close_reason") == [("A", "CLOSED", "EXCESS"), ("Z2", "ACCEPTED", None)]
+
+
+def test_a_forecast_car_does_not_inherit_a_later_reservation(p):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    respond(p, "D-V1", "ACCEPTED")
+    waiting(p, ready="13:20:00")
+    p.sql("update calls set scheduled_at = %s where call_id = 'C-1042'", p.at("13:20:00"))
+    p.sql("update call_conditions set zone_id = 'A'")
+    for _ in range(2):
+        made = replan(p)
+        assert not made.offers and totals(p) == (0, 0)
+        assert not cars(p)
+
+
+def test_a_lost_car_without_a_replacement_follows_its_call_on_return(p):  # noqa: F811
+    accept(p)
+    p.seen("V1", "13:00:00")
+    made = replan(p, estimate(1300))
+    assert totals(p) == (0, 0) and sum(r["no_candidate"] for r in made.rows) == 1
+    assert cars(p) == {"C-1042": "V1"}
+    advance(p, "13:04:10")
+    p.sql("update call_conditions set zone_id = 'B'")
+    assert not replan(p).offers and totals(p) == (1, 0)
+    assert offers(p) == [("D-V1", "A", "ACCEPTED", None)]
+
+
+def test_a_withdrawn_offer_does_not_block_the_accepted_car_for_a_pair(p):  # noqa: F811
+    waiting(p)
+    p.sql("update call_conditions set zone_id = 'B'")
+    replan(p)
+    advance(p, "13:04:04")
+    waiting(p, "C-1043")
+    replan(p)
+    respond(p, "D-V2", "ACCEPTED")
+    assert cars(p) == {"C-1042": "V1", "C-1043": "V2"}
+    p.sql("update call_conditions set zone_id = 'A'")
+    pair(p)
+    assert not replan(p).offers and totals(p) == (1, 0)
+    assert offers(p) == [("D-V1", "B", "CLOSED", "RECHECK"), ("D-V2", "B", "ACCEPTED", None)]
+    assert cars(p) == {"C-1042": "V2", "C-1043": "V2"}
 
 
 def test_a_failure_after_saving_calls_rolls_back_the_recommendations_too(p, monkeypatch):  # noqa: F811

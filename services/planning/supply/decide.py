@@ -176,9 +176,7 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
     goals, drivers = read_goals(doc, context), read_drivers(fleet, context)
     supply, made, claims = _Supply(goals, slot_starts(context), at, fresh_seconds), Decision(), _Claims()
     seats = [s for key, goal in goals.items() for s in read_needs(key, goal)]
-    _follow(seats, book, drivers, uncounted, supply, claims)
-    for offer in book:
-        _review(offer, drivers, supply, set(busy), set(fleet.get("lost", ())), uncounted, made, claims)
+    _follow(seats, book, drivers, uncounted, supply, claims, set(busy), set(fleet.get("lost", ())), made)
     held = _ids(busy, book, made)
     for d in drivers.values():  # 추천 없이 이미 와 있거나 오는 차
         if d["state"] in ("WAITING", "INBOUND") and not held & _ids_of(d) and (keys := supply.slots_at(d, d.get("candidate_id"))):
@@ -190,10 +188,21 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
     idle = [d for d in drivers.values() if d["state"] == "IDLE" and not held & _ids_of(d)]
     if goals:
         made.near = {d["vehicle_id"] for d in drivers.values() if d["state"] == "IDLE" and any(supply.can_offer(d, key) for key in goals)}
-    plan.fill({(key, need): {d["vehicle_id"]: d["routes"][key[1]]["eta_sec"] for d in idle
+    # 도착 시간 합이 같으면 기존 이음을 더 많이 유지한다. 이음 전부를 합쳐도 1초보다 작게 둔다.
+    scale = len(claims.own) + 1
+    for v, seat in claims.own.items():
+        if plan.held.get(v) == (seat.key, seat.need):
+            plan.costs[seat.key, seat.need][v] = -1
+    plan.fill({(key, need): {d["vehicle_id"]: d["routes"][key[1]]["eta_sec"] * scale for d in idle
                              if can_take(d, need) and supply.can_offer(d, key)} for key, need in plan.room},
               lambda key, count: (key[0], Fraction(count, goals[key]["target_cars"]), count - goals[key]["target_cars"]))
     calls = _share(seats, plan, claims, settled)
+    # 추천 없이 현장에 온 차도 호출을 맡는다. 대체할 차가 없으면 원래 이음을 남긴다.
+    assigned = {c for group in calls.values() for c in group}
+    for offer in book:
+        previous = offer.get("calls", ())
+        if offer.get("has_departed") or assigned.intersection(previous):
+            made.calls[offer["id"]] = tuple(c for c in previous if c not in assigned)
     for vehicle_id, (key, need) in sorted(plan.held.items(), key=lambda x: (x[1][0], x[0])):
         if vehicle_id not in settled:
             made.offers.append({**_offer(drivers[vehicle_id], key, need, goals[key], supply, context), "calls": calls.get(vehicle_id, ())})
@@ -216,12 +225,21 @@ def _ability(offer: Mapping, drivers: Mapping, uncounted: Mapping) -> Mapping:
         "seats": offer["seat_count"], "can_pool": offer["is_pool"], "taxi_type": offer["taxi_type"]}
 
 
-def _follow(seats: list[_Seat], book: list[dict], drivers: Mapping, uncounted: Mapping, supply: _Supply, claims: _Claims) -> None:
-    """동승이 깨지면 원래 자리의 호출부터, 합쳐지면 먼저 이어진 차부터 맡는다."""
+def _follow(seats: list[_Seat], book: list[dict], drivers: Mapping, uncounted: Mapping, supply: _Supply, claims: _Claims,
+            busy: set[str], lost: set[str], made: Decision) -> None:
+    """동승이 깨지면 원래 자리의 호출부터, 합쳐지면 먼저 이어진 차부터 검토한다."""
     def fits(offer: dict, seat: _Seat) -> bool:
         driver = drivers.get(offer["vehicle_id"])
         return can_take(_ability(offer, drivers, uncounted), seat.need) and (
             offer["status"] == "OFFERED" or offer["shift_id"] in uncounted or driver is not None and supply.may_come(driver, seat.key))
+
+    def review(offer: dict, seat: _Seat | None = None) -> None:
+        v = offer["vehicle_id"]
+        _review(offer, drivers, supply, busy, lost, uncounted, made, claims, seat)
+        # 거둘 추천이 동승 상대의 차를 막지 않도록 검토를 통과한 차만 자리를 잡는다.
+        if seat and (claims.secured.get(v) or claims.pending.get(v) or claims.expected.get(v)):
+            claims.own[v] = seat
+            taken.add(seat)
 
     by_call = {c: s for s in seats for c in s.calls}
     taken = set()
@@ -237,34 +255,36 @@ def _follow(seats: list[_Seat], book: list[dict], drivers: Mapping, uncounted: M
             seat = by_call[c]
             if seat in taken or not fits(o, seat):
                 continue
-            claims.own[v] = seat
-            taken.add(seat)
+            review(o, seat)
             break
 
     overdue = {p["id"] for goal in supply.goals.values() for p in goal["parties"] if p.get("is_overdue")}
     left = [s for s in seats if s not in taken and overdue.intersection(s.calls)]
-    choices = {}
+    choices = []
     for o in book:
         v = o["vehicle_id"]
-        if v in claims.own or v in claims.absent or o["slot"] >= supply.starts[0] or shift(o["slot"], SLOT_SECONDS) <= supply.at:
+        if v in claims.offers or v in claims.absent or o["slot"] >= supply.starts[0] or shift(o["slot"], SLOT_SECONDS) <= supply.at:
             continue
-        choices[v] = [s for s in left if s.key[1] == o["candidate_id"] and fits(o, s)]
-    for v in sorted(choices, key=lambda v: (len(choices[v]), v)):
-        if seat := next((s for s in choices[v] if s not in taken), None):
-            claims.own[v] = seat
-            taken.add(seat)
+        choices.append((o, [s for s in left if s.key[1] == o["candidate_id"] and fits(o, s)]))
+    for o, options in sorted(choices, key=lambda x: (len(x[1]), x[0]["vehicle_id"])):
+        review(o, next((s for s in options if s not in taken), None))
+    for o in book:
+        if o["vehicle_id"] not in claims.offers:
+            review(o)
 
 
 def _share(seats: list[_Seat], plan: Assignment, claims: _Claims, settled: set[str]) -> dict[str, tuple[str, ...]]:
     """같은 자리 안에서만 호출을 나눈다. 추천 없이 와 있는 차도 한 팀을 태운다."""
-    calls = {v: s.calls for v, s in claims.own.items() if v in settled}
+    calls = {v: s.calls for v, s in claims.own.items() if plan.held.get(v) == (s.key, s.need)}
     taken = set(calls.values())
     left = defaultdict(list)
     for s in seats:
         if s.calls and s.calls not in taken:
             left[s.key, s.need].append(s.calls)
     for node, groups in left.items():
-        cars = sorted(plan.members[node] - calls.keys(), key=lambda v: (v not in settled, v in claims.pending, v in claims.waiting, v))
+        cars = [v for v in plan.members[node] - calls.keys()
+                if v not in claims.waiting or v in claims.own or claims.offers[v]["slot"] == node[0][0]]
+        cars.sort(key=lambda v: (v not in settled, v in claims.pending, v in claims.waiting, v))
         calls.update(zip(cars, groups))
     return calls
 
@@ -272,10 +292,14 @@ def _share(seats: list[_Seat], plan: Assignment, claims: _Claims, settled: set[s
 def _settle(plan: Assignment, claims: _Claims, drivers: Mapping, uncounted: Mapping, made: Decision) -> None:
     """확보한 차, 수락했고 아직 올 수 있는 차, 제안 중인 차 순서로 자리에 넣는다. 이른 구간부터 채운다."""
     def settle(vehicle_id: str, keys: list[Key]) -> bool:
-        if own := claims.own.get(vehicle_id):
-            return own.key in keys and plan.settle(vehicle_id, [(own.key, own.need)])
         driver = drivers.get(vehicle_id) or _ability(claims.offers[vehicle_id], drivers, uncounted)
-        return plan.settle(vehicle_id, [n for key in keys for n in plan.nodes.get(key, ()) if can_take(driver, n[1])])
+        nodes = [n for key in keys for n in plan.nodes.get(key, ()) if can_take(driver, n[1])]
+        # 자기 호출을 먼저 맡기되, 같은 지점·구간의 다른 조건으로 옮길 길은 남긴다.
+        if (own := claims.own.get(vehicle_id)) and own.key in keys and plan.settle(vehicle_id, [(own.key, own.need)]):
+            for node in nodes:
+                plan.costs[node][vehicle_id] = 0
+            return True
+        return plan.settle(vehicle_id, nodes)
 
     linked = {v for v, seat in claims.own.items() if set(seat.calls).intersection(claims.offers[v].get("calls", ()))}
     for group in (claims.secured, claims.expected, claims.pending):
@@ -314,7 +338,7 @@ def _ids(busy: Collection[str], book: list[dict], made: Decision) -> set[str]:
 
 
 def _review(offer: dict, drivers: Mapping, supply: _Supply, busy: set[str], lost: set[str], uncounted: Mapping, made: Decision,
-            claims: _Claims) -> None:
+            claims: _Claims, own: _Seat | None) -> None:
     """열린 추천 하나를 확보·제안 중·종료·미확인 가운데 하나로 나눈다."""
     driver, key, vehicle_id = drivers.get(offer["vehicle_id"]), (offer["slot"], offer["candidate_id"]), offer["vehicle_id"]
     driver = driver if _is_same(driver, offer) else None
@@ -334,9 +358,6 @@ def _review(offer: dict, drivers: Mapping, supply: _Supply, busy: set[str], lost
     if vehicle_id in claims.absent:
         made.unverified.append(offer["id"])
         return
-    if "calls" in offer:
-        made.calls[offer["id"]] = ()
-    own = claims.own.get(vehicle_id)
     if own and own.key[1] != key[1] and offer["status"] == "OFFERED":
         return close("RECHECK")
     is_early = offer["slot"] < supply.starts[0]

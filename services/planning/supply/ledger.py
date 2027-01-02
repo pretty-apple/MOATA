@@ -256,7 +256,7 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     # 지금 만료시킬 추천의 유예는 아직 저장 전이라 BLOCKED에 없다
     blocked |= {r[k] for r in offered if ended.get(r["id"]) == "EXPIRED" for k in ("driver_id", "vehicle_id", "shift_id")}
     book = [r for r in offered if r["plan_id"] and r["id"] not in ended]
-    await _read_calls(conn, book, latest)
+    await _read_calls(conn, venue_id, book, latest)
     # 호출의 지점이 바뀌어도 도착 여부는 기사가 수락한 지점에서 잰다.
     destinations = {r["candidate_id"]: site_map.find(found, r["candidate_id"]) for r in book if r["status"] == "ACCEPTED"}
     fresh = fleet.refresh(supply, refitted, drivers, at, basis["centers"], destinations)
@@ -265,17 +265,23 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
             "is_partial": bool(gone) or refitted["rows"] != doc["rows"] or refitted["review"] != doc["review"]}
 
 
-async def _read_calls(conn: AsyncConnection, book: list[dict], latest: Sequence[dict]) -> None:
+async def _read_calls(conn: AsyncConnection, venue_id: str, book: list[dict], latest: Sequence[dict]) -> None:
     """앞 구간 예약처럼 이번 계획에 없는 호출도 아직 기다리면 그 차의 몫이다."""
     if not book:
         return
     offers = {r["id"]: r for r in book}
-    paused = {c["call"] for c in latest if c["hold_state"] == "PAUSED"}
-    for r in await repo.rows(conn, "select recommendation_id, call_id, status from planning_call_cars join calls using (call_id)"
-                             " where recommendation_id = any(%s) order by call_id", list(offers)):
-        waiting = offers[r["recommendation_id"]].setdefault("calls", [])
-        if r["status"] in ("REQUESTED", "PROVISIONAL") and r["call_id"] not in paused:
-            waiting.append(r["call_id"])
+    links = await repo.rows(conn, "select recommendation_id, call_id from planning_call_cars where recommendation_id = any(%s) order by call_id", list(offers))
+    waiting = {c["call"] for c in latest if c["status"] != "ASSIGNED" and c["hold_state"] != "PAUSED"}
+    outside = {r["call_id"] for r in links} - {c["call"] for c in latest}
+    if outside:  # 구간 밖의 예약과 다른 행사장으로 옮긴 호출을 구분한다.
+        waiting.update(c["call_id"] for c in await calls._read_calls(conn, venue_id) if c["call_id"] in outside
+                       and c["status"] in ("REQUESTED", "PROVISIONAL") and c["hold_status"] != "PAUSED")
+    for r in links:
+        offer = offers[r["recommendation_id"]]
+        if r["call_id"] in waiting:
+            offer.setdefault("calls", []).append(r["call_id"])
+        else:
+            offer["has_departed"] = True
 
 
 async def _save_calls(conn: AsyncConnection, made: Decision) -> None:

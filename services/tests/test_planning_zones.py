@@ -236,50 +236,62 @@ def test_narrowing_never_leaves_out_a_party_that_all_points_could_take(monkeypat
         assert is_within(rooms, placed) and left_out(groups, placed) == brute_force(groups, rooms)[0]
 
 
-@pytest.mark.parametrize("reach, lane_limit", [(430, 10), (120, 10), (120, 99)])
-def test_many_points_are_placed_in_time(reach, lane_limit):
-    """지점 25곳과 조건이 다른 일행 60묶음. 지점이 몰려 있으면 모든 일행이 모든 지점에 갈 수 있어 가장 오래 걸린다."""
-    rnd = random.Random(200)
+@pytest.mark.parametrize("seed, reach, is_at_once", [(200, 430, False), (200, 120, False), (7, 120, True)])
+def test_many_points_are_placed_in_time(seed, reach, is_at_once):
+    """지점 25곳과 조건이 다른 일행 60묶음. 지점이 몰려 있고 모두 첫 구간에 나오면 어디든 갈 수 있는 일행이 많아 가장 오래 걸린다."""
+    rnd = random.Random(seed)
     at = {f"p{n:02}": (rnd.uniform(-reach, reach), rnd.uniform(-reach, reach)) for n in range(25)}
     groups = []
     for n in range(60):
         here = rnd.uniform(-reach, reach), rnd.uniform(-reach, reach)
         walks = {k: round(math.dist(here, to)) for k, to in at.items()}
-        groups.append(placement.Group(n, rnd.randint(1, 3), n % 3, {(s, k): w + 10_000 * (s > n % 2) for k, w in walks.items() if w <= 360 for s in range(n % 2, 2)}))
-    rooms = placement.Rooms({(s, k): 5 for s in (0, 1) for k in at}, {k: f"L{int(k[1:]) // 3}" for k in at}, {f"L{n}": lane_limit for n in range(9)})
+        rank, first = (0, 0) if is_at_once else (n % 3, n % 2)
+        groups.append(placement.Group(n, rnd.randint(1, 3), rank, {(s, k): w + 10_000 * (s > first) for k, w in walks.items() if w <= 360 for s in range(first, 2)}))
+    rooms = placement.Rooms({(s, k): 5 for s in (0, 1) for k in at}, {k: f"L{int(k[1:]) // 3}" for k in at}, {f"L{n}": 10 for n in range(9)})
     begin = time.perf_counter()
     placed = placement.place(groups, rooms, 180)
     assert time.perf_counter() - begin < 10
-    assert is_within(rooms, placed) and left_out(groups, placed) == (0, 0, 0)
+    assert is_within(rooms, placed) and not any(left_out(groups, placed))
 
 
-def spread(*groups, lanes=None, room=3):
-    """지점 p0~p9에 나눈 결과의 쓰는 지점. groups = (일행 수, {지점 번호: 비용})"""
-    sites = [f"p{n}" for n in range(10)]
-    rooms = placement.Rooms({(0, k): room for k in sites}, {k: k for k in sites} | (lanes or {}), {"shared": 3})
-    made = [placement.Group(i, count, 0, {(0, f"p{n}"): c for n, c in costs.items()}) for i, (count, costs) in enumerate(groups)]
+def spread(*groups, lanes=None, room=3, limit=3):
+    """지점 p00~p10에 나눈 결과의 쓰는 지점. groups = (일행 수, {지점 번호: 비용})"""
+    sites = [f"p{n:02}" for n in range(11)]
+    rooms = placement.Rooms({(0, k): room for k in sites}, {k: k for k in sites} | (lanes or {}), dict.fromkeys(("shared", "x", "y", "z"), limit))
+    made = [placement.Group(i, count, 0, {(0, f"p{n:02}"): c for n, c in costs.items()}) for i, (count, costs) in enumerate(groups)]
     return lambda fixed=(): {k for counts in placement.place(made, rooms, 180, fixed).values() for (_, k), c in counts.items() if c}
 
 
 def test_the_first_of_equal_points_is_picked():
-    same = {n: 60 for n in reversed(range(10))}
-    assert spread((1, same))() == {"p0"}
-    assert spread((9, same), lanes={f"p{n}": f"L{9 - n}" for n in range(10)}, room=1)() == {f"p{n}" for n in range(9)}
+    same, lanes = {n: 60 for n in reversed(range(11))}, {f"p{n:02}": f"L{10 - n:02}" for n in range(11)}  # 진입로 이름은 거꾸로다
+    assert spread((1, same), lanes=lanes)() == {"p00"}
+    assert spread((9, same), lanes=lanes, room=1)() == {f"p{n:02}" for n in range(9)}
 
 
 def test_a_point_narrowed_out_is_opened_when_it_is_cheaper():
-    assert spread(*((2, {n: 10 if n == near else 300 for n in range(9)}) for near in range(9)))() == {f"p{n}" for n in range(9)}
-
-
-def test_narrowing_does_not_change_who_rides_when_room_is_short():
-    lanes = {f"p{n}": "shared" for n in range(10)}  # 모두 합쳐 세 대
-    assert "p8" in spread(*((2, {n: 300}) for n in range(8)), (1, {8: 10}), lanes=lanes)()
+    assert spread(*((2, {n: 10 if n == near else 300 for n in range(9)}) for near in range(9)))() == {f"p{n:02}" for n in range(9)}
 
 
 def test_a_kept_point_gets_its_party_when_the_shared_lane_frees_up():
-    """p7과 p8은 진입로를 함께 쓴다. 추릴 때 빠진 p9를 열어야 p8에 갈 자리가 난다."""
-    used = spread(*((2, {n: 10}) for n in range(8)), (1, {8: 10, 0: 300}), (1, {9: 10, 7: 150}), lanes={"p7": "shared", "p8": "shared"})
-    assert used(["p8"]) >= {"p8", "p9"}
+    """p07과 p08은 진입로를 함께 쓴다. 추릴 때 빠진 p09를 열어야 p08에 갈 자리가 난다."""
+    used = spread(*((2, {n: 10}) for n in range(8)), (1, {8: 10, 0: 300}), (1, {9: 10, 7: 150}), lanes={"p07": "shared", "p08": "shared"})
+    assert used(["p08"]) >= {"p08", "p09"}
+
+
+RING = {"p05": "x", "p10": "x", "p06": "y", "p08": "y", "p07": "z", "p09": "z"}
+
+
+def test_points_that_only_help_together_are_opened():
+    """한 대만 들어가는 진입로 셋이 맞물려 있다. p08·p09·p10을 한꺼번에 열어야 가까운 곳에 탄다."""
+    alone, near = [(1, {n: 30}) for n in range(5)], [(1, {0: 25, 5: 300, 8: 40}), (1, {0: 25, 6: 300, 9: 40}), (1, {0: 25, 7: 300, 10: 40})]
+    assert spread(*alone, *near, lanes=RING, room=1, limit=1)() == {"p00", "p01", "p02", "p03", "p04", "p08", "p09", "p10"}
+
+
+def test_narrowing_does_not_change_who_rides_when_room_is_short():
+    alone, near = [(1, {n: 10}) for n in range(5)], [(1, {0: 25, 5: 50, 8: 30}), (1, {0: 25, 6: 50, 9: 30}), (1, {0: 25, 7: 300, 10: 100}), (1, {0: 25, 7: 200})]
+    assert "p10" in spread(*alone, *near, lanes=RING, room=1, limit=1)()
+    lanes = {f"p{n:02}": "shared" for n in range(11)}  # 모두 합쳐 세 대
+    assert "p08" in spread(*((2, {n: 300}) for n in range(8)), (1, {8: 10}), lanes=lanes)()
 
 
 @pytest.mark.parametrize("kept, is_used", [({}, False), ({"accepted": ["p8"]}, True), ({"asked": {"call": "p8"}}, True)])

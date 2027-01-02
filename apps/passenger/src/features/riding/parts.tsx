@@ -1,6 +1,6 @@
 import { BackButton, Icon, Logo, Plate, Screen, color, size, Text } from '@moata/shared';
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentRef, type ReactNode, type RefObject } from 'react';
 import { Animated, BackHandler, Image, type ImageSourcePropType, Keyboard, KeyboardAvoidingView, PanResponder, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -29,9 +29,10 @@ export function Page({ onBack, ...screen }: ComponentProps<typeof Screen> & { on
 }
 
 type Quick = { label: string; image: ImageSourcePropType; findY: () => number };
-type MapPageProps = { inset?: number; lowest?: number; quick?: Quick; title: string; subtitle?: string; footer?: ReactNode; isMapSmall?: boolean; map: ((height: number) => ReactNode) | null; onBack: () => void; children: ReactNode };
+type Full = { isOn: boolean; findY: () => number; onArea: (height: number) => void; sheet: RefObject<{ open: () => void; stay: () => void }> };
+type MapPageProps = { full?: Full; inset?: number; lowest?: number; quick?: Quick; title: string; subtitle?: string; footer?: ReactNode; isMapSmall?: boolean; map: ((height: number) => ReactNode) | null; onBack: () => void; children: ReactNode };
 
-export function MapPage({ inset = 16, lowest, title, subtitle, footer, quick, isMapSmall, map, onBack, children }: MapPageProps) {
+export function MapPage({ full, inset = 16, lowest, title, subtitle, footer, quick, isMapSmall, map, onBack, children }: MapPageProps) {
   const { top } = useSafeAreaInsets();
   const [area, setArea] = useState(useWindowDimensions().height);
   const [wanted, setWanted] = useState<number | null>(null);
@@ -67,6 +68,15 @@ export function MapPage({ inset = 16, lowest, title, subtitle, footer, quick, is
     });
   }, [height, area, live, lowest]);
   const canDrag = !!map && !isTyping;
+  const isFull = !!full?.isOn;
+  const showQuick = () => {
+    resize(0);
+    scroll.current?.scrollTo({ y: quick?.findY() });
+  };
+  const stayOnFull = () => {
+    if (isFull) scroll.current?.scrollTo({ y: full.findY(), animated: false });
+  };
+  if (full) full.sheet.current = { open: showQuick, stay: stayOnFull };
   return (
     <SafeAreaView style={styles.page} edges={map ? ['left', 'right', 'bottom'] : undefined}>
       {map ? null : (
@@ -75,10 +85,13 @@ export function MapPage({ inset = 16, lowest, title, subtitle, footer, quick, is
           <Logo />
         </View>
       )}
-      <KeyboardAvoidingView style={styles.sheet} behavior={Platform.OS === 'ios' ? 'padding' : undefined} onLayout={({ nativeEvent: { layout } }) => setArea(layout.height)}>
-        {map ? <Animated.View style={{ height: live }}>{map(height)}</Animated.View> : null}
-        <View style={[styles.sheet, map ? styles.overlap : null]}>
-          <View {...(canDrag ? drag.panHandlers : null)} style={styles.head}>
+      <KeyboardAvoidingView style={styles.sheet} behavior={Platform.OS === 'ios' ? 'padding' : undefined} onLayout={({ nativeEvent: { layout } }) => {
+        setArea(layout.height);
+        full?.onArea(layout.height);
+      }}>
+        {map ? <Animated.View importantForAccessibility={isFull ? 'no-hide-descendants' : 'auto'} accessibilityElementsHidden={isFull} style={{ height: isFull ? SHEET_OVERLAP : live }}>{map(height)}</Animated.View> : null}
+        <View style={[styles.sheet, map ? styles.overlap : null, isFull ? styles.square : null]}>
+          <View {...(canDrag ? drag.panHandlers : null)} style={[styles.head, isFull ? styles.gone : null]}>
             {canDrag ? (
               <Pressable onPress={() => resize(isBig ? 0 : null)} accessibilityRole="button" accessibilityLabel={isBig ? '지도 작게 보기' : '지도 크게 보기'} style={styles.grip}>
                 <View style={styles.gripLine} />
@@ -86,7 +99,7 @@ export function MapPage({ inset = 16, lowest, title, subtitle, footer, quick, is
             ) : <View style={styles.grip} />}
             <Text accessibilityRole="header" style={styles.title}>{title}</Text>
           </View>
-          <ScrollView ref={scroll} keyboardShouldPersistTaps="handled">
+          <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" scrollEnabled={!isFull} onLayout={stayOnFull} onContentSizeChange={stayOnFull}>
             <View style={[styles.body, styles.under]}>
               {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
               {children}
@@ -94,14 +107,11 @@ export function MapPage({ inset = 16, lowest, title, subtitle, footer, quick, is
           </ScrollView>
           {footer ? <View style={styles.footer}>{footer}</View> : null}
         </View>
-        {quick && canDrag ? (
+        {quick && canDrag && !isFull ? (
           <Animated.View style={[styles.quickPlace, { top: Animated.subtract(live, SHEET_OVERLAP + QUICK_GAP + QUICK_SIZE) }]}>
             <Pressable
               accessibilityRole="button" accessibilityLabel={quick.label} style={({ pressed }) => [styles.quick, pressed ? { opacity: 0.7 } : null]}
-              onPress={() => {
-                resize(0);
-                scroll.current?.scrollTo({ y: quick.findY() });
-              }}>
+              onPress={showQuick}>
               <Image source={quick.image} accessible={false} style={styles.quickImage} />
             </Pressable>
           </Animated.View>
@@ -170,6 +180,8 @@ const styles = StyleSheet.create({
   grip: { minHeight: 32, alignItems: 'center', justifyContent: 'center' },
   gripLine: { width: 40, height: 5, borderRadius: 3, backgroundColor: color.border },
   under: { paddingTop: 0 },
+  square: { borderTopLeftRadius: 0, borderTopRightRadius: 0 },
+  gone: { display: 'none' },
   subtitle: { fontSize: size.text, lineHeight: 20, color: color.sub },
   danger: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   dangerText: { fontSize: size.item, fontWeight: '700', color: color.bad },

@@ -11,6 +11,7 @@ const PIN_ZOOM = 16.5;
 const FOLLOW_ZOOM = 17;
 const ME_SIZE = 132;
 const CAPTION = { textSize: 13, color: color.ink, haloColor: color.white };
+const NO_PADDING = { top: 0, bottom: 0 };
 const CREDIT_MS = 5000;
 const CREDIT_URL = 'https://www.openstreetmap.org/copyright';
 
@@ -101,11 +102,12 @@ export function PinMap({ center, onLift, onMove }: PinMapProps) {
   );
 }
 
-export function RideMap({ line, trail = [], pins, car, fit, height, follow }: MapProps) {
+export function RideMap({ line, trail = [], pins, car, fit, height, follow, isPlain }: MapProps) {
   const map = useRef<NaverMapViewRef>(null);
   const { isListening, failure } = useAuthFailure();
   const [isReady, setReady] = useState(false);
-  const padding = usePadding(follow?.cover);
+  const barPadding = usePadding(follow?.cover);
+  const padding = isPlain ? NO_PADDING : barPadding;
   const { top } = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const [mode, setMode] = useState<'FOLLOW' | 'ALL' | 'FREE'>('FOLLOW');
@@ -129,7 +131,7 @@ export function RideMap({ line, trail = [], pins, car, fit, height, follow }: Ma
     if (!isReady || (me && mode !== 'ALL')) return;
     showAll(hasFitted.current ? MOVE_MS : 0);
     hasFitted.current = true;
-  }, [isReady, fit, width, height]);
+  }, [isReady, fit, width, height, isPlain && car?.lat, isPlain && car?.lng]);
 
   const allLabel = isAway ? '안내로 돌아가기' : '전체 경로 보기';
   const switchView = () => {
@@ -172,15 +174,15 @@ export function RideMap({ line, trail = [], pins, car, fit, height, follow }: Ma
                   image={follow.heading === null ? require('../../../assets/riding/me-unknown.png') : require('../../../assets/riding/me.png')}
                 />
               ) : null}
-              {car ? <NaverMapMarkerOverlay {...coord(car)} width={40} height={40} anchor={{ x: 0.5, y: 0.5 }} zIndex={1} caption={follow ? { ...CAPTION, text: follow.carName } : undefined} image={require('../../../assets/riding/taxi-marker.png')} /> : null}
+              {car ? <NaverMapMarkerOverlay {...coord(car)} width={40} height={40} anchor={{ x: 0.5, y: 0.5 }} zIndex={1} caption={follow || isPlain ? { ...CAPTION, text: follow?.carName ?? '내 택시' } : undefined} image={require('../../../assets/riding/taxi-marker.png')} /> : null}
             </>
           ) : null}
         </NaverMapView>
       ) : null}
-      <Pressable onPress={switchView} accessibilityRole="button" accessibilityLabel={allLabel} hitSlop={8} style={({ pressed }) => [styles.all, { top: top + BAR_HEIGHT - 42 }, follow ? styles.inset : null, pressed ? { opacity: 0.7 } : null]}>
+      {isPlain ? null : <Pressable onPress={switchView} accessibilityRole="button" accessibilityLabel={allLabel} hitSlop={8} style={({ pressed }) => [styles.all, { top: top + BAR_HEIGHT - 42 }, follow ? styles.inset : null, pressed ? { opacity: 0.7 } : null]}>
         <Text maxFontSizeMultiplier={1.5} style={styles.allText}>{allLabel}</Text>
-      </Pressable>
-      <Credit isReady={isReady} />
+      </Pressable>}
+      {isPlain ? null : <Credit isReady={isReady} />}
     </View>
   );
 }

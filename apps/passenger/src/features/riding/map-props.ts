@@ -1,7 +1,7 @@
 export type LatLng = { lat: number; lng: number };
 export type Pin = LatLng & { name: string; order: number; isMine: boolean };
 export type Follow = { me: LatLng | null; heading: number | null; carName: string; isStill: boolean; cover: number };
-export type MapProps = { line: LatLng[]; trail?: LatLng[][]; pins: Pin[]; car: LatLng | null; fit: number; height: number; follow?: Follow };
+export type MapProps = { line: LatLng[]; trail?: LatLng[][]; pins: Pin[]; car: LatLng | null; fit: number; height: number; follow?: Follow; isPlain?: boolean };
 export type PinMapProps = { center: LatLng; onLift: () => void; onMove: (at: LatLng) => void };
 
 const LOWEST = 204;

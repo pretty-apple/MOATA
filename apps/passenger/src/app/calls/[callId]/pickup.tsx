@@ -1,11 +1,11 @@
 import { CallActions, rematchOf } from '../../../features/pickup/call-actions';
 import { ArrivalPanel } from '../../../features/pickup/arrival';
 import { Alternatives } from '../../../features/pickup/alternatives';
-import { Button, Failure, Note, Person, Plate, Rows, Screen, color, fileUrl, koreaTime, useLive, useStream, type IconName } from '@moata/shared';
+import { Button, Failure, Note, Person, Plate, Rows, Screen, Text, color, fileUrl, koreaTime, size, useLive, useStream, type IconName } from '@moata/shared';
 import * as Location from 'expo-location';
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { api, useSession } from '../../../features/auth/api';
@@ -22,6 +22,7 @@ import { FindCard } from '../../../features/pickup/find-card';
 import { createGuide, isMoveBlocked } from '../../../features/pickup/guide';
 import { placeOf } from '../../../features/pickup/place';
 import { ShareLocation } from '../../../features/pickup/share-location';
+import { nextButton } from '../../../features/pickup/street';
 import { useStill } from '../../../features/pickup/use-still';
 import { useTracker } from '../../../features/pickup/use-tracker';
 import { walkMap } from '../../../features/pickup/walk';
@@ -36,6 +37,8 @@ const SIDE = 20;
 const CARD_TOP = 54;
 const CARD_HEIGHT = 64;
 const QUICK_ROOM = 108;
+const PHOTO_BUTTON = '차가 안 보여요 · 주변 사진 보기';
+const PHOTO_HINT = '누르면 AI가 내 위치와 함께 기사님께 바로 물어봐요.';
 
 /** 첫 위치를 받기 전에 휴대폰이 마지막으로 알던 위치. 권한은 useTracker가 묻는다. */
 async function locateLast() {
@@ -148,9 +151,31 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   const pickup = walk?.pins[0] ?? null;
   const isCarLate = !car || isLate(car, api.clock.now());
   const isArrived = !!trip.boarding_deadline_at;
+  const isHidden = isBlocked || isHeld || !!failure;
+  const sureMe = isSure(me, Date.now()) ? me : null;
+  const freshCar = isCarLate ? null : car;
+  const [photoRide, setPhotoRide] = useState<string | null>(null);
+  const nextRide = nextButton(photoRide, { ride, isArrived, me: sureMe, car: freshCar });
+  if (nextRide !== photoRide) setPhotoRide(nextRide);
+  const [isPhotoOpen, setPhotoOpen] = useState(false);
+  const [wantsBig, setWantsBig] = useState(false);
+  if (isHidden && wantsBig) setWantsBig(false);
+  const isBig = wantsBig && !isHidden;
+  const [area, setArea] = useState(0);
+  const photoY = useRef(0);
+  const findCar = useRef(() => {});
+  const sheet = useRef({ open: () => {}, stay: () => {} });
+  const setBig = useCallback((next: boolean) => {
+    setWantsBig(next);
+    if (!next) sheet.current.open();
+  }, []);
+  const keepPhoto = (y: number) => {
+    photoY.current = y;
+    sheet.current.stay();
+  };
   const last = useRef<Guidance | null>(null);
   const guidance = walk && pickup
-    ? findNext({ isHidden: isBlocked || isHeld || !!failure, fix: me, heading, pickup, line: walk.line, crossing: counted.place, isArrived, car, isCarLate, now: Date.now() }, last.current)
+    ? findNext({ isHidden, fix: me, heading, pickup, line: walk.line, crossing: counted.place, isArrived, car, isCarLate, now: Date.now() }, last.current)
     : null;
   last.current = guidance;
   const carSeconds = isCarLate || isArrived ? null : trip.driver_eta_seconds ?? null;
@@ -180,12 +205,12 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
       map={walk && !isBlocked ? (height) => (
         <View style={{ flex: 1 }}>
           <RideMap
-            {...walk} car={isCarLate ? null : car} fit={hasLine ? 1 : 0} height={height}
-            follow={{ me: isSure(me, Date.now()) ? me : null, heading, isStill, cover: guidance ? cardHeight + 10 : 0, carName: isArrived || !car || !pickup ? '내 택시' : `오는 중 · ${distance(Math.round(metersBetween(car, pickup) / 10) * 10)}` }}
+            {...walk} car={freshCar} fit={hasLine ? 1 : 0} height={height}
+            follow={{ me: sureMe, heading, isStill, cover: guidance ? cardHeight + 10 : 0, carName: isArrived || !car || !pickup ? '내 택시' : `오는 중 · ${distance(Math.round(metersBetween(car, pickup) / 10) * 10)}` }}
           />
           {guidance ? <FindCard guidance={guidance} walkSeconds={guide?.walk_seconds ?? null} carSeconds={carSeconds} isDenied={isDenied} isStill={isStill} top={top + CARD_TOP} onHeight={setCardHeight} /> : null}
         </View>
-      ) : null} onBack={goBack} inset={SIDE} lowest={guidance ? top + CARD_TOP + cardHeight + QUICK_ROOM : undefined}
+      ) : null} onBack={isBig ? () => setBig(false) : goBack} full={{ isOn: isBig, findY: () => aiCallY.current + photoY.current, onArea: setArea, sheet }} inset={SIDE} lowest={guidance ? top + CARD_TOP + cardHeight + QUICK_ROOM : undefined}
       quick={guide ? { label: 'AI 차량 찾기', image: AI_CALL, findY: () => aiCallY.current } : undefined}>
       {failure}
       {isBlocked && !isHeld && !isPending(change.data) ? <Note title="승차 지점이 막혔어요">배차는 그대로예요. 지금은 승차 지점으로 이동하지 말고 기다려 주세요. 풀리면 다시 안내할게요.</Note> : null}
@@ -200,6 +225,19 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
         <>
           <Plate large={guidance?.kind === 'CAR_NEAR'} number={guide.vehicle.plate_number} about={[guide.vehicle.color, guide.vehicle.model, TAXI[guide.vehicle.taxi_type]].filter(Boolean).join(' · ')} />
           {note ? <Note title={note.title}>{note.body}</Note> : null}
+          {photoRide === ride && !isHidden ? (
+            <View style={styles.photo}>
+              <Button
+                kind="soft" title={PHOTO_BUTTON} label={`${PHOTO_BUTTON}. ${PHOTO_HINT}`}
+                onPress={() => {
+                  findCar.current();
+                  setPhotoOpen(true);
+                  sheet.current.open();
+                }}
+              />
+              <Text accessible={false} importantForAccessibility="no" style={styles.hint}>{PHOTO_HINT}</Text>
+            </View>
+          ) : null}
           <CarPanel car={car} trip={failure ? { ...trip, driver_eta_seconds: null } : trip} isBlocked={isBlocked} onRefresh={async () => void (await Promise.all([recheck(), store.load()]))} />
         </>
       ) : null}
@@ -218,11 +256,16 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
         />
       )}
       {trip.party_pin && !isHeld && !isBlocked ? <Note title={`일행 PIN ${trip.party_pin}`}>기사님이 물어보면 이 번호를 알려 주세요.</Note> : null}
+      {guide || isPhotoOpen ? (
+        <View style={guide ? styles.ask : styles.gone} onLayout={({ nativeEvent: { layout } }) => (aiCallY.current = layout.y)}>
+          <AiCall
+            key={ride} callId={encodeURIComponent(callId)} ride={ride} latest={latest} findCar={findCar}
+            street={isPhotoOpen ? { car: freshCar, me: sureMe, vehicle: [[vehicle.color, vehicle.model].filter(Boolean).join(' ') || '차량 번호', vehicle.plate_number], isBig, canOpen: !isHidden, area, onBig: setBig, onY: keepPhoto } : null}
+          />
+        </View>
+      ) : null}
       {guide ? (
         <>
-          <View style={{ gap: 20 }} onLayout={({ nativeEvent: { layout } }) => (aiCallY.current = layout.y)}>
-            <AiCall key={ride} callId={encodeURIComponent(callId)} ride={ride} latest={latest} />
-          </View>
           <ShareLocation callId={encodeURIComponent(callId)} />
           <BenefitsLink callId={callId} />
         </>
@@ -243,3 +286,10 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
     </MapPage>
   );
 }
+
+const styles = StyleSheet.create({
+  photo: { gap: 8 },
+  hint: { fontSize: size.note, lineHeight: 18, textAlign: 'center', color: color.sub },
+  ask: { gap: 20 },
+  gone: { display: 'none' },
+});

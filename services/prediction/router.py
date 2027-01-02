@@ -83,7 +83,7 @@ async def list_driver_zones(request: Request, user: Driver):
 async def read_zone_route(
     request: Request, user: Driver, pickup_zone_id: str, body: PositionIn
 ):
-    destination = await views.find_zone_point(pickup_zone_id)
+    destination = await views.find_zone_point(pickup_zone_id, user)
     route = RouteIn(
         depart_at=datetime.now(timezone.utc),
         origin=RoutePoint(point_id="start", **body.model_dump()),

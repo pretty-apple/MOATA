@@ -21,6 +21,8 @@ CLAIM = """
                         when 'pickup.change_proposed' then (o.payload ->> 'expires_at')::timestamptz
                         when 'dispatch.requested' then (o.payload ->> 'respond_by')::timestamptz
                         when 'driver.arrived' then (o.payload ->> 'boarding_deadline_at')::timestamptz
+                        when 'zone.recommended' then (select case when r.status = 'OFFERED' then r.expires_at else o.created_at end
+                                                        from zone_recommendations r where r.recommendation_id = o.payload ->> 'recommendation_id')
                         when 'invitation.created' then (select case when i.invite_status = 'PENDING' then i.invite_expires_at else o.created_at end
                                                           from party_members i where i.invitation_id = o.entity_key) end,
       o.created_at + case when n.category in ('INVITATION', 'DISPATCH', 'TRIP') then interval '10 minutes' else interval '1 day' end

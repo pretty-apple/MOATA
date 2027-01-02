@@ -79,6 +79,7 @@ TITLES = [
     ("SHIFT", "pickup.change_proposed", "DISPATCH", "승차장이 통제됐어요. 새 승차장에 답해 주세요", None),
     ("SHIFT", "pickup.changed", "DISPATCH", "승차장이 바뀌었어요. 새 승차장으로 가 주세요", None),
     ("SHIFT", "dispatch.assigned", "DISPATCH", "배차가 확정됐어요", None),
+    ("SHIFT", "zone.recommended", "DISPATCH", "추천 승차장이 있어요. 30초 안에 답해 주세요", None),
 ]
 COLUMNS = [*map(list, zip(*TITLES))]
 HOURLY_INVITE_PUSHES, HOURLY_PUSHES_TO_ONE = 10, 3
@@ -105,8 +106,12 @@ INSERT = f"""
       union all
       select f.outbox_id, f.dedupe_key, null, s.driver_id, f.category, f.title, null, null, true
         from found f join shifts s on f.entity_kind = 'SHIFT' and s.shift_id = f.entity_key
-       where f.event_type <> 'pickup.change_proposed' or exists (select 1 from proposals p where p.proposal_id = f.payload->>'proposal_id'
-                                                                    and p.status = 'HELD' and p.expires_at > clock_timestamp())
+       where case f.event_type
+             when 'pickup.change_proposed' then exists (select 1 from proposals p where p.proposal_id = f.payload->>'proposal_id'
+                                                           and p.status = 'HELD' and p.expires_at > clock_timestamp())
+             when 'zone.recommended' then exists (select 1 from zone_recommendations r where r.recommendation_id = f.payload->>'recommendation_id'
+                                                     and r.status = 'OFFERED' and r.expires_at > clock_timestamp())
+             else true end
       union all
       select f.outbox_id, f.dedupe_key, m.member_id, null, f.category, f.title, 'TRIP', f.payload->>'trip_id', true
         from found f join order_shares s on f.entity_kind = 'SHARE' and s.share_id = f.entity_key

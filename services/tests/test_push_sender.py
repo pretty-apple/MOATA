@@ -401,3 +401,39 @@ def test_case_push_checks_setting_and_never_changes_reply(api, join, fcm, send, 
     items = api("GET", "/customer/me/notifications", me["access_token"])["items"]
     assert [item["notification_id"] for item in items] == [nid]
     assert not api("GET", "/customer/me/notifications", other["access_token"])["items"]
+
+
+def test_only_an_open_recommendation_is_pushed(api, fcm, send):
+    from test_boarding import make_shift
+    from test_notice_events import emit, publish
+
+    driver = make_shift(api)
+    phone = device(api, {"access_token": driver.token}, path="/driver/me/push-tokens")
+
+    def save(status, seconds):
+        api.sql("delete from zone_recommendations where recommendation_id = 'zrc-push'")
+        api.sql("set session_replication_role = replica")
+        api.sql("insert into zone_recommendations (recommendation_id, allocation_id, event_venue_id, shift_id, driver_id, vehicle_id, zone_id, slot_at, slot_end,"
+                " status, reasons, distance_meters, drive_seconds, created_at, expires_at, closed_at) select 'zrc-push', 'none', 'none', shift_id, driver_id,"
+                " vehicle_id, 'none', now(), now() + interval '5 minutes', %s, '{이유}', 1, 1, now() - interval '1 minute', now() + make_interval(secs => %s),"
+                " case when %s = 'CLOSED' then now() end from shifts where shift_id = %s", status, seconds, status, driver.shift)
+        api.sql("set session_replication_role = origin")
+
+    try:
+        for status, seconds in (("CLOSED", 25), ("OFFERED", -1)):
+            save(status, seconds)
+            emit(api, "zone.recommended", driver.shift, {"recommendation_id": "zrc-push"}, scope="SHIFT")
+            publish(api)
+        send()
+        assert not fcm.sent
+        for is_closed in (True, False):
+            save("OFFERED", 25)
+            emit(api, "zone.recommended", driver.shift, {"recommendation_id": "zrc-push"}, scope="SHIFT")
+            publish(api)
+            if is_closed:
+                save("CLOSED", 25)
+            send()
+        [(message, _)] = fcm.sent
+        assert message["token"] == phone and int(message["android"]["ttl"].removesuffix("s")) <= 25
+    finally:
+        api.sql("delete from zone_recommendations where recommendation_id = 'zrc-push'")

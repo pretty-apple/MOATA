@@ -65,11 +65,12 @@ def test_a_plan_asks_only_as_many_cars_as_are_missing(p):
     assert p.sql("select sum(secured_count), sum(pending_count) from planning_targets join planning_runs using (plan_id) where is_published") == [(1, 1)]
 
 
-def test_nothing_real_is_dispatched_or_sent(p):
-    before = p.count("outbox"), p.count("trips"), p.count("driver_requests"), p.statuses()
+def test_nothing_real_is_dispatched(p):
+    other = "event_type <> 'zone.recommended'"
+    before = p.count("outbox", other), p.count("trips"), p.count("driver_requests"), p.statuses()
     plan(p)
     respond(p, offers(p)[0][0], "ACCEPTED")
-    assert (p.count("outbox"), p.count("trips"), p.count("driver_requests"), p.statuses()) == before
+    assert (p.count("outbox", other), p.count("trips"), p.count("driver_requests"), p.statuses()) == before
 
 
 def test_only_the_side_the_site_faces_is_asked_for(p):

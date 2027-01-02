@@ -119,6 +119,8 @@ def test_heading(build):
     assert find_path(graph, here, there, heading=90).meters == pytest.approx(300, abs=1)
     west = find_path(graph, here, there, heading=270)
     assert west.meters == pytest.approx(500 + 800, abs=1)
+    across = find_path(graph, here, there, arrival_heading=270)
+    assert across.meters == pytest.approx(500 + 200, abs=1)
 
 
 def test_heading_is_ignored_when_no_road_matches(build):

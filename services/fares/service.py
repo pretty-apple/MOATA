@@ -59,6 +59,8 @@ class Party:
     # 제안과 같은 방식으로 나눈 외부 동승의 (상한 전 금액, 낼 금액, 호출료). 있으면 위의
     # before와 pool_fee 대신 쓴다
     pooled: tuple[dict, dict, dict] | None
+    # 승객이 본 제안의 견적대로 계산했다. 한 일행만 탔거나 중단돼 구간마다 나눈 것도 맞다
+    is_quoted: bool
 
 
 @dataclass(frozen=True)
@@ -135,10 +137,16 @@ async def settle_trip(conn: AsyncConnection, trip_id: str) -> bool:
         split, extras, parties = await _calculate_shares(conn, trip_id)
         reports = await _list_non_boarding_reports(conn, trip_id)
         held = await _list_interrupted_rides(conn, trip_id) | reports.keys()
-        # 외부 동승은 팀에 알리고 켜기 전까지 진짜 돈을 청구하지 않는다(#600). 켤 때도
-        # 견적 기록이 없는 운행은 승객이 본 금액을 알 수 없어 계속 보류한다
+        # 견적 기록이 없거나 모자란 외부 동승은 승객이 본 금액을 알 수 없어 진짜 돈을 바로
+        # 청구하지 않는다. 운영자가 보고 청구하거나 취소한다. 가짜 결제사는 시연용이라
+        # 견적 없이도 청구한다
         if not pg.FAKE:
-            held |= {r for p in parties if p.mode == "EXTERNAL_POOL" for r in p.before}
+            held |= {
+                r
+                for p in parties
+                if p.mode == "EXTERNAL_POOL" and not p.is_quoted
+                for r in p.before
+            }
         for party in parties:
             await _insert_order(conn, party, trip[1], split, extras, held, reports)
         await apply_call_benefits(conn, trip_id)
@@ -177,6 +185,10 @@ async def _calculate_shares(
         shares, *tables = split_pool(segments, riders, quote.pool_fee, pool)
         # 똑같이 나눈 몫이 아니어서 나머지 1원을 따로 적지 않는다
         split, extras, pooled = {}, shares, tuple(tables)
+    # 모두 타고 끝까지 갔는데 pooled가 없으면 견적이 모자란 것이다
+    is_quoted = quote is not None and (
+        pooled is not None or quote.is_interrupted or calls < quote.solos.keys()
+    )
 
     def total(party_id, *tables):
         return {
@@ -200,6 +212,7 @@ async def _calculate_shares(
                 total(party_id, ridden),
                 pool_fees.get(terms[0], 0),
                 pooled,
+                is_quoted,
             )
             for party_id, terms in parties.items()
         ],

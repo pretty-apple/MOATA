@@ -224,7 +224,7 @@ def test_charge_settles_shares_covered_by_benefits(api, ride_with, operator):  #
     assert get_wallet(api, trip.people["가"].member) == (0, ["USED"])
 
 
-def test_shared_ride_stays_held_with_the_real_provider(  # noqa: F811
+def test_shared_ride_can_be_charged_with_the_real_provider(  # noqa: F811
     api,
     ride,  # noqa: F811
     operator,  # noqa: F811
@@ -241,9 +241,8 @@ def test_shared_ride_stays_held_with_the_real_provider(  # noqa: F811
     share = receipt(api, trip, "민지")["share_id"]
     report(api, trip, "민지", hold=True)
     monkeypatch.setattr(pg, "FAKE", False)
-    decide(api, op, share, "CHARGE", 409, "BILLING_NOT_READY")
-    assert state(api, share)[2]
-    assert decide(api, op, share, "VOID")["status"] == "VOIDED"
+    assert decide(api, op, share, "CHARGE")["status"] == "UNPAID"
+    assert state(api, share)[:4] == ("UNPAID", "BILLED", False, None)
 
 
 def test_void_after_interrupted_ride_was_charged(api, ride, work, operator):  # noqa: F811

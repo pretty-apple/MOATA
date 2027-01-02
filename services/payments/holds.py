@@ -4,7 +4,7 @@ from core.audit import audit
 from core.db import db
 from core.http import ApiError
 from core.idempotency import once
-from payments import benefits, pg, views
+from payments import benefits, views
 from payments.finalized import add_finalized_event
 from payments.locks import fetch_one, lock_payment, lock_share
 from payments.schemas import HoldDecisionIn
@@ -33,9 +33,8 @@ async def decide_hold(
             raise ApiError(409, "SHARE_ALREADY_VOIDED", "이미 청구를 취소했습니다.")
         found = await fetch_one(
             conn,
-            f"select coalesce(hold_case_id, {NON_BOARDING_CASE}) as case_id, c.mode,"
-            f" {IS_INTERRUPTED} as is_interrupted from order_shares s join orders"
-            " using (order_id) join trip_parties tp using (trip_party_id) join calls c on c.call_id = tp.call_id where"
+            f"select coalesce(hold_case_id, {NON_BOARDING_CASE}) as case_id,"
+            f" {IS_INTERRUPTED} as is_interrupted from order_shares s where"
             " share_id = %s",
             (share_id,),
         )
@@ -46,10 +45,6 @@ async def decide_hold(
                 "BILLING_NOT_HELD",
                 "청구를 보류했거나, 미탑승 신고가 있거나, 운행이 중단된 분담금만 처리할"
                 " 수 있습니다.",
-            )
-        if not is_void and found.mode == "EXTERNAL_POOL" and not pg.FAKE:
-            raise ApiError(
-                409, "BILLING_NOT_READY", "같이 타기 요금은 아직 청구할 수 없습니다."
             )
         refunds = []
         if is_void:

@@ -82,19 +82,6 @@ def _why_none(snap: dict, until: datetime) -> str:
     return "ZONE_BLOCKED" if not open_zones else "NO_PICKUP_AT_SCHEDULED_TIME" if any(bays for _, bays in open_zones) else "BAY_TAKEN"
 
 
-def _queries(snap: dict, pickups: list[dict]) -> tuple[list[dict], dict, list[dict]]:
-    """(물을 승차 지점, 하차지 ID, 방향들). 경유지 뒤의 구간은 어디서 왔는지에 따라 달라 승차 지점 한 곳만 묻는다.
-
-    shortcut: 경유 예약은 가장 가까운 한 곳만 본다. 접수가 구역을 정해 대개 한 곳이며, 여러 곳을 견주려면 지점마다 경유지 ID를 나눈다.
-    """
-    if snap["call"]["via"]:
-        pickups = [min(pickups, key=lambda p: (p["walk_seconds"], p["zone_id"]))]
-    ids, queries = solo_inputs._queries(snap, pickups)
-    if snap["call"]["via"]:
-        queries[-1]["after"] = {"point_id": queries[0]["from"], **queries[0]["origin"]}
-    return pickups, ids, queries
-
-
 def _reachable(snap: dict, until: datetime, walked: dict) -> list[dict]:
     return [{**{k: zone[k] for k in ("zone_id", "pickup_point_id", "revision", "stop_seconds", "cutoff_lead_seconds", "lat", "lng")},
              "walk_seconds": walked[zone["pickup_point_id"]][0], "walk_source": walked[zone["pickup_point_id"]][1],
@@ -105,15 +92,12 @@ def _reachable(snap: dict, until: datetime, walked: dict) -> list[dict]:
 def choose(found: Mapping, now: datetime) -> tuple[dict, str] | None:
     """T에 탈 수 있는 가장 가까운 지점과 칸. 걸어서 닿고 확보 마감이 남았으며 T부터 정차할 수 있어야 한다."""
     at, rep = datetime.fromisoformat(found["scheduled_at"]), found["rep_id"]
-    stop_id, via = found["dropoff_ids"].get(rep), found.get("via_id")
+    stop_id, via_ids = found["dropoff_ids"].get(rep), found.get("via_ids")
     costs = {(x["from"], x["to"]): x for x in found["route_costs"]}
     options = []
-
-    def ways(point: str) -> list[tuple]:
-        return [(point, via), (via, stop_id)] if via else [(point, stop_id)]
     for pickup in found["pickups"]:
         point, walk = pickup["pickup_point_id"], pickup["walk_seconds"]
-        path = [costs.get(way) for way in ways(point)]
+        path = [costs.get(way) for way in planning.solo_ways(point, stop_id, via_ids)]
         stop = timedelta(seconds=pickup["stop_seconds"])
         if not all(path) or now + timedelta(seconds=walk) > at or now + timedelta(seconds=pickup["cutoff_lead_seconds"]) >= at:
             continue
@@ -122,10 +106,10 @@ def choose(found: Mapping, now: datetime) -> tuple[dict, str] | None:
     if not options:
         return None
     walk, duration, distance, zone, point, bay_id, stop = min(options)
-    legs = [{k: costs[way][k] for k in ("from", "to", "duration_seconds", "distance_m")} | {"on_board": [rep]} for way in ways(point)]
+    legs = [{k: costs[way][k] for k in ("from", "to", "duration_seconds", "distance_m")} | {"on_board": [rep]} for way in planning.solo_ways(point, stop_id, via_ids)]
     version, route_version, _ = found["expected"]
     name = hashlib.sha256(json.dumps([found["job_id"], found["expected"], found["route_cost_version"], zone, point, bay_id, stamp(at),
-                                      stop_id, duration, distance, walk, *(legs if via else ())], ensure_ascii=False).encode()).hexdigest()[:24]
+                                      stop_id, duration, distance, walk, *(legs if via_ids else ())], ensure_ascii=False).encode()).hexdigest()[:24]
     plan = {"pickup_at": stamp(at),
             "stops": [{"sequence": 1, "stop_id": stop_id, "alight": [rep], "eta": stamp(at + timedelta(seconds=duration))}],
             "passenger_times": [{"participant_id": rep, "solo_seconds": duration, "pooled_seconds": duration, "detour_seconds": 0}],
@@ -154,7 +138,7 @@ async def _collect(conn, job_id, area, walks, legs, cost_version) -> dict:
     reachable = _reachable(before, area["until"], walked)
     queries, answers, current = [], [], None
     if reachable:
-        _, _, queries = _queries(before, reachable)
+        _, queries = solo_inputs._queries(before, reachable)
         answers, current = await solo_inputs._legs(legs, cost_version, queries, before["call"]["scheduled_at"])
 
     job_after, after = await _read(conn, job_id, area)
@@ -164,9 +148,9 @@ async def _collect(conn, job_id, area, walks, legs, cost_version) -> dict:
     reachable = _reachable(after, area["until"], walked)
     if not reachable:
         raise solo_inputs._Stop("EMPTY", _why_none(after, area["until"]))
-    reachable, ids, pairs = _queries(after, reachable)
+    ids, pairs = solo_inputs._queries(after, reachable)
     costs = solo_inputs._costs([(q["from"], q["to"]) for q in pairs], answers, ids, after["now"], current)
-    via = {"via_id": pairs[-1]["from"]} if after["call"]["via"] else {}
+    via = solo_inputs.via_of(pairs)
     routed = solo_inputs._routed(costs, ids, **via)
     reachable = [p for p in reachable if p["pickup_point_id"] in routed]
     if not reachable:

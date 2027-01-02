@@ -204,7 +204,7 @@ NO_POOL = {"is_pool_dispatch_enabled": False}  # 다른 조(동승)는 태울 �
     ids=["막지 않는 차", "모름", "유일한 차", "못 가는 차", "다른 조는 이미 충분", "무관한 모름"])
 def test_car_that_another_group_may_need_is_not_taken(cars, etas, picked):
     """혼자 타는 PR-5가 B에서 차를 고른다. C에서 타는 PR-6도 차가 필요하다."""
-    p = {"proposal_id": "PR-5", "zone_id": "B", "pickup_at": PICKUP, "reservation": {"seat_count": 3}, "rep_by": None, "attempts": []}
+    p = {"proposal_id": "PR-5", "zone_id": "B", "pickup_at": PICKUP, "reservation": {"seat_count": 3}, "rep_by": None, "attempts": [], "refused": set()}
     supply = {"route_cost_version": "MAP-2", "etas": {(f"S-{v}", "C"): e for v, e in etas.items()}}
     driver, error = service._pick_driver(p, [OTHER], cars, supply, at("13:04:26"))
     assert (driver and driver["vehicle_id"], error) == picked

@@ -174,6 +174,7 @@ def make_vehicle(vehicle_id, point="POINT-01", seats=3, eta="13:14:40"):
         "taxi_type": "MEDIUM",
         "eligible": True,
         "eta": at(eta),
+        "refused_calls": [],
     }
 
 
@@ -927,6 +928,8 @@ class ResourceTest(SelectionCase):
             ({"eligible": False}, "VEHICLE_INELIGIBLE"),
             ({"taxi_type": "LARGE"}, "VEHICLE_INELIGIBLE"),
             ({"pickup_point_id": "POINT-02"}, "POINT_MISMATCH"),
+            ({"refused_calls": ["C-1042"]}, "DRIVER_REFUSED"),
+            ({"refused_calls": ["C-other"]}, None),  # 다른 승객을 거절한 기사는 이 조합을 맡을 수 있다
         ):
             with self.subTest(**values):
                 result, state = normal()

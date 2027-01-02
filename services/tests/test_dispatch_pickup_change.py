@@ -264,7 +264,14 @@ def test_a_refusal_releases_only_the_new_bay(ride, who, reason):
     else:
         assert drive(ride, proposal, "DECLINED")["result"] == "DECLINED"
         answer(ride, "P2", proposal, status=409, error="PROPOSAL_CLOSED")
-    assert changes(ride) == [("CLOSED", reason)] and held_bays(ride) == [("CHANGE", "RELEASED"), ("INITIAL", "RESERVED")]
+    assert changes(ride) == [("CLOSED", reason)]
+    if who == "driver":  # 이 기사의 배정은 끝나고 승객은 다시 기다린다
+        assert held_bays(ride) == [("CHANGE", "RELEASED"), ("INITIAL", "RELEASED")]
+        assert ride.w.one("select status from trips") == "CANCELED"
+        sweep(ride)
+        assert len(changes(ride)) == 1
+        return
+    assert held_bays(ride) == [("CHANGE", "RELEASED"), ("INITIAL", "RESERVED")]
     assert ride.w.one("select status from trips") == "ASSIGNED"
     sweep(ride)
     assert len(changes(ride)) == 1 and alternatives(ride.client, ride.w)["alternatives"] == []
@@ -285,7 +292,8 @@ def test_time_runs_out(ride, answered, reason):
         drive(ride, proposal, status=410, error="PROPOSAL_EXPIRED")
     assert alternatives(ride.client, ride.w)["alternatives"] == []
     sweep(ride)
-    assert changes(ride) == [("CLOSED", reason)] and held_bays(ride) == [("CHANGE", "RELEASED"), ("INITIAL", "RESERVED")]
+    kept = "RELEASED" if reason == "NO_DRIVER" else "RESERVED"
+    assert changes(ride) == [("CLOSED", reason)] and held_bays(ride) == [("CHANGE", "RELEASED"), ("INITIAL", kept)]
 
 
 def test_a_lifted_control_withdraws_the_change(ride):

@@ -292,7 +292,7 @@ def test_pickup_guide(api, ride):
     data = api("GET", path, x.people[1].token)
     assert data == {
         "pickup": {"pickup_zone_id": x.trip.zone, "name": "B구역 · 동문", "bay_id": x.trip.bay, "bay_name": "3번 칸", "lat": 37.5154, "lng": 127.0731},
-        "sign_text": "동문 파란 안내판", "walk_seconds": None, "walk_polyline": None,
+        "sign_text": "동문 파란 안내판", "walk_seconds": None, "walk_polyline": None, "crossing": None,
         "vehicle": {"plate_number": x.driver.plate, "model": "쏘나타", "taxi_type": "MEDIUM", "color": "파란색"},
         "driver": {"name": "김도현", "photo_url": None}, "vehicle_location": None, "is_path_blocked": False}
     near = api("GET", f"{path}?lat=37.5164&lng=127.0731", x.people[0].token)

@@ -1,22 +1,15 @@
-import { Button, Note, Rows, koreaTime, useStream, type IconName } from '@moata/shared';
-import { useEffect, useState } from 'react';
+import { Button, Note, Rows, koreaTime, type IconName } from '@moata/shared';
+import { useState } from 'react';
 
 import { api } from '../auth/api';
 import type { Assigned } from './assignment';
-import { arrivalText, distanceText, isLate, nextCar, type Car } from './car-location';
+import { arrivalText, distanceText, isLate, type Car } from './car-location';
 
 type Row = [string, string, IconName];
 
-export function CarPanel({ trip, isBlocked, onRefresh }: { trip: Assigned; isBlocked: boolean; onRefresh: () => Promise<void> }) {
-  const [car, setCar] = useState<Car | null>(null);
+export function CarPanel({ car, trip, isBlocked, onRefresh }: { car: Car | null; trip: Assigned; isBlocked: boolean; onRefresh: () => Promise<void> }) {
   const [openedAt] = useState(Date.now);
-  const [, tick] = useState(0);
   const [isBusy, setBusy] = useState(false);
-  useStream('customer', api, (event) => setCar((shown) => nextCar(shown, event, trip.trip_id)));
-  useEffect(() => {
-    const timer = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
   const late = car ? isLate(car, api.clock.now()) : Date.now() - openedAt > 15_000;
   const away = car && !isBlocked && distanceText(car, trip.pickup ?? {});
   const arrival = isBlocked || late ? null : arrivalText(trip.driver_eta_seconds);

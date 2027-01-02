@@ -26,6 +26,7 @@ ORIGINS = (
     "다사62254575",
     "다사62004575",
 )
+VENUE_ORIGINS = {"venue_olympic_park": ("다사67004600", "다사67004650", "다사66754650")}
 MODULES = ("event_end", "crowd_egress", "taxi_demand", "new_parties")
 # 단계마다 문서에 적어도 되는 사유. 어떤 사유는 앞 OK까지 만료시키므로(demand_store.EXPIRING)
 # 모델이 같은 코드를 내도 호출 조회의 사유로 받지 않는다
@@ -73,7 +74,7 @@ def make_context(event_venue_id, as_of, profiles):
         "event_venue_id": event_venue_id,
         "as_of": as_of,
         "starts": demand_store.slot_starts(as_of),
-        "origins": list(ORIGINS),
+        "origins": list(VENUE_ORIGINS.get(event_venue_id, ORIGINS)),
         "profiles": profiles,
     }
 

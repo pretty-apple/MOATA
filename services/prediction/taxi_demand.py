@@ -16,11 +16,14 @@ from math import inf
 from pathlib import Path
 
 PACK = json.loads(Path(__file__).with_name("taxi_demand.json").read_text(encoding="utf-8"))
+PARK = json.loads(
+    Path(__file__).with_name("taxi_demand_olympic_park.json").read_text(encoding="utf-8")
+)
 KST = timezone(timedelta(hours=9))
 STEP = timedelta(minutes=5)
 BIN = 15
 OFFSETS = range(-60, 120, BIN)  # 행사 종료 기준, 학습한 칸의 시작(분)
-KERNELS = {"BASEBALL": "per_10k", "CONCERT": "show"}
+KERNELS = {"BASEBALL": ("per_10k",), "CONCERT": ("show_per_10k", "show")}
 
 
 def exposure(offset, minutes):
@@ -28,26 +31,27 @@ def exposure(offset, minutes):
     return [max(0, min(offset + minutes, t + BIN) - max(offset, t)) / BIN for t in OFFSETS]
 
 
-def regular_rides(start):
+def regular_rides(start, pack=PACK):
     """평시 5분 승차 건수. 구간은 5분 경계라 한 시간 안에 있다."""
     t = start.astimezone(KST)
-    return PACK["taxi"]["background"][str(t.weekday())][str(t.hour)] / 12
+    return pack["taxi"]["background"][str(t.weekday())][str(t.hour)] / 12
 
 
-def event_rides(event, start):
+def event_rides(event, start, pack=PACK):
     """한 행사가 평시에 더하는 5분 승차 건수. 종료 후보들의 평균이다."""
-    if event["kind"] not in KERNELS:
+    name = next((k for k in KERNELS.get(event["kind"], ()) if k in pack["taxi"]), None)
+    if name is None:
         raise ValueError("EVENT_KIND_UNSUPPORTED")
     ends = event.get("end_samples")
     if not ends or not all(map(_aware, ends)):
         raise ValueError("END_SAMPLES_MISSING")
-    kernel = PACK["taxi"][KERNELS[event["kind"]]]
+    kernel = pack["taxi"][name]
     rides = sum(
         share * n
         for end in ends
         for share, n in zip(exposure((start - end).total_seconds() / 60, 5), kernel, strict=True)
     ) / len(ends)
-    if event["kind"] == "CONCERT" or not rides:  # 공연 계수는 관객 수와 무관하게 학습했다
+    if name == "show" or not rides:  # 잠실 공연 계수는 관객 수와 무관하게 학습했다
         return rides
     if not _number(event.get("attendance"), 0):
         raise ValueError("ATTENDANCE_MISSING")
@@ -61,7 +65,8 @@ def predict(ctx, events, exits):
     """
     starts, origins, profiles = ctx["starts"], ctx["origins"], ctx["profiles"]
     share, size = profiles.get("district_share"), profiles.get("people_per_ride")
-    if sorted(origins) != sorted(PACK["grids"]):
+    pack = next((p for p in (PACK, PARK) if sorted(origins) == sorted(p["grids"])), None)
+    if pack is None:
         raise ValueError("ORIGINS_UNSUPPORTED")
     if (
         len(starts) != 3
@@ -70,7 +75,7 @@ def predict(ctx, events, exits):
         or any(t != starts[0] + i * STEP for i, t in enumerate(starts))
     ):
         raise ValueError("STARTS_INVALID")
-    if starts[0].astimezone(KST).date().isoformat() < PACK["taxi"]["apply_from"]:
+    if starts[0].astimezone(KST).date().isoformat() < pack["taxi"]["apply_from"]:
         raise ValueError("MODEL_AFTER_EVENT")
     if not _number(share, 0) or share > 1:
         raise ValueError("DISTRICT_SHARE")
@@ -79,14 +84,14 @@ def predict(ctx, events, exits):
     if len({e["id"] for e in events}) != len(events):
         raise ValueError("EVENT_DUPLICATE")
 
-    weights = PACK["spatial_taxi"]
+    weights = pack["spatial_taxi"]
     result = {}
     for start in starts:
         leaving = {g: exits.get((start, g), -1) for g in origins}
         if not all(n is None or (type(n) is int and n >= 0) for n in leaving.values()):
             raise ValueError("EXITS_MISSING")
-        regular = regular_rides(start) * size * share
-        extra = sum(event_rides(e, start) for e in events) * size * share
+        regular = regular_rides(start, pack) * size * share
+        extra = sum(event_rides(e, start, pack) for e in events) * size * share
         base = _split(round(regular), weights)
         riders = _allocate(round(regular + extra) - round(regular), leaving, weights)
         result.update(

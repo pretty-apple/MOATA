@@ -8,10 +8,11 @@
 import hashlib
 import json
 import re
+import time
 from datetime import timezone
 from importlib import import_module
 
-from prediction import demand_inputs, demand_store
+from prediction import demand_inputs, demand_store, live_inputs
 
 MODEL = "DEMAND-01"
 # 잠실 모델의 출발 격자(EPSG:5179 좌하단, 250m). 다른 행사장에는 쓰지 않는다
@@ -124,19 +125,32 @@ def run_once(conn, event_venue_id, profiles):
     그대로 올린다. 그동안 앞 예측은 자기 만료까지만 쓰인다.
 
     회차를 먼저 읽고 기준 시각을 정한다. 늦은 호출을 기다리는 동안 바뀐 회차는 쓰지 않는다.
+
+    DEMAND_OBSERVATIONS=1이면 기준 시각까지 받은 관측을 회차에 반영하고, 새로 발행할 때만
+    실행 이력을 같은 트랜잭션에 남긴다.
     """
+    began = time.perf_counter()
     sessions, rows, reason = [], [], None
     try:
         sessions = demand_inputs.read_sessions(conn, event_venue_id)
     except ValueError as e:  # 미상으로 발행하려면 기준 시각이 있어야 한다
         reason = _get_reason(e, SESSION_REASONS)
     ctx = make_context(event_venue_id, read_clock(conn), profiles)
+    live = None
+    if live_inputs.is_enabled():
+        live = live_inputs.read(conn, sessions, ctx["as_of"])
+        sessions = live.sessions
     if reason is None:
         known = CALL_REASONS
         try:
+            # 모두 취소됐어도 먼저 읽는다. 조회의 사유가 앞 OK를 만료시켜야 할 수 있다
             calls = demand_inputs.read_calls(conn, ctx)
             known = BUILD_REASONS
-            rows = build_rows(ctx, sessions, calls)
+            if live and live.cancelled and not sessions:
+                # 평소 수요를 몰라 0명이 아니다. 모델이 같은 코드를 내도 이 사유로 받지 않는다
+                reason = "ALL_SESSIONS_CANCELLED"
+            else:
+                rows = build_rows(ctx, sessions, calls)
         except ValueError as e:
             reason = _get_reason(e, known)
     digest = hashlib.sha256(json.dumps(profiles, sort_keys=True).encode()).hexdigest()
@@ -148,7 +162,23 @@ def run_once(conn, event_venue_id, profiles):
         "status": "UNKNOWN" if reason else "OK",
         "reason": reason,
     }
-    return header, rows, demand_store.publish(conn, header, rows)
+    if live is None:
+        return header, rows, demand_store.publish(conn, header, rows)
+    events, inputs = live_inputs.describe(live, ctx["as_of"], _load_module)
+    elapsed_ms = round((time.perf_counter() - began) * 1000)
+    with conn.transaction():  # 이력을 남기지 못하면 예측도 발행하지 않는다
+        is_new = demand_store.publish(conn, header, rows)
+        if is_new:  # 재시도는 최초 이력을 그대로 둔다
+            live_inputs.load_store().save_run(
+                conn,
+                header["forecast_id"],
+                header["as_of"],
+                header["model_version"],
+                events,
+                inputs,
+                elapsed_ms,
+            )
+    return header, rows, is_new
 
 
 def _get_reason(e, known):

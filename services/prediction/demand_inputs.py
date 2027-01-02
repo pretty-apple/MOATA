@@ -31,8 +31,20 @@ SETTLED = """
 # 지난 행사 재생(replay_id)은 실제 회차가 아니다. 기준 시각보다 먼저 읽어 now()로 거른다
 SESSIONS = """
     select event_session_id as id, kind, starts_at, expected_end_at, attendance, inning,
-      score_gap, capacity, kopis_hall_id
-    from event_sessions
+      score_gap, capacity, kopis_hall_id,
+      case when s.source = 'KOPIS' and s.attendance is null then (
+        select p.attendance from event_sessions p
+        where p.event_venue_id = s.event_venue_id and p.source = 'KOPIS'
+          and p.kopis_hall_id = s.kopis_hall_id and p.status = 'SCHEDULED'
+          and split_part(p.source_key, ':', 1) = split_part(s.source_key, ':', 1)
+          and p.attendance > 0 and p.updated_at <= now()
+          and coalesce(p.expected_end_at, p.starts_at + interval '3 hours') <= now()
+          and (p.starts_at at time zone 'Asia/Seoul')::date between
+              (s.starts_at at time zone 'Asia/Seoul')::date - 7
+              and (least(s.starts_at, now()) at time zone 'Asia/Seoul')::date - 1
+        order by p.starts_at desc limit 1
+      ) end as previous_attendance
+    from event_sessions s
     where event_venue_id = %(venue)s and replay_id is null and status = 'SCHEDULED'
       and coalesce(expected_end_at, starts_at) >= now() - interval '1 day'
       and starts_at < now() + interval '1 day'

@@ -7,9 +7,12 @@ SOLD = {
     "FC001247-02": 0.644,
     "FC001247-03": 0.937,
     "FC002049-01": 0.483,
+    "FC001837-02": 0.486,
 }
 SMALL_SHOWS = {"FC001247-04": 0.257, "FC001247-05": 0.241}
 PARK_HALLS = "FC001247-"
+JAMSIL_HALLS = {"FC002049-01", "FC001837-02"}
+JAMSIL_LATE, JAMSIL_BELOW = timedelta(minutes=30), timedelta(minutes=200)
 LATE, LATE_BELOW = timedelta(minutes=45), timedelta(minutes=150)
 LONGEST = timedelta(hours=4)
 BEFORE_END, AFTER_END = timedelta(hours=1), timedelta(hours=2)
@@ -30,24 +33,31 @@ def _fill(session: dict) -> dict:
     if session["expected_end_at"] is None and kind in RUNTIME:
         filled["expected_end_at"] = session["starts_at"] + RUNTIME[kind]
         filled["estimated"].append("expected_end_at")
-    elif _ends_late(session, kind):
-        filled["expected_end_at"] += LATE
+    elif delay := _delay(session):
+        filled["expected_end_at"] += delay
         filled["estimated"].append("expected_end_at")
     capacity = session["capacity"]
-    if session["attendance"] is None and kind == "CONCERT" and capacity and sold:
-        filled["attendance"] = round(capacity * sold)
-        filled["estimated"].append("attendance")
+    if session["attendance"] is None:
+        previous = session.get("previous_attendance")
+        if previous:
+            filled["attendance"] = previous
+        elif kind == "CONCERT" and capacity and sold:
+            filled["attendance"] = round(capacity * sold)
+        if filled["attendance"] is not None:
+            filled["estimated"].append("attendance")
     return filled
 
 
-def _ends_late(session: dict, kind: str) -> bool:
-    return (
-        kind == "CONCERT"
-        and session["kind"] != "OTHER"
-        and (session["kopis_hall_id"] or "").startswith(PARK_HALLS)
-        and session["expected_end_at"] is not None
-        and session["expected_end_at"] - session["starts_at"] < LATE_BELOW
-    )
+def _delay(session: dict) -> timedelta:
+    if session["kind"] not in ("CONCERT", "FAN_MEETING") or session["expected_end_at"] is None:
+        return timedelta()
+    hall = session["kopis_hall_id"] or ""
+    runtime = session["expected_end_at"] - session["starts_at"]
+    if session["kind"] == "CONCERT" and hall in JAMSIL_HALLS and runtime < JAMSIL_BELOW:
+        return JAMSIL_LATE
+    if hall.startswith(PARK_HALLS) and runtime < LATE_BELOW:
+        return LATE
+    return timedelta()
 
 
 def is_near(session: dict, starts: list) -> bool:

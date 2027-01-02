@@ -1,10 +1,10 @@
 """잠실 8격자의 5분 구간별 택시 인원. 앱 밖 수요까지 포함한 참고값이다.
 
     평시 승차(요일·시각) ─────────────┐
-    경기·공연 증가분(종료 전후 시각) ─┴→ × 건당 인원 × 격자 몫 → 격자별 인원
+    경기·공연 증가분(잠실 공연은 퇴장 시각 반영) ─┴→ × 건당 인원 × 격자 몫 → 격자별 인원
 
-taxi_demand.json은 기존 movement.json에서 필요한 계수만 옮긴 것이다. ml/train_taxi_demand.py로 재현한 값이 아니다.
-계수의 단위는 행정동의 시간별 승차 건수이고, 5분 값은 시간별 값을 나눈 추정이다.
+잠실 평시와 야구 계수는 movement.json에서 옮겼다. 잠실 공연은 ml/train_jamsil_shows.py로 학습한다.
+잠실 공연은 5분 퇴장 인원에 차 이동 비율과 한국 시각별 택시 승차율, 총량 보정값을 곱한다.
 격자 몫은 500m 칸의 건수를 그 안의 대상 격자끼리만 나눈 값이다. 대상이 아닌 격자의 몫을 따로 빼지 않는다.
 평시 인구는 행사 이탈 인원에 없으므로 행사 증가분만 이탈 인원을 넘지 않게 한다.
 이탈 인원은 상한으로만 쓴다. 비중에 곱하면 한 격자의 미상 여부가 다른 격자의 몫을 바꾼다.
@@ -15,6 +15,8 @@ from datetime import datetime, timedelta, timezone
 from math import inf
 from pathlib import Path
 
+from prediction import crowd_egress
+
 PACK = json.loads(Path(__file__).with_name("taxi_demand.json").read_text(encoding="utf-8"))
 PARK = json.loads(
     Path(__file__).with_name("taxi_demand_olympic_park.json").read_text(encoding="utf-8")
@@ -23,7 +25,7 @@ KST = timezone(timedelta(hours=9))
 STEP = timedelta(minutes=5)
 BIN = 15
 OFFSETS = range(-60, 120, BIN)  # 행사 종료 기준, 학습한 칸의 시작(분)
-KERNELS = {"BASEBALL": ("per_10k",), "CONCERT": ("show_per_10k", "show")}
+KERNELS = {"BASEBALL": ("per_10k",), "CONCERT": ("show_taxi", "show_per_10k", "show")}
 
 
 def exposure(offset, minutes):
@@ -45,17 +47,22 @@ def event_rides(event, start, pack=PACK):
     ends = event.get("end_samples")
     if not ends or not all(map(_aware, ends)):
         raise ValueError("END_SAMPLES_MISSING")
-    kernel = pack["taxi"][name]
-    rides = sum(
+    model = pack["taxi"][name]
+    kernel = crowd_egress.MODEL["flow"]["show"] if name == "show_taxi" else model
+    amount = sum(
         share * n
         for end in ends
         for share, n in zip(exposure((start - end).total_seconds() / 60, 5), kernel, strict=True)
     ) / len(ends)
-    if name == "show" or not rides:  # 잠실 공연 계수는 관객 수와 무관하게 학습했다
-        return rides
+    if name == "show" or not amount:  # 예전 show 계수는 관객 수와 무관하게 학습했다
+        return amount
     if not _number(event.get("attendance"), 0):
         raise ValueError("ATTENDANCE_MISSING")
-    return rides * event["attendance"] / 10000
+    if name == "show_taxi":
+        leaving = amount * event["attendance"] / sum(kernel)
+        rate = model["rides_per_100"][start.astimezone(KST).hour]
+        return leaving * model["car_share"] * rate / 100 * model["scale"]
+    return amount * event["attendance"] / 10000
 
 
 def predict(ctx, events, exits):

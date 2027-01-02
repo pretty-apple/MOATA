@@ -127,7 +127,7 @@ def test_event_without_park_evidence_stays_unknown(found, reason):
         (DOME, "CONCERT", 150, 150),
         (DOME, "CONCERT", None, 180),
         (ART, "OTHER", 120, 120),
-        ("FC002049-01", "CONCERT", 120, 120),
+        ("FC002049-01", "CONCERT", 120, 150),
         (None, "CONCERT", 120, 120),
     ],
 )

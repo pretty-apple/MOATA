@@ -15,7 +15,10 @@ export default function Layout() {
   const { ready, tokens, session } = useSession();
   const loggedIn = !!tokens;
   usePushToken('customer', api, loggedIn);
-  usePushTap(ready, (target) => router.push(pathOf(target) ?? '/me/notifications'));
+  usePushTap(ready, (target, noticeId) => {
+    if (noticeId) void api.request('PATCH', `/customer/me/notifications/${encodeURIComponent(noticeId)}`, { body: { is_read: true } }).catch(() => {});
+    router.push(pathOf(target) ?? '/me/notifications');
+  });
   useEffect(() => {
     const path = pendingPath();
     if (loggedIn && path) router.replace(path);

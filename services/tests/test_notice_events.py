@@ -192,3 +192,11 @@ def test_a_locked_member_does_not_stop_events_or_other_notices(api):
         assert time.monotonic() - started < 4
     assert (len(notices(api, free.people[0])), notices(api, busy.people[0])) == (1, [])
     assert api.sql("select count(*) from outbox where published_at is null") == [(0,)]
+
+
+def test_review_result_reaches_the_driver(api):
+    driver = make_shift(api)
+    emit(api, "application.reviewed", driver.id, {"status": "REJECTED"}, scope="DRIVER")
+    publish(api)
+    assert api.sql("select category, title, channel, result, member_id, target_type from notices where driver_id = %s", driver.id) \
+        == [("CASE", "등록 심사 결과가 나왔어요. 앱에서 확인해 주세요", "PUSH", "PENDING", None, None)]

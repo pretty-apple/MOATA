@@ -474,6 +474,9 @@ test('지도는 처음에 화면의 58%쯤이고, 끌면 가장 작은 높이와
   assert.equal(Math.round(mapHeight(null, 844)), 492);
   assert.deepEqual([100, 204, 350, 900].map((height) => mapHeight(height, 700)), [204, 204, 350, 540]);
   assert.equal(mapHeight(350, 0), 204);
+  assert.deepEqual([100, 350, 900].map((height) => mapHeight(height, 700, 280)), [280, 350, 540]);
+  assert.deepEqual([null, 0].map((height) => mapHeight(height, 640, 600)), [480, 480]);
+  assert.equal(mapHeight(0, 700, 150), 204);
   assert.deepEqual([null, 0, 900].map((height) => mapHeight(height, 300)), [140, 100, 140]);
 });
 

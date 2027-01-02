@@ -2,14 +2,18 @@
 
 잠금 순서는 calls/create.py와 같다: 멱등 키 → 일행 → 참여자 → 경로 → 회원 → 세션.
 """
+from typing import Literal
+
 from fastapi import APIRouter, Request
+from psycopg import AsyncConnection
+from pydantic import BaseModel, field_validator
 
 from core.auth import Customer
 from core.db import db
 from core.http import Envelope, ok
 from core.idempotency import IdempotencyKey, fingerprint, once
 from party import plans
-from party.groups import _lock_login
+from party.groups import _lock_login, save_pool_consent
 
 router = APIRouter(prefix="/api/v1/customer", tags=["route-plans"])
 
@@ -68,6 +72,41 @@ async def confirm_plan(request: Request, user: Customer, key: IdempotencyKey, ro
 
     async def check(conn, _):
         await plans.confirm(conn, user, request.state.session_id, route_plan_id, body, replay=True)
+    return await _write(request, user, key, work, check)
+
+
+class PoolConsentIn(plans.ConfirmationIn):
+    is_pool_agreed: Literal[True]
+
+    @field_validator("is_pool_agreed", mode="before")
+    @classmethod
+    def require_true(cls, value: object) -> bool:
+        if value is not True:
+            raise ValueError("외부 동승에 동의해 주세요.")
+        return True
+
+
+class PoolConsentOut(BaseModel):
+    group_id: str
+    participant_id: str
+    route_version: int
+    is_pool_agreed: bool
+
+
+@router.post("/groups/{group_id}/pool-consent", summary="본인의 외부 동승 동의 저장")
+async def agree_to_pool(
+    request: Request, user: Customer, group_id: str, key: IdempotencyKey,
+    body: PoolConsentIn,
+) -> Envelope[PoolConsentOut]:
+    args = (user, request.state.session_id, group_id, body.route_version)
+
+    async def work(conn: AsyncConnection) -> dict:
+        consent = await save_pool_consent(conn, *args)
+        return ok(request, consent, "외부 동승 동의를 저장했습니다.")
+
+    async def check(conn: AsyncConnection, _: dict) -> None:
+        await save_pool_consent(conn, *args, replay=True)
+
     return await _write(request, user, key, work, check)
 
 

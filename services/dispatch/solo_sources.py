@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from psycopg import AsyncConnection
 
 from dispatch import repository as repo
-from dispatch import solo_inputs
+from dispatch import planning, solo_inputs
 from dispatch.pipeline import DEMO_CALL, SoloPerCall, SoloSources
 from dispatch.route_cost_supply import current_traffic, legs_source, route_supply
 from navigation import service as navigation
@@ -101,11 +101,14 @@ def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, 
 
 
 def roads(clock: Callable, version: str, wait_limit_at: datetime, calculate: Callable, current: Callable) -> Callable:
-    """한 교통 상황으로 모든 방향을 계산하고 버전과 유효기한을 붙인다. 교통이 없으면 내비처럼 평소 속도로 계산한다."""
+    """한 교통 상황으로 모든 방향을 계산하고 버전과 유효기한을 붙인다. 교통이 없으면 내비처럼 평소 속도로 계산한다.
+    교통 없이 시작했는데 도중에 생기면 구간마다 속도 기준이 다를 수 있어 버린다."""
     async def supply(queries: list[dict], depart_at: datetime) -> list[dict]:
         valid_until = min(await clock() + timedelta(seconds=UPDATE_SECONDS), wait_limit_at)
         snapshot = await current()
         rows = await route_supply(lambda req: calculate(req, snapshot))(queries, depart_at)
+        if snapshot is None and await current() is not None:  # 내비는 None을 받으면 구간마다 지금 교통을 다시 읽는다
+            raise planning.CostsUnavailable("TRAFFIC_CHANGED")
         issued_at = await clock()
         return [{**row, "route_cost_version": version, "issued_at": issued_at, "valid_until": valid_until} for row in rows]
     return supply

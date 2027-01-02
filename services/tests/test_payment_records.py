@@ -102,13 +102,32 @@ def test_reserved_ride_adds_the_booking_fee(api, work):  # noqa: F811
     ) == [(10000, 10000, 2000, 10000, 11000, 11000, 9000)]
 
 
-def quoted_trip(api, **kw):
+QUOTED = {"가": 3783, "나": 3783, "다": 10064}
+
+
+def quoted_trip(api, shares=QUOTED, **kw):
+    """제안에서 가와 나의 일행은 7,566원, 다의 일행은 10,064원을 봤다."""
     trip = make_trip(
         api.conn, [{"가": 1, "나": 1}, {"다": 2}], (10600, 4000), **kw
     )
     calls = list(dict.fromkeys(p.call for p in trip.people.values()))
+    who = dict(
+        api.sql(
+            "select ride_id, participant_id from trip_passengers where ride_id ="
+            " any(%s)",
+            [p.ride for p in trip.people.values()],
+        )
+    )
     parties = [
-        {"call_id": call, "solo_estimate_krw": solo}
+        {
+            "call_id": call,
+            "solo_estimate_krw": solo,
+            "shares": [
+                {"participant_id": who[p.ride], "estimate_krw": shares[n]}
+                for n, p in trip.people.items()
+                if p.call == call and n in shares
+            ],
+        }
         for call, solo in zip(calls, (10600, 14100))
     ]
     quote = {"quote_id": uuid.uuid4().hex, "pool_fee_krw": 3030, "parties": parties}
@@ -140,26 +159,80 @@ def order_totals(api, trip):
     )
 
 
-def test_pool_fee_of_the_quote_is_charged(api, work):  # noqa: F811
+def check_segments(api, trip):
+    """구간마다 몫의 합은 미터 금액이다."""
+    sums = api.sql(
+        "select meter_fare, sum(base_amount + remainder_won)::int from trip_segments"
+        " join segment_shares using (segment_id) where trip_id = %s group by"
+        " segment_id, meter_fare",
+        trip.id,
+    )
+    assert sums and all(meter == won for meter, won in sums)
+
+
+def test_pool_is_charged_as_quoted(api, work):  # noqa: F811
+    """미터가 예상과 같으면 일행과 사람마다 제안에서 본 금액을 낸다."""
     trip = quoted_trip(api)
     fares = party_fares(api, trip)
+    work()
+    charged = {
+        "가": [3783, 3783, 651, 3783, 3132],
+        "나": [3783, 3783, 650, 3783, 3133],
+        "다": [10064, 10064, 1729, 10064, 8335],
+    }
+    assert fee_records(api, trip) == charged
+    assert order_totals(api, trip) == [(7566, 7566), (10064, 10064)]
+    assert list(fares.values()) == [7566, 10064] and sum(fares.values()) == 17630
+    check_segments(api, trip)
+    work()
+    assert fee_records(api, trip) == charged and len(order_totals(api, trip)) == 2
+    order, token = my_order(api, trip, "다"), trip.token["다"]
+    whole = api("GET", f"/customer/orders/{order}/fare-breakdown", token)
+    assert [s["party_amount_krw"] for s in whole["segments"]] == [4335, 4000]
+    assert (whole["subtotal_krw"], whole["booking_fee_krw"]) == (8335, 1729)
+    assert (whole["cap_adjustment_krw"], whole["final_fare_krw"]) == (0, 10064)
+
+
+def test_pool_stays_within_the_cap(api, work):  # noqa: F811
+    trip = quoted_trip(api, caps=(8000, 9000))
+    fares = party_fares(api, trip)
+    work()
+    assert order_totals(api, trip) == [(7566, 7566), (10064, 9000)]
+    assert list(fares.values()) == [7566, 9000]
+    assert fee_records(api, trip)["다"] == [9000, 9000, 1729, 10064, 8335]
+    check_segments(api, trip)
+
+
+def test_pool_member_who_did_not_ride_is_paid_by_the_party(api, work):  # noqa: F811
+    trip = quoted_trip(api, absent=("나",))
+    fares = party_fares(api, trip)
+    work()
+    records = fee_records(api, trip)
+    assert {n: won[0] for n, won in records.items()} == {"가": 7566, "다": 10064}
+    assert list(fares.values()) == [7566, 10064]
+    check_segments(api, trip)
+
+
+@pytest.mark.parametrize("case", ["중단", "1인 금액 없음", "일행끼리"])
+def test_other_trips_are_split_by_segment(api, work, case):  # noqa: F811
+    """제안과 견줄 수 없는 운행은 구간마다 탄 사람끼리 나눈다."""
+    trip = quoted_trip(
+        api,
+        shares={"가": 3783, "나": 3783} if case == "1인 금액 없음" else QUOTED,
+        is_interrupted=case == "중단",
+    )
+    if case == "일행끼리":
+        api.sql(
+            "update calls set mode = 'PARTY_ONLY' where call_id in (select call_id from"
+            " trip_parties where trip_id = %s)",
+            trip.id,
+        )
     work()
     assert fee_records(api, trip) == {
         "가": [4185, 4185, 651, 4185, 3534],
         "나": [4183, 4183, 650, 4183, 3533],
         "다": [9262, 9262, 1729, 9262, 7533],
     }
-    assert order_totals(api, trip) == [(8368, 8368), (9262, 9262)]
-    assert list(fares.values()) == [8368, 9262] and sum(fares.values()) == 17630
-
-
-def test_pool_fee_stays_within_the_cap(api, work):  # noqa: F811
-    trip = quoted_trip(api, caps=(8000, 9000))
-    fares = party_fares(api, trip)
-    work()
-    assert order_totals(api, trip) == [(8368, 8000), (9262, 9000)]
-    assert list(fares.values()) == [8000, 9000]
-    assert fee_records(api, trip)["다"] == [9000, 9000, 1729, 9262, 7533]
 
 
 def test_no_pool_fee_when_one_party_rode_alone(api, work):  # noqa: F811
@@ -221,7 +294,7 @@ def test_booking_fee_is_part_of_the_share(api, ride, parties, mode, name):  # no
     "parties, is_held", [([{"가": 1}, {"나": 1}], True), ([{"가": 1, "나": 1}], False)]
 )
 def test_real_pg_does_not_bill_external_pool(api, monkeypatch, parties, is_held):
-    """견적과 정산의 계산 방식을 맞추기 전까지 외부 동승은 진짜 돈을 청구하지 않는다."""
+    """팀에 알리고 켜기 전까지(#600) 외부 동승은 진짜 돈을 청구하지 않는다."""
     from accounts.customer import unpaid_amount
     from core.db import db
     from fares.service import settle_trip

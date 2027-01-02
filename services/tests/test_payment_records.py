@@ -170,7 +170,7 @@ def check_segments(api, trip):
     assert sums and all(meter == won for meter, won in sums)
 
 
-def test_pool_is_charged_as_quoted(api, work):  # noqa: F811
+def test_pool_is_charged_as_quoted(api, work, admin):  # noqa: F811
     """미터가 예상과 같으면 일행과 사람마다 제안에서 본 금액을 낸다."""
     trip = quoted_trip(api)
     fares = party_fares(api, trip)
@@ -186,8 +186,14 @@ def test_pool_is_charged_as_quoted(api, work):  # noqa: F811
     check_segments(api, trip)
     work()
     assert fee_records(api, trip) == charged and len(order_totals(api, trip)) == 2
-    order, token = my_order(api, trip, "다"), trip.token["다"]
-    whole = api("GET", f"/customer/orders/{order}/fare-breakdown", token)
+    order = api.sql(
+        "select order_id from orders join trip_parties using (trip_party_id) where"
+        " trip_id = %s and call_id = %s",
+        trip.id,
+        trip.people["다"].call,
+    )[0][0]
+    path = f"/admin/orders/{order}/fare-breakdown"
+    whole = api("GET", path, admin["access_token"])
     assert [s["party_amount_krw"] for s in whole["segments"]] == [4335, 4000]
     assert (whole["subtotal_krw"], whole["booking_fee_krw"]) == (8335, 1729)
     assert (whole["cap_adjustment_krw"], whole["final_fare_krw"]) == (0, 10064)

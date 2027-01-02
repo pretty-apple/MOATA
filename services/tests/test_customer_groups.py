@@ -1276,9 +1276,9 @@ def test_members_show_only_own_dropoff(api):
 
     def shown(who, name, role, is_me):
         return {"participant_id": who.participant, "role": role, "display_name": name, "invite_status": "ACCEPTED", "is_phone_verified": True,
-                "dropoff": DROPOFF if is_me else None}
+                "is_pool_agreed": True, "dropoff": DROPOFF if is_me else None}
     for me in (rep, member):
-        assert members(api, x.id, me) == {"group_id": x.id, "confirmed_count": 2, "members": [
+        assert members(api, x.id, me) == {"group_id": x.id, "route_version": 1, "confirmed_count": 2, "members": [
             shown(rep, "김윤서", "REPRESENTATIVE", me is rep), shown(member, "박도윤", "MEMBER", me is member)]}
 
 

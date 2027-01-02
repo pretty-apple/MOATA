@@ -1,0 +1,2251 @@
+{
+  "map_version": "jamsil-demo-1",
+  "drivers": [
+    {
+      "driver_id": "T000",
+      "state": "INBOUND",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 280,
+          "eta_sec": 71
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 930,
+          "eta_sec": 201
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1580,
+          "eta_sec": 331
+        }
+      },
+      "zone_id": "B",
+      "start": "2024-08-03T11:50:00Z",
+      "vehicle_id": "vT000",
+      "shift_id": "sT000",
+      "candidate_id": "B",
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T001",
+      "state": "BUSY",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 930,
+          "eta_sec": 201
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 280,
+          "eta_sec": 71
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 930,
+          "eta_sec": 201
+        }
+      },
+      "vehicle_id": "vT001",
+      "shift_id": "sT001",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T002",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:49:05Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1580,
+          "eta_sec": 331
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 930,
+          "eta_sec": 201
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 280,
+          "eta_sec": 71
+        }
+      },
+      "vehicle_id": "vT002",
+      "shift_id": "sT002",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:49:05Z"
+    },
+    {
+      "driver_id": "T003",
+      "state": "INBOUND",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 312,
+          "eta_sec": 77
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 962,
+          "eta_sec": 207
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1612,
+          "eta_sec": 337
+        }
+      },
+      "zone_id": "A",
+      "start": "2024-08-03T11:50:00Z",
+      "vehicle_id": "vT003",
+      "shift_id": "sT003",
+      "candidate_id": "A",
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T004",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 962,
+          "eta_sec": 207
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 312,
+          "eta_sec": 77
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 962,
+          "eta_sec": 207
+        }
+      },
+      "vehicle_id": "vT004",
+      "shift_id": "sT004",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T005",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1612,
+          "eta_sec": 337
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 962,
+          "eta_sec": 207
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 312,
+          "eta_sec": 77
+        }
+      },
+      "vehicle_id": "vT005",
+      "shift_id": "sT005",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T006",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 344,
+          "eta_sec": 83
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 994,
+          "eta_sec": 213
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1644,
+          "eta_sec": 343
+        }
+      },
+      "vehicle_id": "vT006",
+      "shift_id": "sT006",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T007",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 994,
+          "eta_sec": 213
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 344,
+          "eta_sec": 83
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 994,
+          "eta_sec": 213
+        }
+      },
+      "vehicle_id": "vT007",
+      "shift_id": "sT007",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T008",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1644,
+          "eta_sec": 343
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 994,
+          "eta_sec": 213
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 344,
+          "eta_sec": 83
+        }
+      },
+      "vehicle_id": "vT008",
+      "shift_id": "sT008",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T009",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 376,
+          "eta_sec": 90
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1026,
+          "eta_sec": 220
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1676,
+          "eta_sec": 350
+        }
+      },
+      "vehicle_id": "vT009",
+      "shift_id": "sT009",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T010",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1026,
+          "eta_sec": 220
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 376,
+          "eta_sec": 90
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1026,
+          "eta_sec": 220
+        }
+      },
+      "vehicle_id": "vT010",
+      "shift_id": "sT010",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T011",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1676,
+          "eta_sec": 350
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1026,
+          "eta_sec": 220
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 376,
+          "eta_sec": 90
+        }
+      },
+      "vehicle_id": "vT011",
+      "shift_id": "sT011",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T012",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 408,
+          "eta_sec": 96
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1058,
+          "eta_sec": 226
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1708,
+          "eta_sec": 356
+        }
+      },
+      "vehicle_id": "vT012",
+      "shift_id": "sT012",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T013",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1058,
+          "eta_sec": 226
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 408,
+          "eta_sec": 96
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1058,
+          "eta_sec": 226
+        }
+      },
+      "vehicle_id": "vT013",
+      "shift_id": "sT013",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T014",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1708,
+          "eta_sec": 356
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1058,
+          "eta_sec": 226
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 408,
+          "eta_sec": 96
+        }
+      },
+      "vehicle_id": "vT014",
+      "shift_id": "sT014",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T015",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 440,
+          "eta_sec": 103
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1090,
+          "eta_sec": 233
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1740,
+          "eta_sec": 363
+        }
+      },
+      "vehicle_id": "vT015",
+      "shift_id": "sT015",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T016",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1090,
+          "eta_sec": 233
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 440,
+          "eta_sec": 103
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1090,
+          "eta_sec": 233
+        }
+      },
+      "vehicle_id": "vT016",
+      "shift_id": "sT016",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T017",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1740,
+          "eta_sec": 363
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1090,
+          "eta_sec": 233
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 440,
+          "eta_sec": 103
+        }
+      },
+      "vehicle_id": "vT017",
+      "shift_id": "sT017",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T018",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 472,
+          "eta_sec": 109
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1122,
+          "eta_sec": 239
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1772,
+          "eta_sec": 369
+        }
+      },
+      "vehicle_id": "vT018",
+      "shift_id": "sT018",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T019",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1122,
+          "eta_sec": 239
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 472,
+          "eta_sec": 109
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1122,
+          "eta_sec": 239
+        }
+      },
+      "vehicle_id": "vT019",
+      "shift_id": "sT019",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T020",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1772,
+          "eta_sec": 369
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1122,
+          "eta_sec": 239
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 472,
+          "eta_sec": 109
+        }
+      },
+      "vehicle_id": "vT020",
+      "shift_id": "sT020",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T021",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 504,
+          "eta_sec": 115
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1154,
+          "eta_sec": 245
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1804,
+          "eta_sec": 375
+        }
+      },
+      "vehicle_id": "vT021",
+      "shift_id": "sT021",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T022",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1154,
+          "eta_sec": 245
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 504,
+          "eta_sec": 115
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1154,
+          "eta_sec": 245
+        }
+      },
+      "vehicle_id": "vT022",
+      "shift_id": "sT022",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T023",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1804,
+          "eta_sec": 375
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1154,
+          "eta_sec": 245
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 504,
+          "eta_sec": 115
+        }
+      },
+      "vehicle_id": "vT023",
+      "shift_id": "sT023",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T024",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 536,
+          "eta_sec": 122
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1186,
+          "eta_sec": 252
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1836,
+          "eta_sec": 382
+        }
+      },
+      "vehicle_id": "vT024",
+      "shift_id": "sT024",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T025",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1186,
+          "eta_sec": 252
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 536,
+          "eta_sec": 122
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1186,
+          "eta_sec": 252
+        }
+      },
+      "vehicle_id": "vT025",
+      "shift_id": "sT025",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T026",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1836,
+          "eta_sec": 382
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1186,
+          "eta_sec": 252
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 536,
+          "eta_sec": 122
+        }
+      },
+      "vehicle_id": "vT026",
+      "shift_id": "sT026",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T027",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 568,
+          "eta_sec": 128
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1218,
+          "eta_sec": 258
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1868,
+          "eta_sec": 388
+        }
+      },
+      "vehicle_id": "vT027",
+      "shift_id": "sT027",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T028",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1218,
+          "eta_sec": 258
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 568,
+          "eta_sec": 128
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1218,
+          "eta_sec": 258
+        }
+      },
+      "vehicle_id": "vT028",
+      "shift_id": "sT028",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T029",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1868,
+          "eta_sec": 388
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1218,
+          "eta_sec": 258
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 568,
+          "eta_sec": 128
+        }
+      },
+      "vehicle_id": "vT029",
+      "shift_id": "sT029",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T030",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 600,
+          "eta_sec": 135
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1250,
+          "eta_sec": 265
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1900,
+          "eta_sec": 395
+        }
+      },
+      "vehicle_id": "vT030",
+      "shift_id": "sT030",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T031",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1250,
+          "eta_sec": 265
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 600,
+          "eta_sec": 135
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1250,
+          "eta_sec": 265
+        }
+      },
+      "vehicle_id": "vT031",
+      "shift_id": "sT031",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T032",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1900,
+          "eta_sec": 395
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1250,
+          "eta_sec": 265
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 600,
+          "eta_sec": 135
+        }
+      },
+      "vehicle_id": "vT032",
+      "shift_id": "sT032",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T033",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 632,
+          "eta_sec": 141
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1282,
+          "eta_sec": 271
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1932,
+          "eta_sec": 401
+        }
+      },
+      "vehicle_id": "vT033",
+      "shift_id": "sT033",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T034",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1282,
+          "eta_sec": 271
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 632,
+          "eta_sec": 141
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1282,
+          "eta_sec": 271
+        }
+      },
+      "vehicle_id": "vT034",
+      "shift_id": "sT034",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T035",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1932,
+          "eta_sec": 401
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1282,
+          "eta_sec": 271
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 632,
+          "eta_sec": 141
+        }
+      },
+      "vehicle_id": "vT035",
+      "shift_id": "sT035",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T036",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 664,
+          "eta_sec": 147
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1314,
+          "eta_sec": 277
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1964,
+          "eta_sec": 407
+        }
+      },
+      "vehicle_id": "vT036",
+      "shift_id": "sT036",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T037",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1314,
+          "eta_sec": 277
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 664,
+          "eta_sec": 147
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1314,
+          "eta_sec": 277
+        }
+      },
+      "vehicle_id": "vT037",
+      "shift_id": "sT037",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T038",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1964,
+          "eta_sec": 407
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1314,
+          "eta_sec": 277
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 664,
+          "eta_sec": 147
+        }
+      },
+      "vehicle_id": "vT038",
+      "shift_id": "sT038",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T039",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 696,
+          "eta_sec": 154
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1346,
+          "eta_sec": 284
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1996,
+          "eta_sec": 414
+        }
+      },
+      "vehicle_id": "vT039",
+      "shift_id": "sT039",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T040",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1346,
+          "eta_sec": 284
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 696,
+          "eta_sec": 154
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1346,
+          "eta_sec": 284
+        }
+      },
+      "vehicle_id": "vT040",
+      "shift_id": "sT040",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T041",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1996,
+          "eta_sec": 414
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1346,
+          "eta_sec": 284
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 696,
+          "eta_sec": 154
+        }
+      },
+      "vehicle_id": "vT041",
+      "shift_id": "sT041",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T042",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 728,
+          "eta_sec": 160
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1378,
+          "eta_sec": 290
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2028,
+          "eta_sec": 420
+        }
+      },
+      "vehicle_id": "vT042",
+      "shift_id": "sT042",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T043",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1378,
+          "eta_sec": 290
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 728,
+          "eta_sec": 160
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1378,
+          "eta_sec": 290
+        }
+      },
+      "vehicle_id": "vT043",
+      "shift_id": "sT043",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T044",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2028,
+          "eta_sec": 420
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1378,
+          "eta_sec": 290
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 728,
+          "eta_sec": 160
+        }
+      },
+      "vehicle_id": "vT044",
+      "shift_id": "sT044",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T045",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 760,
+          "eta_sec": 167
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1410,
+          "eta_sec": 297
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2060,
+          "eta_sec": 427
+        }
+      },
+      "vehicle_id": "vT045",
+      "shift_id": "sT045",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T046",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1410,
+          "eta_sec": 297
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 760,
+          "eta_sec": 167
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1410,
+          "eta_sec": 297
+        }
+      },
+      "vehicle_id": "vT046",
+      "shift_id": "sT046",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T047",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2060,
+          "eta_sec": 427
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1410,
+          "eta_sec": 297
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 760,
+          "eta_sec": 167
+        }
+      },
+      "vehicle_id": "vT047",
+      "shift_id": "sT047",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T048",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 792,
+          "eta_sec": 173
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1442,
+          "eta_sec": 303
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2092,
+          "eta_sec": 433
+        }
+      },
+      "vehicle_id": "vT048",
+      "shift_id": "sT048",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T049",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1442,
+          "eta_sec": 303
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 792,
+          "eta_sec": 173
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1442,
+          "eta_sec": 303
+        }
+      },
+      "vehicle_id": "vT049",
+      "shift_id": "sT049",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T050",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2092,
+          "eta_sec": 433
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1442,
+          "eta_sec": 303
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 792,
+          "eta_sec": 173
+        }
+      },
+      "vehicle_id": "vT050",
+      "shift_id": "sT050",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T051",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 824,
+          "eta_sec": 179
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1474,
+          "eta_sec": 309
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2124,
+          "eta_sec": 439
+        }
+      },
+      "vehicle_id": "vT051",
+      "shift_id": "sT051",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T052",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1474,
+          "eta_sec": 309
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 824,
+          "eta_sec": 179
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1474,
+          "eta_sec": 309
+        }
+      },
+      "vehicle_id": "vT052",
+      "shift_id": "sT052",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T053",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2124,
+          "eta_sec": 439
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1474,
+          "eta_sec": 309
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 824,
+          "eta_sec": 179
+        }
+      },
+      "vehicle_id": "vT053",
+      "shift_id": "sT053",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T054",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 856,
+          "eta_sec": 186
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1506,
+          "eta_sec": 316
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2156,
+          "eta_sec": 446
+        }
+      },
+      "vehicle_id": "vT054",
+      "shift_id": "sT054",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T055",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1506,
+          "eta_sec": 316
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 856,
+          "eta_sec": 186
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1506,
+          "eta_sec": 316
+        }
+      },
+      "vehicle_id": "vT055",
+      "shift_id": "sT055",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T056",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2156,
+          "eta_sec": 446
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1506,
+          "eta_sec": 316
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 856,
+          "eta_sec": 186
+        }
+      },
+      "vehicle_id": "vT056",
+      "shift_id": "sT056",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T057",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 888,
+          "eta_sec": 192
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1538,
+          "eta_sec": 322
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2188,
+          "eta_sec": 452
+        }
+      },
+      "vehicle_id": "vT057",
+      "shift_id": "sT057",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T058",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1538,
+          "eta_sec": 322
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 888,
+          "eta_sec": 192
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1538,
+          "eta_sec": 322
+        }
+      },
+      "vehicle_id": "vT058",
+      "shift_id": "sT058",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T059",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2188,
+          "eta_sec": 452
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1538,
+          "eta_sec": 322
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 888,
+          "eta_sec": 192
+        }
+      },
+      "vehicle_id": "vT059",
+      "shift_id": "sT059",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T060",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 920,
+          "eta_sec": 199
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1570,
+          "eta_sec": 329
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2220,
+          "eta_sec": 459
+        }
+      },
+      "vehicle_id": "vT060",
+      "shift_id": "sT060",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T061",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1570,
+          "eta_sec": 329
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 920,
+          "eta_sec": 199
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1570,
+          "eta_sec": 329
+        }
+      },
+      "vehicle_id": "vT061",
+      "shift_id": "sT061",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T062",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2220,
+          "eta_sec": 459
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1570,
+          "eta_sec": 329
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 920,
+          "eta_sec": 199
+        }
+      },
+      "vehicle_id": "vT062",
+      "shift_id": "sT062",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T063",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 952,
+          "eta_sec": 205
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1602,
+          "eta_sec": 335
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2252,
+          "eta_sec": 465
+        }
+      },
+      "vehicle_id": "vT063",
+      "shift_id": "sT063",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T064",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1602,
+          "eta_sec": 335
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 952,
+          "eta_sec": 205
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1602,
+          "eta_sec": 335
+        }
+      },
+      "vehicle_id": "vT064",
+      "shift_id": "sT064",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T065",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2252,
+          "eta_sec": 465
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1602,
+          "eta_sec": 335
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 952,
+          "eta_sec": 205
+        }
+      },
+      "vehicle_id": "vT065",
+      "shift_id": "sT065",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T066",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 984,
+          "eta_sec": 211
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1634,
+          "eta_sec": 341
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2284,
+          "eta_sec": 471
+        }
+      },
+      "vehicle_id": "vT066",
+      "shift_id": "sT066",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T067",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1634,
+          "eta_sec": 341
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 984,
+          "eta_sec": 211
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1634,
+          "eta_sec": 341
+        }
+      },
+      "vehicle_id": "vT067",
+      "shift_id": "sT067",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T068",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2284,
+          "eta_sec": 471
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1634,
+          "eta_sec": 341
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 984,
+          "eta_sec": 211
+        }
+      },
+      "vehicle_id": "vT068",
+      "shift_id": "sT068",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T069",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1016,
+          "eta_sec": 218
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1666,
+          "eta_sec": 348
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2316,
+          "eta_sec": 478
+        }
+      },
+      "vehicle_id": "vT069",
+      "shift_id": "sT069",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T070",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1666,
+          "eta_sec": 348
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1016,
+          "eta_sec": 218
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1666,
+          "eta_sec": 348
+        }
+      },
+      "vehicle_id": "vT070",
+      "shift_id": "sT070",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T071",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2316,
+          "eta_sec": 478
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1666,
+          "eta_sec": 348
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1016,
+          "eta_sec": 218
+        }
+      },
+      "vehicle_id": "vT071",
+      "shift_id": "sT071",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T072",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1048,
+          "eta_sec": 224
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1698,
+          "eta_sec": 354
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2348,
+          "eta_sec": 484
+        }
+      },
+      "vehicle_id": "vT072",
+      "shift_id": "sT072",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T073",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1698,
+          "eta_sec": 354
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1048,
+          "eta_sec": 224
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1698,
+          "eta_sec": 354
+        }
+      },
+      "vehicle_id": "vT073",
+      "shift_id": "sT073",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T074",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2348,
+          "eta_sec": 484
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1698,
+          "eta_sec": 354
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1048,
+          "eta_sec": 224
+        }
+      },
+      "vehicle_id": "vT074",
+      "shift_id": "sT074",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T075",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1080,
+          "eta_sec": 231
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1730,
+          "eta_sec": 361
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2380,
+          "eta_sec": 491
+        }
+      },
+      "vehicle_id": "vT075",
+      "shift_id": "sT075",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T076",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1730,
+          "eta_sec": 361
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1080,
+          "eta_sec": 231
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1730,
+          "eta_sec": 361
+        }
+      },
+      "vehicle_id": "vT076",
+      "shift_id": "sT076",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T077",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2380,
+          "eta_sec": 491
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1730,
+          "eta_sec": 361
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1080,
+          "eta_sec": 231
+        }
+      },
+      "vehicle_id": "vT077",
+      "shift_id": "sT077",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T078",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1112,
+          "eta_sec": 237
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1762,
+          "eta_sec": 367
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2412,
+          "eta_sec": 497
+        }
+      },
+      "vehicle_id": "vT078",
+      "shift_id": "sT078",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T079",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1762,
+          "eta_sec": 367
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1112,
+          "eta_sec": 237
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1762,
+          "eta_sec": 367
+        }
+      },
+      "vehicle_id": "vT079",
+      "shift_id": "sT079",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T080",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 2412,
+          "eta_sec": 497
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1762,
+          "eta_sec": 367
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1112,
+          "eta_sec": 237
+        }
+      },
+      "vehicle_id": "vT080",
+      "shift_id": "sT080",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T081",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1144,
+          "eta_sec": 243
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1794,
+          "eta_sec": 373
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 2444,
+          "eta_sec": 503
+        }
+      },
+      "vehicle_id": "vT081",
+      "shift_id": "sT081",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    },
+    {
+      "driver_id": "T082",
+      "state": "IDLE",
+      "seats": 4,
+      "observed_at": "2024-08-03T11:50:00Z",
+      "routes": {
+        "A": {
+          "approach": "in_A",
+          "distance_m": 1794,
+          "eta_sec": 373
+        },
+        "B": {
+          "approach": "in_B",
+          "distance_m": 1144,
+          "eta_sec": 243
+        },
+        "C": {
+          "approach": "in_C",
+          "distance_m": 1794,
+          "eta_sec": 373
+        }
+      },
+      "vehicle_id": "vT082",
+      "shift_id": "sT082",
+      "candidate_id": null,
+      "received_at": "2024-08-03T11:50:00Z"
+    }
+  ],
+  "snapshot_id": "base"
+}

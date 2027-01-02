@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createApi } from '../../../../packages/shared/src/api.ts';
-import { endShift } from './controls.ts';
+import { endShift, standingOf } from './controls.ts';
 import { createReporter } from '../location/reporter.ts';
 import { createDuty } from './duty.ts';
 
@@ -476,4 +476,16 @@ test('기사 ID나 새 근무 상태가 빠지거나 다르면 종료를 확정�
     await finish('S1');
     assert.deepEqual(server.sent[1], server.sent[0]);
   }
+});
+
+test('영업 상태는 근무와 배차 조회가 서로 맞을 때만 확인된 것으로 본다', () => {
+  const me = (duty_status: string | null) => ({ driver_id: 'D1', shift: duty_status && { shift_id: 'S1', duty_status } }) as never;
+  const current = (duty_status: string) => ({ duty_status }) as never;
+  const of = (one: never, two: never, error = '') => standingOf({ me: one, current: two, error });
+  assert.equal(of(me('ONLINE'), current('ONLINE')), 'ONLINE');
+  assert.equal(of(me(null), current('OFFLINE')), 'OFFLINE');
+  assert.equal(of(me('ONLINE'), current('ONLINE'), '조회 실패'), 'UNKNOWN');
+  assert.equal(of(me('ONLINE'), null as never), 'UNKNOWN');
+  assert.equal(of(me('ONLINE'), current('OFFLINE')), 'UNKNOWN');
+  assert.equal(of(me('ASSIGNED'), current('ASSIGNED')), 'UNKNOWN');
 });

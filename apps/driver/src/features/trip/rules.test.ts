@@ -290,3 +290,10 @@ test('탑승과 노쇼는 저장됐는지 명단으로 확인한다', () => {
   assert.equal(isDone({ type: 'no-show', ids: ['b'] }, now), false);
   assert.equal(isDone({ type: 'no-show', ids: ['x'] }, now), true);
 });
+
+test('취소된 운행은 정차지가 남아 있어도 안내할 곳이 없어 길 안내와 음성이 멈춘다', () => {
+  const before = trip([['a', 'c1', 'WAITING', 2]], { boarding_deadline_at: null });
+  const canceled = { ...before, status: 'CANCELED' as const };
+  assert.deepEqual([nextGoal(before), goalsOf(before).length > 0], ['s1', true]);
+  assert.deepEqual([nextGoal(canceled), goalsOf(canceled)], [null, []]);
+});

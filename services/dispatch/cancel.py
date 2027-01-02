@@ -8,6 +8,7 @@ shortcut: 기사 취소 뒤 기존 조를 다시 묶는 재배차(Q10)와 남은
 """
 import logging
 import os
+import time
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -37,10 +38,21 @@ def _fee_enabled() -> bool:
     return os.getenv("CALL_CANCEL_FEE") == "1"
 
 
-async def cancel_call(member_id: str, call_id: str, body: CancelIn, key: UUID, request_hash: str) -> dict:
+async def _received_at(conn: AsyncConnection, started: float | None) -> datetime | None:
+    """수수료를 계산할 때는 DB 시각에서 인증과 연결 대기 등 요청을 받은 뒤 지난 시간을 뺀다."""
+    if not _fee_enabled():
+        return None
+    now = await repo.clock(conn)
+    if started is None:
+        return now
+    return now - timedelta(seconds=time.monotonic() - started)
+
+
+async def cancel_call(member_id: str, call_id: str, body: CancelIn, key: UUID, request_hash: str,
+                      started: float | None = None) -> dict:
     async with db.connection() as conn:
         # 같은 키나 배차 잠금을 기다린 시간은 수수료에 넣지 않는다.
-        received_at = await repo.clock(conn) if _fee_enabled() else None
+        received_at = await _received_at(conn, started)
         return await once(conn, member_id, key, request_hash, lambda: _cancel(conn, member_id, call_id, body, received_at=received_at))
 
 
@@ -268,11 +280,11 @@ async def restrict(conn: AsyncConnection, member_id: str, call_id: str, trip_id:
     return until
 
 
-async def estimate(member_id: str, call_id: str) -> dict:
+async def estimate(member_id: str, call_id: str, started: float | None = None) -> dict:
     """지금 취소하면 확인해야 하는 수수료와 이용 제한. 취소와 같은 권한·가능 여부·계산을 쓰고 아무것도 바꾸지 않는다."""
     async with db.connection() as conn, conn.transaction():
         await conn.execute("set transaction isolation level repeatable read, read only")
-        received_at = await repo.clock(conn) if _fee_enabled() else None
+        received_at = await _received_at(conn, started)
         await _check_right(conn, member_id, call_id)
         call = await repo.row(conn, "select * from calls where call_id = %s", call_id)
         call["limits"] = await repo.row(conn, "select * from call_conditions where call_id = %s", call_id)

@@ -1,7 +1,9 @@
 """즉시 호출 취소 수수료. 배차 시험 DB의 시계를 움직여 요청 시각을 고정한다."""
 
 import asyncio
+import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from dispatch_world import POINT
@@ -318,6 +320,35 @@ class TestCallCancelFee:
         assert not w.count("orders") and not w.count(
             "trip_events", "event_type = 'DRIVER_LATE'"
         )
+
+
+def test_connection_wait_keeps_the_free_minute(client, w, monkeypatch):  # noqa: F811
+    trip = confirm(w)
+    # 요청은 확정 59초 뒤에 들어왔고, 인증과 연결 대기 후 DB 시각은 62초다.
+    w.set("13:01:02")
+    monkeypatch.setattr(
+        "core.http.time", SimpleNamespace(monotonic=lambda: time.monotonic() - 3)
+    )
+    shown = ask(client, w, "P2", "GET", "/calls/C-1042/cancellation-estimate")
+    assert (shown["fee_krw"], shown["fee_reason"]) == (0, "FREE_MINUTE")
+    assert shown["free_until"] == w.z("13:01:00")
+
+    done = ask(
+        client,
+        w,
+        "P2",
+        "POST",
+        "/calls/C-1042/cancellations",
+        headers=key(),
+        json={
+            "reason": "CHANGE_OF_PLAN",
+            "trip_id": trip,
+            "state_version": shown["state_version"],
+            "confirmed_fee_krw": shown["fee_krw"],
+        },
+    )
+    assert done["fee_krw"] == 0 and done["canceled_at"] == w.z("13:01:02")
+    assert not w.count("orders")
 
 
 def test_driver_cancellation_and_waiting_call_are_free(client, w):  # noqa: F811

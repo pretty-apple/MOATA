@@ -13,7 +13,9 @@ router = APIRouter(prefix="/api/v1/customer")
 
 @router.post("/calls/{call_id}/cancellations")
 async def cancel_call(request: Request, user: Customer, call_id: str, key: IdempotencyKey, body: CancelIn):
-    return ok(request, await cancel.cancel_call(user, call_id, body, key, await fingerprint(request)), "호출 취소를 완료했습니다.")
+    started = getattr(request.state, "started", None)
+    data = await cancel.cancel_call(user, call_id, body, key, await fingerprint(request), started=started)
+    return ok(request, data, "호출 취소를 완료했습니다.")
 
 
 NOT_ASSIGNED = {
@@ -37,4 +39,5 @@ async def read_assignment(request: Request, user: Customer, call_id: str):
 
 @router.get("/calls/{call_id}/cancellation-estimate")
 async def estimate_cancellation(request: Request, user: Customer, call_id: str):
-    return ok(request, await cancel.estimate(user, call_id), "취소 수수료 조회를 완료했습니다.")
+    started = getattr(request.state, "started", None)
+    return ok(request, await cancel.estimate(user, call_id, started=started), "취소 수수료 조회를 완료했습니다.")

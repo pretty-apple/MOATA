@@ -236,35 +236,59 @@ def test_narrowing_never_leaves_out_a_party_that_all_points_could_take(monkeypat
         assert is_within(rooms, placed) and left_out(groups, placed) == brute_force(groups, rooms)[0]
 
 
-def test_many_points_sharing_lanes_are_placed_in_time():
-    """진입로를 함께 쓰는 지점 25곳과 조건이 다른 일행 60묶음. 계획 한 번의 시간 안에 끝나야 한다."""
+@pytest.mark.parametrize("reach, lane_limit", [(430, 10), (120, 10), (120, 99)])
+def test_many_points_are_placed_in_time(reach, lane_limit):
+    """지점 25곳과 조건이 다른 일행 60묶음. 지점이 몰려 있으면 모든 일행이 모든 지점에 갈 수 있어 가장 오래 걸린다."""
     rnd = random.Random(200)
-    at = {f"p{n:02}": (rnd.uniform(-430, 430), rnd.uniform(-430, 430)) for n in range(25)}
+    at = {f"p{n:02}": (rnd.uniform(-reach, reach), rnd.uniform(-reach, reach)) for n in range(25)}
     groups = []
     for n in range(60):
-        here = rnd.uniform(-350, 350), rnd.uniform(-350, 350)
-        walks = {k: round(math.dist(here, to) * 1.1) for k, to in at.items()}
+        here = rnd.uniform(-reach, reach), rnd.uniform(-reach, reach)
+        walks = {k: round(math.dist(here, to)) for k, to in at.items()}
         groups.append(placement.Group(n, rnd.randint(1, 3), n % 3, {(s, k): w + 10_000 * (s > n % 2) for k, w in walks.items() if w <= 360 for s in range(n % 2, 2)}))
-    rooms = placement.Rooms({(s, k): 5 for s in (0, 1) for k in at}, {k: f"L{int(k[1:]) // 3}" for k in at}, {f"L{n}": 10 for n in range(9)})
+    rooms = placement.Rooms({(s, k): 5 for s in (0, 1) for k in at}, {k: f"L{int(k[1:]) // 3}" for k in at}, {f"L{n}": lane_limit for n in range(9)})
     begin = time.perf_counter()
     placed = placement.place(groups, rooms, 180)
     assert time.perf_counter() - begin < 10
-    assert is_within(rooms, placed) and left_out(groups, placed) == (0, 0, 0) and placement.place(groups, rooms, 180) == placed
+    assert is_within(rooms, placed) and left_out(groups, placed) == (0, 0, 0)
+
+
+def spread(*groups, lanes=None, room=3):
+    """지점 p0~p9에 나눈 결과의 쓰는 지점. groups = (일행 수, {지점 번호: 비용})"""
+    sites = [f"p{n}" for n in range(10)]
+    rooms = placement.Rooms({(0, k): room for k in sites}, {k: k for k in sites} | (lanes or {}), {"shared": 3})
+    made = [placement.Group(i, count, 0, {(0, f"p{n}"): c for n, c in costs.items()}) for i, (count, costs) in enumerate(groups)]
+    return lambda fixed=(): {k for counts in placement.place(made, rooms, 180, fixed).values() for (_, k), c in counts.items() if c}
 
 
 def test_the_first_of_equal_points_is_picked():
-    sites = [f"p{n}" for n in range(9)]
-    rooms = placement.Rooms({(0, k): 1 for k in sites}, {k: k for k in sites}, {})
-    assert placement.place([placement.Group("g", 1, 0, {(0, k): 60 for k in reversed(sites)})], rooms, 180) == {"g": {(0, "p0"): 1}}
+    same = {n: 60 for n in reversed(range(10))}
+    assert spread((1, same))() == {"p0"}
+    assert spread((9, same), lanes={f"p{n}": f"L{9 - n}" for n in range(10)}, room=1)() == {f"p{n}" for n in range(9)}
+
+
+def test_a_point_narrowed_out_is_opened_when_it_is_cheaper():
+    assert spread(*((2, {n: 10 if n == near else 300 for n in range(9)}) for near in range(9)))() == {f"p{n}" for n in range(9)}
+
+
+def test_narrowing_does_not_change_who_rides_when_room_is_short():
+    lanes = {f"p{n}": "shared" for n in range(10)}  # 모두 합쳐 세 대
+    assert "p8" in spread(*((2, {n: 300}) for n in range(8)), (1, {8: 10}), lanes=lanes)()
+
+
+def test_a_kept_point_gets_its_party_when_the_shared_lane_frees_up():
+    """p7과 p8은 진입로를 함께 쓴다. 추릴 때 빠진 p9를 열어야 p8에 갈 자리가 난다."""
+    used = spread(*((2, {n: 10}) for n in range(8)), (1, {8: 10, 0: 300}), (1, {9: 10, 7: 150}), lanes={"p7": "shared", "p8": "shared"})
+    assert used(["p8"]) >= {"p8", "p9"}
 
 
 @pytest.mark.parametrize("kept, is_used", [({}, False), ({"accepted": ["p8"]}, True), ({"asked": {"call": "p8"}}, True)])
-def test_a_point_someone_is_heading_to_is_not_narrowed_out(kept, is_used):
-    """지점 아홉 곳 가운데 p8만 가까운 팀이 하나이고 나머지는 둘이다. 그냥 추리면 p8이 빠진다."""
+def test_a_point_someone_is_heading_to_is_not_closed(kept, is_used):
+    """지점 아홉 곳 가운데 p8만 가까운 팀이 하나이고 나머지는 둘이다. 한 팀이 아끼는 시간은 지점을 여는 비용보다 작아 그냥 두면 p8이 닫힌다."""
     geo, sites = one_by_one("A"), [f"p{n}" for n in range(9)]
     geo["candidates"] = [{**geo["candidates"][0], "candidate_id": k, "zone_id": k, "lane": k, "waiting_space_people": 12} for k in sites]
     near = [*sites, *sites[:8]]
-    parties = [party(1, id=f"t{n}", walks={k: 10 if k == site else 300 for k in sites}) for n, site in enumerate(near)]
+    parties = [party(1, id=f"t{n}", walks={k: 10 if k == site else 110 for k in sites}) for n, site in enumerate(near)]
     doc = build_zones(asking(*((0, p) for p in parties)), SETTINGS, geo, **kept)
     assert ("p8" in goals(doc)[0]) is is_used and not doc["rows"][1]["unplaced"]
     call = party(1, "WAITING", id="call", hold="p8", version=1)

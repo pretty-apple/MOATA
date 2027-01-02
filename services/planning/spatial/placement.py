@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 Node = tuple[int, str]  # (구간, 지점)
 INFINITY = float("inf")
 MAX_POINTS = 8  # 구간마다 배정 계산에 먼저 넣을 지점 수. 지점을 바꿔 볼 때마다 모든 일행을 다시 나누므로, 많으면 계획이 제시간에 끝나지 않는다
+MAX_TRIES = 500  # 지점이 많을 때 바꿔 볼 횟수. 지점 25곳이 몰려 있으면 약 3초다. 두 배로 늘려도 비용은 1% 남짓 준다
 
 
 @dataclass(frozen=True)
@@ -37,23 +38,55 @@ def place(groups: Sequence[Group], rooms: Rooms, opening_cost: int, fixed: Colle
     """우선순위대로 가장 많이 태우고, 그다음 (걷는 비용 + 여는 지점 × opening_cost)가 작아지게 지점을 줄인다.
 
     모든 조합을 세지 않는다. 지점을 하나씩 닫거나 바꿔 보며 더 나아지지 않을 때 멈춘다. 태우는 일행 수는 줄이지 않는다.
-    지점이 많으면 먼저 추리고, 바꿔 볼 때마다 자리를 잃은 일행만 다시 앉힌다. fixed는 추릴 때 빼지 않을 지점이다.
+    지점이 많으면 먼저 추린다. fixed는 그때 빼지도 닫지도 않을 지점이다.
     """
     nodes = {n for g in groups for n in g.costs if rooms.capacity.get(n, 0) > 0}
-    is_many = max(Counter(slot for slot, _ in nodes).values(), default=0) > MAX_POINTS
-    if is_many:
-        nodes = _narrow(groups, rooms, nodes, fixed)
+    if max(Counter(slot for slot, _ in nodes).values(), default=0) > MAX_POINTS:
+        return _place_many(groups, rooms, nodes, opening_cost, fixed)
     best = _score(groups, _fill(groups, rooms, nodes), opening_cost)
-    whole, used = best[3], best[2]
+    used = best[2]
     while True:
-        # 지점을 더한 배치는 모두 넣은 배치에서 빼서 만든다. 지금 배치에 빈 지점을 더하면 최적이 아니어서 _cheapest_path가 끝나지 않을 수 있다
-        wider = {m: _fill(groups, rooms, used | {m}, whole) if is_many else None for m in sorted(nodes - used)}
-        tries = [(used - {n}, best[3] if is_many else None) for n in sorted(used)]
-        tries += [(used - {n} | {m}, start) for n in sorted(used) for m, start in wider.items() if m[0] == n[0]]
-        found = min((_score(groups, _fill(groups, rooms, *t), opening_cost) for t in tries), key=lambda s: s[:2], default=best)
+        tries = [used - {n} for n in sorted(used)] + [used - {n} | {m} for n in sorted(used) for m in sorted(nodes - used) if m[0] == n[0]]
+        found = min((_score(groups, _fill(groups, rooms, t), opening_cost) for t in tries), key=lambda s: s[:2], default=best)
         if found[:2] >= best[:2]:
-            return _fill(groups, rooms, used) if is_many else best[3]
+            return best[3]
         best, used = found, found[2]
+
+
+def _place_many(groups: Sequence[Group], rooms: Rooms, nodes: set[Node], opening_cost: int, fixed: Collection[str]) -> Placed:
+    """추린 지점에서 시작해 하나씩 닫고, 열고, 바꿔 본다. 그때마다 자리를 잃은 일행만 다시 앉힌다.
+
+    MAX_TRIES번 해 보면 거기서 멈춘다. 언제 멈춰도 태우는 일행 수는 같고, 시계를 보지 않아 같은 입력이면 결과가 같다.
+    """
+    def fill(at: set[Node], start: Placed | None = None) -> tuple:
+        nonlocal left
+        left -= 1
+        return _score(groups, _fill(groups, rooms, at, start), opening_cost)
+
+    left = MAX_TRIES
+    keep = {n for n in nodes if n[1] in fixed}
+    whole = _fill(groups, rooms, nodes)
+    best = fill(_narrow(groups, rooms, nodes, fixed))  # 처음부터 나눠야 앞선 우선순위가 밀리지 않는다
+    while left > 0:
+        used = best[2] | keep
+        wider = {}
+        parts = [(sorted(nodes - used), whole)] if nodes - used else []
+        while parts:  # 반씩 나눠 빼면 지점마다 whole에서 모두 빼는 것보다 빠르다
+            more, start = parts.pop()
+            made = fill(used | set(more), start)
+            if len(more) == 1:
+                wider[more[0]] = made
+            else:
+                parts += [(more[len(more) // 2:], made[3]), (more[:len(more) // 2], made[3])]
+        found = min([fill(used - {n}, best[3]) for n in sorted(used - keep)] + [wider[m] for m in sorted(wider)], key=lambda s: s[:2], default=best)
+        for m in sorted(wider, key=lambda m: (wider[m][:2], m)):
+            if found[:2] < best[:2] or left <= 0:
+                break
+            found = min((fill(used - {n} | {m}, wider[m][3]) for n in sorted(used - keep) if n[0] == m[0]), key=lambda s: s[:2], default=best)
+        if found[:2] >= best[:2]:
+            break
+        best = found
+    return _fill(groups, rooms, best[2] | keep)
 
 
 def _narrow(groups: Sequence[Group], rooms: Rooms, nodes: set[Node], fixed: Collection[str]) -> set[Node]:
@@ -71,8 +104,11 @@ def _narrow(groups: Sequence[Group], rooms: Rooms, nodes: set[Node], fixed: Coll
             left.remove(best)
             chosen.add(best)
             now = {g.key: min(now[g.key], g.costs.get(best, worst)) for g in groups}
-    extra = worst * (1 + sum(g.count for g in groups))  # 고르지 않은 지점은 꼭 필요할 때만 쓰게 한다
-    needed = _fill([replace(g, costs={n: c + extra * (n not in chosen) for n, c in g.costs.items()}) for g in groups], rooms, nodes)
+    # 고르지 않은 지점은 꼭 필요할 때만, 비용이 같으면 번호 순서로 쓰게 한다
+    teams = 1 + sum(g.count for g in groups)
+    scale = teams * len(nodes)
+    extra = {n: teams * worst * scale + order for order, n in enumerate(sorted(nodes - chosen))}
+    needed = _fill([replace(g, costs={n: c * scale + extra.get(n, 0) for n, c in g.costs.items()}) for g in groups], rooms, nodes)
     return chosen | {n for counts in needed.values() for n, count in counts.items() if count}
 
 

@@ -144,11 +144,11 @@ def _assign(planner: _Planner, work: list[tuple[str, int, dict]]) -> dict[str, t
     same: dict[tuple, list[str]] = {}
     for name, rank, options in work:
         same.setdefault((rank, tuple(sorted(options.items()))), []).append(name)
-    groups = [Group(key, len(names), key[0], dict(key[1])) for key, names in same.items()]
-    found = {}
-    for key, counts in place(groups, planner.rooms, OPENING_COST_SECONDS, planner.fixed).items():
-        nodes = [n for n, _ in sorted(key[1], key=lambda o: (o[0][0], o[1], o[0][1])) for _ in range(counts[n])]
-        found |= dict(zip(sorted(same[key]), nodes, strict=False))
+    groups = [Group(i, len(names), rank, dict(options)) for i, ((rank, options), names) in enumerate(same.items())]
+    placed, found = place(groups, planner.rooms, OPENING_COST_SECONDS, planner.fixed), {}
+    for i, ((_, options), names) in enumerate(same.items()):
+        nodes = [n for n, _ in sorted(options, key=lambda o: (o[0][0], o[1], o[0][1])) for _ in range(placed[i][n])]
+        found |= dict(zip(sorted(names), nodes, strict=False))
     return found
 
 

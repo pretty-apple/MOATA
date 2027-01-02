@@ -162,6 +162,8 @@ def run_once(conn, event_venue_id, profiles):
     version = f"{MODEL}+{digest[:8]}"
     if schedule_estimates.is_estimated(sessions, ctx["starts"]):
         version += "+EST"
+    if profiles.get("assumed"):
+        version += "+ASM"
     header = {
         "forecast_id": ctx["forecast_id"],
         "event_venue_id": event_venue_id,

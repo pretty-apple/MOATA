@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { ApiError } from '../../../../packages/shared/src/api.ts';
 import { createDuty } from '../shift/duty.ts';
-import { canAnswer, changeOf, consentText, createChange, watchOf, type Change } from './change.ts';
+import { canAnswer, changeOf, consentText, createChange, watchOf, withRo, type Change } from './change.ts';
 
 const NOW = Date.parse('2026-12-30T07:00:00Z');
 const place = (id: string, name: string, bay_name: string) => ({ pickup_zone_id: id, name, bay_id: `${id}-1`, bay_name, lat: 37.5, lng: 127 });
@@ -12,6 +12,10 @@ const CHANGE: Change = {
   pickup_at: '2026-12-30T07:10:00Z', respond_by: '2026-12-30T07:00:45Z', decision: null, consent: { required_count: 2, waiting_count: 1 },
 };
 const TRIP = { trip_id: 'T-1', proposal_id: 'PR-5', status: 'ASSIGNED', stops: [], pickup: CHANGE.current };
+const DUE = Date.parse(CHANGE.respond_by);
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
 const lost = () => new ApiError(0, 'NETWORK', '인터넷 연결을 확인해 주세요.');
 
 async function setup(change: Change | null = CHANGE) {
@@ -118,12 +122,15 @@ test('응답을 잃었지만 저장됐으면 다시 보내지 않는다', async 
 
 test('답하기 전에 끝났으면 만료로, 배정이 없어졌으면 취소로 보여 준다', async () => {
   const late = await setup();
+  late.server.now = DUE + 30_000;
   late.next({ pickup_change: null });
   await late.duty.load();
+  await settle();
   assert.equal(late.store.get().end, 'CLOSED');
   const gone = await setup();
   gone.next({ duty_status: 'ONLINE', pickup_change: null, trip: null });
   await gone.duty.load();
+  await settle();
   assert.equal(gone.store.get().end, 'CANCELED');
 });
 
@@ -136,7 +143,7 @@ test('거부된 답은 이유를 남기고, 화면에 있던 변경안이 아니
     throw new ApiError(410, 'PROPOSAL_EXPIRED', '응답 시간이 지났습니다.');
   };
   await store.reply('ACCEPTED', CHANGE);
-  assert.deepEqual([server.sent.length, store.get().notice, store.get().end], [1, '응답 시간이 지났습니다.', 'CLOSED']);
+  assert.deepEqual([server.sent.length, store.get().notice, store.get().end], [1, '응답 시간이 지났습니다.', 'CHECKING']);
 });
 
 test('새 변경안이 오면 앞의 결과와 알림을 거둔다', async () => {
@@ -158,8 +165,10 @@ test('승차장 변경 알림을 받으면 바로 다시 조회한다', async ()
 
 test('끝난 결과도 다시 조회한 배정에 맞춘다', async () => {
   const late = await setup();
+  late.server.now = DUE + 30_000;
   late.next({ pickup_change: null });
   await late.duty.load();
+  await settle();
   assert.equal(late.store.get().end, 'CLOSED');
   late.next({ trip: { ...TRIP, proposal_id: 'PC-1' } });
   await late.duty.load();
@@ -228,4 +237,8 @@ test('앞 변경안의 답이 끝나지 않아도 새 변경안에 바로 답할
   ends[1]({});
   await answer;
   assert.deepEqual([store.get().end, store.get().reply], ['DECLINED', null]);
+});
+
+test('승차장 이름의 끝소리에 맞춰 조사를 붙인다', () => {
+  assert.deepEqual(['가 구역', '정문 앞', '1번 출구', '서울', 'Gate A', ''].map(withRo), ['가 구역으로', '정문 앞으로', '1번 출구로', '서울로', 'Gate A로', '로']);
 });

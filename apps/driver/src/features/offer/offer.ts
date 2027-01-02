@@ -8,6 +8,7 @@ import { createKeys, messageOf } from '@moata/shared/src/synced.ts';
 import { isShiftId, type Current as DutyCurrent, type Duty, type Me } from '../shift/duty.ts';
 
 import { pickupParties } from '../shift/controls.ts';
+import type { Judge } from './dropped.ts';
 import { canEnter, isDriverId, type Entry } from './entry.ts';
 
 type Pickup = { pickup_zone_id: string; name: string; bay_id: string; bay_name: string; lat: number; lng: number };
@@ -49,7 +50,7 @@ type Accepted = Entry & { proposalId: string };
 /** 버튼을 누른 화면에 보이던 요청과 기사·근무. */
 export type Shown = Attempt & { driverId?: string; shiftId?: string };
 type OfferState = { notice: string; reply: { decision: Decision; isUnsure: boolean; proposalId?: string } | null; entry: Accepted | null };
-type Links = { duty: Duty; request: Api['request']; now: () => number | null; newKey: () => string; wait: () => Promise<void> };
+type Links = { duty: Duty; request: Api['request']; now: () => number | null; newKey: () => string; wait: () => Promise<void>; judge?: Judge };
 export type Offer = ReturnType<typeof createOffer>;
 
 type Attempt = Pick<Request, 'proposal_id' | 'version' | 'attempt_no'>;
@@ -95,6 +96,14 @@ const CLOSED: Record<string, string> = {
 /** 이 회차가 끝났다는 서버의 답. 여기 없는 거부는 아직 열려 있을 수 있다. */
 const ENDED = ['PROPOSAL_CLOSED', 'PROPOSAL_ALREADY_CLOSED', 'PROPOSAL_EXPIRED', 'PROPOSAL_NOT_FOUND', 'PROPOSAL_VERSION_CONFLICT', 'STALE_VERSION', 'STALE_ATTEMPT', 'ATTEMPT_EXPIRED', 'RECHECK_FAILED', 'DECISION_CONFLICT', 'NOT_REQUESTED_DRIVER'];
 const CANCELED: Record<string, string> = { DRIVER_CANCELED: '기사님이 취소했어요.', ALL_PARTIES_CANCELED: '승객이 모두 취소했어요.', VEHICLE_BREAKDOWN: '차량 고장으로 취소됐어요.' };
+const ENDED_TRIP = '배정이 취소됐어요.';
+const DROPPED = { DROPPED_DECLINED: '승차장 변경을 거절해 배차에서 빠졌어요', DROPPED_SILENT: '승차장 변경에 답하지 않아 배차에서 빠졌어요' };
+
+function canceledText(past: PastTrip | null) {
+  if (past?.status !== 'CANCELED') return '';
+  const at = past.canceled_at ? `${koreaTime(past.canceled_at)}에 ` : '';
+  return [`${at}${ENDED_TRIP}`, CANCELED[past.cancel_reason ?? '']].filter(Boolean).join(' ');
+}
 
 export const canReply = ({ me, current, reply }: { me: Me | null; current: Current | null } & Pick<OfferState, 'reply'>, now: number | null) => {
   const request = requestOf(current);
@@ -108,7 +117,7 @@ const bodyOf = ({ version, attempt_no }: Request, decision: Decision, reason?: s
   ({ version, attempt_no, ...(decision === 'REJECTED' ? { decision: 'DECLINED', decline_reason: reason } : { decision }) });
 
 /** 지금 받은 배정 요청에 대한 응답과 그 결과. 요청과 운행은 근무의 조회 결과를 쓰고, 이벤트는 다시 조회할 계기로만 쓴다. */
-export function createOffer({ duty, request, now, newKey, wait }: Links) {
+export function createOffer({ duty, request, now, newKey, wait, judge }: Links) {
   const sequence = createSequence();
   const keyFor = createKeys(newKey);
   const listeners = new Set<() => void>();
@@ -117,6 +126,7 @@ export function createOffer({ duty, request, now, newKey, wait }: Links) {
   let accepting: Attempt | null = null; // 마지막으로 수락한 회차
   let isReplaced = false; // 그 뒤에 다른 요청을 봤다. 자동으로 이동하지 않는다
   let before = currentOf(duty);
+  let gone: string | null = null;
   let ended: Attempt | null = null; // 마지막으로 답이 저장됐거나 닫힌 회차. 늦은 조회에 아직 열려 있어도 다시 띄우지 않는다
 
   const get = () => state;
@@ -135,13 +145,30 @@ export function createOffer({ duty, request, now, newKey, wait }: Links) {
     set({ notice });
   }
 
+  function tell(notice: string) {
+    const current = currentOf(duty);
+    if (notice !== state.notice && !current?.trip && !current?.pending_request) set({ notice });
+  }
+
+  function tellJudged() {
+    const judged = judge?.get();
+    if (!judged || judged.tripId !== gone) return false;
+    tell(judged.end in DROPPED ? DROPPED[judged.end as keyof typeof DROPPED] : judged.isVague ? ENDED_TRIP : canceledText(judged.past));
+    return true;
+  }
+  judge?.subscribe(() => {
+    const judged = judge.get();
+    if (judged && judged.end !== 'CHECKING') gone = judged.tripId;
+    tellJudged();
+  });
+
   /** 없어진 운행이 취소된 것이면 이력에서 이유와 시각만 알린다. 근무 상태는 근무 조회로만 정한다. */
   async function explain(tripId: string) {
+    gone = tripId;
+    if (tellJudged()) return;
     const past = await request<PastTrip>('GET', `/driver/trips/${encodeURIComponent(tripId)}`).catch(() => null);
-    const current = currentOf(duty);
-    if (past?.trip_id !== tripId || past.status !== 'CANCELED' || current?.trip || current?.pending_request) return;
-    const at = past.canceled_at ? `${koreaTime(past.canceled_at)}에 ` : '';
-    set({ notice: [`${at}배정이 취소됐어요.`, CANCELED[past.cancel_reason ?? '']].filter(Boolean).join(' ') });
+    const notice = past?.trip_id === tripId ? canceledText(past) : '';
+    if (notice && gone === tripId) tell(notice);
   }
 
   duty.subscribe(() => {
@@ -151,7 +178,10 @@ export function createOffer({ duty, request, now, newKey, wait }: Links) {
     before = current;
     if (!current || last === current) return;
     const { pending_request: asked, trip } = current;
-    if (trip ? trip.trip_id !== last?.trip?.trip_id : asked && !isSame(last?.pending_request, asked)) set({ notice: '' });
+    if (trip ? trip.trip_id !== last?.trip?.trip_id : asked && !isSame(last?.pending_request, asked)) {
+      gone = null;
+      set({ notice: '' });
+    }
     else if (last?.pending_request && !asked && !trip && !state.reply && !state.notice && (now() ?? 0) >= Date.parse(last.pending_request.respond_by)) set({ notice: TOO_LATE });
     if (last?.trip && !trip) void explain(last.trip.trip_id);
   });
@@ -247,7 +277,7 @@ export function createOffer({ duty, request, now, newKey, wait }: Links) {
       }
       if (event.type === 'dispatch.canceled' && current.trip && current.trip.trip_id === event.data.trip_id) {
         duty.set({ current: null }); // 이어서 영업 중인지는 다시 조회해야 안다
-        set({ notice: '배정이 취소됐어요.' });
+        set({ notice: ENDED_TRIP });
         void explain(event.data.trip_id);
       }
     },

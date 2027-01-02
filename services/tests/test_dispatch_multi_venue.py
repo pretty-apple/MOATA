@@ -4,7 +4,7 @@ import pytest
 from test_dispatch_party_flow import CALL as PARTY_CALL
 from test_dispatch_party_flow import add_party
 from test_dispatch_reservation_worker import JOB, cycle, prepare, venue
-from test_dispatch_solo_inputs import CALL, FAR
+from test_dispatch_solo_inputs import CALL, FAR, control
 from test_dispatch_solo_resume import needs_db, worker as worker
 from test_dispatch_solo_sources import start
 from test_dispatch_store import dsn as dsn, run, w as w
@@ -126,3 +126,32 @@ def test_only_empty_ids_disable_dispatch(monkeypatch, caplog) -> None:
     monkeypatch.setenv("DISPATCH_SOLO_VENUE_ID", " , ")
     assert worker_dispatch.solo_sources() is None
     assert "빈 행사장 ID" in caplog.text
+
+
+@needs_db
+@pytest.mark.parametrize(
+    "closed, blocked, farther, expected",
+    [
+        ("A", None, 200, ["B"]),
+        (None, ("12:00:00", None), 200, ["B"]),
+        (None, ("14:00:00", None), 200, ["A"]),
+        ("AB", None, 200, ["A"]),
+        ("A", None, None, None),
+    ],
+)
+def test_nearest_venue_is_chosen_among_usable_zones(
+    w, worker, closed, blocked, farther, expected
+) -> None:
+    split_venues(w)
+    for zone in closed or "":
+        w.sql("update zones set status = 'CLOSED' where zone_id = %s", zone)
+    if blocked:
+        control(w, *blocked, zone="A")
+
+    async def find(here: dict, pickup: dict) -> dict | None:
+        seconds = farther if here == pickup else 100
+        return None if seconds is None else {"status": "OK", "walk_seconds": seconds}
+
+    sources = venue_sources(VENUES, "MAP-2", find=find)
+    made = run(w, lambda conn: sources.build(conn, CALL))
+    assert (made and asyncio.run(made.area(CALL))["zone_ids"]) == expected

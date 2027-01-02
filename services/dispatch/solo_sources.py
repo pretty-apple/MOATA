@@ -24,7 +24,10 @@ JOB_SECONDS = 60
 KEPT_WALKS = 2000
 ZONES = """
     select v.event_venue_id, z.zone_id, d.pickup_point_id, d.stop_seconds,
-           st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng
+           st_y(z.location::geometry) as lat, st_x(z.location::geometry) as lng,
+           z.status = 'OPEN' and not exists (
+             select 1 from zone_controls c where c.zone_id = z.zone_id and c.status <> all(%s)
+               and c.starts_at <= %s and (c.ends_at is null or c.ends_at > %s)) as is_usable
       from event_venues v left join (zones z join dispatch_pickup_policy d using (zone_id))
         using (event_venue_id)
      where v.event_venue_id = any(%s) order by z.zone_id"""
@@ -78,8 +81,9 @@ def _nearest_venue_zones(zones: list[dict], answers: list[dict]) -> list[dict]:
     ]
     if len({z["event_venue_id"] for z in zones}) <= 1:
         return zones
+    usable = [z for z in zones if z["is_usable"]]
     nearest = min(
-        (z for z in zones if z["pickup_point_id"] in seconds),
+        (z for z in usable or zones if z["pickup_point_id"] in seconds),
         key=lambda z: (seconds[z["pickup_point_id"]], z["zone_id"]),
         default=None,
     )
@@ -108,7 +112,8 @@ def venue_sources(venue_id: str, version: str, *, find=walking.find_walk_route, 
 
         async with conn.transaction():
             call = await repo.row(conn, DEMO_CALL, call_id)
-            rows = await repo.rows(conn, ZONES, venue_ids)
+            now = await repo.clock(conn)
+            rows = await repo.rows(conn, ZONES, list(repo.CONTROL_ENDED), now, now, venue_ids)
         if not call or not call["wait_limit_at"]:
             return None
         for unknown in set(venue_ids) - {r["event_venue_id"] for r in rows} - missing:

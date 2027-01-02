@@ -7,10 +7,12 @@ import pytest
 from fares.rules import (
     EarlyExit,
     Passenger,
+    PoolParty,
     Segment,
     apply_cap,
     split_early_exits,
     split_fare,
+    split_pool,
     split_trip,
 )
 
@@ -243,3 +245,128 @@ def test_early_exit_holds_for_any_trip():
                 assert paid[r.ride_id] <= max(
                     ridden[r.ride_id], exits[r.ride_id].estimate or 0
                 )
+
+
+# --- 외부 동승: 제안과 같은 비율로 나눈다 (#600) ---
+
+# 21:00 중형. 첫 일행 1명은 5,372m, 둘째 일행 2명은 11,500m. 제안은 7,049원과 11,487원이다
+POOL_RIDERS = [
+    Passenger("가", "A", 1, 2),
+    Passenger("나", "B", 1, 3),
+    Passenger("다", "B", 1, 3),
+]
+POOL_FEE = 5136
+POOL = [
+    PoolParty(8100, 7290, {"가": 7049}),
+    PoolParty(13200, 11880, {"나": 5744, "다": 5743}),
+]
+
+
+def pool_segments(*fares, riders=POOL_RIDERS):
+    return [
+        Segment(
+            str(i), i, i + 1, fare, sum(r.pickup <= i < r.dropoff for r in riders)
+        )
+        for i, fare in enumerate(fares, 1)
+    ]
+
+
+def check_pool(segments, riders, fee, parties):
+    """저장할 때 지켜야 하는 것을 모두 본 뒤 {사람: 낼 금액}을 준다."""
+    split, before, after, fees = split_pool(segments, riders, fee, parties)
+    for s in segments:
+        assert sum(split[s.segment_id].values()) == s.fare
+        on_board = {r.ride_id for r in riders if r.pickup <= s.from_stop < r.dropoff}
+        # 내린 사람의 몫은 꼭 필요할 때만 적고, 0원이면 적지 않는다
+        assert on_board <= split[s.segment_id].keys()
+        assert all(
+            won > 0 or who in on_board for who, won in split[s.segment_id].items()
+        )
+    assert sum(before.values()) == sum(s.fare for s in segments) + fee
+    assert sum(fees.values()) == fee
+    for who in before:
+        rode = sum(shares.get(who, 0) for shares in split.values())
+        assert rode + fees[who] == before[who] >= after[who] >= 0
+        assert min((s.get(who, 0) for s in split.values()), default=0) >= 0
+        assert fees[who] >= 0
+    for p in parties:
+        owed, paid = (sum(t[who] for who in p.estimates) for t in (before, after))
+        assert paid == (owed if p.cap is None else min(owed, p.cap))
+    return after
+
+
+def test_pool_pays_the_quoted_price_when_the_meter_agrees():
+    args = pool_segments(8100, 5300), POOL_RIDERS, POOL_FEE, POOL
+    assert check_pool(*args) == {"가": 7049, "나": 5744, "다": 5743}
+    split, _, _, fees = split_pool(*args)
+    assert split["2"] == {"나": 2650, "다": 2650}
+    # 호출료도 같은 비율이다
+    assert (fees["가"], fees["나"] + fees["다"]) == (1954, 3182)
+
+
+@pytest.mark.parametrize(
+    "fares, paid, support",
+    [
+        ((8505, 5565), (7290, 11880), 36),  # 5% 더
+        ((8910, 5830), (7290, 11880), 706),  # 10% 더
+        ((9720, 6360), (7290, 11880), 2046),  # 20% 더
+        ((6480, 4240), (6030, 9826), 0),  # 20% 덜
+    ],
+)
+def test_pool_follows_the_meter_within_the_cap(fares, paid, support):
+    after = check_pool(pool_segments(*fares), POOL_RIDERS, POOL_FEE, POOL)
+    assert (after["가"], after["나"] + after["다"]) == paid
+    assert sum(fares) + POOL_FEE - sum(after.values()) == support
+
+
+def test_missing_member_is_paid_by_the_same_party():
+    riders = POOL_RIDERS[:2]
+    parties = [POOL[0], PoolParty(13200, 11880, {"나": 5744})]
+    segments = pool_segments(8100, 5300, riders=riders)
+    assert check_pool(segments, riders, POOL_FEE, parties) == {
+        "가": 7049,
+        "나": 11487,
+    }
+
+
+@pytest.mark.parametrize("fares", [(4800, 8600), (4800, 12600), (0, 13400)])
+def test_early_exit_keeps_the_quoted_ratio(fares):
+    """첫 일행이 먼저 내려도 비율은 같다. 뒤 구간이 길면 그 구간에 내린 사람의 몫을 적는다."""
+    parties = [PoolParty(p.solo, None, p.estimates) for p in POOL]
+    after = check_pool(pool_segments(*fares), POOL_RIDERS, POOL_FEE, parties)
+    whole = sum(fares) + POOL_FEE
+    assert after["가"] == -(-whole * 8100 // 21300)
+
+
+def test_last_rider_gives_up_the_fee_before_others_pay_for_the_segment():
+    riders = [Passenger("a", "A", 1, 2), Passenger("b", "B", 1, 3)]
+    parties = [PoolParty(10000, None, {"a": 1}), PoolParty(10000, None, {"b": 1})]
+    for fares, split, fees in [
+        ((6000, 4000), {"1": {"a": 5000, "b": 1000}, "2": {"b": 4000}}, (1000, 1000)),
+        ((4500, 5500), {"1": {"a": 4500, "b": 0}, "2": {"b": 5500}}, (1500, 500)),
+        ((3000, 7000), {"1": {"a": 3000, "b": 0}, "2": {"b": 6000, "a": 1000}}, (2000, 0)),
+    ]:
+        segments = pool_segments(*fares, riders=riders)
+        assert list(check_pool(segments, riders, 2000, parties).values()) == [6000, 6000]
+        found, _, _, paid = split_pool(segments, riders, 2000, parties)
+        assert (found, tuple(paid.values())) == (split, fees)
+
+
+def test_pool_split_always_adds_up():
+    rand = random.Random(600)
+    for _ in range(3000):
+        stops = rand.randint(1, 3)
+        riders, parties = [], []
+        for p in range(2):
+            people = [f"{p}-{i}" for i in range(rand.randint(1, 2))]
+            riders += [
+                Passenger(who, str(p), 1, rand.randint(2, stops + 1)) for who in people
+            ]
+            cap = rand.choice([None, rand.randint(0, 20000)])
+            estimates = {who: rand.randint(1, 15000) for who in people}
+            parties.append(PoolParty(rand.randint(1, 40000), cap, estimates))
+        # 마지막 지점까지 탄 사람이 있어야 한다
+        riders[0] = Passenger(riders[0].ride_id, "0", 1, stops + 1)
+        fares = [rand.choice([0, rand.randint(1, 20000)]) for _ in range(stops)]
+        fee = rand.choice([0, rand.randint(1, 8000)])
+        check_pool(pool_segments(*fares, riders=riders), riders, fee, parties)

@@ -16,9 +16,11 @@ from fares.reservation_fees import BOOKING_FEE_KRW
 from fares.rules import (
     EarlyExit,
     Passenger,
+    PoolParty,
     Segment,
     apply_cap,
     split_early_exits,
+    split_pool,
     split_trip,
 )
 from payments import pg
@@ -54,15 +56,37 @@ class Party:
     # {사람: 실제로 탄 구간만 냈을 때의 몫}. 먼저 내린 규칙을 쓰지 않으면 before와 같다
     ridden: dict[str, int]
     pool_fee: int
+    # 제안과 같은 방식으로 나눈 외부 동승의 (상한 전 금액, 낼 금액, 호출료). 있으면 위의
+    # before와 pool_fee 대신 쓴다
+    pooled: tuple[dict, dict, dict] | None
+
+
+@dataclass(frozen=True)
+class Quote:
+    """승객이 동의한 외부 동승 제안의 견적."""
+
+    pool_fee: int
+    solos: dict[str, int]  # {호출: 혼자 탈 때의 요금}. 견적에 적힌 순서
+    estimates: dict[str, int]  # {탑승: 1인 예상액}. 견적에 없으면 0
+    is_interrupted: bool
 
 
 def _price(party: Party) -> tuple[dict, dict, dict]:
+    """({사람: 상한 전 금액}, {사람: 낼 금액}, {사람: 호출료와 예약료}).
+
+    앞의 두 금액에는 호출료와 예약료가 들어 있다.
+    """
     riders = list(party.before)
-    weights = list(party.before.values())
-    pool = allocate(party.pool_fee, weights if any(weights) else [1] * len(riders))
-    fees = dict(zip(riders, pool))
-    before = {ride: won + fees[ride] for ride, won in party.before.items()}
-    after = apply_cap(before, party.cap)
+    if party.pooled:
+        before, after, fees = (
+            {ride: table[ride] for ride in riders} for table in party.pooled
+        )
+    else:
+        weights = list(party.before.values())
+        pool = allocate(party.pool_fee, weights if any(weights) else [1] * len(riders))
+        fees = dict(zip(riders, pool))
+        before = {ride: won + fees[ride] for ride, won in party.before.items()}
+        after = apply_cap(before, party.cap)
     # 예약료는 미터 요금이 아니라서 상한과 상관없이 맨 앞 사람(대표)이 낸다. 분담금과 주문
     # 금액에 넣고 구간 몫에는 넣지 않는다(docs/contracts/fares-payments-v0.1.md)
     for table in (fees, before, after):
@@ -111,8 +135,8 @@ async def settle_trip(conn: AsyncConnection, trip_id: str) -> bool:
         split, extras, parties = await _calculate_shares(conn, trip_id)
         reports = await _list_non_boarding_reports(conn, trip_id)
         held = await _list_interrupted_rides(conn, trip_id) | reports.keys()
-        # 외부 동승은 승객이 본 견적과 이 정산의 계산 방식이 아직 다르다. 둘을 맞추기
-        # 전에는 진짜 돈을 청구하지 않는다. 맞춘 뒤 이 두 줄을 지운다
+        # 외부 동승은 팀에 알리고 켜기 전까지 진짜 돈을 청구하지 않는다(#600). 켤 때도
+        # 견적 기록이 없는 운행은 승객이 본 금액을 알 수 없어 계속 보류한다
         if not pg.FAKE:
             held |= {r for p in parties if p.mode == "EXTERNAL_POOL" for r in p.before}
         for party in parties:
@@ -124,15 +148,15 @@ async def settle_trip(conn: AsyncConnection, trip_id: str) -> bool:
 async def _calculate_shares(
     conn: AsyncConnection, trip_id: str
 ) -> tuple[dict, dict, list[Party]]:
-    """({구간: {사람: 똑같이 나눈 몫}}, {구간: {사람: 먼저 내린 뒤에 더 내는 돈}},
-    일행들)
+    """({구간: {사람: 똑같이 나눈 몫}}, {구간: {사람: 그 밖의 몫}}, 일행들)
+
+    그 밖의 몫은 먼저 내린 뒤에 더 내는 돈이거나, 제안과 같은 방식으로 나눈 외부 동승의
+    몫이다.
     """
     segments = await _list_segments(conn, trip_id)
     riders, parties = await _list_passengers(conn, trip_id)
     exits = await _list_early_exits(conn, trip_id) if EARLY_EXIT_FARE else {}
-    pool_fees = await _list_pool_fees(conn, trip_id)
-    if not pool_fees.keys() <= {terms[0] for terms in parties.values()}:
-        pool_fees = {}
+    quote = await _find_quote(conn, trip_id)
     try:
         ridden = split_trip(segments, riders)
         split, extras = (
@@ -140,6 +164,19 @@ async def _calculate_shares(
         )
     except ValueError as e:
         raise SettlementError(str(e)) from None
+
+    # 견적의 일행 가운데 한 일행이라도 타지 않았으면 호출료가 없다
+    calls = {terms[0] for terms in parties.values()}
+    pool_fees = {}
+    if quote and quote.solos.keys() <= calls:
+        fees = allocate(quote.pool_fee, list(quote.solos.values()))
+        pool_fees = dict(zip(quote.solos, fees))
+    pool = _find_pool_parties(quote, riders, parties) if quote else None
+    pooled = None
+    if pool:
+        shares, *tables = split_pool(segments, riders, quote.pool_fee, pool)
+        # 똑같이 나눈 몫이 아니어서 나머지 1원을 따로 적지 않는다
+        split, extras, pooled = {}, shares, tuple(tables)
 
     def total(party_id, *tables):
         return {
@@ -162,28 +199,72 @@ async def _calculate_shares(
                 total(party_id, split, extras),
                 total(party_id, ridden),
                 pool_fees.get(terms[0], 0),
+                pooled,
             )
             for party_id, terms in parties.items()
         ],
     )
 
 
-async def _list_pool_fees(conn: AsyncConnection, trip_id: str) -> dict[str, int]:
-    rows = await (
+async def _find_quote(conn: AsyncConnection, trip_id: str) -> Quote | None:
+    """확정된 제안의 견적. 두 일행 이상의 견적이 온전히 남아 있을 때만 준다."""
+    row = await (
         await conn.execute(
-            "select p->>'call_id', (p->>'solo_estimate_krw')::int,"
-            " (q.quote_body->>'pool_fee_krw')::int from trips t join dispatch_context"
-            " x on x.proposal_id = t.final_proposal_id join dispatch_quotes q using"
-            " (quote_id) cross join jsonb_array_elements(q.quote_body->'parties') with"
-            " ordinality as e(p, n) where t.trip_id = %s and"
-            " (q.quote_body->>'pool_fee_krw')::int > 0 order by n",
+            "select q.quote_body, t.status = 'INTERRUPTED', (select"
+            " jsonb_object_agg(r.ride_id, r.participant_id) from trip_passengers r join"
+            " trip_parties p using (trip_party_id) where p.trip_id = t.trip_id) from"
+            " trips t join dispatch_context x on x.proposal_id = t.final_proposal_id"
+            " join dispatch_quotes q using (quote_id) where t.trip_id = %s",
             (trip_id,),
         )
-    ).fetchall()
-    if not rows:
-        return {}
-    calls, solos, fees = zip(*rows)
-    return dict(zip(calls, allocate(fees[0], solos)))
+    ).fetchone()
+    body, is_interrupted, people = row or ({}, False, {})
+    parties = (body or {}).get("parties") or []
+    solos = {p["call_id"]: p.get("solo_estimate_krw") for p in parties}
+    pool_fee = (body or {}).get("pool_fee_krw")
+    if len(solos) < 2 or pool_fee is None or not all(solos.values()):
+        return None
+    estimates = {
+        share["participant_id"]: share["estimate_krw"]
+        for p in parties
+        for share in p.get("shares") or []
+    }
+    return Quote(
+        pool_fee,
+        solos,
+        {ride: estimates.get(who, 0) for ride, who in (people or {}).items()},
+        is_interrupted,
+    )
+
+
+def _find_pool_parties(
+    quote: Quote, riders: list[Passenger], parties: dict
+) -> list[PoolParty] | None:
+    """제안과 같은 방식으로 나눌 외부 동승의 일행들. 견적에 적힌 순서다.
+
+    견적의 일행이 모두 타고 끝까지 간 운행만 해당한다. 한 일행만 탔거나 중단된 운행,
+    견적에 1인 금액이 없는 운행은 None이고 구간마다 탄 사람끼리 나눈다.
+    """
+    found = {terms[0]: (i, terms) for i, terms in parties.items()}
+    if (
+        quote.is_interrupted
+        or found.keys() != quote.solos.keys()
+        or any(terms[4] != "EXTERNAL_POOL" for terms in parties.values())
+        or not all(quote.estimates.get(r.ride_id) for r in riders)
+    ):
+        return None
+    return [
+        PoolParty(
+            solo,
+            found[call][1][2],
+            {
+                r.ride_id: quote.estimates[r.ride_id]
+                for r in riders
+                if r.party_id == found[call][0]
+            },
+        )
+        for call, solo in quote.solos.items()
+    ]
 
 
 async def _list_early_exits(
@@ -324,7 +405,7 @@ async def _insert_order(
             "payment_type": payment_type,
         }
         # 먼저 내린 규칙으로 달라진 금액. 문의가 오면 두 금액을 견준다
-        if party.before != party.ridden:
+        if party.before != party.ridden and not party.pooled:
             basis["ridden_only"] = party.ridden[ride_id]
         share_id = (
             await (

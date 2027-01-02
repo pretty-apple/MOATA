@@ -12,6 +12,7 @@ from core.http import ApiError
 from dispatch import service
 from fares import quotes
 from fares.estimates import FareRule, Leg, Party, allocate, cancel_fee, leg_fares, meter_fare, pick_level, quote_alone, quote_pool, surcharge_percent
+from fares.rules import Passenger, PoolParty, Segment, split_pool
 
 RULE = importlib.import_module("migrations.versions.0015_seoul_fare").RULE
 DAY = datetime(2026, 12, 24, 5, tzinfo=timezone.utc)
@@ -54,6 +55,26 @@ def test_night_surcharge(clock, won):
 @pytest.mark.parametrize("total, weights, shares", [(10, [1, 1, 1], [4, 3, 3]), (0, [1, 2], [0, 0]), (7, [0, 1, 1], [0, 4, 3]), (100, [1, 3], [25, 75])])
 def test_leftover_won_goes_in_order(total, weights, shares):
     assert allocate(total, weights) == shares
+
+
+@pytest.mark.parametrize("clock", ["21:00:00", "22:30:00", "23:12:00"])
+@pytest.mark.parametrize("agreed_cap", [None, 7000])
+def test_settlement_matches_the_quote(clock, agreed_cap):
+    """미터가 예상과 같으면 정산이 제안에서 본 1인 금액과 1원도 다르지 않다."""
+    parties = [party("A", 5372, 535, agreed_cap=agreed_cap), party("B", 11500, 1119, people=2)]
+    legs = [Leg(5372, 535, ("A0", "B0", "B1")), Leg(6275, 599, ("B0", "B1"))]
+    found = 0
+    for level in parties[0].rule.pool.levels:
+        quote = quote_pool(parties, "MEDIUM", legs, korea(clock), level)
+        if quote is None:
+            continue
+        found += 1
+        segments = [Segment(str(i), i, i + 1, won, len(leg.on_board)) for i, (won, leg) in enumerate(zip(quote["leg_fares_krw"], legs))]
+        riders = [Passenger("A0", "A", 0, 1), Passenger("B0", "B", 0, 2), Passenger("B1", "B", 0, 2)]
+        seen = [{s["participant_id"]: s["estimate_krw"] for s in p["shares"]} for p in quote["parties"]]
+        pool = [PoolParty(p["solo_estimate_krw"], p["offered_cap_krw"], people) for p, people in zip(quote["parties"], seen)]
+        assert split_pool(segments, riders, quote["pool_fee_krw"], pool)[2] == seen[0] | seen[1]
+    assert found
 
 
 def test_both_sides_gain():

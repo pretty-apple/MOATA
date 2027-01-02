@@ -20,5 +20,10 @@ function Received({ invitationId }: { invitationId: string }) {
   const { session } = useSession();
   const [party] = useState(() => createPartyApi(api.inSession(session)));
   const [memory] = useState(() => partyMemory(session));
-  return <InvitationScreen api={party} memory={memory} invitationId={invitationId} onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))} />;
+  return (
+    <InvitationScreen
+      api={party} memory={memory} invitationId={invitationId} onParty={() => router.replace('/me/party')}
+      onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+    />
+  );
 }

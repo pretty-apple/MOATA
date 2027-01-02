@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { createApi } from '../../../../packages/shared/src/api.ts';
 import {
   NOT_READY, acceptBlockers, acceptBody, canChangePlan, checkReady, createDetailSession, createGroupSession, createMemories,
-  createPartyApi, createPartySession, createPlanSession, createResponseSession, failureKind, isMobile, moveStop, newMemory,
+  createPartyApi, createPartySession, createPlanSession, createResponseSession, failureKind, firstMobile, isMobile, moveStop, newMemory,
   readEligibility, readinessFor, timeInput, timeText, toReadyAt, unsureAnswer,
   type DetailState, type GroupBody, type GroupState, type Membership, type PartyApi, type PartyState, type Plan,
   type PlanState, type Readiness, type Request, type ResponseState, type Viewer,
@@ -1702,7 +1702,7 @@ test('번호로 초대하면 만든 초대를 보여 주고, 답을 잃으면 �
   assert.deepEqual([state().error, state().invitation, state().canEdit], ['안내 NETWORK', null, true]);
   await session.invite('01099998888');
   await session.invite(PHONE);
-  assert.deepEqual(state().invitation, { invitationId: 'inv_p2', expiresAt: '2026-12-28T03:10:00Z', phone: PHONE });
+  assert.deepEqual(state().invitation, { invitationId: 'inv_p2', expiresAt: '2026-12-28T03:10:00Z', phone: PHONE, url: null });
   assert.equal(state().notice, '초대를 만들었어요.');
   await session.invite(PHONE); // 결과를 받은 뒤 같은 번호는 새 초대다
   assert.equal(state().invitation!.invitationId, 'inv_p3');
@@ -1710,6 +1710,29 @@ test('번호로 초대하면 만든 초대를 보여 주고, 답을 잃으면 �
   assert.deepEqual(posts.map((one) => [one.key, one.body]), [
     ['k1', { channel: 'PHONE', phone: PHONE }], ['k2', { channel: 'PHONE', phone: '01099998888' }],
     ['k1', { channel: 'PHONE', phone: PHONE }], ['k3', { channel: 'PHONE', phone: PHONE }]]);
+});
+
+test('전에 같이 탄 사람은 번호 없이 참여 번호로 초대하고 이름을 보여 준다', async () => {
+  const { sent, session, state } = routed(reads(2, {
+    [`POST ${INVITE}`]: [{ ...phoneInvitation(2), invite_url: 'moata-passenger://invitations/inv_p2' }],
+    [`GET ${CURRENT}`]: Array(5).fill(FOUND), [`GET ${ROSTER}`]: [rawRoster(rawMember(1)), pendingRoster(2)],
+  }));
+  await session.load();
+  await session.invite({ participantId: 'ptc_old', name: '김도현' });
+  assert.deepEqual(sent.find((one) => one.method === 'POST')!.body, { channel: 'COMPANION', participant_id: 'ptc_old' });
+  assert.deepEqual(state().invitation, {
+    invitationId: 'inv_p2', expiresAt: '2026-12-28T03:10:00Z', name: '김도현', url: 'moata-passenger://invitations/inv_p2' });
+});
+
+test('전에 같이 탄 사람의 답에서 이름과 참여 번호만 읽는다', async () => {
+  const { api } = server({ items: [{ participant_id: 'ptc_1', display_name: '김도현', phone: '01000000000' }, { participant_id: 'ptc_2', display_name: null }, null] });
+  assert.deepEqual(await api.companions(), [{ participantId: 'ptc_1', name: '김도현' }]);
+});
+
+test('연락처의 여러 번호에서 010 번호만 고른다', () => {
+  assert.equal(firstMobile(['02-123-4567', '+82 10-1234-5678', '01099998888']), '01012345678');
+  assert.equal(firstMobile(['+82 (0)10 1234 5678']), '01012345678');
+  for (const numbers of [[], ['02-123-4567'], ['+1 010 1234 5678']]) assert.equal(firstMobile(numbers), null);
 });
 
 test('답을 잃은 초대를 취소한 뒤 같은 번호를 초대하면 취소된 옛 결과를 다시 받지 않는다', async () => {

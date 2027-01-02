@@ -1,4 +1,7 @@
 import importlib
+import os
+import subprocess
+import sys
 
 from core import config
 
@@ -34,3 +37,11 @@ def test_routes_have_prefix():
     assert "/requests" not in api_paths
     assert "/admin" in {getattr(r, "path", None) for r in api.app.routes}
     assert {"/ws", "/ws-health"} <= {r.path for r in realtime.app.routes}
+
+
+def test_test_routes_are_closed_by_default():
+    code = ("import api, realtime; paths = {getattr(r, 'path', None) for r in [*api.app.routes, *realtime.app.routes]};"
+            " print(*sorted(p for p in paths if p in ('/api/requests', '/api/groups/{gid}/confirm', '/ws', '/ws-health', '/api/health')))")
+    env = {k: v for k, v in os.environ.items() if k != "TEST_ROUTES"}
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
+    assert done.stdout.split() == ["/api/health", "/ws-health"]

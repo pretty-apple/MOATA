@@ -6,6 +6,8 @@
 from collections.abc import Hashable
 from dataclasses import dataclass, replace
 
+from fares.estimates import allocate
+
 
 @dataclass(frozen=True)
 class Segment:
@@ -38,6 +40,15 @@ class EarlyExit:
 
     planned: int | None
     estimate: int | None
+
+
+@dataclass(frozen=True)
+class PoolParty:
+    """외부 동승의 한 일행. 제안(견적)에서 본 금액으로 나눈다."""
+
+    solo: int  # 혼자 탈 때의 요금
+    cap: int | None
+    estimates: dict[str, int]  # {탄 사람: 제안에서 본 1인 금액}
 
 
 def split_fare(fare: int, people: list) -> dict:
@@ -139,3 +150,58 @@ def split_early_exits(
             paid[who] += won
         split[segment.segment_id], extras[segment.segment_id] = shares, extra
     return split, extras
+
+
+def split_pool(
+    segments: list[Segment],
+    riders: list[Passenger],
+    pool_fee: int,
+    parties: list[PoolParty],
+) -> tuple[dict, dict, dict, dict]:
+    """외부 동승의 최종 금액을 제안(estimates.quote_pool)과 같은 방식으로 나눈다.
+
+    ({구간: {사람: 몫}}, {사람: 상한을 적용하기 전 금액}, {사람: 낼 금액},
+    {사람: 동승 호출료}). 금액에는 호출료가 들어 있다.
+
+    미터 합계와 호출료를 더해 일행의 단독 요금 비율로 한 번에 나눈다. 따로 나누면
+    제안과 1원씩 달라진다. 일행은 견적에 적힌 순서로 받는다. 일행 안에서는 제안에서 본
+    1인 금액 비율로 나누므로, 타지 않은 사람의 몫은 같은 일행의 탄 사람이 낸다.
+    먼저 내린 사람도 비율은 그대로다.
+    """
+    solos = [p.solo for p in parties]
+    totals = allocate(sum(s.fare for s in segments) + pool_fee, solos)
+    before, after, fees = {}, {}, {}
+    for party, total, fee in zip(parties, totals, allocate(pool_fee, solos)):
+        who, weights = list(party.estimates), list(party.estimates.values())
+        pay = total if party.cap is None else min(total, party.cap)
+        after |= zip(who, allocate(pay, weights))
+        fees |= zip(who, allocate(fee, weights))
+        for ride, over in zip(who, allocate(total - pay, weights)):
+            before[ride] = after[ride] + over
+    split, fees = _place_on_segments(segments, riders, before, fees)
+    return split, before, after, fees
+
+
+def _place_on_segments(
+    segments: list[Segment], riders: list[Passenger], amounts: dict, fees: dict
+) -> tuple[dict, dict]:
+    """정해진 금액을 구간 몫과 호출료로 나눠 적는다. ({구간: {사람: 몫}}, {사람: 호출료})
+
+    구간마다 몫의 합은 미터 금액이고, 사람마다 구간 몫과 호출료의 합은 amounts다.
+    마지막 구간부터 그때 탄 사람의 몫으로 채운다. 모자라면 그 사람들의 호출료를 줄이고,
+    그래도 모자라면 이미 내린 사람의 몫을 적는다. 호출료는 줄인 만큼 다른 사람에게 옮겨
+    가서 합이 그대로다.
+    """
+    split, left = {}, dict(amounts)
+    for segment in reversed(segments):
+        on_board = [r.ride_id for r in find_passengers_in(segment, riders)]
+        shares = dict.fromkeys(on_board, 0)
+        for people, kept in ((on_board, fees), (on_board, {}), (list(left), {})):
+            room = {who: max(left[who] - kept.get(who, 0), 0) for who in people}
+            short = segment.fare - sum(shares.values())
+            for who, won in apply_cap(room, short).items():
+                if won:
+                    shares[who] = shares.get(who, 0) + won
+                    left[who] -= won
+        split[segment.segment_id] = shares
+    return split, left

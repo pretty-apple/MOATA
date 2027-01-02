@@ -1,7 +1,7 @@
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, model_validator
 
 from core.http import text
 
@@ -26,7 +26,17 @@ class ApplicationIn(BaseModel):
     plate_number: Annotated[text(20), AfterValidator(_plate)]
     taxi_type: Literal["MEDIUM", "LARGE", "DELUXE"]
     capacity: Annotated[int, Field(ge=1, le=10)]
+    ownership: Literal["PERSONAL", "CORPORATE"] = "PERSONAL"
+    company_name: text(50) | None = None
+    model: text(30) | None = None
+    color: text(20) | None = None
     document_ids: DocumentIds
+
+    @model_validator(mode="after")
+    def _company(self) -> Self:
+        if (self.ownership == "CORPORATE") != bool(self.company_name):
+            raise ValueError("소속 회사는 법인택시만 쓴다")
+        return self
 
 
 class DecisionIn(BaseModel):

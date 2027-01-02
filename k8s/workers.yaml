@@ -34,6 +34,12 @@ spec:
             secretKeyRef:
               name: nmm-db
               key: DB_PASSWORD
+        - name: DEMAND_EVENT_VENUE_ID
+          value: venue_jamsil,venue_olympic_park
+        - name: DEMAND_PROFILES
+          value: >-
+            {"venue_jamsil": {"district_share": 0.8, "people_per_ride": 2.1, "app_share": 0.6, "party_weights": [30, 40, 20, 10], "pool_rate": 0.6, "assumed": true},
+            "venue_olympic_park": {"district_share": 1, "people_per_ride": 2.1, "app_share": 0.6, "party_weights": [30, 40, 20, 10], "pool_rate": 0.6, "assumed": true}}
         - name: SEOUL_API_KEY
           valueFrom:
             secretKeyRef:
@@ -269,6 +275,12 @@ spec:
             secretKeyRef:
               name: nmm-app
               key: ITS_API_KEY
+              optional: true
+        - name: SEOUL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: nmm-app
+              key: SEOUL_API_KEY
               optional: true
         - name: NAV_GRAPH_FILE
           value: /map/roads.graph

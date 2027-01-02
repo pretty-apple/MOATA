@@ -37,7 +37,57 @@ def test_names(objs):
 
 def test_only_ci_kinds(objs):
     # 배포 역할(AmazonEKSEditPolicy, nmm 네임스페이스)로 만들 수 있는 것만
-    assert {o["kind"] for o in objs} <= {"Deployment", "Service", "HorizontalPodAutoscaler", "PodDisruptionBudget"}
+    assert {o["kind"] for o in objs} <= {
+        "Deployment", "Service", "HorizontalPodAutoscaler",
+        "PodDisruptionBudget", "CronJob",
+    }
+
+
+def test_event_schedule(objs: list[dict]) -> None:
+    jobs = by_kind(objs, "CronJob")
+    assert set(jobs) == {"event-schedule", "context-feed"}
+    job = jobs["event-schedule"]["spec"]
+    assert job["schedule"] == "0 */6 * * *" and job["concurrencyPolicy"] == "Forbid"
+    pod = job["jobTemplate"]["spec"]["template"]["spec"]
+    assert pod["restartPolicy"] == "Never"
+    assert pod["nodeSelector"] == {"nmm/pool": "app"}
+    [app] = pod["containers"]
+    assert (app["name"], app["image"]) == ("app", "nmm-services")
+    assert app["command"] == ["python", "-m", "prediction.event_schedule"]
+    assert app["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]
+    refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in app["env"]}
+    assert refs == {
+        "DB_USER": {"name": "nmm-db", "key": "DB_USER"},
+        "DB_PASSWORD": {"name": "nmm-db", "key": "DB_PASSWORD"},
+        "KOPIS_API_KEY": {"name": "nmm-app", "key": "KOPIS_API_KEY", "optional": True},
+    }
+    requests = app["resources"]["requests"]
+    assert requests["cpu"] and requests["memory"]
+
+
+def test_context_feed(objs: list[dict]) -> None:
+    job = by_kind(objs, "CronJob")["context-feed"]["spec"]
+    assert job["schedule"] == "*/10 * * * *" and job["concurrencyPolicy"] == "Forbid"
+    spec = job["jobTemplate"]["spec"]
+    assert spec["activeDeadlineSeconds"] < 600
+    pod = spec["template"]["spec"]
+    assert pod["restartPolicy"] == "Never"
+    assert pod["nodeSelector"] == {"nmm/pool": "app"}
+    [app] = pod["containers"]
+    assert (app["name"], app["image"]) == ("app", "nmm-services")
+    assert app["command"] == [
+        "python", "-m", "prediction.context_feed", "--store", "--source", "weather",
+        "--source", "forecast", "--source", "city",
+    ]
+    assert app["envFrom"] == [{"configMapRef": {"name": "nmm-config"}}]
+    refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in app["env"]}
+    assert refs == {
+        "DB_USER": {"name": "nmm-db", "key": "DB_USER"},
+        "DB_PASSWORD": {"name": "nmm-db", "key": "DB_PASSWORD"},
+        "DATA_GO_API_KEY": {"name": "nmm-app", "key": "DATA_GO_API_KEY", "optional": True},
+    }
+    requests = app["resources"]["requests"]
+    assert requests["cpu"] and requests["memory"]
 
 
 def test_resources(objs):
@@ -47,7 +97,13 @@ def test_resources(objs):
 
 
 def test_placement(objs):
-    for spec in pods(objs).values():
+    for name, spec in pods(objs).items():
+        if name in ("api", "realtime"):  # Spot이 회수돼도 하나는 남게 시스템 노드에도 뜬다
+            terms = spec["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"]
+            assert [(e["key"], e["values"]) for t in terms for e in t["matchExpressions"]] == [
+                ("nmm/pool", ["app"]), ("eks.amazonaws.com/nodegroup", ["nmm-system"])]
+            assert spec["tolerations"] == [{"key": "CriticalAddonsOnly", "operator": "Exists"}]
+            continue
         assert spec["nodeSelector"] == {"nmm/pool": "app"}
         assert "tolerations" not in spec  # 시스템·부하 발생기 노드에 올라가지 않는다
 
@@ -63,7 +119,9 @@ def test_scaling(objs):
     for name in ("api", "realtime"):
         d = by_kind(objs, "Deployment")[name]
         assert "replicas" not in d["spec"]  # 적으면 배포할 때마다 HPA가 늘린 개수를 되돌린다
-        assert d["spec"]["template"]["spec"]["topologySpreadConstraints"][0]["topologyKey"] == "topology.kubernetes.io/zone"
+        spread = d["spec"]["template"]["spec"]["topologySpreadConstraints"]
+        assert [(s["topologyKey"], s["whenUnsatisfiable"]) for s in spread] == [
+            ("kubernetes.io/hostname", "ScheduleAnyway"), ("topology.kubernetes.io/zone", "ScheduleAnyway")]
 
 
 def test_realtime(objs):
@@ -140,7 +198,7 @@ def test_secret_env(objs):
         refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", []) if "valueFrom" in e}
         assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}) | (
             {"worker-predict": {"SEOUL_API_KEY": "nmm-app"}, "worker-outbox": {"FCM_SERVICE_ACCOUNT": "nmm-app"},
-             "worker-dispatch": {"ITS_API_KEY": "nmm-app"}}.get(name, {})), name  # 이 워커에는 필요한 키 하나만 준다
+             "worker-dispatch": {"ITS_API_KEY": "nmm-app", "SEOUL_API_KEY": "nmm-app"}}.get(name, {})), name  # 이 워커에는 필요한 키만 준다
         assert c["envFrom"] == env_from, name
 
 
@@ -158,6 +216,10 @@ def test_api_map(objs):
     assert env["NAV_GRAPH_FILE"] == "/map/roads.graph"
     assert env["NAV_TRAFFIC"] == "1"
     assert "NAV_DEMO" not in env
+
+
+def test_test_routes_stay_closed(objs):
+    assert all(e["name"] != "TEST_ROUTES" for p in pods(objs).values() for e in p["containers"][0].get("env", []))
 
 
 @pytest.mark.parametrize("problem", [None, "roads.graph", "traffic_links.csv", "traffic_links.json", "sha256"])

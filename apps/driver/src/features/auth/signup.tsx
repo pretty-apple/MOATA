@@ -1,12 +1,14 @@
-import { ApiError, Button, Check, digits, Failure, Field, passwordHint, PhoneFields, phoneInput, Rows, Screen, useIdempotencyKey, usePhoneCheck, useTask, type Tokens } from '@moata/shared';
+import { ApiError, Button, digits, Failure, Field, passwordHint, PhoneFields, phoneInput, Rows, Screen, useIdempotencyKey, usePhoneCheck, useTask, type Tokens } from '@moata/shared';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 
 import { api } from './api';
+import { TermRow } from './terms';
 
 const TERMS = [
   ['SERVICE', '서비스 이용약관 동의 (필수)'],
   ['PRIVACY', '개인정보 수집 및 이용 동의 (필수)'],
+  ['LOCATION', '위치정보 수집 및 이용 동의 (필수)'],
 ] as const;
 
 type Kakao = { ticket: string; name: string | null; phone: string | null; onLink: () => void };
@@ -16,7 +18,7 @@ export function Signup({ kakao }: { kakao?: Kakao }) {
   const [name, setName] = useState(kakao?.name ?? '');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [agreed, setAgreed] = useState({ SERVICE: false, PRIVACY: false });
+  const [agreed, setAgreed] = useState({ SERVICE: false, PRIVACY: false, LOCATION: false });
   const phone = usePhoneCheck(api, 'SIGNUP');
   const number = digits(phone.phone);
   const weak = passwordHint(password, number.length === 11 ? number : '');
@@ -47,7 +49,7 @@ export function Signup({ kakao }: { kakao?: Kakao }) {
       progress={1 / 3} onBack={() => router.dismissTo('/')}
       footer={
         <>
-          <Button title={kakao?.phone ? '가입하고 계속하기' : '인증하고 계속하기'} busy={busy} disabled={!name.trim() || !phoneReady || !passwordReady || !agreed.SERVICE || !agreed.PRIVACY} onPress={signUp} />
+          <Button title={kakao?.phone ? '가입하고 계속하기' : '인증하고 계속하기'} busy={busy} disabled={!name.trim() || !phoneReady || !passwordReady || !agreed.SERVICE || !agreed.PRIVACY || !agreed.LOCATION} onPress={signUp} />
           {kakao ? <Button kind="outline" title="이미 기사 계정이 있어요" disabled={busy} onPress={kakao.onLink} /> : null}
         </>
       }>
@@ -65,7 +67,7 @@ export function Signup({ kakao }: { kakao?: Kakao }) {
         </>
       )}
       {TERMS.map(([code, label]) => (
-        <Check key={code} label={label} checked={agreed[code]} onChange={(on) => setAgreed((now) => ({ ...now, [code]: on }))} />
+        <TermRow key={code} code={code} label={label} checked={agreed[code]} onChange={(on) => setAgreed((now) => ({ ...now, [code]: on }))} />
       ))}
       {kakao?.phone ? <Rows items={[['휴대폰 번호', phoneInput(kakao.phone)]]} /> : <PhoneFields form={phone} busy={busy} />}
       <Failure>{error}</Failure>

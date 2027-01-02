@@ -29,6 +29,12 @@ export const CAR = 72;
 export const ROUTE = { guiding: 24, overview: 12, outline: 4, outlineColor: '#5B43BE', arrowGap: 64 };
 /** 진행 방향(위)을 보는 세모. 굵기 18인 경로선에 맞춘 크기다. */
 export const ARROW = '0,-7 5.2,6 0,3.2 -5.2,6';
+/** 기울인 지도에 눕힌 세모가 눌려 보이지 않게 하는 길이 배율. 어느 쪽을 보든 화면에서는 원래 모양이 된다. */
+export function arrowStretch(heading: number, carHeading: number) {
+  const turn = ((heading - carHeading) * Math.PI) / 180;
+  const flat = Math.cos((FOLLOW.tilt * Math.PI) / 180);
+  return Math.hypot(Math.cos(turn), Math.sin(turn) * flat) / Math.hypot(Math.sin(turn), Math.cos(turn) * flat);
+}
 export const followPadding = (height = OVERVIEW_HEIGHT) => Math.round(height * 0.3);
 /** 그림 지도의 눈높이(px). CSS perspective와 같은 값을 쓴다. */
 export const EYE = 900;

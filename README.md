@@ -30,7 +30,7 @@ docker compose down                                        # 끄기 (데이터 �
 | 앱별 WebSocket | `/api/v1/customer/stream`, `/api/v1/driver/stream`. 토큰 확인까지만 있고 이벤트 전달은 아직 없다 |
 | 서류 파일 | AWS의 비공개 버킷(환경 변수 `DOCUMENTS_BUCKET`). `api`만 올리고 읽을 수 있다. 업로드 코드와 라이브러리(`boto3`, `python-multipart`)는 그 API를 만들 때 넣는다 |
 
-`/api/requests`, `/api/groups/...`, `/ws`는 처음 만든 시험용이다. `/ws`는 로그인 없이 모든 이벤트를 모두에게 보내므로 실제 사용자 정보를 싣지 않는다.
+`/api/requests`, `/api/groups/...`, `/ws`는 처음 만든 시험용이고 `TEST_ROUTES=1`일 때만 열린다(`docker-compose.yml`에서만 켠다). `/ws`는 로그인 없이 모든 이벤트를 모두에게 보내므로 실제 사용자 정보를 싣지 않는다.
 
 ## 한 바퀴 흐름
 
@@ -148,7 +148,7 @@ docker compose run --rm --build --no-deps -v "$PWD/osrm:/out" api python -m tool
 
 `roads.osm`을 새로 받으면 도로 번호가 바뀌므로 두 번째 명령을 다시 실행한다(약 35초). 이 도구는 ITS를 부르지 않는다.
 
-`.env`에 `ITS_API_KEY`를 넣고 `NAV_TRAFFIC=1`로 켜면 `api`가 5분마다 ITS에서 속도를 받는다(서버 한 대당 하루 288번, 다시 켤 때마다 1번 더). 기본은 꺼짐이다. 꺼져 있거나 키·짝짓기 파일이 없으면 ITS를 부르지 않고 고정 속도로 길을 찾는다.
+`.env`에 `ITS_API_KEY`를 넣고 `NAV_TRAFFIC=1`로 켜면 `api`가 5분마다 ITS에서 속도를 받는다(서버 한 대당 하루 288번, 다시 켤 때마다 1번 더). ITS를 받지 못하면 `SEOUL_API_KEY`로 서울시 도시데이터에서 잠실 주변 속도만 받는다. 기본은 꺼짐이다. 꺼져 있거나 키·짝짓기 파일이 없으면 ITS를 부르지 않고 고정 속도로 길을 찾는다.
 
 ```bash
 NAV_TRAFFIC=1 docker compose up -d --build --force-recreate api

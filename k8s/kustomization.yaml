@@ -9,3 +9,5 @@ resources:
   - api.yaml
   - realtime.yaml
   - workers.yaml
+  - event-schedule.yaml
+  - context-feed.yaml

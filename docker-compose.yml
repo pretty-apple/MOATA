@@ -41,6 +41,7 @@ services:
     environment:
       <<: *app-env
       NAV_GRAPH_FILE: /map/roads.graph
+      TEST_ROUTES: "1"
       NAV_DEMO: ${NAV_DEMO:-}
       NAV_TRAFFIC: ${NAV_TRAFFIC:-}
     volumes: ["./osrm:/map:ro", "documents:/tmp/documents"]
@@ -52,11 +53,20 @@ services:
   realtime:
     <<: *app
     command: uvicorn realtime:app --host 0.0.0.0 --port 8001 --timeout-keep-alive 310
+    environment:
+      <<: *app-env
+      TEST_ROUTES: "1"
     ports: ["127.0.0.1:8001:8001"]
 
   worker-predict:
     <<: *app
     command: python worker_predict.py
+    environment:
+      <<: *app-env
+      DEMAND_EVENT_VENUE_ID: ${DEMAND_EVENT_VENUE_ID:-}
+      DEMAND_PROFILES: >-
+        {"venue_jamsil": {"district_share": 0.8, "people_per_ride": 2.1, "app_share": 0.6, "party_weights": [30, 40, 20, 10], "pool_rate": 0.6, "assumed": true},
+        "venue_olympic_park": {"district_share": 1, "people_per_ride": 2.1, "app_share": 0.6, "party_weights": [30, 40, 20, 10], "pool_rate": 0.6, "assumed": true}}
     depends_on:
       migrate: { condition: service_completed_successfully }
 

@@ -15,7 +15,7 @@
 | 예상 요금, 배차 견적 | 금액 | 있음. `dev`에 합쳐진 #116의 `fares/estimates.py`, `fares/quotes.py`. `fare_rule` 형식도 `0015_seoul_fare`에 있다 |
 | 동승 예상(`GET /customer/pool-estimates`) | 금액 | 있음. `fares/quotes.py`의 `estimate_pool` |
 | 운행 중 목적지 변경 예상액, 승객 본인의 예상 요금 | 금액 | 있음. `fares/trip_estimates.py`. 쓰는 법은 [payments.md](../payments.md)의 "운행 중 예상 요금" |
-| 취소·미탑승 수수료 | 금액 | 취소 수수료 계산은 PR #116의 `cancel_fee`. 예약 취소는 `fares/reservation_fees.py`가 저장한다. 즉시 호출의 취소와 미탑승 수수료는 저장하는 코드가 없음 |
+| 취소·미탑승 수수료 | 금액 | 예약은 `fares/estimates.py`의 `cancel_fee`, 즉시 호출은 `dispatch/cancel.py`에서 계산한다. 예약과 `CALL_CANCEL_FEE=1`인 즉시 호출은 양수일 때 `fares/reservation_fees.py`의 `save_cancel_fee`로 저장한다. 미탑승 수수료는 저장하지 않는다 |
 | 환불할 금액 | 금액 | **있음.** `fares/refunds.py`의 `calculate_refund`. 운영자 결제 조회의 `suggested_refund`로 보여 준다 |
 | 쿠폰·포인트를 언제 돌려줄지 | 금액 | 규칙이 결제 코드 안에 있음(아래 3번) |
 | 쿠폰·포인트 예약·사용·반환 기록 | 결제 | 있음. `payments/benefits.py` |
@@ -40,6 +40,14 @@
 - 금액은 원 단위 정수다. 운행마다 한 번만 정산하고, 청구한 뒤에는 `amount`를 바꾸지 않는다.
 - `effective_amount`는 정산할 때 정하고, 승객이 결제하면서 혜택을 다시 고르면 결제가 바꾼다.
 - 호출할 때 예약한 혜택은 정산할 때 결제 담당의 함수가 분담금에서 뺀다. `fares/service.py`는 그 함수를 부르기만 하니, 최종 금액 계산을 바꿀 때 이 호출은 남겨 둔다.
+
+### 배차 뒤 취소 수수료
+
+즉시 호출의 새 기준과 청구는 **꺼져 있음. 팀 규칙 CAN-02(동승 0원) · CAN-03(모범 단독과 예약만 2,000원)과 달라 켜기 전에 팀 결정이 필요함.** 예약 취소 기준과 금액은 그대로다.
+
+`CALL_CANCEL_FEE=1`일 때는 일반 단독·모범 단독·동승 모두 [취소 안내와 같은 기준](../payments.md#즉시-호출-취소-수수료-꺼져-있음)으로 확정 후 60초부터 면제 사유가 없는 자진 취소에 호출의 `cancel_fee_krw`를 적용한다. 끄면 즉시 호출에는 수수료 주문을 만들지 않는다.
+
+청구할 때는 취소와 같은 트랜잭션에서 취소한 대표의 `ride_id`에만 분담금 한 건을 만들고 `amount`, `effective_amount`, `cancel_fee`에 같은 금액을 저장한다. 승객이 나중에 앱에서 결제한다. 이 주문은 남은 일행의 운행 정산에서 제외한다.
 
 ### 외부 동승의 최종 금액 (금액 담당이 맞춘다)
 
@@ -124,5 +132,5 @@ async def calculate_refund(conn, payment_id: str) -> dict
 
 ## 정할 것
 
-1. **배차 뒤 취소 수수료를 저장할 곳.** 금액 담당이 보기로 했다. 예약이나 모범택시를 배차 뒤 승객이 취소하면 2,000원이다. 정산은 끝난 운행(`COMPLETED`, `INTERRUPTED`)만 처리한다. 예약 취소는 `order_shares`의 `amount`, `effective_amount`, `cancel_fee`에 같은 금액을 넣는 방법으로 먼저 만들었다. 이 방법으로 정할지 금액 담당이 확인한다.
+1. **즉시 호출 취소 수수료 적용 여부.** CAN-02·CAN-03과 다른 기준을 켤지 팀 결정이 필요하다.
 2. **중단된 운행의 책임 기준과 보류를 푸는 사람.** 지금은 끝까지 타고 있던 승객을 모두 보류한다.

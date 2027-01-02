@@ -254,6 +254,18 @@ def test_many_points_are_placed_in_time(seed, reach, is_at_once):
     assert is_within(rooms, placed) and not any(left_out(groups, placed))
 
 
+@pytest.mark.parametrize("fixed", [[], [f"p{n:02}" for n in range(20)]])
+def test_a_crowd_is_placed_in_time(fixed):
+    """540팀이 한꺼번에 나와 자리가 모자란다. 처음부터 나누는 일을 되풀이하면 한도를 넘는다."""
+    sites = [f"p{n:02}" for n in range(25)]
+    groups = [placement.Group(i, 9, 0, {(s, k): 30 + round((24 - j) * i / 5) + 10_000 * s for j, k in enumerate(sites) for s in (0, 1)}) for i in range(60)]
+    rooms = placement.Rooms({(s, k): 10 for s in (0, 1) for k in sites}, {k: f"L{j // 3}" for j, k in enumerate(sites)}, {f"L{n}": 30 for n in range(9)})
+    begin = time.perf_counter()
+    placed = placement.place(groups, rooms, 180, fixed)
+    assert time.perf_counter() - begin < 10
+    assert is_within(rooms, placed) and left_out(groups, placed) == (40,)
+
+
 def spread(*groups, lanes=None, room=3, limit=3, rest=None):
     """지점 p00~p10에 나눈 결과의 쓰는 지점. groups = (일행 수, {지점 번호: 비용})"""
     sites = [f"p{n:02}" for n in range(11)]

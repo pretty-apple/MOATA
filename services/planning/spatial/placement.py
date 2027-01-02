@@ -68,8 +68,9 @@ def _place_many(groups: Sequence[Group], rooms: Rooms, nodes: set[Node], opening
     rooms.is_by_site = True
     keep = {n for n in nodes if n[1] in fixed}
     whole = _fill(groups, rooms, nodes)
-    # 여러 곳을 함께 열어야 나아지는 경우가 있어 모두 연 배치와도 견준다
-    best = min((_score(groups, placed, opening_cost) for placed in (_fill(groups, rooms, _narrow(groups, rooms, nodes, fixed)), whole)), key=lambda s: s[:2])
+    best = _score(groups, whole, opening_cost)  # 여러 곳을 함께 열어야 나아지는 경우가 있어 모두 연 배치와도 견준다
+    if rooms.looked < MAX_LOOKS // 4:  # 일행이 아주 많으면 한 번 나누는 데도 몇 초가 걸린다. 그때는 추리느라 여러 번 나누지 않는다
+        best = min(best, _score(groups, _fill(groups, rooms, _narrow(groups, rooms, nodes, fixed)), opening_cost), key=lambda s: s[:2])
     while rooms.looked <= MAX_LOOKS:
         used = best[2] | keep
         wider = {}
@@ -88,7 +89,7 @@ def _place_many(groups: Sequence[Group], rooms: Rooms, nodes: set[Node], opening
         if found[:2] >= best[:2]:
             break
         best = found
-    return _fill(groups, rooms, best[2] | keep)
+    return whole if best[3] is whole else _fill(groups, rooms, best[2] | keep)
 
 
 def _narrow(groups: Sequence[Group], rooms: Rooms, nodes: set[Node], fixed: Collection[str]) -> set[Node]:

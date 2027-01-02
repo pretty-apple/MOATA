@@ -35,7 +35,7 @@ async def read_guide(member_id: str, call_id: str, here: GuideQuery) -> dict:
     return {"pickup": {"pickup_zone_id": now["zone_id"], "name": now["name"], "bay_id": now["bay_id"], "bay_name": f"{now['bay_no']}번 칸",
                        "lat": now["lat"], "lng": now["lng"]},
             "sign_text": now["sign_text"], "walk_seconds": route["walk_seconds"] if route else estimate,
-            "walk_polyline": route and route["polyline"],
+            "walk_polyline": route and route["polyline"], "crossing": route and route["crossing"],
             "vehicle": {"plate_number": now["plate_shown"], "model": now["model"], "taxi_type": now["taxi_type"], "color": now["color"]},
             "driver": {"name": now["driver_name"], "photo_url": photo},
             "vehicle_location": now["location"], "is_path_blocked": blocked}
@@ -56,10 +56,19 @@ async def _walk(here: dict, pickup: dict) -> dict | None:
         if not is_line or type(seconds) is not int or seconds < 0:
             return None
         from fares.quotes import encode_polyline  # fares.quotes가 이 모듈을 가져와 위에서는 못 부른다
-        return {"polyline": encode_polyline([(p["lat"], p["lng"]) for p in line]), "walk_seconds": seconds}
+        return {"polyline": encode_polyline([(p["lat"], p["lng"]) for p in line]), "walk_seconds": seconds,
+                "crossing": _check_crossing(route.get("crossing"))}
     except Exception as e:  # 오류 글에 좌표가 들 수 있어 종류만 남긴다
         log.warning("도보 경로를 받지 못함: %s", type(e).__name__)
         return None
+
+
+def _check_crossing(found: dict | None) -> dict | None:
+    if not isinstance(found, dict):
+        return None
+    lat, lng, meters = (found.get(k) for k in ("lat", "lng", "meters"))
+    is_place = all(type(number) in (int, float) and -limit <= number <= limit for number, limit in ((lat, 90), (lng, 180)))
+    return {"lat": lat, "lng": lng, "meters": meters} if is_place and type(meters) is int and meters >= 0 else None
 
 
 async def _read(member_id: str, call_id: str, here: GuideQuery) -> dict:

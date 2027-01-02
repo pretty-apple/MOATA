@@ -414,6 +414,7 @@ _STATE = _record(
                     "taxi_type": _text,
                     "free_seats": _count,
                     "eta": _instant,
+                    "refused_calls": _call_ids,
                 }
             ),
             ["vehicle_id", "pickup_point_id"],
@@ -780,6 +781,7 @@ def _has_retryable_pair(result, request, calls, diagnostics):
 
 def _find_vehicles(candidate, state, diagnostics, budget):
     pickup_at, seats = candidate["route_plan"]["pickup_at"], candidate["seat_count"]
+    calls = {call["call_id"] for call in candidate["calls"]}
 
     def find_problem(vehicle):
         if vehicle["pickup_point_id"] != candidate["pickup_point_id"]:
@@ -792,6 +794,8 @@ def _find_vehicles(candidate, state, diagnostics, budget):
                 "eligible": vehicle["eligible"],
                 "taxi_type": vehicle["taxi_type"],
             }
+        if refused := sorted(calls & set(vehicle["refused_calls"])):
+            return "DRIVER_REFUSED", {"call_ids": refused}
         if vehicle["free_seats"] < seats:
             return "INSUFFICIENT_SEATS", {
                 "required": seats,

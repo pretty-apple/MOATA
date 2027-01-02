@@ -523,7 +523,7 @@ def test_one_snapshot_for_the_whole_answer(use_map, monkeypatch):
         return find_path(*args, traffic=traffic, **kwargs)
 
     def swap_back(*args):
-        used.append(args[-1])
+        used.append(args[4])  # traffic
         service.traffic._current = slower
         return find_paths_to(*args)
 

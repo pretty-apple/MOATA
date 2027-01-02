@@ -211,6 +211,10 @@ def test_api_map(objs):
     assert "NAV_DEMO" not in env
 
 
+def test_test_routes_stay_closed(objs):
+    assert all(e["name"] != "TEST_ROUTES" for p in pods(objs).values() for e in p["containers"][0].get("env", []))
+
+
 @pytest.mark.parametrize("problem", [None, "roads.graph", "traffic_links.csv", "traffic_links.json", "sha256"])
 def test_map_download_stops_api_on_failure(objs, monkeypatch, tmp_path, problem):
     data = b"roads"

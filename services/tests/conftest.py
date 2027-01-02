@@ -7,6 +7,7 @@ import psycopg
 import pytest
 
 SECRET = "test-secret-test-secret-test-secret"
+os.environ["TEST_ROUTES"] = "1"
 os.environ.pop("ITS_API_KEY", None)
 os.environ.pop("NAV_TRAFFIC", None)
 

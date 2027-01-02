@@ -7,10 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from prediction.taxi_demand import PACK, STEP, event_rides, predict
+from prediction.crowd_egress import MODEL
+from prediction.taxi_demand import PACK, PARK, STEP, event_rides, predict, regular_rides
 
 GRIDS = PACK["grids"]
-START = datetime(2026, 9, 4, 12, tzinfo=UTC)  # 금요일 21시(한국). 평시 시간당 88.73건
+START = datetime(2026, 9, 4, 12, tzinfo=UTC)  # 금요일 21시(한국). 평시 시간당 13.67건
 TRAIN = Path(__file__).parents[2] / "ml/train_taxi_demand.py"
 
 
@@ -37,25 +38,61 @@ def totals(result):
 def test_regular_uses_korean_weekday_and_hour():
     result = run(start=datetime(2026, 9, 4, 14, 55, tzinfo=UTC), leaving=0)
     assert len(result) == 24
-    assert totals(result) == [5, 7, 7]  # 금 23시 63.12 / 12, 토 0시 86.12 / 12
+    assert totals(result) == [1, 2, 2]  # 금 23시 16.26 / 12, 토 0시 22.18 / 12
 
 
 def test_rides_become_people_once():
-    assert totals(run()) == [7] * 3  # 7.39건
-    assert totals(run(people_per_ride=3)) == [22] * 3
-    assert totals(run(people_per_ride=3, district_share=0.5)) == [11] * 3
+    assert totals(run()) == [1] * 3  # 1.14건
+    assert totals(run(people_per_ride=3)) == [3] * 3
+    assert totals(run(people_per_ride=3, district_share=0.5)) == [2] * 3
     assert totals(run([event()], district_share=0)) == [0] * 3
 
 
 def test_overlapping_events_add_to_one_baseline():
-    game, show = event(), event("CONCERT", None, id="E2")
-    assert totals(run([game])) == [31] * 3  # 7.39 + 23.51
-    assert totals(run([show])) == [10] * 3  # 7.39 + 2.74
-    assert totals(run([game, show])) == [34] * 3
+    game, show = event(), event("CONCERT", 10000, id="E2")
+    assert totals(run([game])) == [26] * 3  # 1.14 + 25.01
+    extra = event_rides(show, START)
+    base = regular_rides(START)
+    assert totals(run([show])) == [round(base + extra)] * 3  # 평시 1.14건에 공연분을 더한다
+    assert totals(run([game, show])) == [round(base + event_rides(game, START) + extra)] * 3
+
+
+def test_jamsil_show_rides_scale_with_attendance_and_follow_exits():
+    assert {"show", "show_per_10k"}.isdisjoint(PACK["taxi"])
+    model = PACK["taxi"]["show_taxi"]
+    assert model["car_share"] == pytest.approx(17184 / (17184 + 31405.5))
+    bins = MODEL["flow"]["show"]
+    end = START - timedelta(minutes=35)
+    for people in (0, 2608, 5216, 10000):
+        show = event("CONCERT", people, [end])
+        parts = [event_rides(show, end + i * STEP) for i in range(-12, 24)]
+        assert sum(parts) == pytest.approx(249.8908 * people / 10000)
+        assert parts[15] == pytest.approx(people * bins[5] / 3 * model["car_share"] * .089 * model["scale"])
+    with pytest.raises(ValueError, match="ATTENDANCE_MISSING"):
+        event_rides(event("CONCERT", None), START + 5 * STEP)
+
+
+@pytest.mark.parametrize("utc_hour, before, after", [(13, 8.9, 14.2), (15, 14.2, 24.3)])
+def test_show_uses_the_korean_hour_of_each_exit_slot(utc_hour, before, after):
+    boundary = START.replace(hour=utc_hour)
+    show = event("CONCERT", 2608, [boundary - 4 * STEP])
+    earlier = event_rides(show, boundary - STEP)
+    assert earlier > 0
+    assert event_rides(show, boundary) == pytest.approx(earlier * after / before)
+    mixed = event("CONCERT", 2608, [boundary - 4 * STEP, boundary + 12 * STEP])
+    assert event_rides(mixed, boundary) == pytest.approx(event_rides(show, boundary) / 2)
+
+
+@pytest.mark.parametrize("pack, kind", [(PACK, "BASEBALL"), (PARK, "CONCERT")])
+def test_other_event_kernels_still_only_depend_on_offset(pack, kind):
+    def rides(end):
+        return event_rides(event(kind, 10000, [end]), end + 4 * STEP, pack)
+
+    assert rides(START) == rides(START + timedelta(hours=3)) > 0
 
 
 def test_end_samples_are_averaged():
-    assert totals(run([event(ends=[START, START + timedelta(days=1)])])) == [19] * 3
+    assert totals(run([event(ends=[START, START + timedelta(days=1)])])) == [14] * 3
 
 
 def test_five_minute_parts_keep_the_learned_total():
@@ -149,9 +186,9 @@ def test_unknown_exits_do_not_move_riders_when_exits_differ(small):
     assert result == {**full, unknown: None}
 
 
-@pytest.mark.parametrize("limit", [0, 3, 6, 7, 1000])
+@pytest.mark.parametrize("limit", [0, 3, 7, 8, 1000])
 def test_only_a_known_limit_hands_riders_over(limit):
-    """행사 승객 24명 중 GRIDS[6]의 몫은 7명이다. 아는 상한을 넘는 몫만 넘기고 미상이면 떼어 둔다."""
+    """행사 승객 25명 중 GRIDS[6]의 몫은 8명이다. 아는 상한을 넘는 몫만 넘기고 미상이면 떼어 둔다."""
     regular = run()
     cell = (START, GRIDS[6])
     others = [(START, g) for g in GRIDS if g != GRIDS[6]]
@@ -160,9 +197,9 @@ def test_only_a_known_limit_hands_riders_over(limit):
     known = run([event()], exits={**enough, cell: limit})
 
     assert unknown[cell] is None
-    assert sum(unknown[k] - regular[k] for k in others) == 24 - 7
-    assert known[cell] - regular[cell] == min(limit, 7)
-    assert sum(known[k] - unknown[k] for k in others) == max(0, 7 - limit)
+    assert sum(unknown[k] - regular[k] for k in others) == 25 - 8
+    assert known[cell] - regular[cell] == min(limit, 8)
+    assert sum(known[k] - unknown[k] for k in others) == max(0, 8 - limit)
     assert all(known[k] >= unknown[k] for k in others)
 
 
@@ -172,7 +209,7 @@ def test_unknown_grid_with_no_riders_changes_nothing():
     exits = {(t, g): 1000 * (g in (GRIDS[0], GRIDS[6])) for t, g in regular}
     full = run([event()], exits=exits)
     assert full[START, GRIDS[0]] == regular[START, GRIDS[0]]
-    assert full[START, GRIDS[6]] - regular[START, GRIDS[6]] == 24
+    assert full[START, GRIDS[6]] - regular[START, GRIDS[6]] == 25
     unknown = (START, GRIDS[1])
     assert run([event()], exits={**exits, unknown: None}) == {**full, unknown: None}
 
@@ -251,6 +288,61 @@ def save(tmp_path):
 def game(day, **extra):
     return {"date": f"{day:%Y%m%d}", "scheduled": "18:00", "game_id": f"{day:%Y%m%d}KTLG0",
             "series": "0", "home": "LG", **extra}
+
+
+def test_show_car_share_excludes_games_other_districts_and_test_period(train, save, tmp_path):
+    rows = [
+        {"date": day, "hour": 21, "is_off": 0, "dong": "11710670", "car_people": cars,
+         "baseball_count": game, "show_people_ending_now": n, "show_people_ended_1h_ago": 0}
+        for day, cars, game, n in [
+            ("2025-06-01", 100, 0, 0), ("2025-06-02", 150, 0, 2000),
+            ("2025-06-03", 500, 1, 3000), ("2025-07-01", 9999, 0, 3000),
+            ("2025-07-02", 500, 0, 0),
+        ]
+    ]
+    save("songpa_hourly.csv", [*rows, {**rows[1], "dong": "11710650", "car_people": 9999}])
+    save("train_hourly.csv", [{"date": r["date"], "hour": 21, "exit_people": 100 if i == 0 else 250}
+                              for i, r in enumerate(rows)])
+    assert train["show_car_share"](tmp_path, datetime(2025, 7, 1)) == pytest.approx(.25)
+
+
+def test_area_rides_recover_each_share_without_the_season(train, save):
+    months = [f"2025{m:02d}" for m in range(1, 13)]
+    days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    season = [1 + (i % 3 - 1) / 10 for i in range(12)]
+    games = [0, 0, 3, 5, 5, 4, 4, 5, 3, 1, 0, 0]
+    shows = [0, 1, 0, 2, 0, 3, 1, 0, 2, 5, 8, 4]
+    rides = [300 * d * s + 190 * g + 250 * n for d, s, g, n in zip(days, season, games, shows, strict=True)]
+    taxi = save("taxi.csv", [{"500미터격자": c, "년월": m, "영업건수(건)": n} for m, n in zip(months, rides, strict=True)
+                             for c, n in (("다사124091", n), ("다사130095", 9999))])
+    dongs = [{"dong": d, "month": f"{m[:4]}-{m[4:]}", "rides": n} for m, k, s in zip(months, days, season, strict=True)
+             for d, n in (("11710650", 1000 * k * s), ("11710670", 5))]
+    events = save("events.csv", [{"date": f"2025-{i + 1:02d}-05", "kind": k, "people": n[i] * 10000}
+                                 for i in range(12) for k, n in (("baseball", games), ("show", shows))])
+    average = sum(season) / 12
+    assert train["area_rides"](taxi, save("dongs.csv", dongs), events, GRIDS) == pytest.approx([300 * average, 190, 250], rel=.01)
+    with pytest.raises(ValueError, match="AREA_MONTHS"):
+        train["area_rides"](taxi, save("dongs.csv", dongs[2:]), events, GRIDS)
+
+
+def test_scaling_to_the_area_keeps_the_shape(train):
+    taxi = {"background": {str(d): {"20": 30.0, "21": 10.0} for d in range(7)}, "per_10k": [1.0, 3.0]}
+    train["scale_to_area"](taxi, 80, 200)
+    assert taxi == {"background": {str(d): {"20": 60.0, "21": 20.0} for d in range(7)}, "per_10k": [50.0, 150.0]}
+
+
+def test_baseline_drops_only_the_hours_mixed_with_events(train):
+    base = {str(d): {"20": 50.0, "21": 90.0 if d in (2, 3, 4) else 45.0} for d in range(7)}
+    quiet = {(str(d), h): 500.0 for d in range(7) for h in ("20", "21")}
+    fixed = train["drop_event_leak"](base, quiet)
+    assert fixed == {str(d): {"20": 50.0, "21": 45.0} for d in range(7)}
+    assert base["2"]["21"] == 90 and train["drop_event_leak"](fixed, quiet) == fixed
+
+
+def test_no_weekday_baseline_jumps_when_games_usually_end():
+    for day in "01234":
+        hours = PACK["taxi"]["background"][day]
+        assert hours["21"] < 1.15 * hours["20"]
 
 
 def test_attendance_uses_only_games_before_cut(train, save):

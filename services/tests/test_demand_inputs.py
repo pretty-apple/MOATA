@@ -173,6 +173,7 @@ def test_only_real_sessions_of_the_venue_are_read(conn):
             "starts_at": end - 120 * MINUTE,
             "expected_end_at": end,
             "attendance": 9000,
+            "previous_attendance": None,
             "inning": None,
             "score_gap": None,
             "capacity": None,

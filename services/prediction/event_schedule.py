@@ -3,6 +3,7 @@ import os
 import re
 import time
 import xml.etree.ElementTree as ET
+from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -105,7 +106,9 @@ class Kopis:
         self.has_requested = False
 
     def fetch(self, path: str, **params: str | int) -> list[ET.Element]:
-        for attempt in range(4):
+        sales = path == "prfstsPrfByFct"
+        last_attempt = 0 if sales else 3
+        for attempt in range(last_attempt + 1):
             if self.has_requested:
                 time.sleep(0.2)
             self.has_requested = True
@@ -116,18 +119,21 @@ class Kopis:
                 )
                 response = self.http.handle_request(request)
                 try:
-                    if response.is_server_error and attempt < 3:
+                    if response.is_server_error and attempt < last_attempt:
                         continue
                     if not response.is_success:
                         raise ScheduleError(f"KOPIS HTTP {response.status_code}")
-                    root = ET.fromstring(response.read())
+                    body = response.read()
+                    if sales and not body.strip():
+                        return []
+                    root = ET.fromstring(body)
                 finally:
                     response.close()
                 break
             except (
                 httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError
             ) as error:
-                if attempt == 3:
+                if attempt == last_attempt:
                     reason = (
                         "시간 초과" if isinstance(error, httpx.TimeoutException)
                         else "연결 오류"
@@ -144,12 +150,44 @@ class Kopis:
         code = root.findtext(".//returncode")
         if code == "04":
             return []
+        if sales and root.tag == "prfsts" and code in (None, "00"):
+            return root.findall("prfst")
         if code not in (None, "00") or root.tag != "dbs":
             raise ScheduleError("KOPIS 응답 오류")
         rows = root.findall("db")
         if not rows and code is None and (len(root) or (root.text or "").strip()):
             raise ScheduleError("KOPIS 응답 형식 오류")
         return rows
+
+    def sales(self, facility: str, day: date) -> dict[str, int]:
+        stamp = day.strftime("%Y%m%d")
+        rows = self.fetch(
+            "prfstsPrfByFct", stdate=stamp, eddate=stamp, cpage=1, rows=100,
+            sharea="11", shprfnmfct=facility,
+        )
+        found = {}
+        seen = set()
+        for row in rows:
+            hall = row.findtext("prfnmplc", "").strip()
+            if not hall or row.findtext("prfnmfct", "").strip() != facility:
+                continue
+            if hall in seen:
+                found.pop(hall, None)
+                continue
+            seen.add(hall)
+            if row.findtext("prfcnt", "").strip() != "1":
+                continue
+            sold = row.findtext("totnmrs", "").strip()
+            times = row.findtext("prfdtcnt", "").strip()
+            if not re.fullmatch(r"\d+|\d{1,3}(?:,\d{3})+", sold) or not times.isdecimal():
+                continue
+            count = int(times)
+            if not count:
+                continue
+            people = round(int(sold.replace(",", "")) / count)
+            if 0 < people <= 2_147_483_647:
+                found[hall] = people
+        return found
 
     def detail(self, path: str) -> ET.Element:
         rows = self.fetch(path)
@@ -272,6 +310,63 @@ def _lock_venue(conn: psycopg.Connection, event_venue_id: str) -> Iterator[None]
                 )
 
 
+MISSING_SALES = """
+    with sessions as (
+      select event_session_id, kopis_hall_id, split_part(source_key, ':', 1) as show_id,
+        (starts_at at time zone 'Asia/Seoul')::date as day, attendance,
+        coalesce(expected_end_at, starts_at + interval '3 hours') as ends_at
+      from event_sessions
+      where event_venue_id = %(venue)s and source = 'KOPIS' and status = 'SCHEDULED'
+        and kopis_hall_id is not null
+        and (starts_at at time zone 'Asia/Seoul')::date between %(today)s - 7 and %(today)s + 7
+    ), past as (
+      select day, kopis_hall_id, min(show_id) as show_id,
+        array_agg(event_session_id) filter (where attendance is null) as ids
+      from sessions where day < %(today)s
+      group by day, kopis_hall_id
+      having count(distinct show_id) = 1 and bool_or(attendance is null)
+        and max(ends_at) <= greatest(now(), %(today)s::timestamp at time zone 'Asia/Seoul')
+    )
+    select day, kopis_hall_id, ids from past p
+    where exists (
+      select 1 from sessions s
+      where s.day between %(today)s and p.day + 7 and s.ends_at > now()
+        and s.show_id = p.show_id and s.kopis_hall_id = p.kopis_hall_id
+        and s.attendance is null
+    )"""
+
+
+def _collect_sales(
+    conn: psycopg.Connection, kopis: Kopis, venue: str, today: date,
+    names: dict[str, tuple[str, str]],
+) -> None:
+    with conn.transaction():
+        missing = conn.execute(MISSING_SALES, {"venue": venue, "today": today}).fetchall()
+    requests = defaultdict(list)
+    for day, hall_id, ids in missing:
+        if hall_id not in names:
+            log.warning("행사장 %s %s 판매 수 조회할 홀 미확인", venue, day)
+            continue
+        facility, hall = names[hall_id]
+        requests[facility, day].append((hall, ids))
+    for (facility, day), targets in requests.items():
+        try:
+            sales = kopis.sales(facility, day)
+        except (ScheduleError, ValueError, OverflowError):
+            log.warning("행사장 %s %s 판매 수 조회 실패", venue, day)
+            continue
+        with conn.transaction():
+            for hall, ids in targets:
+                if hall not in sales:
+                    log.warning("행사장 %s %s 판매 수 미확인", venue, day)
+                    continue
+                conn.execute(
+                    "update event_sessions set attendance = %s, updated_at = clock_timestamp()"
+                    " where event_session_id = any(%s) and attendance is null and status = 'SCHEDULED'",
+                    (sales[hall], ids),
+                )
+
+
 def _collect_venue(
     conn: psycopg.Connection,
     kopis: Kopis,
@@ -281,13 +376,16 @@ def _collect_venue(
     last: date,
 ) -> bool:
     halls = {}
+    names = {}
     show_ids = set()
     for facility_id in facility_ids:
         venue = kopis.detail(f"prfplc/{facility_id}")
         if venue.findtext("mt10id", facility_id) != facility_id:
             raise ScheduleError("KOPIS 시설 ID 불일치")
         halls[facility_id] = _get_halls(venue)
-        show_ids.update(kopis.list_shows(_required(venue, "fcltynm"), first, last))
+        facility = _required(venue, "fcltynm")
+        names.update({key: (facility, hall) for key, (hall, _) in halls[facility_id].items() if hall})
+        show_ids.update(kopis.list_shows(facility, first, last))
 
     sessions = {}
     unread = []
@@ -335,6 +433,10 @@ def _collect_venue(
             """,
             (event_venue_id, first, last),
         )
+    try:
+        _collect_sales(conn, kopis, event_venue_id, first, names)
+    except psycopg.Error:
+        log.warning("행사장 %s 판매 수 저장 실패", event_venue_id)
     return True
 
 

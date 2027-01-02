@@ -3,6 +3,7 @@ import logging
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import httpx
 import psycopg
@@ -87,6 +88,7 @@ class Responses:
         self.shows = {"PF1": show()}
         self.calls: list[httpx.Request] = []
         self.fail = ""
+        self.sales = ""
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
@@ -98,6 +100,8 @@ class Responses:
                 200,
                 text=f"<dbs><returncode>99</returncode><message>{KEY}</message></dbs>",
             )
+        if path == "prfstsPrfByFct":
+            return httpx.Response(200, text=self.sales)
         if path.startswith("prfplc/"):
             body = (
                 "<db><fcltynm>공연장</fcltynm><mt13s><mt13><mt13id>hall</mt13id>"
@@ -196,6 +200,105 @@ def test_pages_and_date_windows(responses: Responses) -> None:
         ("20990101", "20990131", "1"), ("20990101", "20990131", "2"),
         ("20990201", "20990301", "1"), ("20990201", "20990301", "2"),
     ]
+
+
+def sales_row(hall="본관", facility="공연장", shows="1", times="2", sold="1,200"):
+    return (
+        f"<prfst><prfnmfct>{facility}</prfnmfct><prfnmplc>{hall}</prfnmplc>"
+        f"<prfcnt>{shows}</prfcnt><prfdtcnt>{times}</prfdtcnt>"
+        f"<totnmrs>{sold}</totnmrs></prfst>"
+    )
+
+
+def test_sales_use_the_matching_hall_and_one_work_only(responses):
+    responses.sales = "<prfsts>" + "".join([
+        sales_row(), sales_row("별관", sold="301", times="1"),
+        sales_row("합동", shows="2"), sales_row("무료", sold="0"),
+        sales_row("휴관", times="0"), sales_row("오류", sold="-10"),
+        sales_row("누락", sold=""), sales_row("다른 곳", facility="다른 공연장"),
+        sales_row("중복"), sales_row("중복"),
+    ]) + "</prfsts>"
+    kopis = schedule.Kopis(KEY, schedule.transport)
+    assert kopis.sales("공연장", TODAY) == {"본관": 600, "별관": 301}
+    params = responses.calls[0].url.params
+    assert params["stdate"] == params["eddate"] == "20990101"
+    assert params["shprfnmfct"] == "공연장"
+    responses.sales = ""
+    assert kopis.sales("공연장", TODAY) == {}
+    assert len(responses.calls) == 2
+
+
+def test_sales_share_one_request_per_facility_day_and_isolate_errors(monkeypatch, caplog):
+    monkeypatch.setattr(schedule.time, "sleep", lambda seconds: None)
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = [
+        (TODAY, "main", ["a", "b"]), (TODAY, "annex", ["c"]),
+        (TODAY + schedule.DAY, "main", ["d"]),
+    ]
+    names = {"main": ("공연장", "본관"), "annex": ("공연장", "별관")}
+    calls = []
+
+    def reply(request):
+        calls.append(request.url.params["stdate"])
+        if calls[-1] == "20990101":
+            return httpx.Response(200, text=f"<prfsts>{sales_row()}</prfsts>")
+        raise httpx.ReadTimeout(str(request.url))
+
+    kopis = schedule.Kopis(KEY, httpx.MockTransport(reply))
+    schedule._collect_sales(conn, kopis, "v", TODAY + 2 * schedule.DAY, names)
+    assert calls == ["20990101", "20990102"]
+    assert conn.execute.call_count == 2
+    assert conn.execute.call_args.args[1] == (600, ["a", "b"])
+    assert "판매 수 조회 실패" in caplog.text
+    assert KEY not in caplog.text and schedule.URL not in caplog.text
+
+
+def add_past(conn, at, show_id="PF1", hall="hall", attendance=None, status="SCHEDULED"):
+    conn.execute(
+        "insert into event_sessions (event_venue_id, source, source_key, name, kind,"
+        " starts_at, status, kopis_hall_id, hall, attendance)"
+        " values ('v', 'KOPIS', %s, '공연', 'CONCERT', %s, %s, %s, '본관', %s)",
+        (f"{show_id}:{at}", at, status, hall, attendance),
+    )
+
+
+def test_collect_only_missing_sales_once_and_keep_them(conn, responses, monkeypatch):
+    add_past(conn, "2098-12-27T01:00+09:00")
+    add_past(conn, "2098-12-27T19:00+09:00")
+    add_past(conn, "2098-12-27T19:30+09:00", show_id="PF2", status="CANCELED")
+    add_past(conn, "2098-12-26T18:00+09:00")
+    add_past(conn, "2098-12-28T18:00+09:00", attendance=999)
+    add_past(conn, "2098-12-29T18:00+09:00", hall="annex")
+    add_past(conn, "2098-12-30T18:00+09:00", show_id="PF2")
+    add_past(conn, "2098-12-31T18:00+09:00")
+    add_past(conn, "2098-12-31T20:00+09:00", show_id="PF2")
+    responses.sales = f"<prfsts>{sales_row()}</prfsts>"
+
+    def check(request):
+        assert conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        return responses(request)
+
+    monkeypatch.setattr(schedule, "transport", httpx.MockTransport(check))
+    conn.autocommit = False
+    for _ in range(2):
+        assert schedule.collect_schedule(conn, KEY, TODAY)
+    sales = [r.url.params["stdate"] for r in responses.calls if r.url.path.endswith("prfstsPrfByFct")]
+    assert sales == ["20981227"]
+    assert conn.execute(
+        "select attendance from event_sessions where attendance is not null order by starts_at"
+    ).fetchall() == [(600,), (600,), (999,)]
+
+
+@pytest.mark.parametrize("failure", [True, False])
+def test_missing_sales_do_not_undo_schedule(conn, responses, caplog, failure):
+    add_past(conn, "2098-12-31T18:00+09:00")
+    if failure:
+        responses.fail = "prfstsPrfByFct"
+    assert schedule.collect_schedule(conn, KEY, TODAY)
+    assert conn.execute(RECEIPT).fetchone()
+    assert conn.execute("select attendance from event_sessions").fetchall() == [(None,), (None,)]
+    assert "판매" in caplog.text and KEY not in caplog.text
+    assert schedule.URL not in caplog.text
 
 
 def test_reschedule_cancel_and_restore(

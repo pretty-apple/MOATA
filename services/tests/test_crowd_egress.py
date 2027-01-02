@@ -52,6 +52,47 @@ def test_curve_starts_an_hour_before_the_end():
     assert total(120, event()) == 0
 
 
+def test_jamsil_show_curve_centers_on_half_an_hour_after_the_adjusted_end():
+    bins = MODEL["flow"]["show"]
+    assert len(bins) == 12 and min(bins) >= 0
+    mean = sum((-52.5 + i * 15) * n for i, n in enumerate(bins)) / sum(bins)
+    assert 25 <= mean <= 35
+    assert max(bins[4:7]) > max(bins[8:])
+
+
+def test_jamsil_training_excludes_non_music_and_future_events(tmp_path, monkeypatch):
+    pytest.importorskip("scipy")
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[2] / "ml"))
+    from train_jamsil_shows import observations
+
+    def table(name, rows):
+        path = tmp_path / name
+        with path.open("w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(rows)
+        return path
+
+    dates = ["2025-06-09", "2025-06-16", "2025-06-23", "2025-06-30"]
+    table("train_hourly.csv", [("date", "hour", "exit_people"), *((d, 23, 100) for d in dates)])
+    outflow = table("outflow.csv", [("at", "wd", "y"), *((d + " 23:00", 0, 200) for d in dates)])
+    schedule = table("schedule.csv", [
+        ("hall", "start_at", "genre"),
+        ("본관", "2025-06-16 20:00", "대중음악"),
+        ("본관", "2025-06-23 20:00", "연극"),
+        ("본관", "2025-07-01 00:00", "대중음악"),
+    ])
+    table("events.csv", [
+        ("place", "start_at", "end_at", "kind", "people"),
+        ("본관", "2025-06-16 20:00", "2025-06-16 23:00", "show", 2608),
+        ("본관", "2025-06-23 20:00", "2025-06-23 23:00", "show", 500),
+        ("본관", "2025-07-01 00:00", "2025-07-01 01:00", "show", 9999),
+    ])
+    x, y, train, shows = observations(tmp_path, schedule, outflow)
+    assert shows == [(23 * 60, 2608)]
+    assert train.tolist() == [True]
+    assert y.tolist() == [[0, 0]]
+    assert x[0, 1, 4:8].tolist() == pytest.approx([0.2608] * 4)
+
+
 def test_end_samples_are_averaged():
     late = END + 30 * MIN
     mixed = total(0, event(ends=(END, late)))

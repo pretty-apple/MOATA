@@ -20,7 +20,8 @@
 BEGIN;
 
 INSERT INTO event_venues (event_venue_id, name)
-VALUES ('venue_olympic_park', '올림픽공원');
+VALUES ('venue_olympic_park', '올림픽공원')
+ON CONFLICT DO NOTHING;
 
 INSERT INTO zones (zone_id, event_venue_id, name, location, status)
 VALUES ('<구역 ID>', 'venue_olympic_park', '<구역 이름>',
@@ -43,7 +44,7 @@ COMMIT;
 ## 워커 설정과 확인
 
 배차 워커의 기존 환경 변수에 행사장 ID를 쉼표로 구분해 넣는다.
-한 곳만 운영하면 기존처럼 `DISPATCH_SOLO_VENUE_ID=venue_jamsil`을 쓴다.
+`k8s/workers.yaml`에는 아래 두 곳이 들어 있다. 한 곳만 운영하면 `DISPATCH_SOLO_VENUE_ID=venue_jamsil`처럼 하나만 쓴다.
 
 ```text
 DISPATCH_SOLO_VENUE_ID=venue_jamsil,venue_olympic_park
@@ -54,6 +55,8 @@ DISPATCH_SOLO_VENUE_ID=venue_jamsil,venue_olympic_park
 끄고, 비용 버전(`DISPATCH_ROUTE_COST_VERSION`)이 비어 있어도 끈다.
 DB에 없는 행사장 ID는 호출 처리 중 처음 발견할 때 한 번 경고한다.
 구역이나 승차 정책이 없는 행사장은 다른 행사장 배차에 영향을 주지 않는다.
+그 근처에서 부른 호출은 배차를 시작하지 않고 로그에 사유만 남긴다. 그래서 구역을
+등록하기 전에는 올림픽공원에서 부른 호출이 배차되지 않는다.
 
 승객이 고른 구역이 있으면 그 구역만 쓴다. 설정 밖이거나 정책이 없으면
 다른 구역으로 바꾸지 않고 보류한다. 선택이 없으면 도보 300초 이내에서

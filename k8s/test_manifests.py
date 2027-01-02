@@ -117,7 +117,7 @@ def test_worker_dispatch(objs):
     assert env["DISPATCH_ROUTE_COST_VERSION"] == api_env["DISPATCH_ROUTE_COST_VERSION"] != ""
     assert env["NAV_GRAPH_FILE"] == api_env["NAV_GRAPH_FILE"]
     assert env["NAV_TRAFFIC"] == api_env["NAV_TRAFFIC"] == "1"  # 한쪽만 켜면 비용 버전은 같은데 계산이 어긋난다
-    assert env["DISPATCH_ETA_BASE_URL"] == "http://api:8000" and env["DISPATCH_SOLO_VENUE_ID"]
+    assert env["DISPATCH_ETA_BASE_URL"] == "http://api:8000" and env["DISPATCH_SOLO_VENUE_ID"] == "venue_jamsil,venue_olympic_park"
 
 
 def test_services(objs):

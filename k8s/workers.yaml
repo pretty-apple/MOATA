@@ -279,7 +279,7 @@ spec:
         - name: DISPATCH_ROUTE_COST_VERSION
           value: roads-2026-12-28
         - name: DISPATCH_SOLO_VENUE_ID
-          value: venue_jamsil
+          value: venue_jamsil,venue_olympic_park
         volumeMounts:
         - name: map
           mountPath: /map

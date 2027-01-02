@@ -25,7 +25,7 @@
 | `SHOW` `attendance` | `attendance`를 바꾼다 |
 | `END` `confirmed_end_at` | `confirmed_end_at`(datetime)을 넣는다. 지연과 투구는 쓰지 않는다 |
 | `PITCH` | `pitch`에 현재 투구를, 그 안의 `recent`에 앞선 투구를 번호순으로 넣는다. 합쳐서 최대 20개다 |
-| `SHOW` `delay_min`, `encore_min` | `expected_end_at`에 더한다. 예정 종료를 모르면 더하지 않고, 투구도 없으면 그 회차의 종료는 미상이다 |
+| `SHOW` `delay_min`, `encore_min` | `expected_end_at`에 더한다. 예정 종료가 비었으면 [어림한 종료](contracts/demand-forecast.md#빈-종료와-관객-수의-어림)에 더한다. 어림도 없으면 더하지 않고, 투구도 없으면 그 회차의 종료는 미상이다 |
 
 `GAME_SCORE`, `SHOW_PLAN`과 지역 자료(`CITY`, `WEATHER`, `FORECAST`, `TRAFFIC`, `SUBWAY`)는 모델에 넣지 않는다.
 

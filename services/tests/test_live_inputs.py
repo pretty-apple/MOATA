@@ -18,6 +18,7 @@ import pytest
 
 from prediction import demand_worker as worker
 from prediction import live_inputs
+from prediction.schedule_estimates import RUNTIME
 
 UTC = timezone.utc
 AS_OF = datetime(2027, 1, 5, 11, 5, tzinfo=UTC)
@@ -39,6 +40,8 @@ def make_session(session_id="game", **changes):
         "attendance": 1000,
         "inning": None,
         "score_gap": None,
+        "capacity": None,
+        "kopis_hall_id": None,
         **changes,
     }
 
@@ -329,18 +332,19 @@ def test_version_follows_the_loaded_model(run, monkeypatch):
     assert get_version({**MODEL, "b": [1.5, 3]}) != MODEL_HASH
 
 
-def test_delay_without_a_plan_is_unknown(box, run):
-    """예정을 모르면 지연을 더하지 못한다. 오류로 멈추지 않고 미상으로 발행한다."""
-    box.sessions = [make_session(expected_end_at=None)]
+def test_delay_without_a_plan_is_added_to_the_estimate(box, run):
+    session = make_session(expected_end_at=None)
+    box.sessions = [session]
     late = observe("SHOW", {"delay_min": 20, "encore_min": 10})
-    header, rows, events, inputs = run(late)
-    # 모델이 낸 END_UNKNOWN은 정해진 사유가 아니다
-    assert (header["status"], header["reason"], rows) == ("UNKNOWN", "INVALID_INPUT", [])
-    assert get_end(events) == (None, None, "UNKNOWN") and inputs == []
+    header, _, events, inputs = run(late)
+    end = session["starts_at"] + RUNTIME[session["kind"]] + timedelta(minutes=30)
+    assert header["status"] == "OK" and header["model_version"].endswith("+EST")
+    assert get_end(events)[0] == "SCHEDULE" and inputs == [key(late)]
+    assert datetime.fromisoformat(events[0]["predicted_end_at"]) == end
 
-    header, _, events, inputs = run(late, pitch(1))  # 투구가 있으면 예정 없이도 안다
+    header, _, events, inputs = run(late, pitch(1))
     assert header["status"] == "OK" and get_end(events)[0] == "PITCH_RIDGE"
-    assert inputs == [key(pitch(1))]
+    assert pitch(1)["source_event_id"] in {i["source_event_id"] for i in inputs}
 
 
 def test_delay_encore_and_attendance_come_from_different_notices(box, run):

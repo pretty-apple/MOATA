@@ -23,12 +23,13 @@ export type StreetProps = {
   me: LatLng | null;
   vehicle: [string, string];
   isBig: boolean;
+  canOpen: boolean;
   area: number;
   onBig: (isBig: boolean) => void;
   onY: (y: number) => void;
 };
 
-export function StreetView({ car, me, vehicle, isBig, area, onBig, onY, isWaiting, answer }: StreetProps & { isWaiting: boolean; answer: string }) {
+export function StreetView({ car, me, vehicle, isBig, canOpen, area, onBig, onY, isWaiting, answer }: StreetProps & { isWaiting: boolean; answer: string }) {
   const [store] = useState(() => {
     const photo = createPhoto(CAN_LOAD);
     photo.see(car, me);
@@ -70,9 +71,9 @@ export function StreetView({ car, me, vehicle, isBig, area, onBig, onY, isWaitin
         {phase === 'PHOTO' && !isBig ? (
           <>
             <Text maxFontSizeMultiplier={1.5} accessible={false} style={[styles.tag, styles.name]}>차 주변 거리 사진</Text>
-            <Pressable onPress={() => onBig(true)} accessibilityRole="button" accessibilityLabel="거리 사진 크게 보기" hitSlop={10} style={({ pressed }) => [styles.open, pressed ? { opacity: 0.7 } : null]}>
+            {canOpen ? <Pressable onPress={() => onBig(true)} accessibilityRole="button" accessibilityLabel="거리 사진 크게 보기" hitSlop={10} style={({ pressed }) => [styles.open, pressed ? { opacity: 0.7 } : null]}>
               <Text maxFontSizeMultiplier={1.5} style={styles.openText}>크게 보기</Text>
-            </Pressable>
+            </Pressable> : null}
           </>
         ) : null}
         {isBig ? <View pointerEvents="none" style={styles.hint}><Text maxFontSizeMultiplier={1.5} style={styles.tag}>밀어서 둘러보기</Text></View> : null}

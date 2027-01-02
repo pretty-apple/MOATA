@@ -131,7 +131,7 @@ export function RideMap({ line, trail = [], pins, car, fit, height, follow, isPl
     if (!isReady || (me && mode !== 'ALL')) return;
     showAll(hasFitted.current ? MOVE_MS : 0);
     hasFitted.current = true;
-  }, [isReady, fit, width, height]);
+  }, [isReady, fit, width, height, isPlain && car?.lat, isPlain && car?.lng]);
 
   const allLabel = isAway ? '안내로 돌아가기' : '전체 경로 보기';
   const switchView = () => {

@@ -159,6 +159,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
   if (nextRide !== photoRide) setPhotoRide(nextRide);
   const [isPhotoOpen, setPhotoOpen] = useState(false);
   const [wantsBig, setWantsBig] = useState(false);
+  if (isHidden && wantsBig) setWantsBig(false);
   const isBig = wantsBig && !isHidden;
   const [area, setArea] = useState(0);
   const photoY = useRef(0);
@@ -259,7 +260,7 @@ function PickupGuide({ trip, session, recheck, failure }: { trip: Assigned; sess
         <View style={guide ? styles.ask : styles.gone} onLayout={({ nativeEvent: { layout } }) => (aiCallY.current = layout.y)}>
           <AiCall
             key={ride} callId={encodeURIComponent(callId)} ride={ride} latest={latest} findCar={findCar}
-            street={isPhotoOpen ? { car: freshCar, me: sureMe, vehicle: [[vehicle.color, vehicle.model].filter(Boolean).join(' ') || '차량 번호', vehicle.plate_number], isBig, area, onBig: setBig, onY: keepPhoto } : null}
+            street={isPhotoOpen ? { car: freshCar, me: sureMe, vehicle: [[vehicle.color, vehicle.model].filter(Boolean).join(' ') || '차량 번호', vehicle.plate_number], isBig, canOpen: !isHidden, area, onBig: setBig, onY: keepPhoto } : null}
           />
         </View>
       ) : null}

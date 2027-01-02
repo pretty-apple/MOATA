@@ -2,6 +2,7 @@ import type { LatLng } from '../riding/map-props.ts';
 import { bearing, metersBetween } from './find.ts';
 
 const BUTTON_METERS = 100;
+const PIECE_PX = 200;
 const [USABLE_METERS, CLOSE_METERS, WAIT_MS] = [50, 10, 8000];
 
 type Near = { ride: string; isArrived: boolean; me: LatLng | null; car: LatLng | null };
@@ -58,7 +59,7 @@ export function createPhoto(canLoad: boolean) {
       const { type, lat, lng, pan, photodate } = read(raw);
       const { phase, car, me } = state;
       if (phase !== 'LOADING' && phase !== 'PHOTO') return;
-      if (type === 'DENIED' || (type === 'FAILED' && phase === 'LOADING')) return fail();
+      if (type === 'DENIED' || type === 'BLANK' || (type === 'FAILED' && phase === 'LOADING')) return fail();
       if (type !== 'PHOTO' || !isWithin(lat, 90) || !isWithin(lng, 180) || !isWithin(pan, 360)) return;
       const words = dateWords(photodate);
       if (phase === 'PHOTO') return set({ words });
@@ -84,6 +85,24 @@ export const pageOf = (key: string, { lat, lng }: LatLng) => `<!doctype html>
 <body><div id="photo"></div><script>
 const say = (message) => window.ReactNativeWebView.postMessage(JSON.stringify(message));
 window.navermap_authFailure = () => say({ type: 'DENIED' });
+let isSettled = false;
+const pieces = new PerformanceObserver((list) => list.getEntries().forEach(({ initiatorType, name }) => {
+  if (initiatorType !== 'img' && initiatorType !== 'css') return;
+  const piece = new Image();
+  piece.onload = () => {
+    if (piece.naturalWidth < ${PIECE_PX}) return;
+    isSettled = true;
+    pieces.disconnect();
+  };
+  piece.onerror = () => {
+    if (isSettled) return;
+    isSettled = true;
+    pieces.disconnect();
+    say({ type: 'BLANK' });
+  };
+  piece.src = name;
+}));
+pieces.observe({ type: 'resource', buffered: true });
 function start() {
   const size = () => new naver.maps.Size(innerWidth, innerHeight);
   const car = new naver.maps.LatLng(${Number(lat)}, ${Number(lng)});

@@ -136,3 +136,43 @@ test('개발할 때는 등록된 주소를, 배포 앱은 서버 주소를 쓰�
   assert.deepEqual(['http://localhost:8000', 'http://localhost:8000/', 'about:blank'].map(go), [true, true, true]);
   assert.deepEqual(['https://map.naver.com/', 'nmap://x', 'intent://x', 'http://localhost:8000.evil.com/', 'http://localhost:8000/a'].map(go), [false, false, false, false, false]);
 });
+
+test('사진을 찾은 뒤 사진 조각을 하나도 못 받으면 지도로 바꾼다', () => {
+  const store = opened();
+  store.hear(photo(0, 5));
+  assert.equal(store.get().phase, 'PHOTO');
+  store.hear('{"type":"BLANK"}');
+  assert.equal(store.get().phase, 'MAP');
+});
+
+for (const [name, results, expected] of [
+  ['모두 실패', [0, 0], ['BLANK']],
+  ['작은 그림만 받고 실패', [56, 0], ['BLANK']],
+  ['사진을 받은 뒤 일부 실패', [512, 0], []],
+  ['모두 받음', [56, 512], []],
+] as [string, number[], string[]][])
+  test(`웹뷰 페이지는 사진 조각을 못 받았을 때만 알린다: ${name}`, () => {
+    const said: string[] = [];
+    let report!: (list: object) => void;
+    const script = /<script>([\s\S]*)<\/script>/.exec(pageOf('KEY', CAR))![1];
+    const page = { ReactNativeWebView: { postMessage: (raw: string) => said.push(JSON.parse(raw).type) } };
+    class Observer {
+      isOn = true;
+      constructor(run: (list: object) => void) { report = (list) => this.isOn && run(list); }
+      observe() {}
+      disconnect() { this.isOn = false; }
+    }
+    class Picture {
+      naturalWidth = 0;
+      onload() {}
+      onerror() {}
+      set src(width: string) {
+        this.naturalWidth = Number(width);
+        if (this.naturalWidth) this.onload();
+        else this.onerror();
+      }
+    }
+    new Function('window', 'document', 'PerformanceObserver', 'Image', script)(page, { createElement: () => ({}), head: { append() {} } }, Observer, Picture);
+    for (const width of results) report({ getEntries: () => [{ initiatorType: 'img', name: String(width) }, { initiatorType: 'script', name: '0' }] });
+    assert.deepEqual(said, expected);
+  });

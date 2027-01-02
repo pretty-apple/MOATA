@@ -9,7 +9,16 @@ import pytest
 from conftest import SECRET, temp_db
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from planning_world import ORIGIN, add_forecast_tables, connect_to, estimate, forecast, offers, walk
+from planning_world import (
+    ORIGIN,
+    add_forecast_tables,
+    connect_to,
+    estimate,
+    forecast,
+    offers,
+    walk,
+)
+from test_demand_inputs import move
 from test_dispatch_admin_api import get, operator
 from test_dispatch_store import dsn, w  # noqa: F401
 from test_planning_ledger import p, plan, read_ledger, respond, waiting  # noqa: F401
@@ -23,6 +32,7 @@ START = datetime.fromisoformat("2026-12-24T13:15:00+00:00")
 AS_OF = datetime.fromisoformat("2026-12-24T13:04:00+00:00")
 MINUTE, SECOND = timedelta(minutes=1), timedelta(seconds=1)
 HERE = 962_300, 1_946_100  # ORIGIN 칸 안. 왼쪽 아래 모서리는 (962250, 1946000)이다
+INSIDE = "SRID=4326;POINT(127.0731 37.5135)"
 BUSAN = "SRID=4326;POINT(129.06 35.18)"
 PATH = "/planning/status?event_venue_id=VENUE-1"
 
@@ -285,8 +295,109 @@ def test_a_dispatched_call_canceled_while_planning_is_planned_again_soon(p):  # 
     assert p.one("select sum(team_count) from planning_targets join planning_runs using (plan_id) where is_published") == 1
 
 
+def rebook(p, ended="13:03:10", status="CANCELED", requested="13:03:30"):  # noqa: F811
+    """13:03 기준 예측 한 칸에 두 팀. 같은 자리에 다시 예약한 한 팀을 합친다."""
+    waiting(p)
+    waiting(p, "C-1043")
+    p.sql("update calls set origin = %s, scheduled_at = %s", INSIDE, START)
+    p.sql(
+        "update calls set requested_at = %s where call_id = 'C-1043'", p.at("13:02:00")
+    )
+    p.sql("update call_conditions set headcount = 2 where call_id = 'C-1043'")
+    move(p.conn, "C-1043", ("REQUESTED", status, p.at(ended)))
+    p.sql(
+        "update calls set requested_at = %s, parent_call_id = 'C-1043' where call_id = 'C-1042'",
+        p.at(requested),
+    )
+    store(p, teams=(2, 0))
+
+
+def planned_teams(p):  # noqa: F811
+    plan(p, ask=demand.read)
+    assert p.one("select forecast_id from planning_runs") == "f1"
+    return p.one("select sum(team_count) from planning_targets")
+
+
+@pytest.mark.parametrize("status", ["CANCELED", "UNMATCHED"])
+def test_rebooking_after_the_previous_call_ended_before_as_of(p, status):  # noqa: F811
+    rebook(p, ended="13:02:59", status=status)
+    assert planned_teams(p) == 2
+
+
+@pytest.mark.parametrize("outside", ["cell", "slots", "venue"])
+def test_rebooking_from_outside_the_forecast_takes_a_team_out(p, outside):  # noqa: F811
+    rebook(p)
+    if outside == "cell":
+        p.sql("update calls set origin = %s where call_id = 'C-1043'", BUSAN)
+    elif outside == "slots":
+        p.sql(
+            "update calls set scheduled_at = %s where call_id = 'C-1043'",
+            START + 15 * MINUTE,
+        )
+    else:
+        p.add("event_venues", event_venue_id="VENUE-2", name="옆 행사장")
+        p.add(
+            "zones",
+            zone_id="Z2",
+            event_venue_id="VENUE-2",
+            name="옆",
+            location=INSIDE,
+            status="OPEN",
+        )
+        p.sql("update call_conditions set zone_id = 'Z2' where call_id = 'C-1043'")
+    assert planned_teams(p) == 2
+
+
+@pytest.mark.parametrize(
+    "origin, leaves",
+    [("SRID=4326;POINT(127.0731 37.5154)", START), (INSIDE, START + 5 * MINUTE)],
+    ids=["cell", "slot"],
+)
+def test_rebooking_takes_a_team_out_at_the_new_place_or_time(p, origin, leaves):  # noqa: F811
+    rebook(p)
+    p.sql(
+        "update calls set origin = %s, scheduled_at = %s where call_id = 'C-1043'",
+        origin,
+        leaves,
+    )
+    assert planned_teams(p) == 2
+
+
+@pytest.mark.parametrize("change", ["size", "none", "nearby"])
+def test_rebooking_in_the_same_cell_and_slot_keeps_the_forecast(p, change):  # noqa: F811
+    rebook(p)
+    if change == "size":
+        p.sql("update call_conditions set headcount = 1 where call_id = 'C-1043'")
+    elif change == "nearby":
+        p.sql(
+            "update calls set origin = 'SRID=4326;POINT(127.0732 37.5135)', scheduled_at = %s where call_id = 'C-1043'",
+            START + 2 * MINUTE,
+        )
+    assert planned_teams(p) == 3
+
+
+def test_rebooking_twice_back_to_the_original_slot_keeps_the_forecast(p):  # noqa: F811
+    rebook(p)
+    p.call("C-1044", "PA-3", p.at("13:03:15"), p.at("13:40:00"), [("P1x", 0)])
+    p.sql("update calls set parent_call_id = 'C-1044' where call_id = 'C-1042'")
+    p.sql(
+        "update calls set parent_call_id = 'C-1043', origin = %s, scheduled_at = %s where call_id = 'C-1044'",
+        INSIDE,
+        START + 5 * MINUTE,
+    )
+    move(p.conn, "C-1044", ("REQUESTED", "CANCELED", p.at("13:03:20")))
+    assert planned_teams(p) == 3
+
+
+def test_rebooking_exactly_at_as_of_keeps_the_forecast(p):  # noqa: F811
+    rebook(p, ended="13:03:00", requested="13:03:00")
+    assert planned_teams(p) == 3
+
+
 def test_a_call_made_again_is_as_old_as_the_first_one(p):  # noqa: F811
     waiting(p)
+    p.sql("update calls set origin = %s", INSIDE)
+    p.sql("update call_conditions set ready_at = %s where call_id = 'C-1043'", START)
     p.sql("update calls set requested_at = %s where call_id = 'C-1043'", p.at("13:02:00"))
     p.sql("update calls set requested_at = %s, parent_call_id = 'C-1043' where call_id = 'C-1042'", p.at("13:03:30"))
     (found,) = read_ledger(p)
@@ -295,7 +406,6 @@ def test_a_call_made_again_is_as_old_as_the_first_one(p):  # noqa: F811
     plan(p, ask=demand.read)
     assert p.one("select sum(team_count) from planning_targets") == 2
     p.sql("update calls set requested_at = %s where call_id = 'C-1043'", p.at("13:03:01"))
-    p.sql("update calls set origin = 'SRID=4326;POINT(127.0731 37.5135)'")
     east, north = read_ledger(p)[0]["grid_point"]
     assert 962_250 <= east < 962_500 and 1_946_000 <= north < 1_946_250
     plan(p, ask=demand.read)

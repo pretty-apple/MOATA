@@ -1,0 +1,48 @@
+from datetime import timedelta
+
+SUPPORTED = ("BASEBALL", "CONCERT")
+RUNTIME = {"BASEBALL": timedelta(minutes=185), "CONCERT": timedelta(minutes=180)}
+SOLD = {
+    "FC001247-01": 0.653,
+    "FC001247-02": 0.644,
+    "FC001247-03": 0.937,
+    "FC002049-01": 0.483,
+}
+LONGEST = timedelta(hours=4)
+BEFORE_END, AFTER_END = timedelta(hours=1), timedelta(hours=2)
+SLOT = timedelta(minutes=5)
+
+
+def fill(sessions: list[dict]) -> list[dict]:
+    return [_fill(s) for s in sessions]
+
+
+def _fill(session: dict) -> dict:
+    kind = "CONCERT" if session["kind"] == "FAN_MEETING" else session["kind"]
+    filled = {**session, "kind": kind, "estimated": []}
+    if session["expected_end_at"] is None and kind in RUNTIME:
+        filled["expected_end_at"] = session["starts_at"] + RUNTIME[kind]
+        filled["estimated"].append("expected_end_at")
+    capacity, sold = session["capacity"], SOLD.get(session["kopis_hall_id"])
+    if session["attendance"] is None and kind == "CONCERT" and capacity and sold:
+        filled["attendance"] = round(capacity * sold)
+        filled["estimated"].append("attendance")
+    return filled
+
+
+def is_near(session: dict, starts: list) -> bool:
+    end = session.get("confirmed_end_at") or session["expected_end_at"]
+    first = end - BEFORE_END if end else session["starts_at"]
+    last = (end or session["starts_at"] + LONGEST) + AFTER_END
+    return first < starts[-1] + SLOT and last > starts[0]
+
+
+def is_estimated(sessions: list[dict], starts: list) -> bool:
+    return any(s["estimated"] and is_near(s, starts) for s in sessions)
+
+
+def drop_unsupported(sessions: list[dict], starts: list) -> list[dict]:
+    unsupported = [s for s in sessions if s["kind"] not in SUPPORTED]
+    if any(is_near(s, starts) for s in unsupported):
+        raise ValueError("EVENT_KIND_UNSUPPORTED")
+    return [s for s in sessions if s not in unsupported]

@@ -175,6 +175,8 @@ def test_only_real_sessions_of_the_venue_are_read(conn):
             "attendance": 9000,
             "inning": None,
             "score_gap": None,
+            "capacity": None,
+            "kopis_hall_id": None,
         }
     ]
     assert sessions[0]["starts_at"].utcoffset() == timedelta(0)

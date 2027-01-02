@@ -31,10 +31,10 @@ SETTLED = """
 # 지난 행사 재생(replay_id)은 실제 회차가 아니다. 기준 시각보다 먼저 읽어 now()로 거른다
 SESSIONS = """
     select event_session_id as id, kind, starts_at, expected_end_at, attendance, inning,
-      score_gap
+      score_gap, capacity, kopis_hall_id
     from event_sessions
-    where event_venue_id = %(venue)s and replay_id is null
-      and expected_end_at >= now() - interval '1 day'
+    where event_venue_id = %(venue)s and replay_id is null and status = 'SCHEDULED'
+      and coalesce(expected_end_at, starts_at) >= now() - interval '1 day'
       and starts_at < now() + interval '1 day'
     order by expected_end_at, event_session_id"""
 # 기준 시각의 상태를 되살릴 값. LOG와 함께 쓴다

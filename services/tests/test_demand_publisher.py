@@ -29,6 +29,8 @@ SESSION = {
     "attendance": 1000,
     "inning": None,
     "score_gap": None,
+    "capacity": None,
+    "kopis_hall_id": None,
 }
 needs_db = pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="Postgres 없음")
 

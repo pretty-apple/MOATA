@@ -12,7 +12,7 @@ import time
 from datetime import timezone
 from importlib import import_module
 
-from prediction import demand_inputs, demand_store, live_inputs
+from prediction import demand_inputs, demand_store, live_inputs, schedule_estimates
 
 MODEL = "DEMAND-01"
 # 잠실 모델의 출발 격자(EPSG:5179 좌하단, 250m). 다른 행사장에는 쓰지 않는다
@@ -48,6 +48,7 @@ CALL_REASONS = (
 )
 BUILD_REASONS = (
     "NO_SESSION",
+    "EVENT_KIND_UNSUPPORTED",
     "MODEL_NOT_INSTALLED",
     "INVALID_MODEL_OUTPUT",
     "ALL_CELLS_UNKNOWN",
@@ -81,6 +82,7 @@ def build_rows(ctx, sessions, calls):
     """DB를 쓰지 않는 계산. 앱과 SUMO가 함께 부른다. 전체를 모르면 ValueError(사유)."""
     if not sessions:  # 행사가 없는 날인지 아직 수집하지 못했는지 모른다
         raise ValueError("NO_SESSION")
+    sessions = schedule_estimates.drop_unsupported(sessions, ctx["starts"])
     end, egress, taxi, party = map(_load_module, MODULES)
     events = [end.predict(s, ctx["as_of"]) for s in sessions]
     # 모르는 칸은 None 그대로 다음 모델에 넘긴다. 0으로 바꾸면 이웃 칸까지 적게 센다
@@ -132,7 +134,9 @@ def run_once(conn, event_venue_id, profiles):
     began = time.perf_counter()
     sessions, rows, reason = [], [], None
     try:
-        sessions = demand_inputs.read_sessions(conn, event_venue_id)
+        sessions = schedule_estimates.fill(
+            demand_inputs.read_sessions(conn, event_venue_id)
+        )
     except ValueError as e:  # 미상으로 발행하려면 기준 시각이 있어야 한다
         reason = _get_reason(e, SESSION_REASONS)
     ctx = make_context(event_venue_id, read_clock(conn), profiles)
@@ -154,10 +158,13 @@ def run_once(conn, event_venue_id, profiles):
         except ValueError as e:
             reason = _get_reason(e, known)
     digest = hashlib.sha256(json.dumps(profiles, sort_keys=True).encode()).hexdigest()
+    version = f"{MODEL}+{digest[:8]}"
+    if schedule_estimates.is_estimated(sessions, ctx["starts"]):
+        version += "+EST"
     header = {
         "forecast_id": ctx["forecast_id"],
         "event_venue_id": event_venue_id,
-        "model_version": f"{MODEL}+{digest[:8]}",  # 설정이 바뀐 예측을 가려 채점한다
+        "model_version": version,  # 설정이 바뀐 예측을 가려 채점한다
         "as_of": ctx["as_of"],
         "status": "UNKNOWN" if reason else "OK",
         "reason": reason,

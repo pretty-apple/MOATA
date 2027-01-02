@@ -75,6 +75,7 @@ TITLES = [
     ("CALL", "trip.interrupted", "TRIP", "운행이 중단됐어요", None),
     ("INVITATION", "invitation.created", "INVITATION", "함께 타자는 초대가 왔어요. 확인하고 답해 주세요", None),
     ("SHARE", "settlement.finalized", "PAYMENT", "이용 요금이 확정됐어요", None),
+    ("DRIVER", "application.reviewed", "CASE", "등록 심사 결과가 나왔어요. 앱에서 확인해 주세요", None),
     ("SHIFT", "dispatch.requested", "DISPATCH", "새 배차 요청이 왔어요. 시간 안에 답해 주세요", None),
     ("SHIFT", "pickup.change_proposed", "DISPATCH", "승차장이 통제됐어요. 새 승차장에 답해 주세요", None),
     ("SHIFT", "pickup.changed", "DISPATCH", "승차장이 바뀌었어요. 새 승차장으로 가 주세요", None),
@@ -111,6 +112,9 @@ INSERT = f"""
       select f.outbox_id, f.dedupe_key, m.member_id, null, f.category, f.title, 'TRIP', f.payload->>'trip_id', true
         from found f join order_shares s on f.entity_kind = 'SHARE' and s.share_id = f.entity_key
         join trip_passengers using (ride_id) join party_members m using (participant_id) where m.member_id is not null
+      union all
+      select f.outbox_id, f.dedupe_key, null, d.driver_id, f.category, f.title, null, null, true
+        from found f join drivers d on f.entity_kind = 'DRIVER' and d.driver_id = f.entity_key
       union all
       select f.outbox_id, f.dedupe_key, u.member_id, null, f.category, f.title, 'INVITATION', i.invitation_id,
              (select count(*) <= {HOURLY_INVITE_PUSHES} and count(*) filter (where e.invite_phone = i.invite_phone) <= {HOURLY_PUSHES_TO_ONE}

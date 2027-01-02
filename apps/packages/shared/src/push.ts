@@ -49,7 +49,7 @@ export function usePushToken(app: 'customer' | 'driver', api: Api, loggedIn: boo
   }, [app, api, loggedIn]);
 }
 
-export function usePushTap(ready: boolean, open: (target: { type: string; id: string } | null) => void) {
+export function usePushTap(ready: boolean, open: (target: { type: string; id: string } | null, noticeId?: string) => void) {
   useEffect(() => {
     if (!ready || Platform.OS === 'web') return;
     let ended = false;
@@ -62,8 +62,8 @@ export function usePushTap(ready: boolean, open: (target: { type: string; id: st
         const tapped = push.getLastNotificationResponse();
         if (!tapped) return;
         push.clearLastNotificationResponse();
-        const { target_type: type, target_id: id } = tapped.notification.request.content.data ?? {};
-        open(typeof type === 'string' && typeof id === 'string' ? { type, id } : null);
+        const { target_type: type, target_id: id, notification_id: noticeId } = tapped.notification.request.content.data ?? {};
+        open(typeof type === 'string' && typeof id === 'string' ? { type, id } : null, typeof noticeId === 'string' ? noticeId : undefined);
       };
       const listener = push.addNotificationResponseReceivedListener(take);
       stop = () => listener.remove();

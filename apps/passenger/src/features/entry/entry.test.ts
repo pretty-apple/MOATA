@@ -8,7 +8,10 @@ test('알림의 대상에 맞는 진입 경로를 연다', () => {
   assert.equal(pathOf({ type: 'CALL', id: 'call_1' }), '/calls/call_1');
   assert.equal(pathOf({ type: 'CALL', id: '../me' }), '/calls/..%2Fme');
   assert.equal(pathOf({ type: 'TRIP', id: 'trip_1' }), '/me/trips/trip_1');
-  assert.equal(pathOf({ type: 'CASE', id: 'case_1' }), null);
+  assert.equal(pathOf({ type: 'CASE', id: 'case_1' }), '/me/support/case_1');
+  assert.equal(pathOf({ type: 'SANCTION', id: 'san_1' }), '/me/restrictions');
+  assert.equal(pathOf({ type: 'APPEAL', id: 'apl_1' }), '/me/restrictions');
+  assert.equal(pathOf({ type: 'UNKNOWN', id: 'x_1' }), null);
   assert.equal(pathOf({ type: 'CALL', id: null }), null);
   assert.equal(pathOf(null), null);
 });

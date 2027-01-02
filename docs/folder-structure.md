@@ -17,7 +17,7 @@ services/
 ├─ worker_predict.py      ✅ 실행 파일: 1분마다 DB를 읽어 예측하고 저장
 ├─ worker_outbox.py       ✅ 실행 파일: 저장된 이벤트를 Redis로 발행, 알림을 휴대폰 푸시로 전송
 ├─ worker_payments.py     ✅ 실행 파일: 끝난 운행 정산, 재확인·환불 처리
-├─ worker_plan.py         🔜 실행 파일: 통제 반영과 승차 지점 계획. 아직 배포 설정에 넣지 않았다
+├─ worker_plan.py         🔜 실행 파일: 통제 반영과 승차 지점 계획. 배포에서는 잠실 한 곳만 맡는다
 │
 ├─ core/                  공통 코드
 │  ├─ config.py           ✅ 환경 변수, DB 주소

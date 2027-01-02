@@ -1,6 +1,7 @@
 """k8s/를 kustomize로 펼쳐서 CI/CD 계약(docs/cicd-handoff.md)과 설계 §5.6을 지키는지 본다.
 실행: python -I -m pytest -q k8s  (kubectl 필요)"""
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-DEPLOYS = {"api", "realtime", "worker-predict", "worker-match", "worker-outbox", "worker-payments", "worker-dispatch"}
+DEPLOYS = {"api", "realtime", "worker-predict", "worker-match", "worker-outbox", "worker-payments", "worker-dispatch", "worker-plan"}
 
 
 @pytest.fixture(scope="module")
@@ -120,6 +121,22 @@ def test_worker_dispatch(objs):
     assert env["DISPATCH_ETA_BASE_URL"] == "http://api:8000" and env["DISPATCH_SOLO_VENUE_ID"]
 
 
+def test_worker_plan(objs):
+    d = by_kind(objs, "Deployment")["worker-plan"]
+    assert (d["spec"]["strategy"]["type"], d["spec"]["replicas"]) == ("Recreate", 1)
+    env = {e["name"]: e.get("value") for e in pods(objs)["worker-plan"]["containers"][0]["env"]}
+    grids = json.loads((Path(__file__).parents[1] / "services/prediction/taxi_demand.json").read_text(encoding="utf-8"))["grids"]
+    assert sorted(env["PLANNING_ORIGINS"].split(",")) == sorted(grids)
+    assert (env["PLANNING_VENUE_ID"], env["DISPATCH_ETA_BASE_URL"]) == ("venue_jamsil", "http://api:8000")
+
+
+def test_deploy_waits_for_every_deployment():
+    root = Path(__file__).parents[1]
+    [deploy] = re.findall(r"for d in (.+); do", (root / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    guide = re.findall(r"foreach \(\$d in (.+?)\)", (root / "infra/README.md").read_text(encoding="utf-8"))
+    assert len(guide) == 2 and [set(deploy.split())] + [set(re.findall(r'"(.+?)"', g)) for g in guide] == [DEPLOYS] * 3
+
+
 def test_services(objs):
     svcs = by_kind(objs, "Service")
     assert {n: (s["metadata"]["labels"]["app"], s["spec"]["ports"][0]["name"], s["spec"]["ports"][0]["port"]) for n, s in svcs.items()} == {
@@ -135,7 +152,7 @@ def test_secret_env(objs):
     # nmm-db: DB 계정, nmm-app: JWT 서명 키·카카오 REST 키·Expo 토큰 (둘 다 platform 층 ExternalSecret)
     app = [{"configMapRef": {"name": "nmm-config"}}, {"secretRef": {"name": "nmm-app"}}]
     for name, uses_db, env_from in [("api", True, app), ("realtime", True, app),
-                                     ("worker-match", False, app[:1]), ("worker-predict", True, app[:1]), ("worker-outbox", True, app[:1]), ("worker-dispatch", True, app[:1])]:
+                                     ("worker-match", False, app[:1]), ("worker-predict", True, app[:1]), ("worker-outbox", True, app[:1]), ("worker-dispatch", True, app[:1]), ("worker-plan", True, app[:1])]:
         c = pods(objs)[name]["containers"][0]
         refs = {e["name"]: e["valueFrom"]["secretKeyRef"]["name"] for e in c.get("env", []) if "valueFrom" in e}
         assert refs == ({"DB_USER": "nmm-db", "DB_PASSWORD": "nmm-db"} if uses_db else {}) | (

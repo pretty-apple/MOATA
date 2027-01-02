@@ -80,9 +80,12 @@ def allocate(total: int, weights: list) -> list[int]:
 
 def meter_fare(meter: Meter, meters: int, seconds: int, at: datetime) -> int:
     ticks = int(Fraction(max(0, meters - meter.base_meters), meter.step_meters) + Fraction(seconds * meter.slow_percent, meter.step_seconds * 100))
+    return ((meter.base_krw + ticks * meter.step_krw) * (100 + surcharge_percent(meter, at)) + 5000) // 10000 * 100
+
+
+def surcharge_percent(meter: Meter, at: datetime) -> int:
     clock = at.astimezone(KOREA).time()
-    percent = max((s.percent for s in meter.surcharges if _is_between(clock, s.starts, s.ends)), default=0)
-    return ((meter.base_krw + ticks * meter.step_krw) * (100 + percent) + 5000) // 10000 * 100
+    return max((s.percent for s in meter.surcharges if _is_between(clock, s.starts, s.ends)), default=0)
 
 
 def _is_between(clock: time, starts: time, ends: time) -> bool:
@@ -130,7 +133,9 @@ def quote_pool(parties: list[Party], taxi_type: str, legs: list[Leg], at: dateti
     least = -int(-best * busy * (100 + pool.min_driver_gain_percent) // 100)
     fee = max(metered + (whole - metered) * level.driver_percent // 100, least) - metered
     if pool.fee_cap_krw is not None:
-        fee = min(fee, pool.fee_cap_krw * whole // max(solos))
+        # 호출료는 미터 요금만큼 커진다. 상한도 같은 할증률로 올리지 않으면 심야에 기사 최소 수입을 못 채워 제안이 사라진다
+        cap = pool.fee_cap_krw * (100 + surcharge_percent(meter, at)) // 100
+        fee = min(fee, cap * whole // max(solos))
     income = metered + fee
     paid = allocate(income, solos)
     limits = [solo * (100 - pool.min_discount_percent) // 100 for solo in solos]

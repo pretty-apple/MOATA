@@ -11,6 +11,7 @@ from navigation.walking import find_walk_route
 
 HERE = "lat=37.5164&lng=127.0731"
 LINE = [{"lat": 38.5, "lng": -120.2}, {"lat": 40.7, "lng": -120.95}, {"lat": 43.252, "lng": -126.453}]
+CROSSING = {"lat": 37.5161, "lng": 127.0733, "meters": 42}
 ENCODED = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"  # 인코딩 규격의 예시
 
 
@@ -40,7 +41,7 @@ def control(api, zone, start=-1, end=None, status="ACTIVE"):
 @pytest.fixture
 def walking(monkeypatch):
     """C의 도보 경로를 대신한다. during에 넣은 일은 경로를 계산하는 사이에 일어난다."""
-    state = {"route": {"polyline": LINE, "walk_seconds": 140}, "asked": [], "during": lambda: None}
+    state = {"route": {"polyline": LINE, "walk_seconds": 140, "crossing": CROSSING}, "asked": [], "during": lambda: None}
 
     async def find(here, pickup):
         state["asked"].append((here, pickup))
@@ -95,7 +96,7 @@ def test_blocked_pickup_drops_the_route(api, ride, walking, close):  # noqa: F81
     x = ride()
     close(api, x)
     data = read(api, x, HERE)
-    assert (data["is_path_blocked"], data["walk_polyline"], data["walk_seconds"]) == (True, None, None)
+    assert (data["is_path_blocked"], data["walk_polyline"], data["walk_seconds"], data["crossing"]) == (True, None, None, None)
     assert walking["asked"] == []
 
 
@@ -110,7 +111,7 @@ def test_a_control_that_does_not_apply_is_not_blocked(api, ride, start, end, sta
 def test_walk_route_comes_from_the_route_source(api, ride, walking):  # noqa: F811
     x = ride()
     data = read(api, x, HERE)
-    assert (data["walk_polyline"], data["walk_seconds"]) == (ENCODED, 140)
+    assert (data["walk_polyline"], data["walk_seconds"], data["crossing"]) == (ENCODED, 140, CROSSING)
     assert walking["asked"] == [({"lat": 37.5164, "lng": 127.0731}, {"lat": 37.5154, "lng": 127.0731})]
 
 
@@ -120,6 +121,41 @@ def test_the_real_walk_map_is_used(api, ride):  # noqa: F811
     found = asyncio.run(find_walk_route({"lat": 37.5164, "lng": 127.0731}, {"lat": data["pickup"]["lat"], "lng": data["pickup"]["lng"]}))
     assert found["status"] == "OK" and len(found["polyline"]) > 2
     assert (data["walk_seconds"], data["walk_polyline"]) == (found["walk_seconds"], encode_polyline([(p["lat"], p["lng"]) for p in found["polyline"]]))
+    assert data["crossing"] == found["crossing"]
+
+
+@pytest.mark.parametrize("crossing", [None, {**CROSSING, "meters": 0}, {**CROSSING, "lat": 37}], ids=["없음", "이미 위", "정수 좌표"])
+def test_crossing_is_passed_on(api, ride, walking, crossing):  # noqa: F811
+    x = ride()
+    walking["route"] = {**walking["route"], "crossing": crossing}
+    assert read(api, x, HERE)["crossing"] == crossing
+
+
+@pytest.mark.parametrize("crossing", [
+    {**CROSSING, "lat": 91}, {**CROSSING, "lng": -181}, {**CROSSING, "lat": float("nan")}, {**CROSSING, "lng": float("inf")},
+    {**CROSSING, "lat": 10 ** 400}, {**CROSSING, "lat": None}, {**CROSSING, "lat": "37.5161"}, {**CROSSING, "lat": True},
+    {**CROSSING, "meters": -1}, {**CROSSING, "meters": 1.5}, {**CROSSING, "meters": None}, {**CROSSING, "meters": True},
+    {"lat": 37.5161, "lng": 127.0733}, {}, "37.5161", [37.5161],
+], ids=str)
+def test_wrong_crossing_keeps_the_route(api, ride, walking, caplog, crossing):  # noqa: F811
+    x = ride()
+    walking["route"] = {**walking["route"], "crossing": crossing}
+    data = read(api, x, HERE)
+    assert (data["crossing"], data["walk_polyline"], data["walk_seconds"]) == (None, ENCODED, 140)
+    assert "37.51" not in caplog.text
+
+
+def test_route_without_a_crossing_key_is_kept(api, ride, walking):  # noqa: F811
+    x = ride()
+    walking["route"] = {"polyline": LINE, "walk_seconds": 140}
+    data = read(api, x, HERE)
+    assert (data["crossing"], data["walk_polyline"]) == (None, ENCODED)
+
+
+def test_outside_the_walk_map_has_no_crossing(api, ride):  # noqa: F811
+    x = ride()
+    data = read(api, x, "lat=37.5665&lng=126.978")
+    assert (data["crossing"], data["walk_polyline"]) == (None, None)
 
 
 def test_zero_seconds_is_a_real_answer(api, ride, walking):  # noqa: F811
@@ -131,27 +167,27 @@ def test_zero_seconds_is_a_real_answer(api, ride, walking):  # noqa: F811
 def test_no_position_asks_no_route(api, ride, walking):  # noqa: F811
     x = ride()
     data = read(api, x)
-    assert (data["walk_polyline"], data["walk_seconds"], walking["asked"]) == (None, None, [])
+    assert (data["walk_polyline"], data["walk_seconds"], data["crossing"], walking["asked"]) == (None, None, None, [])
 
 
 @pytest.mark.parametrize("answer", [
     None, TimeoutError(), {"polyline": LINE[:1], "walk_seconds": 140}, {"polyline": LINE, "walk_seconds": -1},
     {"polyline": LINE, "walk_seconds": 1.5}, {"polyline": [{"lat": 91, "lng": 0}, LINE[1]], "walk_seconds": 140},
     {"polyline": [{"lat": float("nan"), "lng": 0}, LINE[1]], "walk_seconds": 140}, {"walk_seconds": 140},
-    {"status": "NO_ROUTE", "walk_seconds": None, "polyline": None},
-], ids=["없음", "시간 초과", "점 하나", "음수", "소수 초", "범위 밖", "숫자 아님", "선 없음", "갈 길 없음"])
+    {"status": "NO_ROUTE", "walk_seconds": None, "polyline": None}, {"polyline": LINE[:1], "walk_seconds": 140, "crossing": CROSSING},
+], ids=["없음", "시간 초과", "점 하나", "음수", "소수 초", "범위 밖", "숫자 아님", "선 없음", "갈 길 없음", "횡단보도만 있음"])
 def test_missing_route_keeps_only_the_estimate(api, ride, walking, answer):  # noqa: F811
     x = ride()
     walking["route"] = answer
     data = read(api, x, HERE)
-    assert data["walk_polyline"] is None and 80 <= data["walk_seconds"] <= 110 and data["is_path_blocked"] is False
+    assert data["walk_polyline"] is None and data["crossing"] is None and 80 <= data["walk_seconds"] <= 110 and data["is_path_blocked"] is False
 
 
 def test_control_started_while_routing_drops_the_route(api, ride, walking):  # noqa: F811
     x = ride()
     walking["during"] = lambda: control(api, x.trip.zone)
     data = read(api, x, HERE)
-    assert (data["is_path_blocked"], data["walk_polyline"], data["walk_seconds"]) == (True, None, None)
+    assert (data["is_path_blocked"], data["walk_polyline"], data["walk_seconds"], data["crossing"]) == (True, None, None, None)
 
 
 @pytest.mark.parametrize("change, status, error", [
@@ -202,7 +238,7 @@ def test_moved_pickup_while_routing_drops_the_old_route(api, ride, walking):  # 
     walking["during"] = lambda: api.sql(
         "update zones set location = st_setsrid(st_makepoint(127.0751, 37.5154), 4326)::geography where zone_id = %s", x.trip.zone)
     data = read(api, x, HERE)
-    assert (data["pickup"]["lng"], data["walk_polyline"]) == (127.0751, None)
+    assert (data["pickup"]["lng"], data["walk_polyline"], data["crossing"]) == (127.0751, None, None)
     assert data["walk_seconds"] != 140
 
 

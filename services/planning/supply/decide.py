@@ -167,6 +167,15 @@ class _Claims:
     early: set[str] = field(default_factory=set)  # 이 계획보다 앞선 구간으로 가고 있어, 자리가 없으면 그대로 둘 추천의 차
     waiting: set[str] = field(default_factory=set)  # expected로 자리를 비워 둔 차
 
+    def can_link(self, v: str, key: Key) -> bool:
+        return v not in self.waiting or v in self.own or self.offers[v]["slot"] == key[0]
+
+    def follows(self, v: str, key: Key) -> bool:
+        """이음이 끊기면 다음 계획에서 이 지점·구간의 차로 셀 수 없는 수락 차량."""
+        offer = self.offers.get(v)
+        return bool(offer and offer["status"] == "ACCEPTED" and self.can_link(v, key) and (
+            offer["candidate_id"] != key[1] or offer["slot"] != key[0] and v not in self.ended))
+
 
 def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collection[str] = (), blocked: Collection[str] = (),
            fresh_seconds: int = FRESH_SECONDS) -> Decision:
@@ -188,6 +197,7 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
             claims.secured[d["vehicle_id"]] = keys
     plan = Assignment(Counter(s.node for s in seats))
     _settle(plan, claims, drivers, uncounted, made)
+    _rearrange(plan, claims)
     settled = set(plan.held)
     held = _ids(busy, book, made) | set(blocked)  # 방금 닫은 추천의 차는 다시 고를 수 있다
     idle = [d for d in drivers.values() if d["state"] == "IDLE" and not held & _ids_of(d)]
@@ -207,7 +217,7 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
         if forecast:
             # 새 차를 넣을 때 기존 차가 예측 자리로 옮겨 가는 경우도 같은 비용을 매긴다.
             for v in costs[node].keys() | plan.costs[node].keys():
-                if plan.held.get(v) != node:
+                if plan.held.get(v) != node and claims.can_link(v, key):
                     costs[node][v] = costs[node].get(v, 0) + forecast_cost
     plan.fill(costs, lambda key, count: (key[0], Fraction(count, goals[key]["target_cars"]), count - goals[key]["target_cars"]))
     calls = _share(seats, plan, claims, settled)
@@ -301,6 +311,36 @@ def _follow(seats: list[_Seat], book: list[dict], drivers: Mapping, uncounted: M
             review(o)
 
 
+def _rearrange(plan: Assignment, claims: _Claims) -> None:
+    """앉은 차는 빼지 않고, 같은 지점·구간 안에서만 자리를 다시 고른다."""
+    for key, nodes in plan.nodes.items():
+        cars = set().union(*(plan.members[n] for n in nodes))
+        if not cars or len(nodes) == 1:
+            continue
+        # 한 단계의 차이가 그 아래 단계의 합보다 크도록 한다.
+        base = len(cars) + 1
+
+        def cost(v, node):
+            _, (_, forecast) = node
+            if not claims.can_link(v, key):
+                return 0 if forecast else 1  # 동점이면 실제 호출 자리를 새 차에 남긴다.
+            if forecast:
+                return 0
+            own = v in claims.own and claims.own[v].node == node
+            return -(base ** 3 * claims.follows(v, key) + base ** 2 + base * own)
+
+        local = Assignment({n: plan.room[n] + len(plan.members[n]) for n in nodes})
+        local.fill({n: {v: cost(v, n) for v in cars.intersection(plan.costs[n])} for n in nodes}, lambda *_: ())
+        for v, node in local.held.items():
+            plan._move(v, node)
+        # 새 차를 넣으려고 따라온 차의 실제 호출을 예측 자리와 바꾸지 않는다.
+        protected = {v for v in cars if not plan.held[v][1][1] and claims.follows(v, key)}
+        for node in nodes:
+            if node[1][1]:
+                for v in protected:
+                    plan.costs[node].pop(v, None)
+
+
 def _share(seats: list[_Seat], plan: Assignment, claims: _Claims, settled: set[str]) -> dict[str, tuple[str, ...]]:
     """같은 자리 안에서만 호출을 나눈다. 추천 없이 와 있는 차도 한 팀을 태운다."""
     calls = {v: s.calls for v, s in claims.own.items() if plan.held.get(v) == s.node}
@@ -311,9 +351,8 @@ def _share(seats: list[_Seat], plan: Assignment, claims: _Claims, settled: set[s
             left[s.key, s.need].append(s.calls)
     for (key, need), groups in left.items():
         members = plan.members[key, (need, False)] | plan.members[key, (need, True)]
-        cars = [v for v in members - calls.keys()
-                if v not in claims.waiting or v in claims.own or claims.offers[v]["slot"] == key[0]]
-        cars.sort(key=lambda v: (v not in settled, v in claims.pending, v in claims.waiting, v))
+        cars = [v for v in members - calls.keys() if claims.can_link(v, key)]
+        cars.sort(key=lambda v: (not claims.follows(v, key), v not in settled, v in claims.pending, v in claims.waiting, v))
         calls.update(zip(cars, groups))
     return calls
 

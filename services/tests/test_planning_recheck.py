@@ -288,7 +288,10 @@ def test_two_venues_wanting_the_same_car_both_get_one(p):  # noqa: F811
             both = [asyncio.create_task(cycle.run(connect_to(p), v, [ORIGIN], forecast((1, 0), before=all_read.wait), estimate(), walk=walk))
                     for v in ("VENUE-1", "VENUE-2")]
             async with asyncio.timeout(20):
-                while (await (await other.execute(waiting_now)).fetchone())[0] < 2:
+                while True:
+                    await other.execute("select pg_stat_clear_snapshot()")
+                    if (await (await other.execute(waiting_now)).fetchone())[0] >= 2:
+                        break
                     assert not any(t.done() for t in both)  # 둘 다 기다리고 있어야 겹친 것이다
                     await asyncio.sleep(.02)
             await other.commit()

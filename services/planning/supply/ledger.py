@@ -223,7 +223,8 @@ async def _decide_locked(conn: AsyncConnection, doc: dict, supply: dict, basis: 
     await repo.lock_drivers(conn, shifts)
     await conn.execute(SESSIONS, (shifts,))
     drivers = await fleet.load(conn)  # 모든 근무를 읽어 오래 걸린다. 통제를 넣는 쪽이 기다리지 않게 구역보다 먼저 읽는다
-    await controls.lock_zones(conn, [s["dispatch_zone_id"] for row in doc["rows"] for s in row["selected"]])
+    zones = [s["dispatch_zone_id"] for row in doc["rows"] for s in row["selected"]]
+    await controls.lock_zones(conn, zones + [o["zone_id"] for o in offers])
     await controls.lock_venue(conn, context["venue_id"])
     if (await controls.sync(conn, context["venue_id"], await repo.clock(conn)))["control_version"] != context["control_version"]:
         raise PlanningError("STALE_CONTROL")

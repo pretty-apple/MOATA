@@ -1,14 +1,16 @@
 """다시 계획해도 앞서 부른 차가 자기 호출을 맡는지 실제 DB로 확인한다."""
+import psycopg
 import pytest
 from planning_world import control, estimate, forecast, offers
 from test_dispatch_store import dsn, w  # noqa: F401
 from test_migrations import world  # noqa: F401
 from test_planning_guard import next_venue, only, venue_2
 from test_planning_ledger import apply_controls, p, plan, respond, waiting  # noqa: F401
+from test_planning_race import cycle_with, held_up
 from test_planning_recheck import move_to, pair, see_all, totals
 
 from planning.contract import PlanningError
-from planning.supply import calls
+from planning.supply import calls, ledger
 
 
 def replan(p, eta=None):
@@ -297,6 +299,77 @@ def test_an_ended_offer_needs_its_original_place_in_the_new_slot(p, blocked):  #
     assert offers(p, "candidate_id, slot_at, status, close_reason") == [
         ("A", p.at("13:15:00"), "CLOSED", "WINDOW_END"), ("B", p.at("13:35:00"), "OFFERED", None)]
     assert apply_controls(p) == 0
+
+
+def test_two_accepted_cars_swap_the_forecast_seat_for_a_large_call(p):  # noqa: F811
+    only(p, "V1", "V2")
+    p.sql("delete from planning_places where place_id = 'B'")
+    p.sql("update vehicles set capacity = case vehicle_id when 'V1' then 4 else 2 end")
+    p.sql("update registrations set capacity = case vehicle_id when 'V1' then 4 else 2 end")
+    p.sql("update call_conditions set zone_id = 'A', headcount = case call_id when 'C-1042' then 1 else 4 end")
+    accept(p)
+    plan(p, ask=forecast((1, 0)))
+    respond(p, "D-V2", "ACCEPTED")
+    assert cars(p) == {"C-1042": "V1"}
+    waiting(p, "C-1043")
+    for _ in range(2):
+        _, made = plan(p, ask=forecast((1, 0)))
+        assert cars(p) == {"C-1042": "V2", "C-1043": "V1"}
+        assert totals(p) == (2, 0) and sum(r["no_candidate"] for r in made.rows) == 1
+        assert offers(p, "vehicle_id, status") == [("V1", "ACCEPTED"), ("V2", "ACCEPTED")]
+
+
+def test_a_car_following_its_call_keeps_a_link_across_three_plans(p):  # noqa: F811
+    p.driver("V4")
+    waiting(p)
+    p.sql("update call_conditions set zone_id = case call_id when 'C-1042' then 'B' else 'A' end, headcount = 2")
+    replan(p)
+    respond(p, "D-V1", "ACCEPTED")
+    waiting(p, "C-1043")
+    replan(p)
+    plan(p, ask=forecast((1, 0)))
+    respond(p, "D-V3", "ACCEPTED")
+    before = offers(p)
+    assert before == [("D-V1", "B", "ACCEPTED", None), ("D-V2", "A", "OFFERED", None), ("D-V3", "A", "ACCEPTED", None)]
+    assert cars(p) == {"C-1042": "V1", "C-1043": "V2"}
+    p.sql("update call_conditions set zone_id = 'A' where call_id = 'C-1042'")
+    for _ in range(3):
+        _, made = plan(p, ask=forecast((1, 0)))
+        assert "V1" in cars(p).values()
+        assert not made.offers and totals(p) == (2, 1) and offers(p) == before
+
+
+def move_before_control(p):
+    accept(p)
+    p.sql("update call_conditions set zone_id = 'B' where call_id = 'C-1042'")
+    advance(p, "13:20:01")
+    p.add("operators", operator_id="op", auth_subject="op", password_hash="x", display_name="운영", role="ADMIN")
+    return ("insert into zone_controls (zone_id, operator_id, starts_at, reason, status)"
+            " values ('A', 'op', '2026-12-24T13:30:00Z', '행사', 'ACTIVE')")
+
+
+def test_an_unselected_destination_is_locked_until_the_new_slot_is_saved(p, monkeypatch):  # noqa: F811
+    insert = move_before_control(p)
+    save = ledger._save_run
+
+    async def try_control(conn, doc, *args):
+        assert {s["candidate_id"] for row in doc["rows"] for s in row["selected"]} == {"B"}
+        with psycopg.connect(p.dsn) as other:
+            other.execute("set local lock_timeout = '100ms'")
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                other.execute(insert)
+        await save(conn, doc, *args)
+
+    monkeypatch.setattr(ledger, "_save_run", try_control)
+    assert replan(p).moved and totals(p) == (1, 0)
+
+
+def test_a_control_committed_before_the_destination_lock_prevents_publication(p):  # noqa: F811
+    insert = move_before_control(p)
+    result = held_up(p, insert, cycle_with(p, ask=forecast((0, 0))))
+    assert str(result) == "STALE_CONTROL" and p.count("planning_runs") == 1
+    assert apply_controls(p) == 0
+    assert not replan(p).moved and totals(p) == (0, 1)
 
 
 def test_a_failure_after_saving_calls_rolls_back_the_recommendations_too(p, monkeypatch):  # noqa: F811

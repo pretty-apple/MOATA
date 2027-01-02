@@ -8,6 +8,7 @@ import pytest
 from planning_world import kit
 
 from planning.contract import PlanningError
+from planning.supply import decide as supply
 from planning.supply.assignment import Assignment
 from planning.supply.decide import Need, decide
 
@@ -182,6 +183,7 @@ def test_a_forecast_seat_matching_one_call_does_not_displace_another_call(linked
     made = decide(doc, fleet(car("x", A=10), car("y", seats=2, A=10)), book, NOW)
     assigned = {o["driver_id"]: o["calls"] for o in made.offers}
     if linked:
+        assert "x" not in assigned
         assigned["x"] = made.calls["rx"]
     assert assigned == {"x": ("large",), "y": ("small",)}
 
@@ -377,6 +379,74 @@ def call(name, is_overdue=True, **changed):
 def with_calls(doc, *calls, slot=0):
     doc["rows"][slot]["selected"][0]["parties"] = list(calls)
     return doc
+
+
+@pytest.mark.parametrize("place, slot", [("B", SLOT), ("A", NEXT)])
+def test_the_car_following_a_call_gets_the_other_call_before_a_lower_id(place, slot):
+    doc = with_parties(3, call("small"), call("two", size=2), party(2, source="ESTIMATE"))
+    book = [held("x", "A"), held("y", "A", "OFFERED"), held("z", place, slot=slot, calls=["small"])]
+    made = decide(doc, fleet(car("x", A=10), car("y", seats=1, A=10), car("z", A=10)), book, NOW)
+    assert made.calls["rz"] == ("two",) and made.calls["ry"] == ("small",)
+
+
+def test_a_new_car_cannot_push_a_following_car_to_a_forecast_seat():
+    doc = with_parties(2, call("small"), party(4, source="ESTIMATE"))
+    made = decide(doc, fleet(car("x", A=10), car("y", seats=1, A=10)), [held("x", "B", calls=["small"])], NOW)
+    assert not made.offers and made.calls["rx"] == ("small",)
+
+
+def test_a_car_holding_a_different_slot_leaves_real_calls_for_new_cars():
+    doc = with_calls(zones({"A": 3}, {"A": 1}), call("one"), call("two", size=2), party(1, source="ESTIMATE"))
+    with_calls(doc, call("later", size=2), slot=1)
+    book = [held("a", "A", slot=NEXT, calls=["later"]), held("d", "A", slot=NEXT)]
+    cars = fleet(car("a", A=50), car("b", A=50, seats=2), car("c", A=50, seats=1), car("d", A=50))
+    made = decide(doc, cars, book, NOW)
+    assert made.calls == {"ra": ("later",)}
+    assert {o["driver_id"]: o["calls"] for o in made.offers} == {"b": ("two",), "c": ("one",)}
+
+
+def test_settled_cars_get_the_best_local_seats(monkeypatch):
+    """새 추천을 막고, 처음 앉은 차만으로 가능한 모든 배치와 비교한다."""
+    rnd = random.Random(547)
+    settle = supply._settle
+
+    def record(plan, claims, *args):
+        nonlocal before, allowed, current
+        settle(plan, claims, *args)
+        before = dict(plan.held)
+        allowed = {n: set(cars) for n, cars in plan.costs.items()}
+        current = plan, claims
+
+    monkeypatch.setattr(supply, "_settle", record)
+    for _ in range(200):
+        parties = [call(str(i), size=rnd.randint(1, 4), source=rnd.choice(("ESTIMATE", "WAITING"))) for i in range(rnd.randint(2, 5))]
+        doc = with_parties(len(parties), *parties)
+        drivers, book = [], []
+        calls = [p["id"] for p in parties if p["source"] == "WAITING"]
+        for name in "abcd"[:rnd.randint(1, 4)]:
+            drivers.append(car(name, seats=rnd.randint(1, 4), A=30))
+            link = [calls.pop()] if calls and rnd.randrange(2) else []
+            book.append(held(name, rnd.choice(("A", "B")) if link else "A", rnd.choice(("ACCEPTED", "OFFERED")),
+                             slot=rnd.choice((SLOT, NEXT)), calls=link))
+        before, allowed, current = None, None, None
+        decide(doc, fleet(*drivers), book, NOW, blocked={d["vehicle_id"] for d in drivers})
+        plan, claims = current
+        assert plan.held.keys() == before.keys()
+        rooms = [seat.node for seat in supply.read_needs((SLOT, "A"), doc["rows"][0]["selected"][0])]
+
+        def score(nodes):
+            followed = real = own = 0
+            for v, node in zip(before, nodes):
+                offer = claims.offers[v]
+                if node[1][1] or v in claims.waiting and v not in claims.own and offer["slot"] != SLOT:
+                    continue
+                real += 1
+                followed += offer["status"] == "ACCEPTED" and (offer["candidate_id"] != "A" or offer["slot"] != SLOT)
+                own += v in claims.own and claims.own[v].node == node
+            return followed, real, own
+
+        assert score([plan.held[v] for v in before]) == max(
+            score(nodes) for nodes in itertools.permutations(rooms, len(before)) if all(v in allowed[n] for v, n in zip(before, nodes)))
 
 
 def test_a_pushed_call_is_kept_for_the_car_that_can_carry_it():

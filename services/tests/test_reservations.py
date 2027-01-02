@@ -518,10 +518,16 @@ def test_cancel_fee_can_be_paid(api, me, monkeypatch):
     booked = book(api, me)
     x = confirm(api, booked)
     cancel(api, me, booked, 2000)
+    receipt = api("GET", f"/customer/trips/{x.trip.id}/receipt", me.token)
+    assert receipt["cancel_fee_krw"] == receipt["payable_krw"] == 2000
+    assert receipt["segments"] == [] and receipt["total_fare_krw"] == 0
+    fares = api("GET", f"/driver/trips/{x.trip.id}/fares", x.driver.token)
+    assert not fares["is_settled"] and fares["parties"] == []
+    assert fares["total_fare_krw"] == 0
     [(share,)] = api.sql("select share_id from order_shares where ride_id = %s", x.ride)
     mine = api("GET", f"/customer/order-shares/{share}/breakdown", me.token)
     assert mine["payable_amount_krw"] == 2000
-    api(
+    paid = api(
         "POST",
         f"/customer/order-shares/{share}/payments",
         me.token,
@@ -529,6 +535,8 @@ def test_cancel_fee_can_be_paid(api, me, monkeypatch):
         headers=key(),
         json={"method_id": me.card, "confirmed_amount_krw": 2000},
     )
+    path = f"/customer/payments/{paid['payment_id']}/receipt"
+    assert api("GET", path, me.token)["party_passenger_count"] == 0
 
 
 @pytest.mark.parametrize(

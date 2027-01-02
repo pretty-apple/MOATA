@@ -23,10 +23,13 @@ from payments.schemas import POINT_LIMIT, CouponIn
 
 # {쿠폰 코드: (이름, 금액, 조건)}. POOL_ONLY는 다른 일행과 같이 탄 운행에만 쓴다
 COUPON_KINDS = {"FIRST_POOL": ("첫 같이 타기 쿠폰", 2000, "POOL_ONLY")}
-# 주문은 실제로 탄 일행에게만 생긴다. 한 운행에 주문이 둘 이상이면 같이 탄 것이다
+# 나와 다른 일행 모두 출발 전에 빠지지 않은 경우에만 같이 탔다.
 POOLED = (
-    "(select count(*) > 1 from orders join trip_parties p using (trip_party_id) where"
-    " p.trip_id = tp.trip_id)"
+    "exists (select 1 from orders join trip_parties p using (trip_party_id) join"
+    " trips t using (trip_id) where p.trip_id = tp.trip_id and"
+    " p.trip_party_id <> tp.trip_party_id and"
+    " (tp.left_at is null or tp.left_at >= t.started_at) and"
+    " (p.left_at is null or p.left_at >= t.started_at))"
 )
 COUPONS = """select * from (select coupon_id, name, amount, condition, expires_at, case
       when coalesce((select sum(amount) from benefit_entries where coupon_id =

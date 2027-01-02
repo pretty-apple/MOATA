@@ -255,6 +255,7 @@ async def _run(graph: Graph, map_path: str, key: str) -> None:
         items = []
         try:
             items = await _fetch(key)
+            links = await asyncio.to_thread(read_items, items, links, _now())
             if not await asyncio.to_thread(read_items, items, {}, _now()):
                 raise LookupError("쓸 수 있는 속도가 없음")
         except Exception as error:

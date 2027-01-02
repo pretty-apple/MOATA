@@ -393,6 +393,17 @@ def test_seoul_fills_in_when_its_has_no_usable_speed(two_sources, useless):
     two_sources(useless(), lambda request: seoul(), check)
 
 
+def test_its_can_take_back_a_speed_even_when_seoul_has_none(server, monkeypatch):
+    monkeypatch.setenv("SEOUL_API_KEY", SEOUL_KEY)
+    monkeypatch.setattr(Its, "seoul", staticmethod(lambda request: httpx.Response(500)))
+
+    async def check(its):
+        await until(lambda: traffic.current())
+        await until(lambda: traffic.current() is None)
+
+    server(lambda count: news() if count == 1 else news("-"), check)
+
+
 def test_a_broken_seoul_road_does_not_stop_the_rest(two_sources):
     def answer(request):
         return seoul(["L"]) if "%EC%97%AD" in str(request.url) else seoul()

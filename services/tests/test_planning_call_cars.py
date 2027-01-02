@@ -1,0 +1,192 @@
+"""다시 계획해도 앞서 부른 차가 자기 호출을 맡는지 실제 DB로 확인한다."""
+import pytest
+from planning_world import estimate, forecast, offers
+from test_dispatch_store import dsn, w  # noqa: F401
+from test_migrations import world  # noqa: F401
+from test_planning_ledger import p, plan, respond, waiting  # noqa: F401
+from test_planning_recheck import move_to, pair, see_all, totals
+
+from planning.supply import calls
+
+
+def replan(p, eta=None):
+    return plan(p, ask=forecast((0, 0)), eta=eta)[1]
+
+
+def cars(p):
+    return dict(p.sql("select call_id, vehicle_id from planning_call_cars join zone_recommendations using (recommendation_id) where closed_at is null"))
+
+
+def accept(p, scheduled=None, driver="D-V1"):
+    waiting(p)
+    p.sql("update call_conditions set zone_id = 'A' where call_id = 'C-1042'")
+    if scheduled:
+        p.sql("update calls set scheduled_at = %s where call_id = 'C-1042'", p.at(scheduled))
+    replan(p)
+    respond(p, driver, "ACCEPTED")
+
+
+def advance(p, at):
+    p.set(at)
+    see_all(p, at)
+
+
+def test_an_accepted_car_follows_its_call_without_changing_destination(p):  # noqa: F811
+    accept(p)
+    p.sql("update call_conditions set zone_id = 'B' where call_id = 'C-1042'")
+    made = replan(p)
+    assert [(r["candidate_id"], r["secured"]) for r in made.rows if r["target"]] == [("B", 1)]
+    assert offers(p) == [("D-V1", "A", "ACCEPTED", None)]
+
+
+def test_a_new_call_crossing_two_boundaries_does_not_take_a_reservations_car(p):  # noqa: F811
+    accept(p, "13:15:00")
+    advance(p, "13:05:05")
+    waiting(p, "C-1043", ready="13:06:00")
+    p.sql("update calls set requested_at = clock_timestamp() where call_id = 'C-1043'")
+    advance(p, "13:15:05")
+    assert len(replan(p).offers) == 1 and totals(p) == (0, 1)
+    assert cars(p) == {"C-1042": "V1", "C-1043": "V2"}
+
+
+def test_a_reservation_keeps_its_car_across_a_change_of_slot(p):  # noqa: F811
+    accept(p, "13:15:00")
+    p.sql("update calls set scheduled_at = %s where call_id = 'C-1042'", p.at("13:21:00"))
+    advance(p, "13:05:05")
+    replan(p)
+    assert offers(p, "vehicle_id, status, slot_at") == [("V1", "ACCEPTED", p.at("13:15:00"))] and totals(p) == (1, 0)
+
+
+def test_only_a_recommended_car_is_asked_beyond_the_distance_limit(p):  # noqa: F811
+    accept(p)
+    p.sql(move_to("127.55 37.5154", "shift_id in ('S-V1', 'S-V2')"))
+    asked = set()
+
+    async def eta(pickup, cars, at, **kwargs):
+        asked.update(c["vehicle_id"] for c in cars)
+        rows = await estimate()(pickup, cars, at, **kwargs)
+        for row in rows:
+            if row["vehicle_id"] == "V1":
+                row["duration_seconds"] = 900
+        return rows
+
+    assert not replan(p, eta).offers
+    assert asked == {"V1", "V3"} and totals(p) == (0, 0)
+
+
+def test_a_two_seater_without_room_does_not_block_the_car_for_a_pair(p):  # noqa: F811
+    p.sql("delete from planning_places where place_id = 'B'")
+    p.sql("update vehicles set capacity = 2 where vehicle_id = 'V1'")
+    waiting(p)
+    waiting(p, "C-1043")
+    replan(p)
+    for driver in ("D-V1", "D-V2"):
+        respond(p, driver, "ACCEPTED")
+    advance(p, "13:06:00")
+    pair(p, pickup="13:20:00", expires="13:15:00")
+    p.call("C-9", "PT-9", p.at("13:04:00"), p.at("13:40:00"), [("P3-9", 0)], mode="SOLO")
+    # 밀려 온 한 팀의 자리는 이미 승차장에 있는 2인승 차가 맡는다.
+    p.driver("V0", zone="A", phase="WAITING", arrived="13:05:00", seats=2, seen="13:06:00")
+    assert not replan(p).offers and totals(p) == (2, 0)
+    assert cars(p) == {"C-1042": "V2", "C-1043": "V2"}
+
+
+def test_a_car_too_late_for_the_new_place_can_take_another_call_at_the_old_one(p):  # noqa: F811
+    accept(p)
+    waiting(p, "C-1043")
+    p.sql("update call_conditions set zone_id = case call_id when 'C-1042' then 'B' else 'A' end")
+
+    async def eta(pickup, cars, at, **kwargs):
+        rows = await estimate()(pickup, cars, at, **kwargs)
+        for row in rows:
+            if row["vehicle_id"] == "V1" and pickup["pickup_point_id"] == "B":
+                row["duration_seconds"] = 958
+        return rows
+
+    assert [o["candidate_id"] for o in replan(p, eta).offers] == ["B"]
+    assert cars(p) == {"C-1042": "V2", "C-1043": "V1"} and totals(p) == (1, 1)
+
+
+@pytest.mark.parametrize("far", [False, True])
+def test_an_unanswered_offer_is_replaced_when_the_place_changes(p, far):  # noqa: F811
+    waiting(p)
+    replan(p)
+    if far:
+        p.sql(move_to("127.55 37.5154", "shift_id = 'S-V1'"))
+    p.sql("update call_conditions set zone_id = 'B' where call_id = 'C-1042'")
+    replan(p)
+    assert offers(p, "candidate_id, status, close_reason") == [("A", "CLOSED", "RECHECK"), ("B", "OFFERED", None)]
+    assert cars(p) == {"C-1042": "V2" if far else "V1"}
+
+
+def test_an_accepted_car_can_take_the_next_call_after_cancellation(p):  # noqa: F811
+    accept(p)
+    p.sql("update calls set status = 'CANCELED' where call_id = 'C-1042'")
+    waiting(p, "C-1043")
+    assert not replan(p).offers and cars(p) == {"C-1043": "V1"}
+
+
+def test_a_call_inherits_a_forecast_car_and_keeps_it_after_moving(p):  # noqa: F811
+    plan(p, ask=forecast((1, 0)))
+    respond(p, "D-V1", "ACCEPTED")
+    assert not cars(p)
+    waiting(p)
+    assert not replan(p).offers and cars(p) == {"C-1042": "V1"}
+    p.sql("update call_conditions set zone_id = 'B' where call_id = 'C-1042'")
+    assert not replan(p).offers and totals(p) == (1, 0)
+    advance(p, "13:20:01")
+    replan(p)
+    assert offers(p, "candidate_id, status, slot_at") == [("A", "ACCEPTED", p.at("13:35:00"))]
+    assert cars(p) == {"C-1042": "V1"}
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_the_first_car_takes_a_pair_then_keeps_the_call_at_its_place(p, moved):  # noqa: F811
+    p.seen("V1", "13:00:00")
+    accept(p, driver="D-V2")
+    waiting(p, "C-1043")
+    p.sql("update call_conditions set zone_id = 'A'")
+    advance(p, "13:04:04")
+    replan(p)
+    respond(p, "D-V1", "ACCEPTED")
+    separate = cars(p)
+    assert separate == {"C-1042": "V2", "C-1043": "V1"}
+    assert not replan(p).offers and cars(p) == separate
+    pair(p)
+    assert not replan(p).offers and cars(p) == {"C-1042": "V2", "C-1043": "V2"}
+    assert len(offers(p)) == 2 and not p.count("zone_recommendations", "closed_at is not null")
+    p.sql("update calls set active_proposal_id = null, status = 'REQUESTED'")
+    if moved:
+        p.sql("update call_conditions set zone_id = 'B' where call_id = 'C-1042'")
+    replan(p)
+    assert cars(p) == ({"C-1042": "V3", "C-1043": "V2"} if moved else separate)
+
+
+def test_a_failure_after_saving_calls_rolls_back_the_recommendations_too(p, monkeypatch):  # noqa: F811
+    accept(p)
+    before = offers(p), cars(p)
+    p.sql("update calls set status = 'CANCELED' where call_id = 'C-1042'")
+    waiting(p, "C-1043")
+    p.sql("update call_conditions set zone_id = 'B' where call_id = 'C-1043'")
+
+    async def fail(conn, *args):
+        assert await (await conn.execute("select call_id from planning_call_cars")).fetchall() == [("C-1043",)]
+        raise RuntimeError("저장 실패")
+
+    monkeypatch.setattr(calls, "save_review", fail)
+    with pytest.raises(RuntimeError, match="저장 실패"):
+        replan(p)
+    assert (offers(p), cars(p)) == before
+
+
+def test_existing_recommendations_survive_the_call_car_migration(world):  # noqa: F811
+    from test_zone_allocation_tables import allocation, recommendation
+    world.down("0025")
+    offer = recommendation(world, allocation(world))
+    world.up("head")
+    assert not world.count("planning_call_cars")
+    world.add("planning_call_cars", call_id="C-1042", recommendation_id=offer)
+    world.down("0025")
+    assert world.one("select to_regclass('planning_call_cars')") is None
+    world.up("head")
+    assert not world.count("planning_call_cars") and world.one("select recommendation_id from zone_recommendations") == offer

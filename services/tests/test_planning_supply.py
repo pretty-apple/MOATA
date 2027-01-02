@@ -323,12 +323,10 @@ def test_a_closed_dispatch_zone_cannot_have_a_target():
         decide(doc, fleet(car("x", A=10)), [], NOW)
 
 
-@pytest.mark.parametrize("overdue, secured", [(0, 0), (1, 1), (3, 2)])
-def test_cars_already_coming_for_an_earlier_slot_take_only_the_calls_pushed_to_this_one(overdue, secured):
-    """앞 구간으로 오는 수락한 차 두 대. 밀려 온 호출 수만큼만 이 계획의 확보로 센다. 나머지는 그대로 온다."""
-    doc = zones({"A": 3})
-    doc["rows"][0]["selected"][0]["parties"] = [{"id": n, "size": 1, "source": "WAITING", "pool": False, "is_overdue": n < overdue} for n in range(3)]
-    book = [held(n, "A", slot="2024-08-03T11:55:00Z") for n in "ab"]
+@pytest.mark.parametrize("linked, secured", [(0, 0), (1, 1), (3, 2)])
+def test_cars_already_coming_for_an_earlier_slot_take_only_their_calls(linked, secured):
+    doc = with_calls(zones({"A": 3}), *(call(str(n)) for n in range(3)))
+    book = [held(v, "A", slot=EARLY, calls=[str(n) if n < linked else f"other-{n}"]) for n, v in enumerate("ab")]
     made = decide(doc, fleet(car("a", A=100), car("b", A=100)), book, NOW)
     assert row(made, "A")["secured"] == secured and not made.moved and len(made.unverified) == 2 - secured and not made.closed
 

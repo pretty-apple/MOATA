@@ -2,13 +2,14 @@
 
 확보(secured)는 수락했거나 현장에 있는 차로 채운 대수이고, 제안 중(pending)은 답을 기다리는 차다. 제안을 확보로 세지 않는다.
 """
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import NamedTuple
 
 from dispatch import rules
-from planning.contract import DEFAULTS, SLOT_SECONDS, PlanningError, check_document, is_count, parse, shift, slot_starts
+from planning.contract import CALL_SOURCES, DEFAULTS, SLOT_SECONDS, PlanningError, check_document, is_count, parse, shift, slot_starts
 from planning.spatial.zones import pair_up
 from planning.supply.assignment import Assignment
 
@@ -27,8 +28,15 @@ class Need(NamedTuple):
     taxi_type: str = rules.TAXI_TYPE
 
 
+class _Seat(NamedTuple):
+    key: Key
+    need: Need
+    calls: tuple[str, ...]
+
+
 @dataclass
 class Decision:
+    calls: dict[str, tuple[str, ...]] = field(default_factory=dict)  # 새 추천은 ID를 받기 전까지 offers에 둔다
     closed: list[dict] = field(default_factory=list)  # {id, reason}
     kept: list[dict] = field(default_factory=list)  # {id, slot, need, until, eta_sec, distance_m}. 경로를 모르면 뒤의 둘이 None이다
     moved: list[dict] = field(default_factory=list)  # {id, slot, need}. 수락한 채 다음 구간으로 넘어간 추천
@@ -64,21 +72,25 @@ def read_drivers(fleet: Mapping, context: Mapping) -> dict[str, dict]:
     return {d["vehicle_id"]: d for d in fleet["drivers"]}
 
 
-def read_needs(site: Mapping) -> list[Need]:
-    """목표 대수만큼의 차마다 필요한 조건. 예측에서 줄인 쌍은 두 팀이 함께 탈 수 있는 차라야 한다."""
-    pools: dict[str, int] = {}
+def read_needs(key: Key, site: Mapping) -> list[_Seat]:
+    """차 한 대마다 조건과 함께 탈 호출. 예측 일행은 이을 호출이 없다."""
+    pools: dict[str, list] = defaultdict(list)
     alone = []
     for p in site["parties"]:
         if p.get("pool_id"):
-            pools[p["pool_id"]] = pools.get(p["pool_id"], 0) + p["size"]
+            pools[p["pool_id"]].append(p)
         else:
             alone.append(p)
     pairs = pair_up([p for p in alone if is_virtual(p)], site.get("max_pool_seats", DEFAULTS["max_pool_seats"]))
     pairs = pairs[:max(0, site.get("pair_savings", 0) - len(pools))]
     paired = {p["id"] for pair in pairs for p in pair}
-    needs = [Need(True, n) for n in [*pools.values(), *(sum(p["size"] for p in pair) for pair in pairs)]]
-    needs += [Need(False, p["size"], p.get("taxi_type", rules.TAXI_TYPE)) for p in alone if p["id"] not in paired]
-    return (needs + [Need(False, 1)] * site["target_cars"])[:site["target_cars"]]
+    seats = [_Seat(key, Need(True, sum(p["size"] for p in pair)), tuple(sorted(p["id"] for p in pair))) for pair in pools.values()]
+    seats += [_Seat(key, Need(True, sum(p["size"] for p in pair)), ()) for pair in pairs]
+    seats += [_Seat(key, Need(False, p["size"], p.get("taxi_type", rules.TAXI_TYPE)), (p["id"],) if p["source"] in CALL_SOURCES else ())
+              for p in alone if p["id"] not in paired]
+    seats.sort(key=lambda s: not s.calls)
+    seats.extend([_Seat(key, Need(False, 1), ())] * (site["target_cars"] - len(seats)))
+    return seats[:site["target_cars"]]
 
 
 def is_virtual(party: Mapping) -> bool:
@@ -115,6 +127,10 @@ class _Supply:
         """구간이 시작하기 전에 맞는 방향으로 닿는지. 경로를 모르면 닿지 못하는 것으로 본다."""
         return self._has_route(driver, key) and parse(shift(self.at, margin)) <= parse(self.leave_by(driver, key))
 
+    def can_offer(self, driver: Mapping, key: Key) -> bool:
+        # 방금 거둔 추천 덕분에 도착 시간을 알아도 새 추천에는 거리 제한을 둔다
+        return self.reaches(driver, key, REPLY_MARGIN_SECONDS) and not driver["routes"][key[1]].get("is_far")
+
     def is_unknown(self, driver: Mapping, key: Key) -> bool:
         """위치는 보이는데 도착 시간만 모르는지. 내비가 답하지 못했거나, 계산하는 동안 멀리 움직였거나 다시 보였다."""
         return bool(driver.get("has_moved")) or key[1] in driver.get("unknown", ())
@@ -136,6 +152,8 @@ class _Supply:
 @dataclass
 class _Claims:
     """이미 잡혀 있는 차가 태울 수 있는 구간. 추천 없이 와 있는 차는 offers에 없다."""
+    own: dict[str, _Seat] = field(default_factory=dict)
+    absent: set[str] = field(default_factory=set)
     secured: dict[str, list[Key]] = field(default_factory=dict)
     expected: dict[str, list[Key]] = field(default_factory=dict)  # 수락했고 아직 올 수 있는 차. 확보로 세지 못할 때만 쓴다
     pending: dict[str, list[Key]] = field(default_factory=dict)
@@ -157,28 +175,33 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
         raise PlanningError("STALE_PLAN")
     goals, drivers = read_goals(doc, context), read_drivers(fleet, context)
     supply, made, claims = _Supply(goals, slot_starts(context), at, fresh_seconds), Decision(), _Claims()
+    seats = [s for key, goal in goals.items() for s in read_needs(key, goal)]
+    _follow(seats, book, drivers, uncounted, supply, claims)
     for offer in book:
         _review(offer, drivers, supply, set(busy), set(fleet.get("lost", ())), uncounted, made, claims)
     held = _ids(busy, book, made)
     for d in drivers.values():  # 추천 없이 이미 와 있거나 오는 차
         if d["state"] in ("WAITING", "INBOUND") and not held & _ids_of(d) and (keys := supply.slots_at(d, d.get("candidate_id"))):
             claims.secured[d["vehicle_id"]] = keys
-    needs = {key: read_needs(goal) for key, goal in goals.items()}
-    plan = Assignment({(key, need): left.count(need) for key, left in needs.items() for need in dict.fromkeys(left)})
-    _settle(plan, goals, claims, drivers, uncounted, made)
+    plan = Assignment(Counter((s.key, s.need) for s in seats))
+    _settle(plan, claims, drivers, uncounted, made)
     settled = set(plan.held)
     held = _ids(busy, book, made) | set(blocked)  # 방금 닫은 추천의 차는 다시 고를 수 있다
     idle = [d for d in drivers.values() if d["state"] == "IDLE" and not held & _ids_of(d)]
     if goals:
-        made.near = {d["vehicle_id"] for d in drivers.values() if d["state"] == "IDLE" and any(supply.reaches(d, key, REPLY_MARGIN_SECONDS) for key in goals)}
+        made.near = {d["vehicle_id"] for d in drivers.values() if d["state"] == "IDLE" and any(supply.can_offer(d, key) for key in goals)}
     plan.fill({(key, need): {d["vehicle_id"]: d["routes"][key[1]]["eta_sec"] for d in idle
-                             if can_take(d, need) and supply.reaches(d, key, REPLY_MARGIN_SECONDS)} for key, need in plan.room},
+                             if can_take(d, need) and supply.can_offer(d, key)} for key, need in plan.room},
               lambda key, count: (key[0], Fraction(count, goals[key]["target_cars"]), count - goals[key]["target_cars"]))
+    calls = _share(seats, plan, claims, settled)
     for vehicle_id, (key, need) in sorted(plan.held.items(), key=lambda x: (x[1][0], x[0])):
         if vehicle_id not in settled:
-            made.offers.append(_offer(drivers[vehicle_id], key, need, goals[key], supply, context))
-        elif vehicle_id not in claims.waiting and (offer := claims.offers.get(vehicle_id)):
-            _keep(offer, drivers.get(vehicle_id), key, need, supply, context, made, vehicle_id in claims.ended)
+            made.offers.append({**_offer(drivers[vehicle_id], key, need, goals[key], supply, context), "calls": calls.get(vehicle_id, ())})
+        elif offer := claims.offers.get(vehicle_id):
+            if vehicle_id in calls:
+                made.calls[offer["id"]] = calls[vehicle_id]
+            if vehicle_id not in claims.waiting or vehicle_id in claims.ended:
+                _keep(offer, drivers.get(vehicle_id), key, need, supply, context, made, vehicle_id in claims.ended)
     for key in sorted(goals):
         cars = [v for v, (k, _) in plan.held.items() if k == key]
         waiting = len(claims.waiting.intersection(cars))
@@ -188,36 +211,76 @@ def decide(doc: dict, fleet: Mapping, book: list[dict], at: str, *, busy: Collec
     return made
 
 
-def _read_overdue(goals: Mapping[Key, dict]) -> Assignment:
-    """앞 구간에서 밀려 온 호출의 자리. 앞 구간으로 가던 차는 이만큼만 맡는다. 나머지는 이 계획에 없는 일행을 태우러 가는 차다."""
-    rooms: dict = {}
-    for key, goal in goals.items():
-        parties = [p for p in goal["parties"] if p.get("is_overdue")]
-        for need in read_needs({"parties": parties, "target_cars": len({p.get("pool_id") or p["id"] for p in parties})}):
-            rooms[key, need] = rooms.get((key, need), 0) + 1
-    return Assignment(rooms)
+def _ability(offer: Mapping, drivers: Mapping, uncounted: Mapping) -> Mapping:
+    return drivers.get(offer["vehicle_id"]) or uncounted.get(offer["shift_id"]) or {
+        "seats": offer["seat_count"], "can_pool": offer["is_pool"], "taxi_type": offer["taxi_type"]}
 
 
-def _settle(plan: Assignment, goals: Mapping[Key, dict], claims: _Claims, drivers: Mapping, uncounted: Mapping, made: Decision) -> None:
-    """확보한 차, 수락했고 아직 올 수 있는 차, 제안 중인 차 순서로 자리에 넣는다. 이른 구간부터 채운다.
+def _follow(seats: list[_Seat], book: list[dict], drivers: Mapping, uncounted: Mapping, supply: _Supply, claims: _Claims) -> None:
+    """동승이 깨지면 원래 자리의 호출부터, 합쳐지면 먼저 이어진 차부터 맡는다."""
+    def fits(offer: dict, seat: _Seat) -> bool:
+        driver = drivers.get(offer["vehicle_id"])
+        return can_take(_ability(offer, drivers, uncounted), seat.need) and (
+            offer["status"] == "OFFERED" or offer["shift_id"] in uncounted or driver is not None and supply.may_come(driver, seat.key))
 
-    자리가 없으면 제안은 거두고, 구간이 끝난 추천은 닫는다.
-    """
-    overdue = _read_overdue(goals)
+    by_call = {c: s for s in seats for c in s.calls}
+    taken = set()
+    for o in book:
+        if not o.get("calls"):
+            continue
+        v, key = o["vehicle_id"], (o["slot"], o["candidate_id"])
+        found = [c for c in o["calls"] if c in by_call]
+        if not found:
+            claims.absent.add(v)
+            continue
+        for c in sorted(found, key=lambda c: (by_call[c].key != key, c)):
+            seat = by_call[c]
+            if seat in taken or not fits(o, seat):
+                continue
+            claims.own[v] = seat
+            taken.add(seat)
+            break
 
-    def nodes(room: Assignment, vehicle_id: str, keys: list[Key]) -> list:
-        driver = drivers.get(vehicle_id) or uncounted.get(claims.offers[vehicle_id]["shift_id"]) or {
-            "seats": claims.offers[vehicle_id]["seat_count"], "can_pool": claims.offers[vehicle_id]["is_pool"], "taxi_type": claims.offers[vehicle_id]["taxi_type"]}
-        return [n for key in keys for n in room.nodes.get(key, ()) if can_take(driver, n[1])]
+    overdue = {p["id"] for goal in supply.goals.values() for p in goal["parties"] if p.get("is_overdue")}
+    left = [s for s in seats if s not in taken and overdue.intersection(s.calls)]
+    choices = {}
+    for o in book:
+        v = o["vehicle_id"]
+        if v in claims.own or v in claims.absent or o["slot"] >= supply.starts[0] or shift(o["slot"], SLOT_SECONDS) <= supply.at:
+            continue
+        choices[v] = [s for s in left if s.key[1] == o["candidate_id"] and fits(o, s)]
+    for v in sorted(choices, key=lambda v: (len(choices[v]), v)):
+        if seat := next((s for s in choices[v] if s not in taken), None):
+            claims.own[v] = seat
+            taken.add(seat)
 
+
+def _share(seats: list[_Seat], plan: Assignment, claims: _Claims, settled: set[str]) -> dict[str, tuple[str, ...]]:
+    """같은 자리 안에서만 호출을 나눈다. 추천 없이 와 있는 차도 한 팀을 태운다."""
+    calls = {v: s.calls for v, s in claims.own.items() if v in settled}
+    taken = set(calls.values())
+    left = defaultdict(list)
+    for s in seats:
+        if s.calls and s.calls not in taken:
+            left[s.key, s.need].append(s.calls)
+    for node, groups in left.items():
+        cars = sorted(plan.members[node] - calls.keys(), key=lambda v: (v not in settled, v in claims.pending, v in claims.waiting, v))
+        calls.update(zip(cars, groups))
+    return calls
+
+
+def _settle(plan: Assignment, claims: _Claims, drivers: Mapping, uncounted: Mapping, made: Decision) -> None:
+    """확보한 차, 수락했고 아직 올 수 있는 차, 제안 중인 차 순서로 자리에 넣는다. 이른 구간부터 채운다."""
     def settle(vehicle_id: str, keys: list[Key]) -> bool:
-        if vehicle_id in claims.early and vehicle_id not in overdue.held and not overdue.settle(vehicle_id, nodes(overdue, vehicle_id, keys)):
-            return False
-        return plan.settle(vehicle_id, nodes(plan, vehicle_id, keys))
+        if own := claims.own.get(vehicle_id):
+            return own.key in keys and plan.settle(vehicle_id, [(own.key, own.need)])
+        driver = drivers.get(vehicle_id) or _ability(claims.offers[vehicle_id], drivers, uncounted)
+        return plan.settle(vehicle_id, [n for key in keys for n in plan.nodes.get(key, ()) if can_take(driver, n[1])])
 
+    linked = {v for v, seat in claims.own.items() if set(seat.calls).intersection(claims.offers[v].get("calls", ()))}
     for group in (claims.secured, claims.expected, claims.pending):
         for start in sorted({key[0] for keys in group.values() for key in keys}):  # 뒤 구간의 빈자리로 먼저 보내면 앞 구간이 빈다
-            for vehicle_id, keys in sorted(group.items(), key=lambda x: (len(x[1]), x[0])):
+            for vehicle_id, keys in sorted(group.items(), key=lambda x: (x[0] not in linked, len(x[1]), x[0])):
                 if vehicle_id not in plan.held and settle(vehicle_id, [k for k in keys if k[0] <= start]) and group is claims.expected:
                     claims.waiting.add(vehicle_id)
     for vehicle_id in sorted({*claims.ended, *claims.pending} - set(plan.held) - claims.early):
@@ -262,32 +325,43 @@ def _review(offer: dict, drivers: Mapping, supply: _Supply, busy: set[str], lost
 
     if busy & _ids_of(offer) or driver and driver["state"] == "BUSY":
         return close("ACTUAL_DISPATCH")
-    if parse(shift(offer["slot"], SLOT_SECONDS)) <= parse(supply.at):
-        # 구간이 끝나도 손님을 못 태운 채 그 지점에 와 있는 차만 다음 구간으로 잇는다. 오지 않은 차를 계속 확보로 세면 빈자리가 가려진다
-        later = driver and offer["status"] == "ACCEPTED" and key[1] in driver.get("near", ()) and [
-            k for k in sorted(supply.goals) if k[1] == key[1] and supply.may_reach(driver, k)]
-        if not later:
-            return close("WINDOW_END")
-        claims.secured[vehicle_id] = later
-        claims.ended.add(vehicle_id)
-        return None
     here = [k for k in sorted(supply.goals) if k[1] == key[1]]
     if any((supply.goals[k]["policy_revision"], supply.goals[k]["zone"]) != (offer["policy_revision"], offer["zone"]) for k in here):
         return close("POLICY_CHANGED")
-    # 계획의 시작이 밀리면 앞 구간을 기다리던 호출도 이 계획으로 넘어온다. 그 호출은 태우러 가던 차가 맡는다. 더 부르면 한 승객에게 두 대가 간다
-    is_early = parse(offer["slot"]) < parse(supply.starts[0])
-    keys = here if is_early else [k for k in here if k == key]
+    ended = shift(offer["slot"], SLOT_SECONDS) <= supply.at
+    if ended and not (driver and offer["status"] == "ACCEPTED" and key[1] in driver.get("near", ())):
+        return close("WINDOW_END")
+    if vehicle_id in claims.absent:
+        made.unverified.append(offer["id"])
+        return
+    if "calls" in offer:
+        made.calls[offer["id"]] = ()
+    own = claims.own.get(vehicle_id)
+    if own and own.key[1] != key[1] and offer["status"] == "OFFERED":
+        return close("RECHECK")
+    is_early = offer["slot"] < supply.starts[0]
+    expected = [own.key] if own else here
+    if ended:
+        claims.secured[vehicle_id] = [k for k in expected if supply.may_reach(driver, k)]
+        if own and not claims.secured[vehicle_id]:
+            claims.expected[vehicle_id] = expected
+            made.unverified.append(offer["id"])
+        claims.ended.add(vehicle_id)
+        return
+    if is_early and not own:
+        claims.early.add(vehicle_id)
+        return
+    keys = [own.key] if own else [k for k in here if k == key]
     if offer["status"] == "ACCEPTED":
         is_coming = driver and (driver["state"] == "IDLE" or driver["state"] in ("WAITING", "INBOUND") and driver.get("candidate_id") == key[1])
-        # 호출이 같은 지점의 다른 구간으로 옮겨 갔을 수도 있어 모든 구간을 본다
-        claims.expected[vehicle_id] = here if driver is None and offer["shift_id"] in uncounted else [k for k in here if is_coming and supply.may_come(driver, k)]
+        claims.expected[vehicle_id] = expected if driver is None and offer["shift_id"] in uncounted else [
+            k for k in expected if is_coming and supply.may_come(driver, k)]
         if found := [k for k in keys if is_coming and supply.may_reach(driver, k)]:
             claims.secured[vehicle_id] = found
         elif not is_early:
             made.unverified.append(offer["id"])
     elif not keys:
-        if not is_early:
-            return close("EXCESS")
+        return close("EXCESS")
     elif found := [k for k in keys if driver is None and offer["shift_id"] in lost or driver and driver["state"] == "IDLE" and (
             supply.is_unknown(driver, k) or supply.reaches(driver, k) and parse(supply.at) < parse(supply.leave_by(driver, k)))]:
         claims.pending[vehicle_id] = found  # 확인하지 못했을 뿐인 차도 보낼 때 정한 시한까지 그대로 둔다

@@ -78,7 +78,7 @@ class _Lost(Exception):
 
 
 async def read_open(conn: AsyncConnection, venue_id: str) -> list[dict]:
-    found = await repo.rows(conn, f"{OPEN} where event_venue_id = %s and closed_at is null order by recommendation_id", venue_id)
+    found = await repo.rows(conn, f"{OPEN} where event_venue_id = %s and closed_at is null order by created_at, vehicle_id", venue_id)
     return [{**r, "slot": utc_z(r["slot_at"])} for r in found]
 
 
@@ -189,6 +189,7 @@ async def publish(conn: AsyncConnection, doc: dict, supply: dict, basis: Mapping
         if len(await _close(conn, ending, now["at"])) < len(ending):  # 잠겨 있어 닫지 못한 추천이 남았는데 새로 추천하면 한 자리에 두 대가 수락한다
             raise PlanningError("BUSY")
         await _save_offers(conn, doc, made, now["at"])
+        await _save_calls(conn, made)
         await _save_idle(conn, context["plan_id"], made.near)
         await calls.save_review(conn, doc, now["map"], now["at"])
         pools = {p["pool_id"] for row in doc["rows"] for s in row["selected"] for p in s["parties"] if p.get("pool_id")}
@@ -247,7 +248,6 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     own = calls.proposals_of([c for c in basis["ledger"] if c["call"] not in gone])
     capacity = await _read_capacity(conn, doc, found, basis, own)
     refitted = refit(doc, gone, capacity, basis["settings"])
-    fresh = fleet.refresh(supply, refitted, drivers, at, basis["centers"])
     blocked = {i for r in await repo.rows(conn, BLOCKED, venue_id, at - COOLDOWN) for i in r.values()}
     if only is not None:
         blocked |= {d["shift_id"] for d in supply["drivers"]} - only
@@ -256,9 +256,37 @@ async def _decide_now(conn: AsyncConnection, doc: dict, supply: dict, basis: Map
     # 지금 만료시킬 추천의 유예는 아직 저장 전이라 BLOCKED에 없다
     blocked |= {r[k] for r in offered if ended.get(r["id"]) == "EXPIRED" for k in ("driver_id", "vehicle_id", "shift_id")}
     book = [r for r in offered if r["plan_id"] and r["id"] not in ended]
+    await _read_calls(conn, book, latest)
+    # 호출의 지점이 바뀌어도 도착 여부는 기사가 수락한 지점에서 잰다.
+    destinations = {r["candidate_id"]: site_map.find(found, r["candidate_id"]) for r in book if r["status"] == "ACCEPTED"}
+    fresh = fleet.refresh(supply, refitted, drivers, at, basis["centers"], destinations)
     made = await asyncio.to_thread(decide, refitted, fresh, book, utc_z(at), blocked=blocked)  # 차가 많으면 오래 걸려 통제 반복을 멈추게 한다
     return {"doc": refitted, "made": made, "ended": ended, "at": at, "map": found,
             "is_partial": bool(gone) or refitted["rows"] != doc["rows"] or refitted["review"] != doc["review"]}
+
+
+async def _read_calls(conn: AsyncConnection, book: list[dict], latest: Sequence[dict]) -> None:
+    """앞 구간 예약처럼 이번 계획에 없는 호출도 아직 기다리면 그 차의 몫이다."""
+    if not book:
+        return
+    offers = {r["id"]: r for r in book}
+    paused = {c["call"] for c in latest if c["hold_state"] == "PAUSED"}
+    for r in await repo.rows(conn, "select recommendation_id, call_id, status from planning_call_cars join calls using (call_id)"
+                             " where recommendation_id = any(%s) order by call_id", list(offers)):
+        waiting = offers[r["recommendation_id"]].setdefault("calls", [])
+        if r["status"] in ("REQUESTED", "PROVISIONAL") and r["call_id"] not in paused:
+            waiting.append(r["call_id"])
+
+
+async def _save_calls(conn: AsyncConnection, made: Decision) -> None:
+    if made.calls:
+        await conn.execute("delete from planning_call_cars where recommendation_id = any(%s)", (list(made.calls),))
+    for o in made.offers:
+        made.calls[o["id"]] = o.pop("calls")
+    links = {c: i for i, group in made.calls.items() for c in group}
+    if links:
+        await conn.execute("insert into planning_call_cars (call_id, recommendation_id) select unnest(%s::text[]), unnest(%s::text[])"
+                           " on conflict (call_id) do update set recommendation_id = excluded.recommendation_id", (list(links), list(links.values())))
 
 
 async def _save_idle(conn: AsyncConnection, plan_id: str, near: Collection[str] | None) -> None:

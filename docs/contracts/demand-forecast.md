@@ -203,8 +203,8 @@ select start_at, origin, status, exits, parties from demand_forecast_rows
 
 | 이름 | 값 |
 |---|---|
-| `DEMAND_EVENT_VENUE_ID` | 잠실이나 올림픽공원의 `event_venue_id` 하나 |
-| `DEMAND_PROFILES` | 아래 키를 담은 JSON 객체 |
+| `DEMAND_EVENT_VENUE_ID` | 잠실이나 올림픽공원의 `event_venue_id`. 여러 곳이면 쉼표로 잇는다 |
+| `DEMAND_PROFILES` | 아래 키를 담은 JSON 객체. 행사장마다 다르면 `{"<event_venue_id>": {아래 키}}`로 적는다 |
 
 | 키 | 값 | 필요 |
 |---|---|---|
@@ -213,7 +213,11 @@ select start_at, origin, status, exits, parties from demand_forecast_rows
 | `app_share` | 0~1 | 필수 |
 | `party_weights` | 1, 2, 3, 4인 일행의 가중치 4개 | 필수 |
 | `pool_rate` | 0~1 | 필수 |
-| `direction` | `{격자: 가중치}` | 선택. 없으면 잠실 8칸의 학습값 |
+| `direction` | `{격자: 가중치}` | 선택. 없으면 잠실은 8칸의 학습값, 올림픽공원은 회차의 홀이 있는 칸 |
+
+값 한 벌만 적으면 모든 행사장이 같이 쓴다. 행사장별로 적으면 빠진 행사장은 발행하지 않고 매분 로그에 남긴다. 다른 행사장의 값으로 대신하지 않는다. `district_share`의 기준이 행사장마다 다르므로 잠실과 올림픽공원을 함께 켤 때는 행사장별로 적는다.
+
+행사장은 적은 순서대로 하나씩, 저마다 새 DB 접속으로 발행한다. 한 곳이 실패해도 나머지는 이어서 발행한다.
 
 운영 기록 같은 근거가 있는 값만 넣고 근거를 배포 기록에 남긴다. 시연 가정이나 예시 값은 넣지 않는다. 근거가 없으면 설정하지 않는다.
 
@@ -224,7 +228,7 @@ select start_at, origin, status, exits, parties from demand_forecast_rows
 1. 마이그레이션 `0022`로 두 표를 만든다. 설정이 없으므로 아직 아무것도 발행하지 않는다.
 2. 모델(#557, #558, #559, #560)과 실제 회차 수집(#549)을 배포한다.
 3. `DEMAND_EVENT_VENUE_ID`와 `DEMAND_PROFILES`를 넣고 워커를 다시 켠다.
-4. 로그와 표에서 `OK` 24행이 매분 나오는지 본다.
+4. 로그와 표에서 행사장마다 `OK`가 매분 나오는지 본다. 잠실은 24행, 올림픽공원은 9행이다.
 5. #500이 읽게 한다.
 
 되돌릴 때는 두 설정을 지우고 워커를 다시 켠다. 120초 뒤부터 추천은 실제 호출만 쓴다.
@@ -240,7 +244,7 @@ select start_at, origin, status, exits, parties from demand_forecast_rows
 워커는 매분 연결, 조회, 계산, 저장을 모두 합친 시간을 로그 끝에 적는다. `as_of`의 초가 될 때까지 기다린 시간(1초 미만)과 늦은 저장을 기다린 시간(최대 5초)도 들어 있다. 운영 평균과 최댓값은 이 값으로 구하고 표본 수와 함께 적는다.
 
 ```text
-[11:05:02Z] 새 호출 예상 OK  24칸(미상 0), 저장, 0.000초   ← 형식 예시. 측정값이 아니다
+[11:05:02Z] venue_jamsil 새 호출 예상 OK  24칸(미상 0), 저장, 0.000초   ← 형식 예시. 측정값이 아니다
 ```
 
 시험 DB에서 조회와 저장만 재려면 `services/`에서 실행한다. 모델은 가짜라 모델 시간이 빠진다.

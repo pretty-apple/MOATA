@@ -141,8 +141,8 @@ def list_reasons(session: Session, now: datetime) -> list[str]:
     reasons = []
     if session.kind == "BASEBALL" and session.score_gap is not None:
         reasons.append(f"{session.score_gap}점 차")
-    minutes = round((session.expected_end_at - now).total_seconds() / 60)
-    if minutes > 0:
+    if now < session.expected_end_at:
+        minutes = max(1, round((session.expected_end_at - now).total_seconds() / 60))
         if session.kind == "BASEBALL" and session.inning is not None:
             reasons.append(f"{session.inning}회 진행 중")
         reasons.append(f"약 {minutes}분 뒤 종료 예상")

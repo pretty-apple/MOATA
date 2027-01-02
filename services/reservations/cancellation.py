@@ -9,7 +9,7 @@ from core.db import db
 from core.http import ApiError, utc_z
 from core.idempotency import once
 from dispatch import repository as repo
-from dispatch.cancel import restrict
+from dispatch.cancel import limited_until, restrict
 from fares.estimates import FareRule, cancel_fee
 from fares.reservation_fees import save_cancel_fee
 from payments.calls import release_benefits
@@ -45,7 +45,7 @@ async def cancel_reservation(
         if not call:
             raise not_found()
         if call["status"] == "CANCELED":  # 다시 눌러도 수수료는 한 번이다
-            return await _read_canceled(conn, call)
+            return await _read_canceled(conn, member_id, call)
         if call["status"] == "UNMATCHED":
             raise ApiError(409, "RESERVATION_ALREADY_ENDED", "이미 끝난 예약입니다.")
         trip = await repo.row(conn, TRIP, call["call_id"], call["participant_id"])
@@ -77,8 +77,10 @@ async def cancel_reservation(
                 "select 1 from members where member_id = %s for share", (member_id,)
             )
         now = await repo.clock(conn)
-        if trip:
-            await restrict(conn, member_id, call["call_id"], trip["trip_id"], now)
+        # 배차 전이면 새로 막지 않고, 이미 막혀 있으면 그 시각을 준다
+        until = await restrict(
+            conn, member_id, call["call_id"], trip and trip["trip_id"], now
+        )
         if call["active_proposal_id"]:
             await _drop_proposal(conn, call["active_proposal_id"], now)
         await _cancel_call(conn, call, body.reason, now)
@@ -93,22 +95,26 @@ async def cancel_reservation(
                     fee=fee,
                     canceled_at=now,
                 )
-        return _to_canceled(reservation_id, fee, now)
+        return _to_canceled(reservation_id, fee, now, until)
 
     async with db.connection() as conn:
         return await once(conn, member_id, key, request_hash, work)
 
 
-def _to_canceled(reservation_id: str, fee: int, at: datetime) -> dict:
+def _to_canceled(
+    reservation_id: str, fee: int, at: datetime, until: datetime | None
+) -> dict:
+    """restricted_until은 당일 취소가 많아 새 호출과 예약이 막혔을 때 풀리는 시각이다."""
     return {
         "reservation_id": reservation_id,
         "call_status": "CANCELED",
         "fee_krw": fee,
         "canceled_at": utc_z(at),
+        "restricted_until": until and utc_z(until),
     }
 
 
-async def _read_canceled(conn: AsyncConnection, call: dict) -> dict:
+async def _read_canceled(conn: AsyncConnection, member_id: str, call: dict) -> dict:
     saved = await repo.row(
         conn,
         "select (select occurred_at from call_events where call_id = %s and"
@@ -123,6 +129,7 @@ async def _read_canceled(conn: AsyncConnection, call: dict) -> dict:
         call["reservation_id"],
         saved["fee"],
         saved["canceled_at"] or call["requested_at"],
+        await limited_until(conn, member_id, await repo.clock(conn)),
     )
 
 

@@ -14,6 +14,7 @@ from dispatch import pipeline, pool_sources, recovery, reregistration, search, s
 from dispatch import repository as repo
 from dispatch import rules
 from dispatch.route_cost_supply import TrafficSource, current_traffic, legs_source
+from dispatch.selection import RESELECT_RESOURCE
 from dispatch.solo_sources import roads, walker
 from matching import first_offer
 from navigation import service as navigation
@@ -22,7 +23,7 @@ from navigation import walking
 log = logging.getLogger("uvicorn.error")
 RETRY = timedelta(seconds=30)  # 제안하지 못한 짝을 다시 계산하기까지. 계산 한 번에 작업 5초를 써서 잦은 반복을 막는다
 NEED = {"proposal_id": None, "is_pool": True, "seat_count": 2}  # 동승에 가장 적게 드는 좌석. 이 차도 없으면 어느 짝도 태울 수 없다
-NO_CAR = {"NO_CANDIDATE", "NO_ARRIVAL", "NO_DRIVER"}  # 기사가 늘면 달라질 수 있는 실패
+NO_CAR = {RESELECT_RESOURCE, "NO_ARRIVAL"}  # 함께 탈 수는 있는데 차나 승차 칸을 구하지 못했다. 둘은 여기서 가르지 못한다
 # 해제 기록이 남은 호출과 운행이 끝나 다시 찾는 호출은 재등록 회차가 맡는다
 TARGETS = """
     select c.call_id from calls c where c.call_id = any(%s)
@@ -35,8 +36,7 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
                  current=current_traffic) -> Callable[[], Awaitable[dict]]:
     """부를 때마다 기다리는 호출을 한 바퀴 돌고 {호출: 결과}를 준다. 상대가 없는 호출은 결과에 없고 다음 회차에 다시 본다."""
     walks = walker(find)
-    tried: dict[tuple[str, ...], datetime] = {}  # {제안하지 못한 짝: 다시 볼 시각}. 잃어도 한 번 더 계산할 뿐이다
-    waiting_for_car: set[tuple[str, ...]] = set()  # tried 가운데 태울 차를 찾지 못한 짝. 새 기사가 들어오면 쉬지 않고 다시 본다
+    tried: dict[tuple[str, ...], tuple[datetime, bool]] = {}  # {제안하지 못한 짝: (다시 볼 시각, 새 기사가 들어오면 바로 다시 볼지)}. 잃어도 한 번 더 계산할 뿐이다
     cars: set[str] = set()  # 앞 회차에 태울 수 있던 근무
     seen: dict[str, set[str]] = {}  # {대상: 어디까지 봤는지}. 지점이 없었거나 계산까지 간 상대다. 더 볼 상대가 없으면 비운다. 만료되지 않는다
 
@@ -46,7 +46,7 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
     async def usable(conn: AsyncConnection) -> Callable[[str, str], bool]:
         """대상과 상대를 같은 기준으로 거르고, 쉬고 있는 짝과 지나온 상대는 뺀다. 대상이 그사이 빠졌으면 상대가 없다."""
         now = await repo.clock(conn)
-        for pair in [pair for pair, until in tried.items() if until <= now]:
+        for pair in [pair for pair, (until, _) in tried.items() if until <= now]:
             del tried[pair]
         waiting = set(await _targets(conn))
         for target in seen.keys() - waiting:
@@ -87,11 +87,8 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
         done = await first_offer.offer_guarded(connect, list(pair), _points(snap, places), walks=walks, cost=cost, submit=submit)
         replies = (done["data"] or {}).get("proposals") or []
         if not any(r["outcome"] in ("APPLIED", "REPLAY") for r in replies):
-            errors = [done["error"]] if done["error"] else [r["error"] for r in replies] or ["NO_CANDIDATE"]
-            tried[pair] = now + RETRY
-            waiting_for_car.discard(pair)
-            if NO_CAR.issuperset(errors):
-                waiting_for_car.add(pair)
+            errors = [done["error"]] if done["error"] else [r["error"] for r in replies] or [done["data"]["selection"]["action"]]
+            tried[pair] = now + RETRY, NO_CAR.issuperset(errors)
             log.warning("첫 동승 제안을 만들지 못함: %s", errors)
         return done
 
@@ -106,9 +103,8 @@ def venue_offers(connect, venue_id: str, version: str, *, find=walking.find_walk
             drivers, now = await repo.load_drivers(conn), await repo.clock(conn)
         before, cars = cars, {d["shift_id"] for d in drivers if not rules.check_driver(NEED, d, now)}
         if cars - before:
-            for pair in waiting_for_car:
-                tried.pop(pair, None)
-            waiting_for_car.clear()
+            for pair in [pair for pair, (_, needs_car) in tried.items() if needs_car]:
+                del tried[pair]
         return bool(cars)
 
     async def run() -> dict:

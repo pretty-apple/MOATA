@@ -24,6 +24,7 @@ class Roads:
 
     def __init__(self):
         self.asked, self.status, self.during = 0, "OK", None
+        self.is_cut = False  # 승차 지점에서 떠나는 길만 있고 하차지끼리는 길이 없다
 
     async def calculate(self, req, traffic):
         self.asked += 1
@@ -31,6 +32,8 @@ class Roads:
             self.during()
         if self.status != "OK":
             return RouteOut(status=self.status)
+        if self.is_cut and (req.origin.lat, req.origin.lng) != (37.5154, 127.0731):
+            return RouteOut(status="NO_ROUTE")
         far = int(walking.meters((req.origin.lat, req.origin.lng), (req.destination.lat, req.destination.lng)))
         return RouteOut(status="OK", distance_meters=far, duration_seconds=far // 5)
 
@@ -130,24 +133,44 @@ def test_a_pair_is_offered_as_soon_as_the_first_car_is_seen(w, connect):  # noqa
 
 
 @needs_db
-@pytest.mark.parametrize("is_road_error", [False, True])
-def test_a_new_car_ends_the_rest_only_when_a_car_was_missing(w, connect, is_road_error):  # noqa: F811
+@pytest.mark.parametrize("missing", ["차", "도로 답", "하차지 사이 길"])
+def test_a_new_car_ends_the_rest_only_when_a_car_was_missing(w, connect, missing):  # noqa: F811
     async def estimate(pickup, candidates, depart_at):
         return [{**c, "pickup_point_id": pickup["pickup_point_id"], "status": "OK",
-                 "eta": w.z("13:08:00" if c["vehicle_id"] == "V9" or is_road_error else "13:40:00")} for c in candidates]
+                 "eta": w.z("13:40:00" if c["vehicle_id"] == "V1" and missing == "차" else "13:08:00")} for c in candidates]
     pipeline.configure_eta(estimate, w.j["request"]["route_cost_version"])
     w.sql("update dispatch_presence set phase = 'NEARBY', zone_id = null, arrived_at = null")  # 승차장에서 기다리는 차는 도착 시각을 보지 않는다
     roads = Roads()
-    roads.status = "ERROR" if is_road_error else "OK"
+    roads.status = "ERROR" if missing == "도로 답" else "OK"
+    if missing == "하차지 사이 길":
+        roads.is_cut = True
     run = offers(w, connect, roads)
     step(run)
-    assert w.count("proposals") == 0
-    roads.status = "OK"
+    asked = roads.asked
+    assert asked and w.count("proposals") == 0
     w.set("13:04:12")  # 앞 작업의 마감은 지났고 30초는 아직이다
     w.driver("V9", seen="13:04:12")
     step(run)
     step(run)
-    assert w.count("proposals") == (0 if is_road_error else 1)
+    assert (w.count("proposals") == 1, roads.asked > asked) == ((True, True) if missing == "차" else (False, False))
+
+
+@needs_db
+def test_a_pair_left_without_a_car_by_another_party_is_offered_when_one_joins(w, connect):  # noqa: F811
+    """한 대뿐인 차를 먼저 제안받은 일행이 쓴다."""
+    run = offers(w, connect)
+    step(run)
+    assert w.count("proposals") == 1
+    for n in (1, 2):
+        w.call(f"C-400{n}", f"PA-G{n}", w.at(f"13:03:3{n}"), w.at(f"13:18:3{n}"), [(f"P{n + 1}-late{n}", 0)])
+    step(run)
+    assert w.count("proposals") == 1
+    w.set("13:04:12")
+    w.seen("V1", "13:04:12")
+    w.driver("V9", seen="13:04:12")
+    step(run)
+    step(run)
+    assert w.count("proposals") == 2
 
 
 @needs_db
